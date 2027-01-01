@@ -26,7 +26,13 @@ jobs:
       - run: pip install -e . pytest
       - name: Fetch the source used by each pinned server image
         run: |
-          pins=$(python -c 'from dreamference.hardware import model_matrix_registry as r; print(*{r.QWEN38_RAGON_ENGINE_COMMIT, r.QWEN38_RAGON_HIP_ENGINE_COMMIT})')
+          pins=$(python -c '
+          import json, sys
+          from pathlib import Path
+          from dreamference.hardware import model_matrix_registry as r
+          native = {json.loads(Path(path).read_text())["engine_commit"] for path in sys.argv[1:]}
+          print(*sorted(native | {r.QWEN38_RAGON_ENGINE_COMMIT, r.QWEN38_RAGON_HIP_ENGINE_COMMIT}))
+          ' .github/release-engine-macos.json .github/release-engine-windows.json)
           git init -q ragon-engine
           git -C ragon-engine fetch --depth 1 https://github.com/dreamference/ragon-engine.git $pins
       - run: python -m pytest -q tests/check_pinned_engine_flags.py

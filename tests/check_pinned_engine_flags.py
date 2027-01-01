@@ -1,5 +1,7 @@
 """CI contract between the launch command and the parser shipped in each pinned engine image."""
 
+import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -29,6 +31,7 @@ from dreamference.vllm_server.ragon_serve_launch_builder import (
 )
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
+ROOT = Path(__file__).resolve().parents[1]
 PINS = {
     PLATFORM_GB10: (QWEN38_RAGON_ENGINE_COMMIT, QWEN38_RAGON_IMAGE),
     PLATFORM_STRIX_HALO_LINUX: (QWEN38_RAGON_HIP_ENGINE_COMMIT, QWEN38_RAGON_HIP_IMAGE),
@@ -42,15 +45,16 @@ def platform(request) -> str:
 
 @pytest.fixture(scope="module")
 def parsed_flags(platform) -> set[str]:
-    engine = Path(__file__).resolve().parents[1] / "ragon-engine"
-    source = subprocess.check_output(
-        ["git", "-C", str(engine), "show", f"{PINS[platform][0]}:src/serve/main.cpp"],
-        text=True,
-    )
+    return flags_at(PINS[platform][0], "src/serve/main.cpp", '"unknown argument "')
+
+
+def flags_at(pin: str, parser: str, end_marker: str) -> set[str]:
+    engine = os.environ.get("RAGON_ENGINE_SOURCE", str(ROOT / "ragon-engine"))
+    source = subprocess.check_output(["git", "-C", engine, "show", f"{pin}:{parser}"], text=True)
     # Only the argv dispatch counts. The usage string can still advertise a removed flag.
     source = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.DOTALL)
     _, start, dispatch = source.partition("std::string a = argv[i];")
-    loop, end, _ = dispatch.partition('"unknown argument "')
+    loop, end, _ = dispatch.partition(end_marker)
     assert start and end, "Cannot identify ragon-serve's argv dispatch at the image pin"
     conditions = re.findall(r"\bif\s*\(\s*(a\s*==[^)]*)\)", loop)
     return set(re.findall(r'\ba\s*==\s*"(--[\w-]+)"', " ".join(conditions)))
@@ -97,3 +101,40 @@ def test_plan_only_flags(platform, parsed_flags, monkeypatch):
     args = cmd[cmd.index(image) + 1 :]
     assert "--plan-only" in args
     assert_flags_parsed(args, parsed_flags)
+
+
+def flags_in(path: str, start: str, end: str) -> list[str]:
+    source = (ROOT / path).read_text(encoding="utf-8")
+    _, found, rest = source.partition(start)
+    body, closed, _ = rest.partition(end)
+    assert found and closed, f"Cannot identify the node engine arguments in {path}"
+    return re.findall(r'"(--[\w-]+)"', body)
+
+
+@pytest.mark.parametrize(
+    ("platform", "parser", "end_marker", "arguments"),
+    [
+        (
+            "macos",
+            "src/serve/metal_serve.mm",
+            "else return usage();",
+            [
+                ("ragon-rs/src/metal_recipe.rs", "pub fn serve_args(", "\n    }"),
+                ("ragon-rs/src/mac_engine.rs", "pub fn engine_command(", "\n}"),
+            ],
+        ),
+        (
+            "windows",
+            "src/serve/main.cpp",
+            '"unknown argument "',
+            [("install.ps1", "function Get-DefaultEngineArgs(", "\n}")],
+        ),
+    ],
+)
+def test_native_node_arguments_are_parsed_by_the_shipped_engine(
+    platform, parser, end_marker, arguments
+):
+    pin_file = ROOT / ".github" / f"release-engine-{platform}.json"
+    pin = json.loads(pin_file.read_text(encoding="utf-8"))["engine_commit"]
+    args = [flag for path, start, end in arguments for flag in flags_in(path, start, end)]
+    assert_flags_parsed(args, flags_at(pin, parser, end_marker))

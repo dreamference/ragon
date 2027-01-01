@@ -447,9 +447,6 @@ def test_the_engine_build_comment_sits_beside_the_engine_build():
     assert "Builds the Metal ragon-serve" in "\n".join(lines[build - 3 : build])
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6885: the flag check fetches only Linux engine sources"
-)
 def test_engine_flags_workflow_fetches_both_native_release_pins():
     steps = load("engine-flags.yml")["jobs"]["engine-flags"]["steps"]
     fetch = next(
