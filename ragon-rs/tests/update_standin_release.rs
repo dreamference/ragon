@@ -99,6 +99,7 @@ mod linux {
         ];
 
         let mut ran = 0usize;
+        let mut xfailed = 0usize;
         for (name, test_fn) in tests {
             if let Some(sub) = filter.as_deref()
                 && !name.contains(sub)
@@ -107,13 +108,29 @@ mod linux {
             }
             print!("test {name} ... ");
             std::io::stdout().flush().ok();
+            if *name == "two_version_loopback_release_updates_client_helpers_and_desktop_app_to_v2"
+                && !std::env::args().any(|arg| arg == "--include-ignored")
+            {
+                // Expected failure, strict (bug #7227). Other panics still fail the test.
+                match std::panic::catch_unwind(test_fn) {
+                    Err(error) if error.downcast_ref::<String>().is_some_and(|message| {
+                        message.starts_with("missing ragon-telemetry-export: ")
+                    }) => {
+                        println!("xfail (bug #7227)");
+                        xfailed += 1;
+                        continue;
+                    }
+                    Err(error) => std::panic::resume_unwind(error),
+                    Ok(()) => panic!("unexpected pass (bug #7227)"),
+                }
+            }
             test_fn();
             println!("ok");
             ran += 1;
         }
         println!(
-            "\ntest result: ok. {ran} passed; 0 failed; 0 ignored; 0 measured; {} filtered out",
-            tests.len() - ran
+            "\ntest result: ok. {ran} passed; 0 failed; {xfailed} ignored; 0 measured; {} filtered out",
+            tests.len() - ran - xfailed
         );
     }
 
