@@ -582,19 +582,20 @@ export function previewRrule(options: {
       const base = localTupleMs({ ...anchorLocal, second });
       const stepMs = parsed.interval * 60_000;
       minGapMs = (options.floorMinutes ?? 0) * 60_000;
-      const slotAt = (i: number): LocalDateTime | null => {
+      const slotAt = (i: number): LocalDateTime => {
         const slot = new Date(base + i * stepMs);
-        const loc = {
+        return {
           year: slot.getUTCFullYear(), month: slot.getUTCMonth() + 1, day: slot.getUTCDate(),
           hour: slot.getUTCHours(), minute: slot.getUTCMinutes(), second,
         };
-        if (parsed.byMonth && !parsed.byMonth.includes(loc.month)) return null;
-        if (parsed.byMonthDay && !matchingMonthDays(loc.year, loc.month, parsed, anchorLocal.day).includes(loc.day)) return null;
-        if (parsed.byDay && !parsed.byDay.some((d) => d.day === weekdayCodeOf(loc.year, loc.month, loc.day))) return null;
-        if (parsed.byHour && !parsed.byHour.includes(loc.hour)) return null;
-        if (parsed.byMinute && !parsed.byMinute.includes(loc.minute)) return null;
-        return loc;
       };
+      const matchesDate = (loc: LocalDateTime) =>
+        (!parsed.byMonth || parsed.byMonth.includes(loc.month)) &&
+        (!parsed.byMonthDay || matchingMonthDays(loc.year, loc.month, parsed, anchorLocal.day).includes(loc.day)) &&
+        (!parsed.byDay || parsed.byDay.some((d) => d.day === weekdayCodeOf(loc.year, loc.month, loc.day)));
+      const matchesTime = (loc: LocalDateTime) =>
+        (!parsed.byHour || parsed.byHour.includes(loc.hour)) &&
+        (!parsed.byMinute || parsed.byMinute.includes(loc.minute));
       let startStep = 0;
       let skipped = 0;
       if (parsed.count === null && options.afterMs > anchorMs) {
@@ -609,7 +610,7 @@ export function previewRrule(options: {
           let later: { i: number; loc: LocalDateTime } | null = null;
           for (let i = near; i >= 0 && i > near - maxIterations; i--) {
             const loc = slotAt(i);
-            if (!loc) continue;
+            if (!matchesDate(loc) || !matchesTime(loc)) continue;
             if (later && (later.i - i) * stepMs >= minGapMs &&
               localToUtcMs(later.loc, effectiveTz) - localToUtcMs(loc, effectiveTz) >= minGapMs) {
               startStep = later.i;
@@ -620,9 +621,17 @@ export function previewRrule(options: {
           }
         }
       }
-      for (let i = startStep; i < startStep + skipped + maxIterations; i++) {
+      let i = startStep;
+      for (let visited = 0; visited < skipped + maxIterations; visited++) {
         const loc = slotAt(i);
-        if (loc && acceptPeriodCandidates([localToUtcMs(loc, effectiveTz)])) break;
+        if (!matchesDate(loc)) {
+          // No slot on this civil day can match. Keep the interval aligned to the anchor.
+          const nextDay = (Math.floor((base + i * stepMs) / 86_400_000) + 1) * 86_400_000;
+          i = Math.ceil((nextDay - base) / stepMs);
+          continue;
+        }
+        if (matchesTime(loc) && acceptPeriodCandidates([localToUtcMs(loc, effectiveTz)])) break;
+        i++;
       }
     } else {
       const stepMs = interval * 60_000;

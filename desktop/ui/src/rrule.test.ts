@@ -148,7 +148,7 @@ describe("an old heartbeat with a filtered minutely rule (#6788)", () => {
   });
 });
 
-it.fails("bug #7049: previews the next January slot after March", () => {
+it("bug #7049: previews the next January slot after March", () => {
   const result = previewRrule({
     rrule: "FREQ=MINUTELY;BYMONTH=1",
     timezone: "UTC",
