@@ -48,7 +48,31 @@ def test_accounts_admin_reports_ascii_username_requirement(
     assert "A-Z and a-z" in capsys.readouterr().out
 
 
-def test_accounts_admin_reset_key_export_import_usage(tmp_path, capsys):
+@pytest.mark.parametrize(
+    "published",
+    [
+        True,
+        pytest.param(
+            False,
+            marks=pytest.mark.xfail(
+                strict=True, reason="bug #6955: setup lines are absent while the name is unpublished",
+                raises=AssertionError,
+            ),
+            id="unpublished",
+        ),
+    ],
+)
+def test_accounts_admin_reset_key_export_import_usage(tmp_path, capsys, monkeypatch, published):
+    from dreamference.node.cluster_door import ClusterDoor
+    from dreamference.node.cluster_door_setup import ClusterDoorSetup
+
+    monkeypatch.setattr(ClusterDoor, "open_here", classmethod(lambda cls: not published))
+    if not published:
+        monkeypatch.setattr(ClusterDoorSetup, "state", classmethod(lambda cls, unit: "active"))
+        monkeypatch.setattr(ClusterDoorSetup, "taken", classmethod(lambda cls: None))
+        monkeypatch.setattr(
+            ClusterDoorSetup, "name_problem", classmethod(lambda cls: "Name is not on the network.")
+        )
     lines: list[str] = []
     store = _store(tmp_path, lines)
     store.create_user("u", "pw")
@@ -56,7 +80,10 @@ def test_accounts_admin_reset_key_export_import_usage(tmp_path, capsys):
     assert "One-time password" in capsys.readouterr().out
     assert AccountsAdmin.run(_parse("key", "u", "--name", "ci"), store) == 0
     out = capsys.readouterr().out
-    assert "sk-ragon-" in out and "OPENAI_API_KEY" in out
+    key_was_shown = "sk-ragon-" in out
+    has_setup = "OPENAI_API_KEY" in out
+    assert key_was_shown, "key issuance did not show the key"
+    assert has_setup, "key output has no setup lines"
     assert AccountsAdmin.run(_parse("key", "u", "--revoke", "ci"), store) == 0
     assert AccountsAdmin.run(_parse("key", "u", "--revoke", "ci"), store) == 1
     capsys.readouterr()
