@@ -100,7 +100,7 @@ class Fixture:
         self.rust = None
         self.server = path / "server"
         self.server.mkdir()
-        self.ca = self.server / "tls.crt"
+        self.ca = self.server / "ca.crt"
         self.key = self.server / "tls.key"
         self.tls = None
 
@@ -130,25 +130,7 @@ class Fixture:
 
     def prepare(self):
         """Fetch and verify the shipped artifact pins and build fixture tools."""
-        command(
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-days",
-            "7",
-            "-subj",
-            f"/CN={HOST}",
-            "-addext",
-            f"subjectAltName=DNS:{HOST},DNS:relay.test",
-            "-keyout",
-            str(self.key),
-            "-out",
-            str(self.ca),
-        )
-        self.tls = ssl.create_default_context(cafile=str(self.ca))
+        self.prepare_tls()
         docker("pull", SERVER_IMAGE, timeout=180)
         docker("pull", RELAY_IMAGES["amd64"], timeout=180)
         docker("pull", "alpine:3.24", timeout=180)
@@ -189,6 +171,69 @@ class Fixture:
         network = docker("network", "create", "--internal", self.name).stdout.decode().strip()
         require(FULL_ID.fullmatch(network), "Docker did not return a full network ID")
         self.network = network
+
+    def prepare_tls(self):
+        """Issue a TLS leaf for both private endpoints from a disposable fixture CA."""
+        ca_key = self.path / "ca.key"
+        request = self.path / "tls.csr"
+        extensions = self.path / "tls.ext"
+        extensions.write_text(
+            "basicConstraints=critical,CA:FALSE\n"
+            "extendedKeyUsage=serverAuth\n"
+            f"subjectAltName=DNS:{HOST},DNS:relay.test\n"
+        )
+        command(
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "7",
+            "-subj",
+            "/CN=Token proof fixture CA",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-keyout",
+            str(ca_key),
+            "-out",
+            str(self.ca),
+        )
+        command(
+            "openssl",
+            "req",
+            "-new",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-subj",
+            f"/CN={HOST}",
+            "-keyout",
+            str(self.key),
+            "-out",
+            str(request),
+        )
+        command(
+            "openssl",
+            "x509",
+            "-req",
+            "-in",
+            str(request),
+            "-CA",
+            str(self.ca),
+            "-CAkey",
+            str(ca_key),
+            "-set_serial",
+            "1",
+            "-days",
+            "7",
+            "-extfile",
+            str(extensions),
+            "-out",
+            str(self.server / "tls.crt"),
+        )
+        self.tls = ssl.create_default_context(cafile=str(self.ca))
 
     def build_clock_image(self):
         """Derive a fixture image with a process-local wall clock."""
@@ -316,7 +361,7 @@ class Fixture:
             "--memory",
             "768m",
             "-e",
-            "SSL_CERT_FILE=/nb/tls.crt",
+            "SSL_CERT_FILE=/nb/ca.crt",
             "-v",
             f"{self.server}:/nb",
         ]
@@ -409,11 +454,11 @@ class Fixture:
             "--memory",
             "256m",
             "-e",
-            "SSL_CERT_FILE=/tls.crt",
+            "SSL_CERT_FILE=/ca.crt",
             "-e",
             "NB_DISABLE_DNS=true",
             "-v",
-            f"{self.ca}:/tls.crt:ro",
+            f"{self.ca}:/ca.crt:ro",
             "-v",
             f"{self.path / 'netbird'}:/netbird:ro",
             "-v",
