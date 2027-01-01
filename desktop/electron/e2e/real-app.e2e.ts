@@ -15,16 +15,19 @@
 // the same packaged app against a real node; this build has no accounts service to sign in to.
 import { expect, test, type Page } from "@playwright/test";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { appVersionLine, closeDriven, launchOverCdp, stopApp, type DrivenApp } from "./debug-port";
+import { promisify } from "node:util";
+import { appVersionLine, bundledRagon, closeDriven, launchInHome, launchOverCdp, stopApp, welcomed, type DrivenApp } from "./debug-port";
 import { binName, homeEnv, readConfigFromRealAppServer, writeBin } from "./node-bin";
 import { startStub, userTexts, type Stub } from "./real-stub";
 import { readSettingsLines } from "./settings-language";
 import { needsOwnClipboard } from "./private-clipboard";
+import { startPrimary } from "./replaced-primary";
 
 const out = path.join(__dirname, "..", "out");
 /** The packaged executable: RAGON_GATE_APP, else the Linux build `npm run package` left. */
@@ -83,6 +86,130 @@ test("the `ragon` inside the package is the release build's and answers its own 
   const help = spawnSync(bundled, ["-c", "features.code_mode_host=true", "app-server", "--help"], { encoding: "utf8", timeout: 30_000 });
   expect(help.status, help.stderr).toBe(0);
 });
+
+// The release script runs this case with its disposable primary; keep the existing smoke count.
+if (process.env.RAGON_E2E_ADVISOR === "1") {
+  test("#7125 the packaged Advisor panel shows the launcher's status, answer and refusal", async () => {
+    test.setTimeout(240_000);
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-advisor-e2e-"));
+    const codexHome = path.join(home, ".ragon");
+    const state = path.join(home, "advisor");
+    const id = randomUUID();
+    const question = `What should this fixture do? ${randomUUID()}`;
+    const marker = `Review marker ${randomUUID()}`;
+    let available = true;
+    const asked: string[] = [];
+    let primary: Awaited<ReturnType<typeof startPrimary>> | undefined;
+    let app: DrivenApp | null = null;
+    try {
+      primary = await startPrimary(path.join(home, "primary"), id, {
+        accounts: false,
+        answer(req, res) {
+          const route = `${req.method} ${req.url}`;
+          const reply = (status: number, body: unknown) =>
+            res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+          if (route === "GET /ragon/v1/info") {
+            reply(200, { node_id: id, node_name: "fixture-primary", primary_id: id, accounts: false, advisor: true });
+          } else if (route === "GET /ragon/v1/advisor/v1/models") {
+            reply(available ? 200 : 503, available ? { data: [{ id: "fixture-advisor", state: "ready" }] } : {});
+          } else if (route === "POST /ragon/v1/advisor/v1/chat/completions") {
+            let input = "";
+            req.setEncoding("utf8").on("data", (chunk: string) => { input += chunk; });
+            req.on("end", () => {
+              asked.push(input);
+              reply(200, { choices: [{ message: { content: JSON.stringify({
+                verdict: "revise", findings: [], next_step: marker,
+              }) } }] });
+            });
+          } else {
+            return false;
+          }
+          return true;
+        },
+      });
+      const env = {
+        DREAMFERENCE_VLLM_HOST: primary.url, DREAMFERENCE_CONFIG_PATH: "",
+        RAGON_ADVISOR_STATE_DIR: state, RAGON_ADVISOR_LEVEL: "verdict", RAGON_BIN: "", RAGON_HIDDEN: "1",
+      };
+      const run = promisify(execFile);
+      const cli = async (...args: string[]) => (await run(bundledRagon(exe!), args, {
+        cwd: home, env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, ...env }, timeout: 30_000,
+      })).stdout.trim();
+      welcomed(home);
+      fs.mkdirSync(codexHome, { recursive: true });
+      const login = async (...args: string[]) => {
+        const output = await cli("login", "--primary", primary!.url, "--json", ...args);
+        return JSON.parse(output.split("\n").at(-1)!) as { certificate?: string; ok?: boolean; error?: string };
+      };
+      // The launcher confirms the disposable primary using the same pinning path as a real profile.
+      const look = await login("--look");
+      expect(look.error).toBeFalsy();
+      expect(look.certificate).toBeTruthy();
+      expect((await login("--fingerprint", look.certificate!)).ok).toBe(true);
+      fs.writeFileSync(path.join(codexHome, "config.toml"), "[features]\nadvisor_stream = false\n");
+
+      // A paired local setup takes precedence. Give the CLI the on-disk fixture read by setup.rs.
+      fs.mkdirSync(state);
+      const peer = "fixture-peer";
+      const loopback = Object.values(os.networkInterfaces()).flat().find((addr) => addr?.internal && addr.family === "IPv4");
+      if (!loopback) throw new Error("The recorded setup fixture needs IPv4 loopback");
+      const url = `http://${loopback.address}:${new URL(primary.url).port}`;
+      const key = Buffer.from("disposable fixture key");
+      const peers = Buffer.from("ssh-ed25519 disposable fixture public key");
+      const digest = createHash("sha256");
+      for (const field of [Buffer.from("ragon-advisor-link-binding-v1"), Buffer.from(peer), Buffer.from(url),
+        Buffer.alloc(0), Buffer.alloc(0), key, peers]) {
+        const length = Buffer.alloc(8);
+        length.writeBigUInt64BE(BigInt(field.length));
+        digest.update(length).update(field);
+      }
+      fs.writeFileSync(path.join(state, "link.key"), key);
+      fs.writeFileSync(path.join(state, "link.peers"), peers);
+      fs.writeFileSync(path.join(state, "link.bind"), digest.digest("hex"));
+      const recorded = path.join(state, "state.json");
+      fs.writeFileSync(recorded, JSON.stringify({ installed: true, peer, url, ca_file: "" }));
+
+      app = await launchInHome(exe!, env, home, 90_000);
+      const { page } = app;
+      const box = page.getByRole("textbox", { name: "Message", exact: true });
+      const status = page.locator(".advisor-line");
+      const panel = page.getByRole("region", { name: "Advisor", exact: true });
+      await expect(box).toBeVisible({ timeout: 90_000 });
+      expect(await cli("advise", "--status")).toMatch(/^advisor node: this box \(.*\)\nlevel: verdict$/m);
+      await expect(status).toHaveText("Advisor: on (this box, verdict only)");
+
+      fs.unlinkSync(recorded);
+      const send = async (text: string) => {
+        await box.fill(text);
+        await box.press("Enter");
+        await expect(panel).toBeVisible({ timeout: 30_000 });
+      };
+      expect(await cli("advise", "--status")).toMatch(/^advisor node: the cluster \(.*\)\nlevel: verdict$/m);
+      await page.reload();
+      await expect(status).toHaveText("Advisor: on (the cluster, verdict only)");
+      await send(`/advisor ${question}`);
+      await expect(panel.locator("pre")).toHaveText(`Next step: ${marker}`);
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain(question);
+      await panel.getByRole("button", { name: "Close" }).click();
+
+      available = false;
+      const retry = `/advisor ${question} (retry)`;
+      await send(retry);
+      await expect(panel).toContainText("advisor not answering the probe: status 503");
+      await expect(panel.locator("pre")).toHaveCount(0);
+      await expect(box).toHaveValue(retry);
+      expect(asked).toHaveLength(1);
+    } finally {
+      try {
+        await closeDriven(app);
+      } finally {
+        await primary?.close();
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    }
+  });
+}
 
 test.describe("the app on its bundled ragon and a model of ours", () => {
   let stub: Stub;
