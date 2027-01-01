@@ -56,6 +56,8 @@ SIGNAL_REFUSAL = (
 
 # The real comparison of the live bridge with the tested build; the `live` fixture replaces it.
 OTHER_DAEMON = signal_device.other_daemon
+_SIGNAL_RPC = signal_suite.SignalRpc
+_SIGNAL_SUITE = signal_suite.SignalSuite
 DEFAULT, WORK = "ragon-signal.service", "ragon-signal@work.service"
 MATCHED = "installed (matched to the merge)"
 
@@ -482,6 +484,22 @@ def test_a_run_after_a_merge_does_not_stand_for_the_nightly_one(monkeypatch, liv
     assert "harness: the run" in gate.marker_path().read_text()
 
 
+@pytest.mark.parametrize(("failed_step", "code"), [("install", 3), ("setup", 1)])
+def test_an_attempt_without_the_published_release_does_not_reset_the_nightly_clock(
+    tmp_path, monkeypatch, live, nightly, failed_step, code
+):
+    nightly()
+    _at(monkeypatch, 29)
+    if failed_step == "install":
+        monkeypatch.setattr(release, "install_latest", _breaks)
+    else:
+        monkeypatch.setattr(live, "tested_build", _breaks)
+    assert _run(live) == code
+    _at(monkeypatch, 2)
+    _timer(monkeypatch, live)
+    assert any(r["check"] == "the run" for r in _latest(tmp_path)["results"])
+
+
 def test_a_missed_night_stays_visible_until_a_nightly_run_comes(
     tmp_path, monkeypatch, live, nightly
 ):
@@ -610,13 +628,18 @@ def daemons(tmp_path, monkeypatch, live):
     monkeypatch.setattr(subprocess, "run", systemctl)
     monkeypatch.setattr(signal_suite, "SignalRpc", lambda *args: _device(there.device))
 
+    def write_status():
+        for folder, after in there.heard.items():
+            (tmp_path / "run" / folder).mkdir(parents=True, exist_ok=True)
+            status = {"lastOwnerMessageMs": (time.time() + after) * 1000}
+            (tmp_path / "run" / folder / "status.json").write_text(json.dumps(status))
+
+    there.write_status = write_status
+
     def suite(rpc, root, cache, run, queue):
         def run_all():
             _green("signal")(run)
-            for folder, after in there.heard.items():
-                (tmp_path / "run" / folder).mkdir(parents=True)
-                status = {"lastOwnerMessageMs": (time.time() + after) * 1000}
-                (tmp_path / "run" / folder / "status.json").write_text(json.dumps(status))
+            write_status()
             there.meanwhile()
 
         return SimpleNamespace(run_all=run_all)
@@ -653,6 +676,56 @@ def test_a_bridge_whose_unit_cannot_be_told_proves_no_build(tmp_path, live, daem
     daemons.device = device
     assert _run(live, "signal") == 3
     assert device not in (tmp_path / "cache" / "reports" / "latest.md").read_text()
+
+
+@pytest.mark.parametrize("linked", ["changed", "ambiguous", "single"])
+def test_signal_pins_the_reply_device_to_the_validated_daemon(monkeypatch, live, daemons, linked):
+    signal_rpc = _SIGNAL_RPC
+    suite = _SIGNAL_SUITE
+    rpc = signal_rpc.__new__(signal_rpc)
+    rpc.number, rpc.debug = "+15550000000", None
+    rpc.lock, rpc.notes, rpc.order = threading.Lock(), {}, []
+    rpc.bridge_name = rpc.bridge_device = None
+    default = {"id": 2, "name": "Ragon (node-a)"}
+    work = {"id": 3, "name": "Ragon (node-a, work)"}
+    first = [default, work] if linked == "ambiguous" else [default]
+    second = [work] if linked == "changed" else first
+    listings = iter([first, second])
+    responding = default if linked == "single" else work
+    daemons.heard["ragon-signal-work"] = 3600 if linked == "ambiguous" else -3600
+    daemons.write_status()
+
+    def request(method, params):
+        if method == "listDevices":
+            return next(listings)
+        assert method == "send" and params["message"] == "/new"
+        envelope = {
+            "sourceNumber": rpc.number,
+            "sourceDevice": responding["id"],
+            "syncMessage": {
+                "sentMessage": {
+                    "destinationNumber": rpc.number,
+                    "message": "New thread",
+                    "timestamp": 1,
+                }
+            },
+        }
+        note = {"method": "receive", "params": {"envelope": envelope}}
+        rpc.process = SimpleNamespace(stdout=[json.dumps(note)])
+        rpc._read()
+
+    rpc.request = request
+    rpc.wait = lambda predicate, timeout: predicate()
+    rpc.close = lambda: None
+    monkeypatch.setattr(signal_suite, "SignalRpc", lambda *args: rpc)
+    monkeypatch.setattr(signal_suite, "SignalSuite", suite)
+    for check in ("rich", "hostile", "voice", "night", "long_and_stop", "typo", "search"):
+        monkeypatch.setattr(suite, f"check_{check}", lambda self: None)
+
+    assert _run(live, "signal") == (0 if linked == "single" else 1)
+    if linked == "changed":
+        assert rpc.bridge_device == default["id"]
+        assert not rpc.notes
 
 
 def test_a_unit_that_took_no_message_of_this_run_did_not_answer_it(live, daemons):
