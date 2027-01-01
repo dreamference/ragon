@@ -155,7 +155,6 @@ def test_a_release_that_lists_its_programs_twice_reads_the_same(tmp_path):
 INTEL_APP = "Ragon-0.9.12-x64-preview.dmg"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #7226: CRLF in staging fixtures")
 @pytest.mark.parametrize(
     ("absent", "stages"),
     [
@@ -200,15 +199,15 @@ def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, monkeypatch
         # A target's own list names its programs; the script adds the advisor's.
         target = sums.name.removeprefix("ragon-").removesuffix(".sha256sums")
         programs = [p for p in sorted(builds.glob(f"*-{target}.gz")) if p.name != advisor]
-        sums.write_text("".join(map(line, programs or [builds / "install.ps1"])))
+        sums.write_text("".join(map(line, programs or [builds / "install.ps1"])), newline="\n")
     if absent:
         (builds / absent).unlink()
         for sums in builds.glob("*.sha256sums"):
             rows = sums.read_text().splitlines(keepends=True)
-            sums.write_text("".join(row for row in rows if row.split()[1] != absent))
+            sums.write_text("".join(row for row in rows if row.split()[1] != absent), newline="\n")
     for folder in ("scripts", "ragon-rs"):
         (tmp_path / folder).symlink_to(ROOT / folder)
-    (tmp_path / "old-names").write_text("\n".join(old) + "\n")
+    (tmp_path / "old-names").write_text("\n".join(old) + "\n", newline="\n")
     gh = tmp_path / "bin/gh"
     gh.parent.mkdir()
     gh.write_text(
@@ -217,7 +216,8 @@ def test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, monkeypatch
         "  *tagName*) echo v0.9.11.1 ;;\n"
         '  *"--json assets"*) cat old-names ;;\n'
         '  "release create "*) echo "$*" > created ;;\n'
-        "esac\n"
+        "esac\n",
+        newline="\n",
     )
     gh.chmod(0o755)
     done = subprocess.run(
