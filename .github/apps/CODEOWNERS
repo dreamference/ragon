@@ -124,7 +124,6 @@
 /runs/5213.sh @dreamference/quality
 /runs/5209.sh @dreamference/release
 /runs/5208.sh @dreamference/quality
-/runs/5493.sh @dreamference/agent
 /runs/5975.sh @dreamference/agent
 /runs/6961.sh @dreamference/desktop
 /runs/6969.sh @dreamference/security
@@ -3537,7 +3536,6 @@
 /runs/6883.sh @dreamference/benchmarks
 /runs/6876.sh @dreamference/benchmarks
 /runs/6855.sh @dreamference/benchmarks
-/runs/5396.sh @dreamference/agent
 /runs/4730.sh @dreamference/desktop
 /runs/6933.sh @dreamference/messengers
 /runs/7017.sh @dreamference/messengers
@@ -3574,7 +3572,6 @@
 /runs/5695.sh                                   @dreamference/nodes
 /runs/6916.sh @dreamference/web
 /runs/5493.sh                                        @dreamference/agent
-/runs/6634.sh                                        @dreamference/desktop
 /runs/6675.sh                                        @dreamference/web
 /runs/5396.sh @dreamference/agent
 /runs/5864.sh                                    @dreamference/release
@@ -3639,8 +3636,6 @@
 /runs/6654.sh @dreamference/local-index
 /tests/test_run_source_setup.py                   @dreamference/quality
 /runs/7020.sh @dreamference/quality
-/runs/4726.sh @dreamference/quality
-/runs/4727.sh @dreamference/quality
 /runs/5215.sh @dreamference/web
 /runs/5910.sh @dreamference/desktop
 /runs/5121.sh @dreamference/nodes
@@ -3667,7 +3662,6 @@
 /runs/6174.sh @dreamference/agent
 /runs/5238.sh @dreamference/benchmarks
 /runs/5106.sh @dreamference/quality
-/runs/6515.sh @dreamference/benchmarks
 /runs/6513.sh @dreamference/benchmarks
 /runs/6110.sh @dreamference/agent
 /runs/6384.sh @dreamference/agent
@@ -3741,7 +3735,6 @@
 /runs/7043.sh @dreamference/nodes
 /runs/7054.sh @dreamference/web
 /runs/7053.sh @dreamference/web
-/runs/4925.sh @dreamference/release
 /runs/4937.sh @dreamference/quality
 /ide/jetbrains/core/src/main/kotlin/ai/dreamference/ragon/ide/ChipRefresh.kt @dreamference/desktop
 /ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/ChipRefreshTest.kt @dreamference/desktop
