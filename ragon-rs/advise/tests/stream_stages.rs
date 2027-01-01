@@ -295,26 +295,39 @@ fn a_skip_ends_a_silent_probe_for_a_whole_reply_without_the_time_limit() {
 #[test]
 fn the_time_budget_ends_the_question_at_every_stage() {
     for (stage, limited) in AFTER_THE_PROBE.into_iter().flat_map(|stage| [(stage, false), (stage, true)]).chain([(Stage::Probe, true)]) {
-        let home = tempfile::tempdir().unwrap();
-        let held = hold(home.path(), stage);
-        let (listener, url) = listener();
-        let pair = thread::spawn(move || {
-            let mut socket = reach(&listener, stage);
-            // An answer after the budget: nobody may take it.
-            let closed = hang_up(&mut socket, SOON);
-            let _ = socket.write_all(format!("{HEAD}{}{}{DONE}", words("late"), words(META)).as_bytes());
-            closed
-        });
-        let began = Instant::now();
-        let output = hook(&env(home.path(), &url, ms(1200), limited)).unwrap();
-        let took = began.elapsed();
-        assert!(took < ms(1200) + SOON, "{stage:?}, limit {limited}: {took:?}");
-        assert!(!output.contains("late") && output.contains("did not answer"), "{stage:?}, limit {limited}, {took:?}: {output}");
-        assert_eq!(outcome(home.path()), "timeout", "{stage:?}, limit {limited}");
-        let closed = pair.join().unwrap();
-        assert!(closed.is_some(), "{stage:?}, limit {limited}: the pair is still asked");
-        drop(held);
+        check_timeout_at(stage, limited, Duration::ZERO);
     }
+}
+
+#[test]
+#[ignore = "bug #6517: setup can spend the fixture's entire budget before the request"]
+fn the_time_budget_ends_a_retry_after_slow_setup() {
+    check_timeout_at(Stage::Retry, true, ms(1200));
+}
+
+fn check_timeout_at(stage: Stage, limited: bool, spent_in_setup: Duration) {
+    let home = tempfile::tempdir().unwrap();
+    let held = hold(home.path(), stage);
+    let (listener, url) = listener();
+    let pair = thread::spawn(move || {
+        let mut socket = reach(&listener, stage);
+        // An answer after the budget: nobody may take it.
+        let closed = hang_up(&mut socket, SOON);
+        let _ = socket.write_all(format!("{HEAD}{}{}{DONE}", words("late"), words(META)).as_bytes());
+        closed
+    });
+    let began = Instant::now() - spent_in_setup;
+    let budget = ms(1200);
+    let mut env = env(home.path(), &url, budget, limited);
+    env.set_time_limit(&format!("[features]\nadvisor_time_limit = {limited}").parse().unwrap(), began);
+    let output = hook(&env).unwrap();
+    let took = began.elapsed();
+    assert!(took < budget + SOON, "{stage:?}, limit {limited}: {took:?}");
+    assert!(!output.contains("late") && output.contains("did not answer"), "{stage:?}, limit {limited}, {took:?}: {output}");
+    assert_eq!(outcome(home.path()), "timeout", "{stage:?}, limit {limited}");
+    let closed = pair.join().unwrap();
+    assert!(closed.is_some(), "{stage:?}, limit {limited}: the pair is still asked");
+    drop(held);
 }
 
 #[test]
