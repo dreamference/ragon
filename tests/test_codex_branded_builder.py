@@ -593,6 +593,30 @@ def _check_patch_line(repo: Path, current: set[str]) -> None:
     _check_patch_growth(current, baseline, set(PATCH_COUNT_APPROVALS), old_approvals)
 
 
+def _base_patch_approvals(repo: Path, ancestor: str) -> set[tuple[int, str, str]]:
+    shallow = _patch_history(repo, "rev-parse", "--is-shallow-repository").strip()
+    assert shallow == "false", (
+        "patch count baseline unavailable: this checkout is shallow. Run `git fetch --unshallow`"
+    )
+    record = "tests/test_codex_branded_builder.py"
+    approvals = _patch_approval_records(_patch_history(repo, "show", f"{ancestor}:{record}"))
+    # A row removed from the accepted line is still an old approval.
+    history = _patch_history(
+        repo,
+        "log",
+        "--first-parent",
+        "-m",
+        "--diff-filter=AM",
+        "--format=%H",
+        ancestor,
+        "--",
+        record,
+    )
+    for commit in history.split():
+        approvals |= _patch_approval_records(_patch_history(repo, "show", f"{commit}:{record}"))
+    return approvals
+
+
 def _check_patch_directory(patch_dir: Path) -> None:
     current = set()
     for entry in patch_dir.iterdir():
@@ -621,9 +645,8 @@ def _check_patch_directory(patch_dir: Path) -> None:
     ancestor = _patch_history(repo, "merge-base", "HEAD", base).strip()
     baseline = _patch_names(repo, ancestor)
     if len(current) > len(baseline):
-        prior = _patch_history(repo, "show", f"{ancestor}:tests/test_codex_branded_builder.py")
         _check_patch_growth(
-            current, baseline, set(PATCH_COUNT_APPROVALS), _patch_approval_records(prior)
+            current, baseline, set(PATCH_COUNT_APPROVALS), _base_patch_approvals(repo, ancestor)
         )
 
 
