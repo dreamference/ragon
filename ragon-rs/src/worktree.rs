@@ -2635,6 +2635,31 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6676"]
+    fn a_missing_source_and_checkout_keep_the_session_record() {
+        let fixture = Fixture::new("source-and-checkout-gone");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (session, commit) = session_with_a_commit(&fixture);
+        let moved = fixture.root.join("moved");
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        std::fs::rename(&repo, &moved).unwrap();
+
+        let (lines, code) = command(&home, &moved, &format!("discard {}", session.id), false);
+        assert_eq!(code, 1, "discard must refuse when it cannot read the session's commits: {lines:?}");
+        assert!(lines.iter().any(|line| line.contains("restore") && line.contains(repo.to_str().unwrap())), "{lines:?}");
+        assert!(session.home.join(RECORD).is_file());
+
+        clean_up(&home, &moved);
+        assert!(session.home.join(RECORD).is_file(), "startup cleanup removed the recovery record");
+
+        std::fs::rename(&moved, &repo).unwrap();
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(refs_with(&fixture, &commit), [snapshot_of(&session)]);
+        assert!(!session.home.exists());
+    }
+
+    #[test]
     fn the_list_leaves_out_the_sessions_of_another_repository() {
         let fixture = Fixture::new("list-other");
         let (home, repo) = (fixture.home(), fixture.repo());
