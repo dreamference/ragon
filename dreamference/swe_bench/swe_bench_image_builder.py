@@ -29,7 +29,7 @@ from typing import Any, Final
 
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.swe_bench import swe_bench_settings
-from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
+from dreamference.swe_bench.swe_bench_docker import TIMED_OUT, SweBenchDocker
 from dreamference.swe_bench.swe_bench_images import SweBenchImages
 
 # Each Multilingual repository's language (the dataset has no such column). C and C++ are kept
@@ -630,7 +630,7 @@ class SweBenchImageBuilder:
             )
         finally:
             SweBenchDocker.run(["rm", "-f", name], timeout=120)
-        if result.returncode == 124:
+        if result.returncode == TIMED_OUT:
             return "the test command timed out as the agent's user"
         output = (result.stdout or "") + (result.stderr or "")
         for failure in AGENT_FAILURES:

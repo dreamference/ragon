@@ -22,6 +22,8 @@ PULL_ATTEMPTS: Final[int] = 3
 # Names the box holding the locally built images, for the message when one is missing.
 BUILT_IMAGE_BOX_ENV: Final[str] = "SWE_BENCH_BUILT_IMAGE_BOX"
 PULL_RETRY_SECONDS: Final[int] = 30
+# The exit code `run` reports for a command that ran out of time, as `timeout` does.
+TIMED_OUT: Final[int] = 124
 
 
 class SweBenchDocker:
@@ -52,10 +54,10 @@ class SweBenchDocker:
                 stdin=None if input_text is not None else subprocess.DEVNULL,
             )
         except subprocess.TimeoutExpired as error:
-            stdout = error.stdout
-            if isinstance(stdout, bytes):
-                stdout = stdout.decode("utf-8", errors="replace")
-            return subprocess.CompletedProcess(["docker", *args], 124, stdout or "", "timed out")
+            # Bytes even with `text=True`: Python raises before it decodes them.
+            partial: str | bytes = error.output or b""
+            stdout = partial if isinstance(partial, str) else partial.decode("utf-8", "replace")
+            return subprocess.CompletedProcess(["docker", *args], TIMED_OUT, stdout, "timed out")
         except OSError as error:
             return subprocess.CompletedProcess(["docker", *args], 127, "", str(error))
 
