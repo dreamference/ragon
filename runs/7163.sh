@@ -12,8 +12,20 @@ export RAGON_REQUIRE_INDEXERS=1
 cargo test --locked -j "${CARGO_BUILD_JOBS:-4}" \
     --manifest-path "$RUN_REPO/ragon-code-rs/Cargo.toml" --test index index_lifecycle_ > "$log" 2>&1 ||
     { tail -n 35 "$log"; exit 1; }
-grep -Eq '^test result: ok\. 3 passed; 0 failed; 0 ignored;' "$log"
-grep -Fxq 'test index_lifecycle_index_wait_repairs_damaged_graph_store_and_manifest ... ok' "$log"
-grep -Fxq 'test index_lifecycle_session_publishes_the_first_graph_after_quiet_hours - should panic ... ok' "$log"
-grep -Fxq 'test index_lifecycle_start_failure_does_not_leave_a_building_marker - should panic ... ok' "$log"
+grep -Eq '^test result: ok\. 7 passed; 0 failed; 0 ignored;' "$log"
+for name in \
+    index_wait_repairs_damaged_graph_store_and_manifest \
+    reopens_after_the_fixture_supervisor_is_killed \
+    stopped_model_refreshes_a_live_sessions_exact_store
+do
+    grep -Fxq "test index_lifecycle_$name ... ok" "$log"
+done
+for name in \
+    same_commit_rebuilds_an_old_exact_store_layout \
+    session_publishes_the_first_graph_after_quiet_hours \
+    start_failure_does_not_leave_a_building_marker \
+    telemetry_reports_supervisor_failure_before_execution
+do
+    grep -Fxq "test index_lifecycle_$name - should panic ... ok" "$log"
+done
 finish_run

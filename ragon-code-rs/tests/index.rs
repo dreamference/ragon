@@ -1795,6 +1795,7 @@ struct Cli {
     repo: PathBuf,
     model: String,
     asked: std::sync::Arc<Mutex<Vec<String>>>,
+    model_state: std::sync::Arc<std::sync::atomic::AtomicU8>,
     manager: common::PrivateUserManager,
 }
 
@@ -1819,6 +1820,8 @@ impl Cli {
         let model = format!("http://{}", listener.local_addr().unwrap());
         let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
         let seen = asked.clone();
+        let model_state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let state = model_state.clone();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 let mut request = [0u8; 1024];
@@ -1827,9 +1830,22 @@ impl Cli {
                 seen.lock()
                     .unwrap()
                     .push(line.lines().next().unwrap_or("").to_string());
-                let _ = stream.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                );
+                match state.load(std::sync::atomic::Ordering::Relaxed) {
+                    1 => {
+                        let body = "vllm:num_requests_running 1\n";
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    }
+                    2 => (), // The stopped fixture sends no HTTP reply.
+                    _ => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
             }
         });
         let dir = tempfile::tempdir().unwrap();
@@ -1848,6 +1864,7 @@ impl Cli {
             repo,
             model,
             asked,
+            model_state,
             manager,
         })
     }
@@ -2014,6 +2031,309 @@ exit 1
     assert_eq!(result.status.code(), Some(1), "{out}{err}");
 }
 
+/// Owns the sentinel and the private manager's session command for a lifecycle case.
+#[cfg(target_os = "linux")]
+struct LifecycleSession {
+    parent: std::process::Child,
+    session: std::process::Child,
+}
+
+#[cfg(target_os = "linux")]
+impl LifecycleSession {
+    fn start(cli: &Cli, extra: &[(&str, PathBuf)]) -> Self {
+        let mut parent = Command::new("sleep").arg("300").spawn().unwrap();
+        let pid = parent.id().to_string();
+        let session = cli
+            .command_with(&["session", "--parent-pid", &pid], extra)
+            .spawn();
+        let session = session.unwrap_or_else(|error| {
+            let _ = parent.kill();
+            let _ = parent.wait();
+            panic!("start fixture session: {error}");
+        });
+        Self { parent, session }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LifecycleSession {
+    fn drop(&mut self) {
+        let _ = self.parent.kill();
+        let _ = self.parent.wait();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while self.session.try_wait().is_ok_and(|status| status.is_none()) {
+            if std::time::Instant::now() >= deadline {
+                let _ = self.session.kill();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = self.session.wait();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn lifecycle_wait(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    while !done() {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    true
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn index_lifecycle_reopens_after_the_fixture_supervisor_is_killed() {
+    let _env = env();
+    if plan::Tools::find().codebase_memory.is_none() {
+        missing("codebase-memory");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    cli.write("geom.c", "int square(int x) { return x * x; }\n");
+    let repo = git_repo(&cli.repo);
+    let running = repo.state_dir().join("code_index.running");
+    cli.model_state
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    let first = LifecycleSession::start(&cli, &[]);
+    let mut pid: libc::pid_t = 0;
+    assert!(
+        lifecycle_wait(20, || {
+            pid = std::fs::read_to_string(&running)
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or_default();
+            pid > 1
+        }),
+        "no supervisor PID: {}",
+        cli.log()
+    );
+    // The marker started empty. Check that the PID is the router's supervisor
+    // inside this exact fixture before signalling it.
+    let proc = PathBuf::from(format!("/proc/{pid}"));
+    assert_eq!(
+        std::fs::read_link(proc.join("exe")).unwrap(),
+        Path::new(env!("CARGO_BIN_EXE_ragon-code"))
+            .canonicalize()
+            .unwrap()
+    );
+    assert_eq!(
+        std::fs::read_link(proc.join("cwd")).unwrap(),
+        cli.repo.canonicalize().unwrap()
+    );
+    assert!(std::fs::read(proc.join("cmdline"))
+        .unwrap()
+        .split(|byte| *byte == 0)
+        .any(|arg| arg == b"supervise"));
+    // SAFETY: this PID came from the private fixture and was verified above.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    drop(first);
+    assert!(
+        running.is_file(),
+        "fixture did not leave the abrupt-loss marker"
+    );
+    cli.model_state
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    let _second = LifecycleSession::start(&cli, &[]);
+    assert!(
+        lifecycle_wait(25, || {
+            let out = cli.command(&["def", "square"]).output().unwrap();
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout).contains("heuristic geom.c:1")
+        }),
+        "#7163 C13: reopening did not recover: {}",
+        cli.log()
+    );
+    assert!(
+        lifecycle_wait(5, || !running.exists()),
+        "new supervisor did not clean its marker"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[should_panic(expected = "#7163 C12: early supervisor failure looks like progress")]
+fn index_lifecycle_telemetry_reports_supervisor_failure_before_execution() {
+    let _env = env();
+    if plan::Tools::find().codebase_memory.is_none() {
+        missing("codebase-memory");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    cli.write("geom.c", "int square(int x) { return x * x; }\n");
+    let repo = git_repo(&cli.repo);
+    std::fs::create_dir_all(repo.state_dir().join("supervisor.lock")).unwrap();
+    let codex = cli.home.join(".ragon");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::write(codex.join("config.toml"), "[features]\ntelemetry = true\n").unwrap();
+    let _session = LifecycleSession::start(&cli, &[]);
+    assert!(lifecycle_wait(12, || cli
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| line.starts_with("GET /metrics "))));
+    let building = repo.state_dir().join("code_index.building");
+    let reported = lifecycle_wait(6, || !building.exists() && cli.log().contains("failed"));
+    let log = cli.log();
+    assert!(
+        !log.contains(&cli.repo.to_string_lossy()[..]) && !log.contains("int square"),
+        "{log}"
+    );
+    assert!(
+        reported && !repo.state_dir().join("code_index.running").exists(),
+        "#7163 C12: early supervisor failure looks like progress: {log}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn lifecycle_rust_project(cli: &Cli) {
+    cli.write(
+        "Cargo.toml",
+        "[package]\nname = \"geo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    cli.write(
+        "Cargo.lock",
+        "version = 3\n[[package]]\nname = \"geo\"\nversion = \"0.1.0\"\n",
+    );
+    cli.write("src/lib.rs", "pub fn retired_projection() -> i32 { 1 }\n");
+    cli.trust();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[should_panic(
+    expected = "#7163 C14: ordinary session did not rebuild the incompatible store at the same commit"
+)]
+fn index_lifecycle_same_commit_rebuilds_an_old_exact_store_layout() {
+    let _env = env();
+    let tools = plan::Tools::find();
+    if tools.rust_analyzer.is_none() || tools.scip.is_none() || tools.codebase_memory.is_none() {
+        missing("rust-analyzer, scip or codebase-memory");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    lifecycle_rust_project(&cli);
+    cli.index(&["--exact"], "rust-analyzer");
+    cli.answers("def", "retired_projection", "exact src/lib.rs:1");
+    let scip = cli.repo.join(".dreamference/scip");
+    let previous = ragon_code::manifest::Manifest::load(&scip)
+        .runs
+        .into_values()
+        .find(|entry| entry.indexer == "rust-analyzer")
+        .unwrap();
+    // Model an older converter layout: the base SCIP tables and an unchanged
+    // commit are present, but not the current reader's post-processing tables.
+    rusqlite::Connection::open(scip.join(&previous.store))
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE ragon_names; DROP TABLE ragon_relationships; DROP TABLE ragon_meta;",
+        )
+        .unwrap();
+    let query = || cli.run(&["def", "retired_projection"]);
+    let old = query();
+    assert!(
+        old.contains("has not been post-processed") && !old.contains("exact src/lib.rs:1"),
+        "{old}"
+    );
+    assert_eq!(
+        previous.commit.as_deref(),
+        Some(common::git(&cli.repo, &["rev-parse", "HEAD"]).as_str())
+    );
+    let _session = LifecycleSession::start(&cli, &[]);
+    assert!(
+        lifecycle_wait(25, || query().contains("exact src/lib.rs:1")),
+        "#7163 C14: ordinary session did not rebuild the incompatible store at the same commit: {}",
+        cli.log()
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn index_lifecycle_stopped_model_refreshes_a_live_sessions_exact_store() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::Ordering;
+    let _env = env();
+    let tools = plan::Tools::find();
+    if tools.rust_analyzer.is_none() || tools.scip.is_none() || tools.codebase_memory.is_none() {
+        missing("rust-analyzer, scip or codebase-memory");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    lifecycle_rust_project(&cli);
+    cli.index(&["--exact"], "rust-analyzer");
+    cli.answers("def", "retired_projection", "exact src/lib.rs:1");
+    let config = cli.home.join(".config/dreamference/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(config, "code_index_min_interval_s = 0\n").unwrap();
+    // The test changes only its fake metrics endpoint and its own container listing.
+    let bins = cli.dir.path().join("probe-bin");
+    std::fs::create_dir(&bins).unwrap();
+    let docker = bins.join("docker");
+    std::fs::write(&docker, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bins).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let running = cli.repo.join(".dreamference/code_index.running");
+    cli.model_state.store(1, Ordering::Relaxed);
+    let _session = LifecycleSession::start(&cli, &[("PATH", path.into())]);
+    assert!(
+        lifecycle_wait(20, || running.is_file()),
+        "no first session run: {}",
+        cli.log()
+    );
+    cli.model_state.store(0, Ordering::Relaxed);
+    assert!(
+        lifecycle_wait(20, || !running.exists()),
+        "first run did not end: {}",
+        cli.log()
+    );
+
+    cli.model_state.store(1, Ordering::Relaxed);
+    cli.write("src/lib.rs", "pub fn current_projection() -> i32 { 2 }\n");
+    common::git(&cli.repo, &["add", "src/lib.rs"]);
+    common::git(&cli.repo, &["commit", "-qm", "rename symbol"]);
+    let exact = |name| cli.command(&["def", name]).output().unwrap();
+    let has_exact = |output: &std::process::Output| {
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("exact src/lib.rs:1")
+    };
+    assert!(
+        !has_exact(&exact("current_projection")),
+        "exact refresh ran while busy"
+    );
+    let head = common::git(&cli.repo, &["rev-parse", "HEAD"]);
+    let scip = cli.repo.join(".dreamference/scip");
+    let refreshed = || {
+        ragon_code::manifest::Manifest::load(&scip)
+            .runs
+            .values()
+            .any(|entry| {
+                entry.indexer == "rust-analyzer" && entry.commit.as_deref() == Some(head.as_str())
+            })
+    };
+    cli.model_state.store(2, Ordering::Relaxed);
+    // Watch the manifest, not `def`: a query over a changed file asks the session for a run of its
+    // own, and the stopped model is acted on only while no such request waits. The session asks
+    // the server every 30 s and believes it stopped the second time.
+    assert!(
+        lifecycle_wait(120, refreshed),
+        "#7163 C10: no exact refresh after the stopped transition: {}",
+        cli.log()
+    );
+    let current = exact("current_projection");
+    assert!(has_exact(&current), "{current:?}");
+    assert!(
+        !has_exact(&exact("retired_projection")),
+        "the old exact definition survived"
+    );
+}
+
 /// Wait for the session's first graph, while keeping the parent PID under this fixture's control.
 #[test]
 #[cfg(target_os = "linux")]
@@ -2046,41 +2366,28 @@ fn index_lifecycle_session_publishes_the_first_graph_after_quiet_hours() {
     )
     .unwrap();
 
-    let mut parent = Command::new("sleep").arg("50").spawn().unwrap();
-    let pid = parent.id().to_string();
-    let mut session = cli
-        .command(&["session", "--parent-pid", &pid])
-        .spawn()
-        .unwrap();
+    let _session = LifecycleSession::start(&cli, &[]);
     let marker = repo.state_dir().join("session.lock");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !marker.is_file() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    assert!(
+        lifecycle_wait(20, || marker.is_file()),
+        "the session never took its lock"
+    );
     let during_quiet = cli.command(&["def", "square"]).output().unwrap();
     let running = repo.state_dir().join("code_index.running").exists();
     std::fs::remove_file(config).unwrap();
-    let ready = loop {
-        let out = cli.command(&["def", "square"]).output().unwrap();
-        if out.status.success() || std::time::Instant::now() >= deadline {
-            break out;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(300));
-    };
-    let _ = parent.kill();
-    parent.wait().unwrap();
-    assert!(session.wait().unwrap().success(), "{}", cli.log());
+    assert!(
+        lifecycle_wait(30, || {
+            let out = cli.command(&["def", "square"]).output().unwrap();
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout).contains("heuristic geom.c:1")
+        }),
+        "the first graph was never published: {}",
+        cli.log()
+    );
 
-    assert!(marker.is_file(), "the session never took its lock");
     assert!(
         !running && !during_quiet.status.success(),
         "index started in quiet hours"
-    );
-    let answer = String::from_utf8_lossy(&ready.stdout);
-    assert!(
-        ready.status.success() && answer.contains("heuristic geom.c:1"),
-        "the first graph was never published: {answer}\n{}",
-        cli.log()
     );
     let deferred = String::from_utf8_lossy(&during_quiet.stdout);
     assert!(
