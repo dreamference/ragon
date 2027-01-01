@@ -1455,9 +1455,7 @@ def serve(port: int = SERVICE_PORT, secret: str | None = None) -> None:
         request_queue_size = BACKLOG
 
     try:
-        server = Server(
-            (os.environ.get(BIND_HOST_ENV, CONTAINER_BIND_HOST), port), Handler
-        )
+        server = Server((os.environ.get(BIND_HOST_ENV, CONTAINER_BIND_HOST), port), Handler)
     except OSError as error:
         if error.errno != errno.EADDRINUSE:
             raise
