@@ -3383,7 +3383,9 @@ describe("worktrees", { timeout: 1_200_000 }, () => {
     const logOutEntry = () => [...host.querySelectorAll(".avatar-menu button")].find((item) => item.textContent?.startsWith("Log out"));
     const logOut = async () => {
       await click(host.querySelector(".avatar-button"), "the account menu");
-      await click(logOutEntry(), "Log out");
+      const entry = logOutEntry();
+      expect(entry?.querySelector(".menu-key")?.textContent).toBe("Signed in as ann (user)");
+      await click(entry, "Log out");
       await until(() => host.querySelector(".account-gate"), "the sign-in is shown");
       await settle();
     };
