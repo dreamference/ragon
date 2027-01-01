@@ -269,7 +269,7 @@ def _prose_lines(lines: list[str]) -> list[tuple[str, bool]]:
     return prose
 
 
-def check_bundle(folder: Path) -> List[str]:
+def check_bundle(folder: Path, *, rendered_english: str | None = None) -> List[str]:
     """Check a version's 20 localized notes against its English file, as the UI's T18 does for keys.
 
     Rules: every language has a file and nothing else is there; a file is not empty and has the
@@ -281,24 +281,33 @@ def check_bundle(folder: Path) -> List[str]:
 
     Args:
         folder: ``docs/releases/<version>``.
+        rendered_english: The rendered spec when the release build supplies English itself.
 
     Returns:
         One message per problem, empty when the bundle passes.
     """
     problems: List[str] = []
-    if not folder.is_dir():
+    folder_exists = folder.is_dir()
+    if not folder_exists and rendered_english is None:
         return [f"{folder} does not exist"]
-    present = {path.stem for path in folder.glob("*.md") if path.is_file()}
+    files = list(folder.iterdir()) if folder_exists else []
+    present = {path.stem for path in files if path.suffix == ".md" and path.is_file()}
     others = sorted(
         path.name
-        for path in folder.iterdir()
+        for path in files
         if path.suffix != ".md" or path.stem not in LANGUAGES or not path.is_file()
     )
+    if rendered_english is not None:
+        if "en" in present and (folder / "en.md").read_bytes() != rendered_english.encode("utf-8"):
+            problems.append("en.md differs from the rendered English notes spec")
+        present.add("en")
     problems += [f"{code}.md is missing" for code in LANGUAGES if code not in present]
     problems += [f"{name} is not one of the 20 languages' files" for name in others]
     if "en" not in present:
         return problems
-    english = _text_lines((folder / "en.md").read_text(encoding="utf-8"))
+    if rendered_english is None:
+        rendered_english = (folder / "en.md").read_text(encoding="utf-8")
+    english = _text_lines(rendered_english)
     if not english:
         return problems + ["en.md is empty"]
     problems.extend(_check_row("en", english, english))
@@ -370,6 +379,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         metavar="VERSION",
         help="check docs/releases/<version>/ (the 20 languages' notes) instead of rendering",
     )
+    source.add_argument(
+        "--check-translations",
+        metavar="VERSION",
+        help="check the committed translations against the rendered English spec",
+    )
     source.add_argument("--check-row", nargs=3, metavar=("LOCALE", "ENGLISH", "ROW"))
     parser.add_argument(
         "--out", type=Path, help="write the description here instead of standard output"
@@ -396,12 +410,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         for problem in problems:
             print(f"release notes: {problem}", file=sys.stderr)
         return 1 if problems else 0
-    path = args.spec if args.spec else spec_path(args.version)
+    path = args.spec if args.spec else spec_path(args.version or args.check_translations)
     try:
         notes = render(path)
     except ReleaseNotesError as error:
         print(f"release notes: {error}", file=sys.stderr)
         return 1
+    if args.check_translations:
+        problems = check_bundle(bundle_dir(args.check_translations), rendered_english=notes)
+        for problem in problems:
+            print(f"release notes: {problem}", file=sys.stderr)
+        return 1 if problems else 0
     if args.out:
         args.out.write_text(notes, encoding="utf-8")
     else:

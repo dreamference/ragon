@@ -31,7 +31,7 @@ jobs:
           done
           jq -e --arg engine "$engine" '.engine_commit == $engine' .github/release-advisor-spark.json >/dev/null
           jq -e --arg engine "$engine" '.model.engines.ragon.engine_commit == $engine' ragon-rs/vectors/model-registry.json >/dev/null
-          python3 scripts/release_notes.py --version 0.9.12 >/dev/null
+          python3 scripts/release_notes.py --check-translations 0.9.12
   build:
     needs: identity
     uses: ./.github/workflows/release-build.yml

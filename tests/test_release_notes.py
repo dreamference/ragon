@@ -437,7 +437,6 @@ def test_failed_ragon_row_surfaces_diagnostics(notes, tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("jq") is None, reason="candidate identity needs jq")
-@pytest.mark.xfail(strict=True, reason="bug #7002: candidate identity accepts missing translations")
 def test_candidate_identity_rejects_missing_translations(tmp_path):
     version = "0.9.12"
     bundle = _bundle(tmp_path)
