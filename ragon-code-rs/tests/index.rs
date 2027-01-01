@@ -2951,7 +2951,6 @@ fn lifecycle_wait(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
 
 #[test]
 #[cfg(target_os = "linux")]
-#[should_panic(expected = "#7231: early supervisor failure looks like progress")]
 fn index_lifecycle_telemetry_reports_supervisor_failure_before_execution() {
     let _env = env();
     if plan::Tools::find().codebase_memory.is_none() {
