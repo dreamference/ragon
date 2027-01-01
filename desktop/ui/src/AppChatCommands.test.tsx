@@ -427,4 +427,30 @@ describe("chat commands typed into the composer", () => {
     expect(sent(requests, "thread/start")[0].cwd).toBe("/home/user");
     expect(sent(requests, "thread/start")[0]).not.toHaveProperty("projectId");
   });
+
+  for (const offered of [false, true]) it(`gives a project chat the docs_search hint only when the app-server offers it (${offered}, bug #7172)`, async () => {
+    window.location.hash = "#work";
+    const project = { id: "project-1", name: "Retry", position: 0, metadata: {}, sources: [{ type: "localDirectory", path: FOLDER }], roots: [{ path: FOLDER }] };
+    const docs = { name: "ragon_docs", runtimeStatus: "connected", tools: offered ? { docs_search: {} } : {}, toolsError: null, authStatus: "unsupported", pluginId: null, httpOrigin: null };
+    const requests = fakeBridge({ target: { cwd: null }, stored: STORED,
+      answers: { "project/list": { data: [project] }, "mcpServerStatus/list": { data: [docs], nextCursor: null } } });
+    const forward = window.electronBridge!.sendMessageFromView;
+    window.electronBridge!.sendMessageFromView = async (message) => {
+      const type = (message as { type: string }).type;
+      if (type === "project/knowledge-list") return [{ name: "first.md", size: 20 }];
+      if (type === "docs/status") return { runtime_missing: null, collections: [{ name: "project-project-1",
+        counts: { documents: 1, indexed: 1, pending: 0, failed: 0, duplicates: 0, skipped: 0, chunks: 1, embedded: 1, needs_ocr_pages: 0, needs_ocr_documents: 0 } }] };
+      return forward(message);
+    };
+    await openWindow(requests);
+    const inProject = await vi.waitFor(() => { const b = host.querySelector<HTMLButtonElement>('button[aria-label="Project Retry"]'); expect(b).not.toBeNull(); return b!; });
+    await act(async () => { inProject.click(); });
+    await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('.menu[aria-label="Project Retry"] button')][0].click(); });
+    await typeInComposer("what does first.md say?");
+    await press("Enter", composer());
+    await vi.waitFor(() => expect(sent(requests, "turn/start")).toHaveLength(1));
+    const input = JSON.stringify(sent(requests, "turn/start")[0].input);
+    expect(input).toContain("first.md");
+    expect(input.includes("docs_search")).toBe(offered);
+  });
 });
