@@ -109,9 +109,7 @@ jobs:
       # The builder alone: building a client needs none of the node's Python dependencies (the
       # model tooling, PyTorch), only what the builder module imports.
       - name: Builder
-        run: |
-          pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/build-clients.txt
-          pip install --no-build-isolation --no-deps -e .
+        run: python scripts/install_test_deps.py python --lock .github/ci-requirements/build-clients.txt --editable .
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
