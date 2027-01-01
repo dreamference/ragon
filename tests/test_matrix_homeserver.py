@@ -329,7 +329,8 @@ def test_stop_and_remove_say_when_tailscale_does_not_confirm(
     assert (MatrixHomeserver.remove(True) if remove else MatrixHomeserver.stop()) == 1
     out = capsys.readouterr().out
     assert "`tailscale serve status`" in out
-    assert ("are deleted" if remove else "is stopped") in out
+    assert ("are deleted" in out) == remove
+    assert "The Matrix homeserver is stopped" not in out
     assert machine.argv("docker", *(("rm", "-f") if remove else ("stop",)), mh.MATRIX_CONTAINER)
     if silent != "off":
         assert not any(argv[-1] == "off" for argv in machine.runs)
@@ -855,6 +856,23 @@ def test_stop_and_remove_take_the_overlay_unit_down_not_tailscale(overlay):
     assert not overlay.argv("tailscale", "serve")
     assert MatrixHomeserver.remove(True) == 0
     assert not (overlay.units / mh.TLS_SERVICE_UNIT).exists()
+
+
+def test_stop_reports_an_overlay_disable_error(overlay, capsys):
+    assert MatrixHomeserver.start() == 0
+    capsys.readouterr()
+    inner = overlay.run
+
+    def run(argv, timeout=120, env=None):
+        if argv == ["systemctl", "--user", "disable", "--now", mh.TLS_SERVICE_UNIT]:
+            return subprocess.CompletedProcess(argv, 1, "", "refused")
+        return inner(argv, timeout, env)
+
+    overlay.run = run
+    assert MatrixHomeserver.stop() == 1
+    out = capsys.readouterr().out
+    assert mh.TLS_SERVICE_UNIT in out
+    assert "The Matrix homeserver is stopped" not in out
 
 
 def test_add_user_and_status_name_the_overlay_address(overlay, capsys):
