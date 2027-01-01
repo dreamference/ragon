@@ -29,4 +29,8 @@ run_pytest 3 \
     tests/test_phone_page_browser.py::test_a_reset_account_can_open_its_session_from_a_phone \
     tests/test_phone_page_browser.py::test_a_public_phone_can_approve_a_turn_and_read_the_answer \
     tests/test_phone_page_browser.py::test_a_public_phone_reloads_after_a_web_restart_without_a_stale_approval
+"$RUN_PYTHON" -m pytest -q -rx \
+    tests/test_phone_page_browser.py::test_a_failed_turn_shows_its_model_error \
+    2>&1 | tee "$RUN_EVIDENCE/failed-turn.log"
+grep -Eq '(^| )1 xfailed( |,|$)' "$RUN_EVIDENCE/failed-turn.log"
 finish_run
