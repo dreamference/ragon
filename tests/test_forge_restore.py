@@ -628,3 +628,44 @@ def test_a_rollback_works_on_a_full_disk(broken_off, monkeypatch, fills_at):
     assert (broken_off.data / "old").is_file(), "the data of before is back"
     assert broken_off.start() == [FORMER], "the next start does not finish the failed restore"
     assert beside(broken_off.data, "before") == beside(broken_off.data, "undone") == []
+
+
+@pytest.mark.parametrize("fault", [errno.ENOSPC, errno.EIO])
+@pytest.mark.parametrize("fills_at", ["write_secret", "update_state"])
+@pytest.mark.xfail(strict=True, reason="bug #6760: a rollback that cannot write leaves no record")
+def test_a_rollback_that_cannot_write_and_is_cut_off_is_finished(
+    broken_off, monkeypatch, fills_at, fault
+):
+    failed = []
+    write_text, replace = Path.write_text, Path.replace
+
+    def fails(cls, *_, **__):
+        failed.append(fills_at)
+        raise OSError(fault, os.strerror(fault))
+
+    def write(path, *args, **kwargs):
+        if failed:
+            raise OSError(fault, os.strerror(fault))
+        return write_text(path, *args, **kwargs)
+
+    def rename(path, target):
+        if failed and path.name.startswith("data.before-"):
+            os._exit(CUT)
+        return replace(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ForgeSettings, fills_at, classmethod(fails))
+        patch.setattr(Path, "write_text", write)
+        patch.setattr(Path, "replace", rename)
+        child = os.fork()
+        if not child:
+            try:
+                ForgeMove.restore_here(ForgeBackup.received_dir() / NAME, None)
+            finally:
+                os._exit(1)
+        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == CUT
+
+    assert not broken_off.data.exists(), "the rollback was cut between its two renames"
+    assert broken_off.start() == [FORMER], "the data and the settings of before are back"
+    assert beside(broken_off.data, "before") == beside(broken_off.data, "undone") == []
+    assert list(broken_off.data.parent.glob("restore-journal*")) == []

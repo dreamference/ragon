@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,7 @@ import pytest
 
 from dreamference.admin.runner import AdminRunner
 from dreamference.advisor.serve_only import AdvisorServeOnly
+from dreamference.config.file_lock import FileLock
 from dreamference.forge import ForgeBackup, ForgeContainer, ForgeSettings
 from dreamference.forge.forge_service import ForgeService
 from dreamference.node.node_identity import NodeIdentity
@@ -459,3 +461,126 @@ def test_a_published_set_is_flushed_before_retention(tmp_path, monkeypatch, dest
         "published directory flushed",
         "retention",
     ]
+
+
+def packed(name: str) -> io.BytesIO:
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        for member, data in (("manifest.json", b"{}"), ("note", b"second")):
+            info = tarfile.TarInfo(f"{name}/{member}")
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    stream.seek(0)
+    return stream
+
+
+def held_set(name: str) -> Path:
+    folder = ForgeBackup.received_dir() / name
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text("{}", encoding="utf-8")
+    (folder / "note").write_text("first", encoding="utf-8")
+    return folder
+
+
+def in_a_child(work) -> int:
+    child = os.fork()
+    if not child:
+        code = 99
+        try:
+            code = work()
+        finally:
+            os._exit(code)
+    return child
+
+
+def exit_code(child: int) -> int:
+    return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs two processes")
+@pytest.mark.xfail(strict=True, reason="bug #6761: two receivers do not wait for each other")
+def test_a_receiver_never_prunes_for_a_set_another_one_has_not_flushed(monkeypatch):
+    older = held_set("forge-20151027-060000")
+    root = older.parent
+    published, tell_published = os.pipe()
+    go_on, tell_go_on = os.pipe()
+    waiting, tell_waiting = os.pipe()
+    flush, lock = ForgeBackup._flush, FileLock.lock
+
+    def first():
+        def pause(path):
+            if path == root and (root / NAME).is_dir():
+                os.write(tell_published, b"1")
+                os.read(go_on, 1)
+            flush(path)
+
+        monkeypatch.setattr(ForgeBackup, "_flush", staticmethod(pause))
+        return ForgeBackup.receive(NAME, packed(NAME))
+
+    def second():
+        def waits(cls, handle, wait=True):
+            os.write(tell_waiting, b"1")
+            lock(handle, wait)
+
+        monkeypatch.setattr(FileLock, "lock", classmethod(waits))
+        # It removes what the retention drops, then stores nothing.
+        code = ForgeBackup.receive("forge-20151027-070000", io.BytesIO(b"no tar"))
+        os.write(tell_waiting, b"0")
+        return code
+
+    one = in_a_child(first)
+    assert os.read(published, 1) == b"1"
+    two = in_a_child(second)
+    os.read(waiting, 1)
+    # It asked for a lock or is done; one that the lock let through needs a moment to prune.
+    time.sleep(0.5)
+    kept = (older / "manifest.json").is_file()
+    os.write(tell_go_on, b"1")
+    assert (exit_code(one), exit_code(two)) == (0, 2)
+    assert kept, "the older set went before the newer one was on the disk"
+    assert ForgeBackup.latest().name == NAME
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot flush a file opened for reading")
+@pytest.mark.xfail(strict=True, reason="bug #6761: a set that was not flushed counts as stored")
+def test_a_set_whose_flush_failed_is_no_reason_to_prune(monkeypatch):
+    older = held_set("forge-20151027-060000")
+    flush = ForgeBackup._flush
+
+    def refused(path):
+        if path == older.parent:
+            raise OSError(errno.EIO, "Input/output error")
+        flush(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ForgeBackup, "_flush", staticmethod(refused))
+        assert ForgeBackup.receive(NAME, packed(NAME)) == 2
+        assert ForgeBackup.receive("forge-20151027-070000", io.BytesIO(b"no tar")) == 2
+        assert (older / "manifest.json").is_file()
+    assert ForgeBackup.receive(NAME, packed(NAME)) == 0
+    assert not older.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs a process that is killed")
+@pytest.mark.parametrize("ends", ["error", "killed"])
+@pytest.mark.xfail(strict=True, reason="bug #6761: a retry removes the stored copy first")
+def test_a_retry_that_breaks_off_keeps_the_copy_held(monkeypatch, ends):
+    target = held_set(NAME)
+    replace = Path.replace
+
+    def broken(path, to):
+        if to == target and path.name == NAME:
+            if ends == "killed":
+                os._exit(137)
+            raise OSError(errno.EIO, "Input/output error")
+        return replace(path, to)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", broken)
+        child = in_a_child(lambda: ForgeBackup.receive(NAME, packed(NAME)))
+        assert exit_code(child) == (137 if ends == "killed" else 2)
+    found = ForgeBackup.latest()
+    assert found == target and (found / "note").read_text(encoding="utf-8") == "first"
+    assert ForgeBackup.receive(NAME, packed(NAME)) == 0
+    assert (target / "note").read_text(encoding="utf-8") == "second"
+    assert [item.name for item in target.parent.iterdir() if "replaced" in item.name] == []
