@@ -2301,22 +2301,54 @@ fn valid_index_record(record: &Value) -> bool {
 }
 
 fn upsert_index_entry(home: &Path, record: &Value) -> std::io::Result<Value> {
-    upsert_index_with(home, record, atomic_write_json)
-}
-
-fn upsert_index_with(home: &Path, record: &Value, write: impl Fn(&Path, &Value) -> std::io::Result<()>) -> std::io::Result<Value> {
-    let projected = index_projection(record);
-    let id = projected["id"].as_str().unwrap_or_default();
     let _held = hold_store(home, "index")?;
     let mut entries = index_to_change(home)
         .ok_or_else(|| std::io::Error::other("the job index cannot be read"))?;
+    let projected = place_row(&mut entries, record);
+    save_index(home, &entries)?;
+    Ok(projected)
+}
+
+/// Puts the record's row in place of the one with its ID, or at the end.
+fn place_row(entries: &mut Vec<Value>, record: &Value) -> Value {
+    let projected = index_projection(record);
+    let id = projected["id"].as_str().unwrap_or_default();
     if let Some(existing) = entries.iter_mut().find(|e| e["id"].as_str() == Some(id)) {
         *existing = projected.clone();
     } else {
         entries.push(projected.clone());
     }
-    write(&index_path(home), &Value::Array(entries))?;
-    Ok(projected)
+    projected
+}
+
+/// Writes the receipts, if any, then the index, both held by the caller. The index comes last, so a
+/// refusal never has a row to take back; the receipts are put back as they were, an absent file absent.
+fn write_stores(
+    home: &Path,
+    receipts: Option<(Map<String, Value>, Map<String, Value>)>,
+    index: Vec<Value>,
+    write: &impl Fn(&Path, &Value) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let path = receipts_path(home);
+    let before = match receipts {
+        Some((before, after)) => {
+            let absent = !path.try_exists()?;
+            write(&path, &Value::Object(after))?;
+            Some((!absent).then_some(before))
+        }
+        None => None,
+    };
+    let written = write(&index_path(home), &Value::Array(index));
+    if written.is_err()
+        && let Some(before) = before
+    {
+        // One that cannot be put back is bound to this job only: its retry completes it.
+        let _ = match before {
+            Some(before) => write(&path, &Value::Object(before)),
+            None => std::fs::remove_file(&path),
+        };
+    }
+    written
 }
 
 fn job_owner_in_index(index: &[Value], job_id: &str) -> Option<String> {
@@ -2480,8 +2512,8 @@ fn job_index_with(home: &Path, op: &str, request: &Value, write: impl Fn(&Path, 
     let Some(record) = request.get("record").filter(|v| valid_index_record(v)) else {
         return refused(BAD_REQUEST_MSG, "request");
     };
-    // Bound only once the index has the job, and held until then.
-    let mut binding = None;
+    // Held until the index has the job.
+    let (mut receipts_held, mut binding) = (None, None);
     if op == "job.index"
         && let Some(raw_key) = request.get("requestKey")
     {
@@ -2491,13 +2523,13 @@ fn job_index_with(home: &Path, op: &str, request: &Value, write: impl Fn(&Path, 
         let Ok(held) = hold_store(home, "receipts") else {
             return refused(BUSY_UNREADABLE_MSG, "ownership");
         };
-        let Some(mut receipts) = receipts_to_change(home) else {
+        let Some(before) = receipts_to_change(home) else {
             return refused(BUSY_UNREADABLE_MSG, "ownership");
         };
         let rec_node = record["node"].as_str().unwrap_or("");
         let rec_action = record["action"].as_str().unwrap_or("");
         let rec_id = record["id"].as_str().unwrap_or("");
-        if let Some(existing) = receipts.get(key) {
+        if let Some(existing) = before.get(key) {
             let ex_node = existing.get("node").and_then(Value::as_str).unwrap_or("");
             let ex_action = existing.get("action").and_then(Value::as_str).unwrap_or("");
             let ex_job = existing.get("job").and_then(Value::as_str);
@@ -2508,20 +2540,25 @@ fn job_index_with(home: &Path, op: &str, request: &Value, write: impl Fn(&Path, 
                 return refused(BAD_REQUEST_MSG, "request");
             }
         }
-        receipts.insert(
+        let mut after = before.clone();
+        after.insert(
             key.to_string(),
             json!({ "node": rec_node, "action": rec_action, "job": rec_id }),
         );
-        binding = Some((held, receipts));
+        receipts_held = Some(held);
+        binding = Some((before, after));
     }
-    let Ok(entry) = upsert_index_with(home, record, &write) else {
+    let Ok(_index_held) = hold_store(home, "index") else {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
     };
-    if let Some((_held, receipts)) = &binding
-        && write(&receipts_path(home), &Value::Object(receipts.clone())).is_err()
-    {
+    let Some(mut entries) = index_to_change(home) else {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    };
+    let entry = place_row(&mut entries, record);
+    if write_stores(home, binding, entries, &write).is_err() {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
     }
+    drop(receipts_held);
     json!({ "ok": true, "entry": entry })
 }
 
@@ -2650,7 +2687,7 @@ fn job_start_with(home: &Path, request: &Value, write: impl Fn(&Path, &Value) ->
         Err(_) => return refused(BUSY_UNREADABLE_MSG, "ownership"),
     };
     // Receipts are read and written back only for a request with an ID.
-    let Some(mut receipts) = (match req_key {
+    let Some(receipts) = (match req_key {
         Some(_) => receipts_to_change(home),
         None => Some(Map::new()),
     }) else {
@@ -2665,7 +2702,7 @@ fn job_start_with(home: &Path, request: &Value, write: impl Fn(&Path, &Value) ->
     let Ok(index_held) = hold_store(home, "index") else {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
     };
-    let Some(index) = index_to_change(home) else {
+    let Some(mut index) = index_to_change(home) else {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
     };
     let job_id = format!("{:016x}", rand::random::<u64>());
@@ -2680,21 +2717,13 @@ fn job_start_with(home: &Path, request: &Value, write: impl Fn(&Path, &Value) ->
         "state": "running",
     });
     let rec_path = jobs_dir(home).join(format!("{job_id}.json"));
-    let mut listed = index.clone();
-    listed.push(index_projection(&record));
-    let mut written = write(&rec_path, &record).and_then(|()| write(&index_path(home), &Value::Array(listed)));
-    if written.is_ok()
-        && let Some(key) = req_key
-    {
-        receipts.insert(
-            key,
-            json!({ "node": node, "action": action, "job": job_id }),
-        );
-        written = write(&receipts_path(home), &Value::Object(receipts));
-        if written.is_err() {
-            let _ = write(&index_path(home), &Value::Array(index));
-        }
-    }
+    place_row(&mut index, &record);
+    let binding = req_key.map(|key| {
+        let mut after = receipts.clone();
+        after.insert(key, json!({ "node": node, "action": action, "job": job_id }));
+        (receipts, after)
+    });
+    let written = write(&rec_path, &record).and_then(|()| write_stores(home, binding, index, &write));
     if written.is_err() {
         // A refused start leaves nothing behind: no job runs that could end it.
         let _ = std::fs::remove_file(&rec_path);
@@ -4236,7 +4265,6 @@ mod tests {
     /// Tracker #4977: a start or a member's row that cannot be written down leaves every file as it was,
     /// a file that was not there included.
     #[test]
-    #[ignore = "bug #4977"]
     fn jobs_4977_what_cannot_be_written_down_leaves_nothing_behind() {
         let node = "11111111-1111-4111-8111-111111111111";
         let admin = json!({ "id": "u1", "username": "sample" });
@@ -4290,7 +4318,6 @@ mod tests {
 
     /// Tracker #4977: when the receipts cannot be put back either, no row stays and the same request completes.
     #[test]
-    #[ignore = "bug #4977"]
     fn jobs_4977_a_receipt_that_stays_behind_is_completed_by_the_same_request() {
         let node = "11111111-1111-4111-8111-111111111111";
         let admin = json!({ "id": "u1", "username": "sample" });
