@@ -547,6 +547,20 @@ async fn an_existing_subscription_can_receive_a_push_after_delivery_failure() {
     }
 }
 
+#[test]
+#[ignore = "bug #7146 P05: refused or failed deliveries emit no diagnostic"]
+fn refused_pushes_report_content_free_diagnostics() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "an_existing_subscription_can_receive_a_push_after_delivery_failure", "--nocapture"])
+        .output().unwrap();
+    assert!(output.status.success(), "delivery fixture failed: {}", String::from_utf8_lossy(&output.stdout));
+    let diagnostics = String::from_utf8(output.stderr).unwrap();
+    let push = diagnostics.lines().filter(|line| line.to_ascii_lowercase().contains("push")).collect::<Vec<_>>().join("\n");
+    assert!(push.contains("403") && push.contains("503") && push.to_ascii_lowercase().contains("transport"),
+        "bug #7146 P05: push failures should name status codes and transport failures");
+    assert!(!push.contains("fcm/send/1"), "push diagnostics must omit the subscription path");
+}
+
 /// Each reason not to notify, taken alone after a message that did arrive.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_refusal_stops_the_next_message() {
