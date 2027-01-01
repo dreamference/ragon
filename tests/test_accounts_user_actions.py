@@ -218,7 +218,7 @@ def test_a_missing_name_is_refused(stack, body):
     assert alive(stack, "alice") and alive(stack, "bob")
 
 
-@pytest.mark.parametrize("damage", ["{", "[" * 2000 + "]" * 2000], ids=["syntax", "nesting"])
+@pytest.mark.parametrize("damage", ["{", "[" * 10_000 + "]" * 10_000], ids=["syntax", "nesting"])
 def test_remove_succeeds_and_says_so_with_damaged_groups(stack, damage):
     groups = stack["path"] / GROUPS_FILE
     groups.write_text(damage, encoding="utf-8")
