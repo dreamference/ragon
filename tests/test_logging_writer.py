@@ -431,6 +431,25 @@ def test_log_writer_flush_drains_without_a_thread_and_waits_with_one_until_the_d
     assert sink.lines[-1].endswith("held")
 
 
+@pytest.mark.xfail(strict=True, reason="bug #7102: busy writer does not recheck its file")
+def test_a_busy_writer_notices_a_renamed_file(tmp_path):
+    now = [EPOCH]
+    sink = LogFileSink(tmp_path, "gate", clock=lambda: now[0])
+    try:
+        sink.write("before rotation")
+        live = tmp_path / "gate.log"
+        archived = live.rename(tmp_path / "gate.1.log")
+        now[0] += 0.5
+        sink.write("before recheck")
+        now[0] += 0.5
+        sink.write("after recheck")
+        assert live.exists()
+        assert live.read_text() == "after recheck\n"
+        assert archived.read_text() == "before rotation\nbefore recheck\n"
+    finally:
+        sink.close()
+
+
 def test_rotation_keeps_every_line_and_compresses_only_past_the_first_rotation(tmp_path):
     now = [EPOCH]
     first = LogFileSink(tmp_path, "gate", max_bytes=300, clock=lambda: now[0])
