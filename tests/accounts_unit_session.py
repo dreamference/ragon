@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from tests.live_node import REPO, LiveNode
@@ -81,14 +81,14 @@ class Session:
 
     def after(self, command):
         """Runs `ragon-admin` with `command`; what it left of the accounts service."""
-        done = subprocess.run(
-            [sys.executable, "-m", "tests.server_command", "admin", *command],
-            env=self.node.env,
-            capture_output=True,
-            text=True,
-            timeout=100,
-        )
-        print(*command, done.stdout[-3000:], done.stderr[-3000:], sep="\n", file=sys.stderr)
+        ended = None  # the exit code; None when the command waited in vain
+        with suppress(subprocess.TimeoutExpired):
+            ended = subprocess.run(
+                [sys.executable, "-m", "tests.server_command", "admin", *command],
+                env=self.node.env,
+                stdout=sys.stderr,
+                timeout=100,
+            ).returncode
         process = Path("/proc") / self.systemctl("show", "-p", "MainPID", "--value", UNIT)
         unit = self.systemctl("is-active", UNIT)
         listens = (
@@ -97,7 +97,7 @@ class Session:
             else self.node.accounts_listens()
         )
         return {
-            "exit": done.returncode,
+            "exit": ended,
             "unit": unit,
             "listens": listens,
             "command": (process / "cmdline").read_text().split("\0")[1:-1] if listens else [],

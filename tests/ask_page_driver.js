@@ -31,6 +31,8 @@ const { createInterface } = require("readline");
       await page.fill("#password", password);
       await page.press("#password", "Enter");
       await page.waitForFunction(() => document.querySelector(".composer textarea") || (document.getElementById("message") || {}).textContent);
+      // The box is there a moment before it shows; a refusal leaves the form and no box.
+      if (await composer().count()) await composer().waitFor({ state: "visible" });
       return {};
     },
     me: async () => ({
