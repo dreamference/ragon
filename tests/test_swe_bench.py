@@ -1207,8 +1207,7 @@ def _bench_clock(monkeypatch):
     monkeypatch.setattr("dreamference.swe_bench.swe_bench_instance_run.time", fake_time)
 
 
-@pytest.fixture
-def _universal_index_builder(tmp_path, monkeypatch):
+def _install_universal_index_builder(tmp_path, monkeypatch):
     code_tools = tmp_path / "code-tools"
     code_tools.mkdir()
     (code_tools / "codebase-memory-mcp").touch()
@@ -1216,8 +1215,9 @@ def _universal_index_builder(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def bench(tmp_path, monkeypatch, _bench_clock, _universal_index_builder):
+def bench(tmp_path, monkeypatch, _bench_clock):
     """A machine after `setup`: dataset snapshot, image tags, runtime, and the stand-ins."""
+    _install_universal_index_builder(tmp_path, monkeypatch)
     docker = FakeDocker(tmp_path)
     harness = FakeHarness()
     monkeypatch.setattr(
