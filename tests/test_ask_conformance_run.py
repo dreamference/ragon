@@ -18,6 +18,7 @@ from urllib.error import HTTPError
 
 import ask_conformance_evidence as evidence
 import pytest
+from ask_candidate_browser import Candidate, start_tick
 from ask_conformance import ACTING_ENV, commands, judge, load_cases, summarize
 from ask_conformance_evidence import audit_path
 from ask_conformance_seed import seed
@@ -1488,3 +1489,33 @@ def test_a_left_out_row_is_not_scored_and_no_other_row_can_be():
     assert not row["ship"]
     driven = judge(cases[1], {**seen, "case": "34", "reply": {}}, ACTIONS)
     assert not driven.get("left_out")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the candidate gate runs on Linux")
+def test_candidate_gate_refuses_a_listener_the_live_candidate_does_not_hold(tmp_path):
+    program = Path(sys.executable).resolve()
+    idle = subprocess.Popen(
+        [str(program), "-c", "import sys; print('up', flush=True); sys.stdin.read()"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert idle.stdout is not None
+        assert idle.stdout.readline() == b"up\n"
+        launch = f"{idle.pid}:{start_tick(Path('/proc') / str(idle.pid))}"
+        candidate = Candidate(program, launch)
+        with (
+            socket.create_server(("127.0.0.1", 0)) as server,
+            socket.create_connection(server.getsockname()) as browser,
+        ):
+            # Accepted by this test process while the candidate is alive and holds nothing.
+            served, _ = server.accept()
+            with served:
+                assert not candidate.accepts(browser)
+        other = tmp_path / "other"
+        other.write_bytes(b"another build")
+        with pytest.raises(ValueError, match="did not launch the candidate"):
+            Candidate(other, launch)
+    finally:
+        idle.kill()
+        idle.wait()
