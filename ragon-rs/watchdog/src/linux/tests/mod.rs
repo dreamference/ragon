@@ -174,7 +174,11 @@ fn a_lock_on_another_device_is_not_the_updates_and_a_missed_read_is_repeated() {
 fn a_boot_loads_no_model_only_when_no_container_starts_by_itself() {
     let quiet = |list: Option<(i32, &str)>, inspect: Option<(i32, &str)>| {
         no_container_starts_itself([true, true], &mut |line| {
-            let answer = if line[1] == "ps" { list } else { inspect };
+            let answer = match line[1].as_str() {
+                "is-active" => Some((0, "active\n")),
+                "ps" => list,
+                _ => inspect,
+            };
             answer.map(|(code, text)| (code, text.to_owned()))
         })
     };
@@ -199,7 +203,6 @@ fn a_boot_loads_no_model_only_when_no_container_starts_by_itself() {
 }
 
 #[test]
-#[ignore = "bug #164"]
 fn docker_is_asked_only_while_its_service_runs() {
     for state in [
         None,

@@ -8,8 +8,8 @@
 //! ordinary one.
 //!
 //! What this computer cannot do is said, never tried: the manual model start has no way to make its
-//! safety check alone, so the model is watched and never started. The rollback (#198) and a restart of
-//! the computer are refused.
+//! safety check alone, so the model is watched and never started. The rollback (#198) is
+//! refused. The computer is restarted only when it is known that no container starts with it.
 
 use crate::child;
 use crate::local::{
@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const DOCKER: &str = "/usr/bin/docker";
 const DOCKER_SOCKET: &str = "/run/docker.sock";
+const DOCKER_SERVICE: &str = "docker.service";
 
 const SIGNAL_FILE: &str = "/etc/systemd/system/ragon-signal.service";
 const SIGNAL_PROGRAM: &str = "/usr/local/lib/ragon/ragon-signal";
@@ -328,6 +329,11 @@ fn no_container_starts_itself(found: [bool; 2], run: &mut Ask<'_>) -> bool {
     if !program {
         // Without the program nothing can be asked about a daemon that is there.
         return !socket;
+    }
+    // Docker's program would start a stopped daemon through its socket, and the daemon the model.
+    let state = run(&[SYSTEMCTL, "is-active", DOCKER_SERVICE].map(str::to_owned));
+    if !state.is_some_and(|(code, text)| code == 0 && text.trim() == "active") {
+        return false;
     }
     let mut ask = |words: Vec<String>| {
         let line: Vec<String> = std::iter::once(DOCKER.to_owned()).chain(words).collect();
