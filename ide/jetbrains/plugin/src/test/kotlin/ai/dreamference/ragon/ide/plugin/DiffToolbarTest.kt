@@ -1,5 +1,6 @@
 package ai.dreamference.ragon.ide.plugin
 
+import ai.dreamference.ragon.ide.ContextChip
 import ai.dreamference.ragon.ide.Json
 import ai.dreamference.ragon.ide.Messages
 import com.intellij.diff.DiffDialogHints
@@ -14,17 +15,24 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ex.ProjectManagerEx
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfo
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.testFramework.TestActionEvent
 import com.intellij.testFramework.TestApplicationManager
 import com.intellij.testFramework.replaceService
 import org.testng.SkipException
+import java.awt.Component
+import java.awt.Container
 import java.awt.Window
 import java.io.File
 import java.nio.file.Files
+import javax.swing.JCheckBox
+import javax.swing.JLabel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -418,5 +426,44 @@ class DiffToolbarTest {
         press(action(open().single(), "decline"))
         waitFor("the last answer") { sent().size > 1 }
         assertEquals(Json.stringify(listOf(answer("decline"), answer("decline") + ("id" to 8L))), Json.stringify(sent()))
+    }
+
+    private fun <T> onUi(read: () -> T): T {
+        var result: Result<T>? = null
+        ApplicationManager.getApplication().invokeAndWait { result = runCatching(read) }
+        return result!!.getOrThrow()
+    }
+
+    private fun parts(of: Container): List<Component> = of.components.flatMap { listOf(it) + if (it is Container) parts(it) else emptyList() }
+
+    /** Tracker #1208, through the panel itself: the press of the switch does not wait for the line that it asks for. */
+    @Test fun theLineAboveTheMessageBoxIsReadOffTheUiThread() = inTheIde {
+        val panel = onUi { RagonPanel(service) }
+        try {
+            val switch = parts(panel).filterIsInstance<JCheckBox>().single { it.text == Messages.text("editorContext") }
+            val atOnce = onUi {
+                switch.doClick()
+                val line = parts(panel).filterIsInstance<JLabel>().single { it.text == ContextChip.OFF }
+                switch.doClick()
+                line to line.text
+            }
+            assertEquals(ContextChip.OFF, atOnce.second, "the line was read while the UI thread waited")
+            waitFor("the line") { onUi { atOnce.first.text } != ContextChip.OFF }
+        } finally {
+            onUi { panel.dispose() }
+        }
+    }
+
+    /** The other half of #1208: the line needs the place of a selection, the message its text. */
+    @Test fun theLineAboveTheMessageBoxTakesNoSelectedText() = inTheIde {
+        onUi {
+            val file = assertNotNull(LocalFileSystem.getInstance().refreshAndFindFileByPath("$base/a.txt"))
+            val editor = assertNotNull(FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, file), true))
+            editor.selectionModel.setSelection(0, editor.document.textLength)
+            val active = assertNotNull(assertNotNull(service.chipLook()).activeFile)
+            assertEquals("", active.activeSelectionContent)
+            assertFalse(active.selection.isEmpty)
+            assertEquals("a\nb\n", service.editorContext()?.activeFile?.activeSelectionContent)
+        }
     }
 }
