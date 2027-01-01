@@ -27,7 +27,9 @@ pub fn addresses(host: &str, port: u16) -> io::Result<Vec<IpAddr>> {
 /// Why `ragon exec-server …` may not run at `level`, if it may not. `rest` is what follows
 /// `exec-server`. A registry that cannot be placed on the user's own network is refused too.
 pub fn remote_refusal(rest: &[String], level: Level, source: &str, resolve: impl Fn(&str, u16) -> io::Result<Vec<IpAddr>>) -> Option<String> {
-    if level != Level::On || rest.iter().any(|arg| matches!(arg.as_str(), "--help" | "-h")) {
+    if level != Level::On
+        || crate::before_separator(rest).iter().any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+    {
         return None;
     }
     let problem = crate::option_values(rest, &["--remote"]).find_map(|url| outside(url, &resolve))?;

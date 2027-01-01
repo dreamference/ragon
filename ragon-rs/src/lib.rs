@@ -1136,9 +1136,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             bail!("{}", remote_default::refusal_without_session());
         }
         if std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
-            && !user_args
-                .iter()
-                .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
+            && !has_help_or_version(&user_args)
             && let Some(index) = subcommand.filter(|&index| {
                 matches!(user_args[index].as_str(), "cloud" | "cloud-tasks" | "apply" | "a")
             })
@@ -1167,14 +1165,17 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         // with the pin for that address (#2685).
         if std::env::var_os(UPSTREAM_TESTS_ENV).is_some() {
             exec_server::unchecked_for_upstream_tests();
-        } else if let Some(index) = subcommand.filter(|&index| user_args[index].as_str() == "exec-server" && !user_args[index + 1..].iter().any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V")))
-            && let Some(remote) = option_values(&user_args[index + 1..], &["--remote"]).next()
+        } else if let Some(rest) = subcommand
+            .filter(|&index| user_args[index].as_str() == "exec-server")
+            .map(|index| before_separator(&user_args[index + 1..]))
+            && !has_help_or_version(rest)
+            && let Some(remote) = option_values(rest, &["--remote"]).next()
         {
             if let Some(key) = callers_key {
                 // SAFETY: as every other write of this start, before anything else runs.
                 unsafe { std::env::set_var(auth::API_KEY_ENV, key) }
             }
-            exec_server::prepare_exec_server_remote(remote, &user_args[index + 1..], &auth::system_resolver).await?;
+            exec_server::prepare_exec_server_remote(remote, rest, &auth::system_resolver).await?;
         }
         return Ok(args);
     }
@@ -1892,15 +1893,21 @@ fn generates_protocol(command: &Command, rest: &[String]) -> bool {
         .is_some_and(|index| APP_SERVER_GENERATORS.contains(&rest[index].as_str()))
 }
 
+fn before_separator(args: &[String]) -> &[String] {
+    &args[..args.iter().position(|arg| arg == "--").unwrap_or(args.len())]
+}
+
+fn has_help_or_version(args: &[String]) -> bool {
+    before_separator(args)
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
+}
+
 /// Tells whether a command line talks to the model at all.
 ///
 /// `subcommand` is the index [`first_command`] found.
 pub fn needs_model(command: &Command, user_args: &[String], subcommand: Option<usize>) -> bool {
-    if user_args
-        .iter()
-        .take_while(|arg| arg.as_str() != "--")
-        .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
-    {
+    if has_help_or_version(user_args) {
         return false;
     }
     let Some((index, name)) = subcommand.and_then(|index| Some((index, user_args.get(index)?))) else {
@@ -3716,7 +3723,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #7257: a literal help argument skips cloud preparation"]
     async fn literal_help_does_not_skip_cloud_preparation() {
         let mut command = Command::new("ragon").subcommand(
             Command::new("cloud").subcommand(Command::new("exec").arg(clap::Arg::new("prompt").required(true))),
@@ -3732,7 +3738,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #7257: a literal version argument skips executor preparation"]
     async fn literal_version_does_not_skip_executor_preparation() {
         assert_preparation_after_separator(
             "tests::literal_version_does_not_skip_executor_preparation",

@@ -4001,6 +4001,7 @@
 /runs/7122.sh @dreamference/quality
 /tests/test_as_team_syntax.py @dreamference/quality
 /runs/7183.sh @dreamference/agent
+/runs/7257.sh @dreamference/agent
 /runs/7117.sh @dreamference/web
 /runs/7218.sh @dreamference/desktop
 /runs/7210.sh @dreamference/quality
