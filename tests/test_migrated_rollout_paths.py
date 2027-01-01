@@ -23,7 +23,9 @@ LOOPBACK = IPv4Address(socket.INADDR_LOOPBACK)
 LAUNCHER_ENTRIES = {
     ".lock",
     "apply_patch",
+    "apply_patch.bat",
     "applypatch",
+    "applypatch.bat",
     "codex-execve-wrapper",
     "codex-linux-sandbox",
 }
@@ -287,7 +289,11 @@ async def exercise(case, h, mode):
         ("diverged", "paginated"),
         ("outside", "paginated"),
         ("repeat", "paginated"),
-        ("interrupted", "paginated"),
+        pytest.param(
+            "interrupted",
+            "paginated",
+            marks=pytest.mark.skipif(os.name == "nt", reason="requires POSIX RLIMIT_FSIZE"),
+        ),
     ],
 )
 def test_migrated_rollout(case, mode, tmp_path, claim):
@@ -301,6 +307,7 @@ def test_migrated_rollout(case, mode, tmp_path, claim):
     asyncio.run(run())
 
 
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX directory permission bits")
 def test_whole_import_failure_needs_manual_retry(tmp_path, claim):
     h = Homes(tmp_path, 1, claim)
     (h.old / "history.jsonl").write_text('{"text":"old turn"}\n')

@@ -4,7 +4,6 @@ import pytest
 from test_migrated_rollout_paths import assert_files, files
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7090: Windows patch aliases retain the random directory")
 def test_windows_batch_aliases_survive_a_repeat_start_snapshot(tmp_path):
     original = tmp_path / "tmp" / "arg0" / "codex-arg0-one"
     original.mkdir(parents=True)
@@ -17,10 +16,10 @@ def test_windows_batch_aliases_survive_a_repeat_start_snapshot(tmp_path):
 
     alias = restarted / "apply_patch.bat"
     alias.write_bytes(b"changed")
-    with pytest.raises(AssertionError, match="apply_patch.bat"):
+    with pytest.raises(AssertionError, match=r"apply_patch\.bat"):
         assert_files(tmp_path, expected, repeat_start=True)
     alias.write_bytes(b"fixture launcher")
 
     (restarted / "unexpected.bat").write_bytes(b"untracked")
-    with pytest.raises(AssertionError, match="unexpected.bat"):
+    with pytest.raises(AssertionError, match=r"unexpected\.bat"):
         assert_files(tmp_path, expected, repeat_start=True)
