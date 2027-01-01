@@ -3802,3 +3802,5 @@
 /runs/6865.sh                                    @dreamference/messengers
 /runs/6866.sh                                    @dreamference/messengers
 /runs/6940.sh                                    @dreamference/messengers
+/tests/test_messenger_no_accounts.py             @dreamference/quality
+/runs/6870.sh                                    @dreamference/messengers
