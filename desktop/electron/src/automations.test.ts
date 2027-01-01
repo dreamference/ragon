@@ -567,7 +567,7 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it.fails("saves locally when the Web record is missing and its default port is busy (bug #7064)", async () => {
+  it("saves locally when the Web record is missing and its default port is busy (bug #7064)", async () => {
     const { home, codexHome, cleanup } = tempHome();
     const webDir = privateWebDir(codexHome);
     fs.writeFileSync(path.join(webDir, "token"), "fixture-token\n");
@@ -593,14 +593,13 @@ describe("desktop automations bridge", () => {
     const { home, codexHome, cleanup } = tempHome();
     const defaultPort = 3100;
     let stoppedPort: number | undefined;
-    let defaultPortBusy = true;
     const probe = vi.spyOn(net, "createConnection").mockImplementation(((options: net.TcpNetConnectOpts) => {
       if (options.port !== defaultPort && options.port !== stoppedPort) {
         throw new Error(`Unexpected probe on port ${options.port}`);
       }
       const socket = new net.Socket();
       process.nextTick(() => {
-        if (options.port === defaultPort && defaultPortBusy) {
+        if (options.port === defaultPort) {
           socket.emit("connect");
         } else {
           socket.destroy(Object.assign(new Error("Connection refused"), { code: "ECONNREFUSED" }));
@@ -626,9 +625,9 @@ describe("desktop automations bridge", () => {
 
       await expect(save()).rejects.toThrow(message);
       fs.unlinkSync(path.join(webDir, "server.json"));
-      await expect(save()).rejects.toThrow("The app could not verify ragon web.");
-      defaultPortBusy = false;
+      probe.mockClear();
       await expect(save()).rejects.toThrow(message);
+      expect(probe).not.toHaveBeenCalled();
       expect(fs.existsSync(path.join(codexHome, "automations", daily.id, "automation.toml"))).toBe(false);
     } finally {
       probe.mockRestore();

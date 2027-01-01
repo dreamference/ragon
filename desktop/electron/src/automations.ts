@@ -22,7 +22,6 @@ import { parseToml } from "./toml";
 
 export type AutomationHttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
 
-const DEFAULT_WEB_PORT = 3100;
 const LOGIN_CODE_LIFETIME_SECS = 60;
 const MAX_ID_LEN = 128;
 const MAX_SLUG_LEN = 121;
@@ -1098,8 +1097,7 @@ interface WebEndpoint {
 const DESKTOP_TLS_NAME = "ragon-desktop.localhost";
 const WEB_IDENTITY_ERROR = "The app could not verify ragon web. Update or restart ragon web and try again.";
 
-function runningWebEndpoint(codexHome: string): WebEndpoint {
-  const fallback = { port: DEFAULT_WEB_PORT, certificate: null };
+function runningWebEndpoint(codexHome: string): WebEndpoint | null {
   const state = path.join(codexHome, "web");
   const uid = process.getuid?.();
   let fd: number | undefined;
@@ -1122,7 +1120,7 @@ function runningWebEndpoint(codexHome: string): WebEndpoint {
       certificate: typeof raw.desktop_certificate === "string" && raw.desktop_certificate ? raw.desktop_certificate : null,
     };
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw new LocalWebRefused(WEB_IDENTITY_ERROR);
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
@@ -1387,6 +1385,11 @@ function authenticatedSession({ port, certificate, cookie }: AppSession): WebSes
  */
 export async function localWebSession(codexHome: string, fresh = false, renew?: RenewSignIn): Promise<WebSession | null> {
   const endpoint = runningWebEndpoint(codexHome);
+  if (!endpoint) {
+    signingIn = null;
+    closeLocalWebSession();
+    return null;
+  }
   const { port, certificate } = endpoint;
   if (cachedSession && !fresh && cachedSession.codexHome === codexHome && cachedSession.port === port && cachedSession.certificate === certificate) {
     return authenticatedSession(cachedSession);
@@ -1608,9 +1611,9 @@ export async function automationsRequest(
   // A Mac Web scheduler can leave a recent tick behind when it stops.
   // Homes without Web state, or with the standalone scheduler installed, can still use its tick.
   const standalone = path.join(homeDir, "Library", "LaunchAgents", "ai.dreamference.ragon-automations.plist");
-  if (why === null && platform === "darwin" && !fs.existsSync(standalone) && fs.existsSync(path.join(webState, "token")) &&
-      (!fs.existsSync(path.join(webState, "server.json")) || await listenerAbsent(runningWebEndpoint(codexHome).port))) {
-    why = nothingRunsHere(platform);
+  if (why === null && platform === "darwin" && !fs.existsSync(standalone) && fs.existsSync(path.join(webState, "token"))) {
+    const endpoint = runningWebEndpoint(codexHome);
+    if (!endpoint || await listenerAbsent(endpoint.port)) why = nothingRunsHere(platform);
   }
   if (webOnly) {
     const ownHome = path.join(homeDir, ".ragon");
