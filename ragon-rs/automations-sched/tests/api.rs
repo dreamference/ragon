@@ -2443,55 +2443,25 @@ fn run_completion_and_mark_preserve_latest_result_and_pin() {
     server1.join().unwrap();
     let stored1 = store.load_run("hb-pin", "run-1").unwrap();
 
-    // Interleaving 2: hold the store lock so a concurrent mark waits on it (after its unlocked read
-    // on unfixed code, or before a locked mark on fixed code), finish the run on a fresh lock file,
-    // then let the mark finish.
+    // Interleaving 2: pause the mark at the same store lock the runner uses. The old mark
+    // has already read Running at this point; the atomic mark has yet to read anything.
     let (mut child2, release2, server2) =
         spawn_paused_run(&runner, &home, &store, "hb-pin", "run-2", &sock_dir.path().join("s2.sock"));
-    let lock_path = store.codex_home().join("ragon-automations/.lock");
-    let hold = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(&lock_path)
-        .unwrap();
+    let hold = std::fs::OpenOptions::new().read(true).write(true).open(store.lock_path()).unwrap();
     hold.lock().unwrap();
-    #[cfg(target_os = "linux")]
-    let hold_id = {
-        use std::os::unix::fs::MetadataExt as _;
-        let meta = hold.metadata().unwrap();
-        (meta.dev(), meta.ino())
-    };
+    let (at_lock, wait_at_lock) = mpsc::sync_channel(0);
+    let (completed, wait_for_completion) = mpsc::sync_channel(0);
     let api_for_mark = api.clone();
     let mark_thread = std::thread::spawn(move || {
+        AutomationStore::before_next_lock_for_test(move |file| {
+            assert!(matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            at_lock.send(()).unwrap();
+            wait_for_completion.recv_timeout(Duration::from_secs(30)).unwrap();
+        });
         ask(&api_for_mark, "POST", "/api/automations/runs/run-2/pin", json!({"value": true}))
     });
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let count = std::fs::read_dir("/proc/self/fd")
-                .unwrap()
-                .flatten()
-                .filter(|entry| {
-                    std::fs::metadata(entry.path())
-                        .is_ok_and(|meta| (meta.dev(), meta.ino()) == hold_id)
-                })
-                .count();
-            if count >= 2 {
-                break;
-            }
-            assert!(Instant::now() < deadline, "mark thread did not open store lock");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    #[cfg(not(target_os = "linux"))]
-    std::thread::sleep(Duration::from_millis(100));
-
-    std::fs::remove_file(&lock_path).unwrap();
+    wait_at_lock.recv_timeout(Duration::from_secs(10)).unwrap();
+    hold.unlock().unwrap();
     release2.send("Second completed result.").unwrap();
     assert!(child2.wait().unwrap().success());
     server2.join().unwrap();
@@ -2501,8 +2471,7 @@ fn run_completion_and_mark_preserve_latest_result_and_pin() {
         (RunState::Done, Some("Second completed result."))
     );
 
-    let _ = hold.unlock();
-    drop(hold);
+    completed.send(()).unwrap();
     let pin2 = mark_thread.join().unwrap();
     assert_eq!(pin2.status, 200, "{:?}", pin2.body);
     let stored2 = store.load_run("hb-pin", "run-2").unwrap();

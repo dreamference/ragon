@@ -43,5 +43,6 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "syn
 libc = "0.2.182"
 
 [dev-dependencies]
+ragon-automations = { path = "../automations", features = ["test-lock-hook"] }
 rcgen = { version = "0.14.7", default-features = false, features = ["ring", "pem"] }
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std"] }

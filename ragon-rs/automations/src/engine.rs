@@ -1966,7 +1966,24 @@ pub(crate) struct FileLock {
     file: fs::File,
 }
 
+#[cfg(feature = "test-lock-hook")]
+type LockHook = Box<dyn FnOnce(&fs::File)>;
+
+#[cfg(feature = "test-lock-hook")]
+thread_local! {
+    static BEFORE_LOCK: std::cell::RefCell<Option<LockHook>> = std::cell::RefCell::new(None);
+}
+
 impl AutomationStore {
+    /// Runs once on this thread, after opening the next writer lock and before acquiring it.
+    #[cfg(feature = "test-lock-hook")]
+    #[doc(hidden)]
+    pub fn before_next_lock_for_test(hook: impl FnOnce(&fs::File) + 'static) {
+        BEFORE_LOCK.with(|slot| {
+            assert!(slot.borrow_mut().replace(Box::new(hook)).is_none());
+        });
+    }
+
     fn open_lock_file(&self) -> Result<fs::File> {
         let lock_path = self.lock_path();
         if let Some(parent) = lock_path.parent() {
@@ -1984,6 +2001,10 @@ impl AutomationStore {
 
     pub(crate) fn acquire_lock(&self) -> Result<FileLock> {
         let file = self.open_lock_file()?;
+        #[cfg(feature = "test-lock-hook")]
+        if let Some(hook) = BEFORE_LOCK.with(|slot| slot.borrow_mut().take()) {
+            hook(&file);
+        }
         file.lock()?;
         Ok(FileLock { file })
     }
