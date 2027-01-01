@@ -1247,9 +1247,10 @@ fn copy_sources(repo: &Repo, root_dir: &Path, copy: &Path) -> String {
         sh_quote(&copy.to_string_lossy()),
     );
     let list = if repo.is_git {
-        // A gitlink names a directory. Only copy the listed paths, without descending into
-        // a different checkout.
-        format!("git -C {root} ls-files -z > {files} && tar -C {root} --no-recursion --null -T {files} -cf -")
+        // A checked-out submodule is listed file by file, as git tracks it there, because a
+        // project here may build against it. One that is not checked out is listed as its
+        // directory, and no directory is descended into.
+        format!("git -C {root} ls-files -z --recurse-submodules > {files} && tar -C {root} --no-recursion --null -T {files} -cf -")
     } else {
         format!("tar -C {root} --exclude=./target --exclude=./build --exclude=./bin --exclude=./obj --exclude=./node_modules --exclude=./.gradle -cf - .")
     };
@@ -2134,7 +2135,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #7057"]
     fn java_and_dotnet_plans_keep_the_files_of_a_checked_out_submodule() {
         let (dir, repo) = make_repo(&[
             ("App.csproj", "<Project><ItemGroup><ProjectReference Include=\"vendor/lib/Lib.csproj\" /></ItemGroup></Project>"),
