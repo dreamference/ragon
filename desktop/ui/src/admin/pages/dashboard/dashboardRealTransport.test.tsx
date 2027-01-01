@@ -155,3 +155,10 @@ it("says that memory is unavailable on a running node that could not measure it 
   const memory = [...host.querySelectorAll("dt")].find(item => item.textContent === "Memory")!.nextElementSibling!;
   expect(memory.textContent).toBe("Unavailable");
 });
+
+it("bug #4231: a card read from the node is not labelled primary when none is named", async () => {
+  named = null;
+  await show();
+  await until(() => expect(host.textContent).toContain("0.9.12"));
+  expect(host.innerHTML).not.toContain("<span>Primary ·");
+});
