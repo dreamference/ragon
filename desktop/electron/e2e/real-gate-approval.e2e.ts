@@ -17,6 +17,7 @@ import path from "node:path";
 import { packagedAppExecutable } from "../src/real-ragon";
 import { closeDriven, launchOverCdp, welcomed, type DrivenApp } from "./debug-port";
 import { messageItem, shellCallItem, startStub, type ShellCallOption, type Stub } from "./real-stub";
+import { withWindowsSandbox } from "./windows-sandbox";
 
 const out = path.join(__dirname, "..", "out");
 const exe = packagedAppExecutable(out);
@@ -73,7 +74,10 @@ test.describe("Work command approval and Read only against the real ragon app-se
 
   const launchWorkApp = async (stubUrl: string): Promise<DrivenApp> => {
     expect(exe, "no packaged app: run `npm run package` first").not.toBeNull();
-    app = await launchOverCdp(exe!, { DREAMFERENCE_VLLM_HOST: stubUrl, RAGON_HIDDEN: "1" }, 90_000, welcomed);
+    app = await launchOverCdp(exe!, { DREAMFERENCE_VLLM_HOST: stubUrl, RAGON_HIDDEN: "1" }, 90_000, (home) => {
+      welcomed(home);
+      withWindowsSandbox(home);
+    });
     return app;
   };
 

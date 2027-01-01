@@ -2130,6 +2130,8 @@
 /tests/coverage/mutation_sample.json        @dreamference/quality
 /tests/coverage/mutation_security.json      @dreamference/quality
 /desktop/electron/e2e/real-gate-approval.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/windows-sandbox.ts        @dreamference/desktop
+/desktop/electron/src/windows-sandbox.test.ts   @dreamference/desktop
 /desktop/electron/src/real-stub.test.ts         @dreamference/desktop
 /desktop/electron/e2e/private-clipboard.ts      @dreamference/desktop
 /desktop/electron/e2e/app-upgrade.e2e.ts         @dreamference/desktop
