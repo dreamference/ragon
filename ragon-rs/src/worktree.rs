@@ -3035,6 +3035,31 @@ mod tests {
         command(&fixture.home(), &fixture.repo(), &format!("discard {}", session.id), false)
     }
 
+    #[test]
+    #[ignore = "bug #7120: discard deletes noncanonical marker names"]
+    fn discard_keeps_noncanonical_usage_markers() {
+        let fixture = Fixture::new("discard-noncanonical-markers");
+        let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        let marker = session.home.join(format!("{USER_PREFIX}{}", session.pid));
+        let with_plus = session.home.join(format!("{USER_PREFIX}+{}", session.pid));
+        let with_zero = session.home.join(format!("{USER_PREFIX}0{}", session.pid));
+        for file in [&marker, &with_plus, &with_zero] {
+            std::fs::write(file, "preserve custom files").unwrap();
+        }
+
+        let (lines, code) = discard_by_id(&fixture, &session);
+
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(!session.checkout.exists() && !marker.exists(), "{lines:?}");
+        for file in [&with_plus, &with_zero] {
+            let name = file.file_name().unwrap().to_string_lossy();
+            assert!(file.is_file(), "{name} was removed: {lines:?}");
+            assert!(lines.join("\n").contains(name.as_ref()), "{lines:?}");
+        }
+    }
+
     /// A finished session with `staged` in the index and `work` in the file; the index alone has the staged text.
     fn session_with_staged(fixture: &Fixture, staged: &str, work: Option<&str>) -> Session {
         let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
