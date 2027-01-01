@@ -654,6 +654,25 @@ async fn a_listener_that_ends_is_replaced_soon() {
     assert_eq!(node.world.attached.lock().unwrap().len(), 2);
 }
 
+/// A pending host lookup must not delay replacing a listener whose connection ended.
+#[tokio::test]
+#[ignore = "bug #7201"]
+async fn a_listener_that_ends_during_a_slow_host_lookup_is_replaced_soon() {
+    let mut node = Node::settled().await;
+    let (release, held) = oneshot::channel();
+    *node.world.held_hosts.lock().unwrap() = Some(held);
+    node.pass(31).await;
+
+    let host = node.world.host.clone();
+    host.seen.lock().unwrap().clear();
+    host.says.send(Value::Null).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), host.heard("thread/read", Some("running")))
+        .await
+        .expect("the linked host should be listening again while the lookup is held");
+    node.tells_a_turn_after(0).await;
+    release.send(()).expect("the original lookup should still be held");
+}
+
 /// Switched off until the listener has stopped, and on again while the accounts service, asked for the
 /// browser's sign-in, does not answer: a turn on the linked host is told meanwhile.
 #[tokio::test]
