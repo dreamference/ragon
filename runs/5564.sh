@@ -38,9 +38,20 @@ cd "$fixture/ide/vscode"
 checked vscode-install npm ci --ignore-scripts --no-audit --no-fund
 checked vscode-typecheck npm run typecheck
 # The package script builds and runs the full suite against the generated VSIX.
-checked vscode-build-and-test npm run package
-checked vscode-signer node_modules/@vscode/vsce-sign/bin/vsce-sign --help
+checked vscode-build-and-test env VITEST_MAX_WORKERS=4 npm run package
+checked vscode-signer node_modules/@vscode/vsce-sign/bin/vsce-sign generatemanifest \
+    --package ./*.vsix --output "$fixture/vscode.signature.manifest"
+test -s "$fixture/vscode.signature.manifest"
 
 cd "$fixture/desktop/ui"
-checked ui-test npm test -- --maxWorkers=4
+ui_shards=()
+for shard in 1 2 3 4; do
+    checked "ui-test-$shard" npm test -- --maxWorkers=1 "--shard=$shard/4" &
+    ui_shards+=("$!")
+done
+ui_status=0
+for shard_pid in "${ui_shards[@]}"; do
+    wait "$shard_pid" || ui_status=1
+done
+test "$ui_status" -eq 0
 finish_run
