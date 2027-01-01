@@ -42,11 +42,13 @@ def receipt(tmp_path, monkeypatch):
     monkeypatch.setattr(signal_device, "other_daemon", lambda *args: None, raising=False)
     monkeypatch.setattr(bridge, "RAGON", tmp_path / "ragon")
 
-    def made(telegram, signal, *options) -> Path:
+    monkeypatch.setattr(live, "tested_build", lambda cache: {"source": "release"})
+
+    def made(telegram, signal, *options, published=False) -> Path:
         monkeypatch.setattr(live, "run_telegram", telegram)
         monkeypatch.setattr(live, "run_signal", signal)
-        argv = ["run.py", "run", "--ragon", str(tmp_path / "ragon"), "--commit", COMMIT, *options]
-        monkeypatch.setattr(sys, "argv", argv)
+        build = [] if published else ["--ragon", str(tmp_path / "ragon"), "--commit", COMMIT]
+        monkeypatch.setattr(sys, "argv", ["run.py", "run", *build, *options])
         try:
             live.main()
         except SystemExit as err:
@@ -201,6 +203,32 @@ def test_a_later_red_of_the_same_commit_takes_the_green_away(receipt, variable):
     path = receipt(_half("telegram", "fail"), GREEN[1])
     _refused(_gate(path), "telegram: fail")
     _refused(_gate(None, MESSENGER_LIVE_RECEIPT=variable()[-1]), "telegram: fail")
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_an_outstanding_daily_red_blocks_a_green_candidate(receipt, variable, legacy):
+    receipt(_half("telegram", "fail"), GREEN[1], published=True)
+    marker = gate.marker_path()
+    assert marker.exists()
+    if legacy:
+        marker.write_text(
+            "Live messenger test failed\nfailed: telegram: rich answer\nsource: release\n"
+        )
+
+    candidate = receipt(*GREEN)
+    assert marker.exists()
+    assert json.loads((candidate.parent / "latest.json").read_text())["exit_code"] == 0
+    handed = variable()[-1]
+    assert json.loads(handed)["messengers"] == {"telegram": "pass", "signal": "pass"}
+    _refused(_gate(None, MESSENGER_LIVE_RECEIPT=handed), "exit 1")
+    _refused(_gate(candidate), "exit 1")
+    assert not (gate.state_dir() / gate.HANDED_OVER).exists(), "no green to renew"
+
+    receipt(*GREEN, published=True)
+    assert not marker.exists()
+    candidate = receipt(*GREEN)
+    assert _gate(candidate).returncode == 0
+    assert _gate(None, MESSENGER_LIVE_RECEIPT=variable()[-1]).returncode == 0
 
 
 def test_a_run_withdraws_the_last_green_before_it_asks_anything(receipt, variable):
