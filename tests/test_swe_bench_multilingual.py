@@ -468,6 +468,24 @@ def test_the_agent_check_applies_the_test_patch_and_the_fix_before_the_tests(mac
     assert all(execs[i][execs[i].index("-u") + 1] != "0" for i in applies)
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6825: agent check repository ownership")
+def test_the_agent_check_prepares_git_ownership_before_running_as_the_agent(machine, monkeypatch):
+    docker, _ = machine
+    monkeypatch.setattr(swe_bench_image_builder.os, "getuid", lambda: 1234, raising=False)
+    monkeypatch.setattr(swe_bench_image_builder.os, "getgid", lambda: 1235, raising=False)
+    checked = dict(ROWS[0], test_patch="diff --git a/t b/t\n")
+    assert SweBenchImageBuilder.agent_check(checked, f"{BUILT}:redis-redis-1", "/usr/bin") is None
+
+    execs = [call for call in docker.calls if call[0] == "exec"]
+    apply = next(i for i, call in enumerate(execs) if "apply" in call)
+    user = "1234:1235"
+    container = execs[apply][execs[apply].index("git") - 1]
+    assert ["exec", "-u", "0", container, "chown", user, "/testbed", "/testbed/.git"] in execs[:apply]
+    assert execs[apply][execs[apply].index("-u") + 1] == user
+    test = next(call for call in execs[apply + 1 :] if "bash" in call)
+    assert test[test.index("-u") + 1] == user
+
+
 def test_the_agent_check_notes_a_silent_test_command_timeout(machine):
     docker, _ = machine
     plain_exec = docker._exec
