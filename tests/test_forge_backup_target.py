@@ -34,7 +34,10 @@ def whole_set(
     name: str,
     note: bytes = b"",
     *,
-    sql: bytes = b"CREATE TABLE `user` (`id` INTEGER PRIMARY KEY, `name` TEXT);\n",
+    sql: bytes = (
+        b"CREATE TABLE `user` (`id` INTEGER PRIMARY KEY, `name` TEXT, `lower_name` TEXT);\n"
+        b"CREATE TABLE `repository` (`owner_id` INTEGER, `lower_name` TEXT, `status` INTEGER);\n"
+    ),
 ) -> dict[str, bytes]:
     """The files of the smallest set that restores, of a forge without repositories."""
     dump = io.BytesIO()

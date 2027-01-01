@@ -337,7 +337,8 @@ def test_a_set_keeps_its_refs_and_private_secrets_bundles_small_repositories_and
     assert forge_backup.DENYLIST_KEY not in json.loads(secrets.read_text()), (
         "an empty value is left out"
     )
-    assert [Path(argv[argv.index("create") + 2]).name for argv in bundled] == ["o__small.bundle"]
+    bundles = [Path(argv[argv.index("create") + 2]).name for argv in bundled if "bundle" in argv]
+    assert bundles == ["o__small.bundle"]
     assert not older.exists(), "an older set is replaced"
     assert other.is_dir(), "a folder that is not a set is left alone"
 
