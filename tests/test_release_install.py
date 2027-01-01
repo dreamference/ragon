@@ -684,6 +684,10 @@ def run_install(
         "RAGON_LINGER_DIR": str(Path(home) / "linger"),
         # Not this machine's own kernel setting: a test that wants the restriction writes one.
         "RAGON_USERNS_SYSCTL": str(Path(home) / "no-userns-sysctl"),
+        # Nor its network route and power supply: see `network_and_power`.
+        "RAGON_NET_ROUTE": str(Path(home) / "no-route"),
+        "RAGON_NET_CLASS": str(Path(home) / "no-net"),
+        "RAGON_POWER_SUPPLY": str(Path(home) / "no-power"),
         **(env_extra or {}),
     }
     if token:
@@ -1794,6 +1798,137 @@ def test_a_first_machine_shows_nothing_of_a_cluster_but_the_quiet_line(
     for word in ("cluster", "primary", "frontdoor", "pairing"):
         assert word not in rest, word
     assert not (tmp_path / ".config/dreamference/config.toml").exists()
+
+
+# FRONTDOOR 2.1.1: what a machine that becomes the primary is told (#5572).
+FIRST_ADVICE = (
+    "The first node is the primary until an administrator moves it."
+    " Choose a machine connected by cable that stays on."
+)
+ON_WIFI = "This machine is on Wi-Fi."
+ON_BATTERY = "This machine is on battery."
+ON_BOTH = "This machine is on Wi-Fi and on battery."
+# As in /proc/net/route, whose addresses are hexadecimal; the last column but three is the metric.
+ROUTES = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"
+DEFAULT_ROUTE = "{} 00000000 0100A8C0 {} 0 0 {} 00000000 0 0 0\n"
+ONLY_LINUX = pytest.mark.skipif(
+    sys.platform != "linux", reason="a primary is a Linux machine, looked at with Linux's tools"
+)
+
+
+def network_and_power(home, routes, supplies):
+    """A machine's route table, its two adapters (eth0 wired, wlan0 Wi-Fi) and its power supplies."""
+    root = Path(home) / "machine"
+    (root / "net/eth0").mkdir(parents=True)
+    (root / "net/wlan0/phy80211").mkdir(parents=True)
+    (root / "power").mkdir()
+    table = ROUTES + "wlan0 0000A8C0 00000000 0001 0 0 1 00FFFFFF 0 0 0\n"
+    table += "".join(DEFAULT_ROUTE.format(*route) for route in routes)
+    (root / "route").write_text(table, encoding="utf-8")
+    for name, values in supplies.items():
+        (root / "power" / name).mkdir()
+        for key, value in values.items():
+            (root / "power" / name / key).write_text(value + "\n", encoding="utf-8")
+    return {
+        **DOCKER_USER,
+        "RAGON_NET_ROUTE": str(root / "route"),
+        "RAGON_NET_CLASS": str(root / "net"),
+        "RAGON_POWER_SUPPLY": str(root / "power"),
+    }
+
+
+WIRED = [("eth0", "0003", 100), ("wlan0", "0003", 600)]
+WIFI = [("eth0", "0003", 700), ("wlan0", "0003", 600)]
+MAINS = {
+    "AC": {"type": "Mains", "online": "1"},
+    "BAT0": {"type": "Battery", "status": "Discharging"},
+}
+UNPLUGGED = {
+    "AC": {"type": "Mains", "online": "0"},
+    "BAT0": {"type": "Battery", "status": "Discharging"},
+}
+# A mouse has a battery too, and a desktop may have no supply of its own in the list.
+MOUSE = {"hid0": {"type": "Battery", "scope": "Device", "status": "Discharging"}}
+
+
+@ONLY_LINUX
+@pytest.mark.xfail(strict=True, reason="bug #5572: a first machine gets no advice on its network")
+@pytest.mark.parametrize("terminal", ["1\n", None], ids=["asked", "unattended"])
+@pytest.mark.parametrize(
+    "routes, supplies, seen",
+    [
+        (WIRED, MAINS, None),
+        (WIFI, MAINS, ON_WIFI),
+        (WIRED, UNPLUGGED, ON_BATTERY),
+        (WIFI, UNPLUGGED, ON_BOTH),
+        (WIFI, MOUSE, ON_WIFI),
+        # A route that is down or refuses is not the active one.
+        ([("wlan0", "0002", 1), ("wlan0", "0201", 2), ("eth0", "0003", 100)], {}, None),
+        ([], {}, None),
+    ],
+    ids=["cable", "wifi", "battery", "both", "mouse", "inactive", "unknown"],
+)
+def test_a_first_machine_is_advised_to_be_on_a_cable_and_to_stay_on(
+    tmp_path, release_server, routes, supplies, seen, terminal
+):
+    """FRONTDOOR 2.1.1: before the question, or as a line of an unattended setup; it changes nothing."""
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        gpu="NVIDIA GB10",
+        env_extra=network_and_power(tmp_path, routes, supplies),
+        terminal_input=terminal,
+    )
+    out = result.stdout
+    assert result.returncode == 0, out + result.stderr
+    # Its door is what makes it the primary.
+    assert "node door --install --yes" in admin_calls(tmp_path)
+    assert out.count(FIRST_ADVICE) == 1, out
+    assert [text for text in (ON_WIFI, ON_BATTERY, ON_BOTH) if text in out] == [seen] * bool(seen)
+    assert out.count(WORDS["question"]) == (terminal is not None)
+    if terminal is not None:
+        assert out.index(FIRST_ADVICE) < out.index(WORDS["question"])
+        assert seen is None or out.index(seen) < out.index(WORDS["question"])
+
+
+@ONLY_LINUX
+@pytest.mark.xfail(strict=True, reason="bug #5572: a first machine gets no advice on its network")
+@pytest.mark.parametrize("stuck", ["RAGON_NET_ROUTE", "RAGON_POWER_SUPPLY"])
+def test_a_machine_that_does_not_say_how_it_is_connected_is_set_up_all_the_same(
+    tmp_path, release_server, stuck
+):
+    """A file that never answers (a pipe nobody writes to) ends the look, never the setup."""
+    env = network_and_power(tmp_path, WIFI, UNPLUGGED)
+    pipe = Path(env[stuck])
+    if stuck == "RAGON_POWER_SUPPLY":
+        pipe = pipe / "AC/online"
+    pipe.unlink()
+    os.mkfifo(pipe)
+    result = run_install(tmp_path, release_server(node_release()), gpu="NVIDIA GB10", env_extra=env)
+    out = result.stdout
+    assert result.returncode == 0, out + result.stderr
+    assert "node door --install --yes" in admin_calls(tmp_path)
+    assert out.count(FIRST_ADVICE) == 1, out
+    assert "This machine is on" not in out
+
+
+@pytest.mark.parametrize("kind", ["client", "joins", "again"])
+def test_only_a_first_machine_is_advised_on_its_network(tmp_path, release_server, kind):
+    """FRONTDOOR 2.1.1: not a client, not a node somebody pairs, not one that was set up before."""
+    env = network_and_power(tmp_path, WIFI, UNPLUGGED)
+    args = ["--role", "client"] if kind == "client" else []
+    if kind == "joins":
+        env["RAGON_JOINS_CLUSTER"] = "1"
+    if kind == "again":
+        (tmp_path / ".config/dreamference").mkdir(parents=True)
+        (tmp_path / ".config/dreamference/node-id").write_text("5f0c1f5e\n", encoding="utf-8")
+    server = release_server(node_release())
+    result = run_install(
+        tmp_path, server, *args, gpu="NVIDIA GB10", env_extra=env, terminal_input="1\n"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "The first node is the primary" not in result.stdout
+    assert "This machine is on" not in result.stdout
 
 
 @pytest.mark.parametrize("request_code, paired", [("0", True), ("1", False), ("130", False)])

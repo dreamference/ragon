@@ -521,6 +521,8 @@ def test_the_node_installer_asks_the_question_of_every_installer_in_the_same_wor
     for key in ("found", "none_found", "offer_first"):
         assert f'const {key.upper()}: &str = "{words[key]}";' in request
     assert shown == {key: words[key] for key in shown}
+    # A Windows machine works alone: the advice for a primary is not for it (FRONTDOOR 2.1.1).
+    assert "The first node is the primary" not in INSTALL
 
 
 def test_the_question_comes_after_the_checks_and_the_request_after_the_install() -> None:

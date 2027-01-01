@@ -2331,6 +2331,7 @@ def test_a_mac_is_asked_in_the_words_of_every_installer(tmp_path, release_server
         assert WORDS[key] in result.stdout, key
     # Not true of a Mac: it keeps no accounts for others, and no machine can be added to it.
     assert WORDS["first_note"] not in result.stdout and WORDS["grow_note"] not in result.stdout
+    assert "The first node is the primary" not in result.stdout
     assert pairing_calls(tmp_path) == []
     assert (saved(tmp_path, "install-kind"), saved(tmp_path, "joins-cluster")) == ("first\n", None)
 
