@@ -58,6 +58,7 @@ def _toolchain_of_the_service_test(tmp_path: Path, rustup: bool = True, **env: s
     )
     _program(
         programs / "cargo.exe",
+        f'printf %s "${{RUSTUP_TOOLCHAIN-}}" > "{out}/cargo-toolchain"\n'
         'echo \'{"reason":"compiler-artifact","target":{"name":"scheduler"},'
         f'"profile":{{"test":true}},"executable":"{built}"}}\'\n',
     )
@@ -78,7 +79,10 @@ def _toolchain_of_the_service_test(tmp_path: Path, rustup: bool = True, **env: s
         check=False,
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    return (out / "toolchain").read_text(encoding="utf-8")
+    nested = (out / "toolchain").read_text(encoding="utf-8")
+    initial = (out / "cargo-toolchain").read_text(encoding="utf-8")
+    assert initial == nested
+    return nested
 
 
 def test_the_nested_build_is_given_the_active_toolchain(tmp_path):
