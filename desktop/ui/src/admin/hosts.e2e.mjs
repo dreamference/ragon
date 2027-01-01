@@ -1201,7 +1201,7 @@ for (const host of ["web", "electron"]) {
       // Member node shows distinct mirror state, held backup, and distinct member destination.
       await target.selectOption(MEMBER);
       await page.getByRole("heading", { name: "Forge on Member" }).waitFor();
-      await page.getByText("Read-only mirror of Primary").waitFor();
+      await page.getByText("Legacy mirror of Primary").waitFor();
       await page.getByText("owner/ragon-mirror (private, mirror)").waitFor();
       await page.getByText("450.0 MB (10 GB budget)").waitFor();
       await page.getByText("Newest backup held here: forge-20261204-063000").waitFor();

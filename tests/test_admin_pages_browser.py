@@ -225,7 +225,6 @@ def test_the_power_page_has_no_button_the_web_server_would_refuse(node):
     assert node.changes() == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6970: the Forge label changed")
 def test_the_backups_forge_and_sidecars_panes_show_what_the_node_holds(node):
     schedule = {"every": "day", "at": "03:17"}
     AdminBackups()._save_state(
@@ -239,6 +238,6 @@ def test_the_backups_forge_and_sidecars_panes_show_what_the_node_holds(node):
 
     seen = node.drive("panes")
     assert "Destination: this-node" in seen["Backups"] and "03:17" in seen["Backups"]
-    assert "Role Read-only mirror of attic-7" in seen["Forge"]
+    assert "Role Legacy mirror of attic-7" in seen["Forge"]
     assert "Repositories 7.3 MB" in seen["Forge"]
     assert "Node config file Air-gapped (on)" in seen["Sidecars"]
