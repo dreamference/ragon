@@ -246,6 +246,24 @@ def test_a_source_written_as_a_reference_link_counts_when_it_leads_to_the_web(
     assert Publication("notes", tmp_path).check(block) == code
 
 
+@pytest.mark.parametrize("label", ["Terminal-Bench 2.0", "Terminal-Bench 2.0 tasks"])
+def test_a_benchmark_with_a_version_is_not_the_figure(
+    publication: Publication, label: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    row = ("GPT-5", "62.5 %", (label, "https://benchmark.example"), "")
+    assert publication.check(("A block", [row], DISCLOSURE)) == 1
+    assert "GPT-5 has no source link" in "".join(capsys.readouterr())
+
+
+@pytest.mark.parametrize("kind", ["docs", "site"])
+def test_a_column_without_a_title_is_not_the_source(
+    tmp_path: Path, kind: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    block = ("A block", [HOSTED], DISCLOSURE, (*HEAD[:3], ""))
+    assert Publication(kind, tmp_path).check(block, lang="xx") == 1
+    assert "GPT-5 has no source link" in "".join(capsys.readouterr())
+
+
 @pytest.mark.parametrize("kind", ["docs", "site"])
 def test_a_translated_source_column_counts(tmp_path: Path, kind: str) -> None:
     block = ("Vergleich", [HOSTED], GERMAN, ("Modell", "Ergebnis", "Benchmark", "Quelle"))
