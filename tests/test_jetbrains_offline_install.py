@@ -1,13 +1,19 @@
 import importlib.util
 import os
+import signal
 import stat
 import subprocess
+import sys
 import zipfile
 from pathlib import Path, PureWindowsPath
 from unittest.mock import Mock
 
 import pytest
 from test_jetbrains_packaging import ROOT, make_zip
+
+OLD_AGE = 2 * 60 * 60
+REAL_RUN = subprocess.run
+INSTALLER_COMMAND = "python3 scripts/jetbrains_offline_install.py plugin.zip"
 
 
 @pytest.fixture
@@ -35,7 +41,8 @@ def bundle(installer, tmp_path, monkeypatch):
     lock.write_text(f"SIGNER_SHA256={installer.sha256_of(signer)}\n")
     monkeypatch.setattr(installer, "SIGNER_LOCK", lock)
     monkeypatch.setattr(installer.shutil, "which", lambda name: "/fixture/java")
-    monkeypatch.setattr(installer.subprocess, "run", Mock())
+    # The signer's answer is not read; a process list shows a computer without another installer.
+    monkeypatch.setattr(installer.subprocess, "run", Mock(return_value=process_list()))
     return plugin, signer, certificate, plugins
 
 
@@ -54,6 +61,11 @@ def run_install(installer, bundle, *, sha256=None):
             str(plugins),
         ]
     )
+
+
+def process_list(*processes):
+    """Answer like the system's process list: process, parent and command line."""
+    return subprocess.CompletedProcess([], 0, stdout="\n".join(["1 0 /sbin/init", *processes]))
 
 
 def old_marker(plugins, *, age=0):
@@ -373,24 +385,44 @@ def test_replacement_restores_previous_version_on_rename_error(installer, bundle
     assert jar.read_bytes() != original
 
 
+@pytest.mark.xfail(
+    strict=True, reason="bug #6351: a fresh marker of a killed older installer blocks the next run"
+)
 def test_a_lock_left_by_a_killed_run_does_not_block_the_next(installer, bundle):
     _, _, _, plugins = bundle
-    old_marker(plugins, age=2 * 60 * 60)
+    old_marker(plugins)
 
     assert run_install(installer, bundle) == 0
     assert (plugins / "ragon/lib/plugin.jar").is_file()
     assert not (plugins / ".ragon-install.lock").exists()
 
 
-@pytest.mark.parametrize("top", ["ragon", "previous-ragon"])
+@pytest.mark.parametrize(
+    ("top", "default_occupied"),
+    [
+        ("ragon", False),
+        ("previous-ragon", False),
+        pytest.param(
+            "previous-ragon",
+            True,
+            marks=pytest.mark.xfail(
+                strict=True, reason="bug #6351: an unrelated plugin in ragon/ blocks the recovery"
+            ),
+        ),
+    ],
+)
 def test_retry_restores_the_stranded_plugin_before_replacing_it(
-    installer, bundle, monkeypatch, top
+    installer, bundle, monkeypatch, top, default_occupied
 ):
     plugin, _, _, plugins = bundle
     make_zip(plugin, top=top, extra={f"{top}/old.txt": "previous version"})
     with zipfile.ZipFile(plugin) as archive:
         archive.extractall(plugins)
     destination = plugins / top
+    unrelated = plugins / "ragon/unrelated.txt"
+    if default_occupied:
+        unrelated.parent.mkdir()
+        unrelated.write_text("another plugin")
     make_zip(plugin, version="0.9.12")
     real_rename = Path.rename
 
@@ -414,6 +446,15 @@ def test_retry_restores_the_stranded_plugin_before_replacing_it(
         assert run_install(installer, bundle) == 1
     assert (destination / "old.txt").is_file()
 
+    assert run_install(installer, bundle) == 0
+    assert (destination / "lib/plugin.jar").is_file()
+    assert not (destination / "old.txt").exists()
+    occupied = {unrelated.parent} if default_occupied else set()
+    # The interrupted run's stage stays behind without a backup.
+    installed = {path for path in install_entries(plugins) if not path.name.startswith(".")}
+    assert installed == {destination} | occupied
+    assert unrelated.is_file() == default_occupied
+
 
 def test_a_live_installer_keeps_the_lock(installer, bundle):
     _, _, _, plugins = bundle
@@ -423,6 +464,9 @@ def test_a_live_installer_keeps_the_lock(installer, bundle):
     assert run_install(installer, bundle) == 0
 
 
+@pytest.mark.xfail(
+    strict=True, reason="bug #6351: a fresh marker of a killed older installer blocks the next run"
+)
 def test_restores_a_backup_from_the_old_installer_layout(installer, bundle):
     plugin, _, _, plugins = bundle
     stage = plugins / ".ragon-install-interrupted"
@@ -431,22 +475,127 @@ def test_restores_a_backup_from_the_old_installer_layout(installer, bundle):
     with zipfile.ZipFile(plugin) as archive:
         archive.extractall(stage)
     (stage / "ragon").rename(stage / "previous")
-    old_marker(plugins, age=2 * 60 * 60)
+    old_marker(plugins)
 
     assert run_install(installer, bundle) == 0
     assert (plugins / "ragon/lib/plugin.jar").is_file()
     assert not (stage / "previous").exists()
 
 
-def test_a_live_old_installer_keeps_its_marker(installer, bundle, capsys):
+@pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="needs a suspended process")
+@pytest.mark.parametrize(
+    "age",
+    [
+        0,
+        pytest.param(
+            OLD_AGE,
+            marks=pytest.mark.xfail(
+                strict=True, reason="bug #6351: a suspended older installer loses its marker"
+            ),
+        ),
+    ],
+)
+def test_a_live_old_installer_keeps_its_marker(installer, bundle, tmp_path, capsys, age):
+    """A real suspended process with the installer's name, found in the system's own list."""
     _, _, _, plugins = bundle
-    marker = old_marker(plugins)
+    marker = old_marker(plugins, age=age)
+    script = tmp_path / "older release/jetbrains_offline_install.py"
+    script.parent.mkdir()
+    script.write_text("import time\ntime.sleep(600)\n")
+    quiet = installer.subprocess.run.return_value
 
-    assert run_install(installer, bundle) == 1
+    def run(command, **kwargs):
+        return REAL_RUN(command, **kwargs) if command[0] == "ps" else quiet
+
+    installer.subprocess.run.side_effect = run
+    with subprocess.Popen([sys.executable, str(script)]) as older:
+        try:
+            older.send_signal(signal.SIGSTOP)
+            assert run_install(installer, bundle) == 1
+        finally:
+            older.kill()
     assert "delete '.ragon-install.lock'" in capsys.readouterr().err
     assert install_entries(plugins) == [marker]
     marker.rmdir()  # The old installer's own release: its marker must still be there and empty.
+    installer.subprocess.run.side_effect = None
     assert run_install(installer, bundle) == 0
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6351: only the age of the marker is checked")
+@pytest.mark.parametrize(
+    "answer",
+    [
+        FileNotFoundError("ps"),
+        subprocess.TimeoutExpired("ps", 60),
+        subprocess.CompletedProcess([], 0, stdout=""),
+        subprocess.CompletedProcess([], 0, stdout="70 1 a list without the first process"),
+        subprocess.CompletedProcess([], 0, stdout="1 0 /sbin/init\nnot a process"),
+        process_list(f"70 1 {INSTALLER_COMMAND}"),
+        process_list(r'70 1 python.exe "C:\older release\jetbrains_offline_install.py" plugin.zip'),
+    ],
+)
+def test_an_old_marker_stays_when_its_installer_may_run(installer, bundle, answer, capsys):
+    _, _, _, plugins = bundle
+    marker = old_marker(plugins, age=OLD_AGE)
+
+    def run(command, **kwargs):
+        if command[0] == "/fixture/java":
+            return None
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    installer.subprocess.run.side_effect = run
+    assert run_install(installer, bundle) == 1
+    assert "delete '.ragon-install.lock'" in capsys.readouterr().err
+    assert install_entries(plugins) == [marker]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6351: only the age of the marker is checked")
+def test_an_old_marker_that_changes_hands_during_the_check_stays(installer, bundle):
+    _, _, _, plugins = bundle
+    marker = old_marker(plugins, age=OLD_AGE)
+
+    def run(command, **kwargs):
+        if command[0] != "/fixture/java":
+            marker.rmdir()
+            marker.mkdir()
+        return process_list()
+
+    installer.subprocess.run.side_effect = run
+    assert run_install(installer, bundle) == 1
+    assert install_entries(plugins) == [marker]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6351: only the age of the marker is checked")
+def test_this_run_and_the_shell_that_started_it_do_not_count_as_older(installer, bundle):
+    _, _, _, plugins = bundle
+    old_marker(plugins)
+    installer.subprocess.run.return_value = process_list(
+        f"70 1 bash -c {INSTALLER_COMMAND}",
+        f"{os.getpid()} 70 {INSTALLER_COMMAND}",
+        "80 1 pytest tests/test_jetbrains_offline_install.py",
+    )
+    assert run_install(installer, bundle) == 0
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6351: the marker is for a moment like an older one")
+@pytest.mark.parametrize("step", ["touch", "rmdir"])
+def test_a_kill_while_the_marker_changes_leaves_none_of_the_old_kind(
+    installer, bundle, monkeypatch, step
+):
+    _, _, _, plugins = bundle
+    marker = plugins / ".ragon-install.lock"
+
+    def killed(self, *args, **kwargs):
+        raise OSError("fixture: killed at this step")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, step, killed)
+        run_install(installer, bundle)
+    assert not marker.is_dir()
+    assert run_install(installer, bundle) == 0
+    assert not marker.exists()
 
 
 def test_an_old_installer_cannot_enter_or_release_a_live_installation(installer, bundle):
@@ -477,7 +626,7 @@ def test_a_marker_of_a_killed_new_installer_is_taken_over_at_once(installer, bun
         patch.setattr(Path, "rmdir", killed)
         patch.setattr(Path, "unlink", killed_unlink)
         assert run_install(installer, bundle) == 1
-    assert marker.is_dir()
+    assert marker.exists()
 
     assert run_install(installer, bundle) == 0
     assert not marker.exists()
