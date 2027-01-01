@@ -955,18 +955,7 @@ def _gate_address(gate: subprocess.Popen[str]) -> str:
 
 
 @linux_only
-@pytest.mark.parametrize(
-    "kind",
-    [
-        pytest.param(
-            "accounts",
-            marks=pytest.mark.xfail(
-                strict=True, reason="bug #7181: setup can exceed 60 s on a busy disk"
-            ),
-        ),
-        "local",
-    ],
-)
+@pytest.mark.parametrize("kind", ["accounts", "local"])
 def test_the_disposable_primary_of_an_admin_case_starts(tmp_path: Path, kind: str) -> None:
     """The primary the script writes is one the gate's own service starts from, with nothing missing."""
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHONPATH": str(ROOT)}
@@ -977,7 +966,9 @@ def test_the_disposable_primary_of_an_admin_case_starts(tmp_path: Path, kind: st
         capture_output=True,
         text=True,
         check=False,
-        timeout=60,
+        # Creating the store, staging the gate's files and writing its TLS assets need
+        # disk time on a busy runner. Bound setup by the Admin case's own outer limit.
+        timeout=400,
     )
     assert made.returncode == 0, made.stderr
     state = tmp_path / ".local" / "state" / "dreamference" / "model-gate"
