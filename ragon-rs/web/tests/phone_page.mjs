@@ -104,7 +104,7 @@ const click = async (el) => { el.onclick(); await flush(); await flush(); };
 {
   const p = await page({ refuseMethod: "turn/start" });
   await click(p.els.sessions.children[0]);
-  p.els.say.value = "unfinished draft";
+  p.document.getElementById("say").value = "unfinished draft";
   await click(p.els.send);
   assert.match(p.els.route.textContent, /refused turn\/start/);
   assert.equal(p.els.say.value, "unfinished draft");
