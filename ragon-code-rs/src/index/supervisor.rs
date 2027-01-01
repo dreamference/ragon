@@ -132,6 +132,10 @@ fn execute_one(
     // The snapshot is what the run is about to see.
     let commit = repo.head();
     let dirty = store::dirty_files(repo);
+    // Without the dirty list, the commit cannot describe this snapshot. Queries must compare
+    // file stamps even if Git status works again by the time they run.
+    let commit = commit.filter(|_| dirty.is_some());
+    let dirty = dirty.unwrap_or_default();
     // Every file, not only the root's: the store will hold documents for what the root imports.
     let hashes = if run.kind == Kind::Universal {
         Default::default()
@@ -781,7 +785,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #7048: failed status capture can make a reverted file look fresh"]
     fn capture_with_failed_git_status_detects_a_later_revert() {
         let dir = tempfile::tempdir().unwrap();
         let host = FakeHost::new(dir.path(), 100);

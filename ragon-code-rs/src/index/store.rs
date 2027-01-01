@@ -74,10 +74,10 @@ fn walk(dir: &Path, prefix: &str) -> Vec<String> {
     out
 }
 
-/// The working tree's changes at the start of a run (they are part of what the run saw).
-pub fn dirty_files(repo: &Repo) -> Vec<String> {
+/// The working tree's changes at the start of a run, if Git could report all of them.
+pub fn dirty_files(repo: &Repo) -> Option<Vec<String>> {
     let mut git = GitView::new(repo);
-    git.status().iter().cloned().collect()
+    Some(git.complete_status()?.iter().cloned().collect())
 }
 
 /// Installs a converted store and its `.scip` for `entry`, and records it in the manifest.
