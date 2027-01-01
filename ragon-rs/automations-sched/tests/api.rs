@@ -1317,7 +1317,6 @@ fn discard_still_removes_a_worktree_whose_submodule_was_never_checked_out() {
 }
 
 /// A link is removed, never what it points to, so the repository it leads to is no reason to refuse.
-#[ignore = "bug #5390"]
 #[test]
 fn discard_still_removes_a_worktree_with_links_to_the_folders_of_a_bare_repository() {
     // Each folder has the names of a bare repository, in an ignored folder; git knows none of them.

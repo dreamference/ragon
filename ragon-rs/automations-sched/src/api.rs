@@ -2039,10 +2039,11 @@ fn damaged_bare_repository(root: &Path) -> std::io::Result<Option<PathBuf>> {
 }
 
 /// Whether the `objects` folder of `dir`, in any case, holds a pack or a loose object.
+/// A link does not count: only the link goes with `dir`, not the store it points to.
 fn has_git_objects(dir: &Path) -> std::io::Result<bool> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        if entry.file_name().eq_ignore_ascii_case("objects") && entry.path().is_dir() && holds_objects(&entry.path())? {
+        if entry.file_name().eq_ignore_ascii_case("objects") && entry.file_type()?.is_dir() && holds_objects(&entry.path())? {
             return Ok(true);
         }
     }
