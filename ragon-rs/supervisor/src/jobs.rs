@@ -1152,6 +1152,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&store.root);
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #7200"]
+    fn a_stale_lock_that_cannot_be_pinned_is_left_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let (store, id, folder) = stale_lock("cannot-pin");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = folder.join("permission-probe");
+        let probe_result = std::fs::create_dir(&probe);
+        if probe_result.is_ok() {
+            std::fs::remove_dir(&probe).unwrap();
+        }
+        let mut changed = false;
+        let result = store.update(&id, |_| changed = true);
+        let kept = folder.is_dir();
+        if kept {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::remove_dir_all(&store.root).unwrap();
+
+        assert_eq!(probe_result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(kept && !changed, "removed a lock that could not be pinned");
+        assert!(result.unwrap_err().contains(&folder.display().to_string()));
+    }
+
     /// Tracker #6835: the other way round: a change takes the stale folder over after an earlier version
     /// judged it, which then removes what it finds at that path.
     #[cfg(unix)]
