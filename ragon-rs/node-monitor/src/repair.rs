@@ -680,18 +680,22 @@ impl Ledger {
             }
             ledger.record.note(target, state, now);
         }
-        // A bridge that was removed is not coming back to end its incident.
-        let gone: Vec<String> = ledger
+        // A bridge that was removed is not coming back to end its incident. Without the list it is
+        // unknown, which proves no recovery.
+        let missing: Vec<String> = ledger
             .record
             .open
             .keys()
             .filter(|name| ServiceKey::parse(name).is_none())
-            .filter(|_| manager.bridges_listed())
             .filter(|name| !states.iter().any(|(target, _)| target.name() == **name))
             .cloned()
             .collect();
-        for name in gone {
-            ledger.record.end(&name, now, End::Stopped);
+        for name in missing {
+            if manager.bridges_listed() {
+                ledger.record.end(&name, now, End::Stopped);
+            } else if let Some(incident) = ledger.record.open.get_mut(&name) {
+                incident.passing = None;
+            }
         }
         ledger.record.ended.retain(|name, incident| {
             ServiceKey::parse(name).is_some()

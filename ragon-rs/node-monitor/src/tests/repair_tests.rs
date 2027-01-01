@@ -1244,7 +1244,6 @@ fn units_that_cannot_be_read_are_unknown() {
 /// A round in which the bridges cannot be listed says nothing about them: an open incident of one
 /// stays open, is not told a second time, and does not count the round as time it ran well.
 #[test]
-#[ignore = "bug #6795"]
 fn a_failed_bridge_listing_neither_ends_nor_repeats_a_bridge_incident() {
     let office = "ragon-signal@office.service";
     let host = |active: &str| {
