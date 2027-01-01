@@ -46,7 +46,17 @@ def test_the_accounts_service_ends_when_its_set_up_fails_and_when_the_test_is_ov
     path = os.pathsep.join((str(TESTS), str(TESTS.parent)))
     env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"} | {"PYTHONPATH": path}
     run = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(cases)],
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-W",
+            "ignore",
+            "-p",
+            "no:cacheprovider",
+            str(cases),
+        ],
         cwd=tmp_path,
         env=env,
         capture_output=True,
