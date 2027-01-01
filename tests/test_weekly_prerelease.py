@@ -382,7 +382,7 @@ def _release_job(tmp_path, extra=()):
     gh = tmp_path / "bin" / "gh"
     gh.parent.mkdir()
     gh.write_text(
-        '#!/bin/sh\nif [ "$2" = list ]; then echo v0.9.10.1; else printf "%s\\n" '
+        '#!/bin/sh\nif [ "$2" = --paginate ] || [ "$2" = list ]; then echo v0.9.10.1; else printf "%s\\n" '
         + " ".join(PREVIOUS)
         + "; fi\n",
         encoding="utf-8",

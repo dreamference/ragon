@@ -355,7 +355,7 @@ def test_generated_notes_waive_only_the_localized_asset(tmp_path):
         (tmp_path / f"SHA256SUMS{more}").write_bytes(b"sig")
     gh = tmp_path / "gh"
     gh.write_text(
-        '#!/bin/sh\nif [ "$2" = list ]; then echo v9.9.8; else '
+        '#!/bin/sh\nif [ "$2" = --paginate ]; then echo v9.9.8; else '
         'printf "%s\\n" ragon-9.9.8-release-notes.json ragon-9.9.8.whl; fi\n',
         encoding="utf-8",
     )

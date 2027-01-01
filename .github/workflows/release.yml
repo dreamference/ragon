@@ -483,6 +483,9 @@ jobs:
       version: ${{ inputs.version }}
 
   release:
+    concurrency:
+      group: stable-release-publication
+      cancel-in-progress: false
     needs: [validate, build, mac-clients, advisor-program, suites]
     permissions:
       contents: write
@@ -504,6 +507,7 @@ jobs:
           sparse-checkout: |
             scripts/release_asset_check.py
             scripts/messenger_release_gate.py
+            scripts/stable_release_channel.sh
             scripts/promotion_checksums.py
             scripts/publish_homebrew.sh
             scripts/scoop_manifest.py
@@ -684,7 +688,10 @@ jobs:
           BUILD_CLIENTS: ${{ inputs.build_clients }}
           DESKTOP_RUNNER: ${{ inputs.desktop_runner }}
         run: |
-          prev="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')"
+          # A newer release (including Latest) is not this version's predecessor.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select((.draft or .prerelease) | not) | .tag_name | select(test("^v[0-9]+([.][0-9]+){2,3}$"))')
+          cutoff="v${VERSION%%-*}"
+          prev=$(printf '%s\n' "$releases" "$cutoff" | sort -V | awk -v own="$cutoff" '$0 == own { seen = 1 } !seen { last = $0 } END { print last }')
           if [[ -z "$prev" ]]; then
             echo "No previous published release; nothing to compare."
             exit 0
@@ -788,7 +795,12 @@ jobs:
           flags=(--generate-notes --target "$GITHUB_SHA" --title "Ragon $TAG")
           # A pre-release is never Latest: the stable release keeps the label, the download links
           # and /releases/latest, which install.sh and `ragon update` read.
-          [[ "${{ inputs.prerelease }}" == "true" ]] && flags+=(--prerelease --latest=false)
+          if [[ "${{ inputs.prerelease }}" == "true" ]]; then
+            flags+=(--prerelease --latest=false)
+          elif [[ "${{ inputs.draft }}" != "true" ]]; then
+            channel=$(bash source/scripts/stable_release_channel.sh "$GITHUB_REPOSITORY" "$VERSION")
+            flags+=("$channel")
+          fi
           [[ "${{ inputs.draft }}" == "true" ]] && flags+=(--draft)
           # merge-multiple keeps each artifact's own subdirectories (deb/), so collect the
           # files themselves; handing gh a directory fails the upload after the release is created.
