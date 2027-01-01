@@ -31,11 +31,12 @@ const thread = (id: string): Thread => ({ id }) as Thread;
 
 let host: HTMLDivElement;
 let root: Root;
-const callbacks = { onOpen: vi.fn(), onEdit: vi.fn(), onLeave: vi.fn(), notice: vi.fn() };
+const callbacks = { docsSearchAvailable: vi.fn<() => Promise<boolean>>(), onOpen: vi.fn(), onEdit: vi.fn(), onLeave: vi.fn(), notice: vi.fn() };
 
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  callbacks.docsSearchAvailable.mockResolvedValue(true);
   vi.mocked(bridge.knowledge.available).mockReturnValue(true);
   vi.mocked(bridge.knowledge.list).mockResolvedValue([]);
   vi.mocked(bridge.docs.status).mockResolvedValue({ collections: [], runtime_missing: null });
@@ -147,6 +148,17 @@ describe("ProjectPage", () => {
     const asked = vi.mocked(bridge.docs.status).mock.calls.length;
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(vi.mocked(bridge.docs.status).mock.calls.length).toBe(asked);
+  });
+
+  it.fails("asks for a restart when the first project collection is indexed but the app-server has no search tool (bug #7172)", async () => {
+    vi.mocked(bridge.knowledge.list).mockResolvedValue([file("first.md", 20)]);
+    vi.mocked(bridge.docs.status).mockResolvedValue({
+      collections: [{ name: "project-p1", ...counts(1, 0) }],
+      runtime_missing: null,
+    } as Awaited<ReturnType<typeof bridge.docs.status>>);
+    callbacks.docsSearchAvailable.mockResolvedValue(false);
+    await render();
+    expect(host.querySelector(".knowledge-reach")?.textContent).toContain("Restart Ragon to search these files");
   });
 
   it("reports a failed add through notice", async () => {
