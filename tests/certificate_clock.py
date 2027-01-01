@@ -69,6 +69,15 @@ class CertificateClock:
             "PATH": os.pathsep.join((str(shim.parent), os.environ.get("PATH", os.defpath))),
         }
 
+    def helper_copy(self, text: str) -> str:
+        """Put the clock's date shim first on the copied helper's own PATH.
+
+        Run the copy with the environment from helper_env(), which creates the shim.
+        """
+        before, path_line, after = text.partition("\nPATH=")
+        assert path_line, "the helper copy has no PATH line"
+        return f"{before}{path_line}{shlex.quote(str(self.timestamp_file.parent))}:{after}"
+
     def process_env(self, faketime_library: Path) -> dict[str, str]:
         """Use an explicitly supplied libfaketime for services that read native wall time."""
         library = faketime_library.resolve(strict=True)

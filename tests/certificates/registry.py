@@ -68,7 +68,7 @@ SIGNALS: Final = (
     "New-SelfSignedCertificate",
     "/tokens",
 )
-SKIP_MARKS: Final = {"skip", "skipif", "xfail", "skipTest"}
+SKIP_MARKS: Final = {"skip", "skipif", "xfail", "skipTest", "importorskip"}
 
 
 def _discovered(root: Path, scope: Path = Path()) -> set[tuple[str, str, int]]:
@@ -97,11 +97,45 @@ def _skip_mark(node: ast.AST) -> bool:
     return isinstance(node, ast.Attribute) and node.attr in SKIP_MARKS
 
 
+def _module_skips(tree: ast.Module) -> tuple[bool, set[str]]:
+    """Find module-wide skips and names assigned to skip marks."""
+    aliases: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Assign):
+            names = {target.id for target in node.targets if isinstance(target, ast.Name)}
+            value = node.value.func if isinstance(node.value, ast.Call) else node.value
+            if (
+                names
+                and "pytestmark" not in names
+                and isinstance(value, ast.Attribute)
+                and isinstance(value.value, ast.Attribute)
+                and value.value.attr == "mark"
+                and _skip_mark(value)
+            ):
+                aliases.update(names)
+                continue
+        if any(
+            _skip_mark(part) or (isinstance(part, ast.Name) and part.id in aliases)
+            for part in ast.walk(node)
+        ):
+            return True, aliases
+    return False, aliases
+
+
 def _python_case(path: Path, name: str, case: str) -> bool:
-    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    skipped, aliases = _module_skips(tree)
+    if skipped:
+        return False
+    for node in tree.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name != name:
             continue
-        if any(_skip_mark(mark) for mark in node.decorator_list):
+        if any(
+            _skip_mark(mark) or (isinstance(mark, ast.Name) and mark.id in aliases)
+            for mark in node.decorator_list
+        ):
             return False
         if any(_skip_mark(child) for child in ast.walk(node) if isinstance(child, ast.Call)):
             return False

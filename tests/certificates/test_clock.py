@@ -97,7 +97,7 @@ def test_the_copied_helper_sees_jumps_and_recovery_in_one_environment(
     initial = certificate_clock.now
     for attempt, offset in enumerate((0, -365, 365, 0)):
         certificate_clock.set(initial + timedelta(days=offset))
-        authority = Authority(tmp_path / f"authority-{attempt}")
+        authority = Authority(tmp_path / f"authority-{attempt}", edit=certificate_clock.helper_copy)
         result = subprocess.run(
             [*authority.helper, "cluster-ca", "init"],
             env=env,

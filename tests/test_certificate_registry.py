@@ -102,7 +102,8 @@ def test_ct19_accepts_a_registered_role_with_a_clock_case(tree: Path) -> None:
         ),
         pytest.param(
             "tests/test_issuer.py",
-            "import pytest\n" + PROOF.replace("assert True", "pytest.importorskip('absent_fixture')"),
+            "import pytest\n"
+            + PROOF.replace("assert True", "pytest.importorskip('absent_fixture')"),
             "clock test missing",
             id="importorskip-in-test",
         ),
