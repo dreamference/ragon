@@ -915,22 +915,43 @@ pub const REFUSAL: &str = "Account commands are not available in chat: run them 
 /// How long the bridge waits to hear whether a binding stands: a chat's messages wait behind it.
 const STANDS_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How many bindings `/sessions` asks for at once: the most the gate gives in one page.
+const SESSIONS_PAGE: usize = 1000;
+
+/// How long all the pages of `/sessions` may take together: as long as any one request.
+const SESSIONS_TIMEOUT: Duration = Duration::from_secs(10);
+
 impl Primary {
     /// The chat bindings of the user whose binding key is `key`: `(id, kind, identity)`.
+    ///
+    /// A user may bind any number of chats (AUTH §14.1), so the list is asked for in pages, each
+    /// read up to [`REPLY_LIMIT`]. A gate from before the pages answers with the whole list at once.
     pub async fn sessions(&self, key: &str) -> Result<Vec<(String, String, String)>, Refused> {
-        let response = self.client()?.get(format!("{}/ragon/v1/bindings", self.gate)).bearer_auth(key).send().await.map_err(|_| Refused::Unreachable)?;
-        if !response.status().is_success() {
-            return Err(Refused::Unreachable);
-        }
-        // The gate caps no user's bindings: the list has the larger limit.
-        let Ok(Some(bytes)) = read_up_to(response, REPLY_LIMIT).await else { return Err(Refused::Unreachable) };
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| Refused::Unreachable)?;
+        tokio::time::timeout(SESSIONS_TIMEOUT, self.session_pages(key)).await.map_err(|_| Refused::Unreachable)?
+    }
+
+    async fn session_pages(&self, key: &str) -> Result<Vec<(String, String, String)>, Refused> {
+        let client = self.client()?;
         let text = |item: &Value, name: &str| item.get(name).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).unwrap_or_default();
-        Ok(value
-            .get("bindings")
-            .and_then(Value::as_array)
-            .map(|items| items.iter().map(|b| (text(b, "id"), text(b, "chat_kind"), text(b, "chat_identity"))).collect())
-            .unwrap_or_default())
+        let mut listed = Vec::new();
+        let mut asked = vec![("limit", SESSIONS_PAGE.to_string())];
+        loop {
+            let response = client.get(format!("{}/ragon/v1/bindings", self.gate)).query(&asked).bearer_auth(key).send().await.map_err(|_| Refused::Unreachable)?;
+            if !response.status().is_success() {
+                return Err(Refused::Unreachable);
+            }
+            let Ok(Some(bytes)) = read_up_to(response, REPLY_LIMIT).await else { return Err(Refused::Unreachable) };
+            let value: Value = serde_json::from_slice(&bytes).map_err(|_| Refused::Unreachable)?;
+            let items = value.get("bindings").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            listed.extend(items.iter().map(|b| (text(b, "id"), text(b, "chat_kind"), text(b, "chat_identity"))));
+            let Some(next) = value.get("next").and_then(Value::as_str) else { return Ok(listed) };
+            // A page that leads nowhere: part of the list is never shown as the whole.
+            if items.is_empty() || asked.get(1).is_some_and(|(_, after)| after == next) {
+                return Err(Refused::Unreachable);
+            }
+            asked.truncate(1);
+            asked.push(("after", next.to_string()));
+        }
     }
 
     /// Whether the binding of `key` still stands: `false` once it was revoked (on the Account page,
