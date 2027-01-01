@@ -1893,6 +1893,7 @@ fn generates_protocol(command: &Command, rest: &[String]) -> bool {
 pub fn needs_model(command: &Command, user_args: &[String], subcommand: Option<usize>) -> bool {
     if user_args
         .iter()
+        .take_while(|arg| arg.as_str() != "--")
         .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
     {
         return false;
@@ -3734,7 +3735,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #7183"]
     fn needs_model_reads_no_flag_after_the_separator() {
         for flag in ["--help", "-h", "--version", "-V"] {
             assert!(model_needed(&["--", flag]), "{flag}");
