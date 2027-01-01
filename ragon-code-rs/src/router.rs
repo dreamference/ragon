@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context as _, Result};
 use serde::Serialize;
 
 use crate::changed::{layer_changes, ChangeSet, GitView, Method};
@@ -186,6 +186,8 @@ pub struct Context {
     pub stores: Vec<ScipStore>,
     pub store_changes: Vec<ChangeSet>,
     pub store_errors: Vec<String>,
+    manifest: Manifest,
+    manifest_unreadable: bool,
     /// Union of every layer's changed files (present on disk).
     pub changed: BTreeSet<String>,
     /// Union of every layer's deleted files.
@@ -220,21 +222,29 @@ impl Context {
             .unwrap_or_else(|| "\0".to_string());
         let is_state = |path: &str| path.starts_with(&state_prefix);
         // At `layers = exact` the graph is never opened: not even a stale one answers.
-        let (graph, graph_error) = if settings.exact_only() {
-            (None, None)
+        let graph = if settings.exact_only() {
+            Ok(None)
         } else {
-            match GraphStore::open(&repo) {
-                Ok(graph) => (graph, None),
-                Err(error) => (None, Some(error.to_string())),
-            }
+            GraphStore::open(&repo).and_then(|graph| {
+                graph
+                    .map(|graph| {
+                        let excluded = graph.not_indexed().context("reading graph coverage")?;
+                        let stamps = graph.file_hashes().context("reading graph file stamps")?;
+                        Ok((graph, excluded, stamps))
+                    })
+                    .transpose()
+            })
+        };
+        let (graph, graph_error) = match graph {
+            Ok(graph) => (graph, None),
+            Err(error) => (None, Some(format!("{error:#}"))),
         };
         let scip_dir = repo.scip_dir();
         let mut not_indexed_dirs = Vec::new();
         let mut not_indexed_files = BTreeSet::new();
         let mut method = Method::Git;
-        let graph_changes = match &graph {
-            Some(graph) => {
-                let excluded: Vec<String> = graph.not_indexed()?.into_iter().collect();
+        let (graph, graph_changes) = match graph {
+            Some((graph, excluded, stamps)) => {
                 let is_excluded = |path: &str| {
                     is_state(path)
                         || excluded
@@ -266,7 +276,6 @@ impl Context {
                 let snapshot = GraphSnapshot::load(&scip_dir);
                 let commit = snapshot.as_ref().and_then(|s| s.commit.clone());
                 let dirty = snapshot.map(|s| s.dirty_files).unwrap_or_default();
-                let stamps = graph.file_hashes()?;
                 let changes = layer_changes(
                     &repo,
                     &mut git,
@@ -279,19 +288,24 @@ impl Context {
                 if changes.method == Method::Stat {
                     method = Method::Stat;
                 }
-                Some(changes)
+                (Some(graph), Some(changes))
             }
-            None => None,
+            None => (None, None),
         };
-        let manifest = Manifest::load(&scip_dir);
         let mut stores = Vec::new();
         let mut store_changes = Vec::new();
         let mut store_errors = Vec::new();
+        let loaded = Manifest::load_checked(&scip_dir);
+        let manifest_unreadable = loaded.is_err();
+        let manifest = loaded.unwrap_or_else(|error| {
+            store_errors.push(error.to_string());
+            Manifest::default()
+        });
         let mut store_counts = HashMap::new();
         for entry in manifest.runs.values() {
             *store_counts.entry(entry.store.clone()).or_insert(0usize) += 1;
         }
-        for (key, entry) in manifest.runs {
+        for (key, entry) in &manifest.runs {
             if entry.store.is_empty() {
                 continue;
             }
@@ -311,7 +325,7 @@ impl Context {
             if !plain_name || !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
                 continue;
             }
-            match ScipStore::open(&path, entry) {
+            match ScipStore::open(&path, entry.clone()) {
                 Ok(store) => {
                     // No scope: a store has documents outside its root (what the root imports),
                     // and its snapshot stamps every file of the repository.
@@ -381,6 +395,8 @@ impl Context {
             stores,
             store_changes,
             store_errors,
+            manifest,
+            manifest_unreadable,
             changed,
             deleted,
             not_indexed_files,
@@ -1513,7 +1529,7 @@ impl Context {
         let mut answer = self.new_answer("search", text);
         answer.tagged = false;
         self.note_missing_layers(&mut answer);
-        if self.settings.exact_only() {
+        if self.settings.exact_only() || (self.graph_error.is_some() && !self.stores.is_empty()) {
             self.search_names_exact(text, &mut answer)?;
             let mut files: BTreeSet<String> =
                 self.stores.iter().flat_map(|s| s.documents()).collect();
@@ -1930,8 +1946,8 @@ impl Context {
                 }
             ));
         }
-        let manifest = Manifest::load(&self.repo.scip_dir());
-        if manifest.runs.is_empty() {
+        let manifest = &self.manifest;
+        if manifest.runs.is_empty() && !self.manifest_unreadable {
             lines.push("exact: no SCIP index yet".to_string());
         }
         for (key, entry) in &manifest.runs {

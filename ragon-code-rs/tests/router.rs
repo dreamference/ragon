@@ -546,7 +546,6 @@ fn a_manifest_names_only_a_store_file_in_its_own_directory() {
 }
 
 #[test]
-#[ignore = "bug #7171: an invalid manifest is mistaken for an absent index"]
 fn damaged_index_manifest_is_reported_in_status_and_queries() {
     let f = fixture();
     let manifest = f.repo.scip_dir().join("manifest.json");
@@ -564,7 +563,6 @@ fn damaged_index_manifest_is_reported_in_status_and_queries() {
 }
 
 #[test]
-#[ignore = "bug #7171: unreadable graph rows abort queries against an intact exact store"]
 fn damaged_index_graph_does_not_hide_exact_results() {
     let f = fixture();
     // SQLite permits a blob in a text column. The schema fingerprint still matches, but reading

@@ -129,12 +129,19 @@ pub struct Manifest {
 
 impl Manifest {
     pub fn load(scip_dir: &Path) -> Manifest {
-        crate::paths::read_state_file(
-            &scip_dir.join("manifest.json"),
-            crate::paths::STATE_READ_CAP,
-        )
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+        Self::load_checked(scip_dir).unwrap_or_default()
+    }
+
+    /// Missing is a new index. A file that exists but cannot be decoded needs repair.
+    pub fn load_checked(scip_dir: &Path) -> Result<Manifest> {
+        let path = scip_dir.join("manifest.json");
+        if let Some(text) = crate::paths::read_state_file(&path, crate::paths::STATE_READ_CAP) {
+            return serde_json::from_str(&text).context("manifest.json is invalid; re-index required");
+        }
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            _ => anyhow::bail!("manifest.json could not be read; re-index required"),
+        }
     }
 
     /// The manifest as it is written. Refused past what [`Manifest::load`] reads: such a file
