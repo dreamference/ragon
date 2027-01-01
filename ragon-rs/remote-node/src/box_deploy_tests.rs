@@ -37,6 +37,7 @@ fn the_box_texts_are_the_pythons_byte_for_byte() {
     assert_eq!(install_script("arm64", "dnf", F).unwrap(), fixture("install-arm64-dnf.sh"));
     assert_eq!(update_relay_script(F), fixture("update-relay.sh"));
     assert_eq!(remove_script(), fixture("remove.sh"));
+    assert_eq!(former_relay::look_script(), fixture("look.sh"));
     assert_eq!(upload_command(F), fixture("upload.sh"));
     assert_eq!(AS_ROOT, fixture("as-root.sh"));
     assert_eq!(authorized_line(KEY), fixture("authorized_keys"));
@@ -215,7 +216,7 @@ fn probe_and_unit_states_over_ssh() {
     assert_eq!(probe(ssh, "mybox", &mut fake), [("error".to_string(), "refused".to_string())]);
 
     let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok("active\ninactive\n")] };
-    assert_eq!(unit_states(ssh, "mybox", &mut fake), Some(vec![("haproxy", "active".into()), ("relay", "inactive".into())]));
+    assert_eq!(unit_states(ssh, "mybox", &mut fake), Some(vec![("haproxy".into(), "active".into()), ("relay".into(), "inactive".into())]));
     let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok("")] };
     assert_eq!(unit_states(ssh, "mybox", &mut fake), None);
 }
@@ -366,7 +367,7 @@ fn remove_keeps_the_manifest_when_the_package_purge_fails() {
     fs::write(relay.join("MANIFEST"), "haproxy=installed\n").unwrap();
     fs::write(relay.join("netbird-relay"), "binary").unwrap();
     // The real tools the script needs; every other command is a stub, so nothing touches the machine.
-    for name in ["grep", "mv", "rm", "find"] {
+    for name in ["grep", "mv", "rm", "find", "flock", "sed"] {
         let real = ["/usr/bin", "/bin"].iter().map(|at| Path::new(at).join(name)).find(|at| at.is_file()).unwrap();
         std::os::unix::fs::symlink(real, stubs.join(name)).unwrap();
     }
@@ -377,7 +378,7 @@ fn remove_keeps_the_manifest_when_the_package_purge_fails() {
     for name in ["systemctl", "sshd", "pkill", "userdel", "ufw", "firewall-cmd"] {
         stub(name, 0);
     }
-    let script = ["/opt/", "/etc/"]
+    let script = ["/opt/", "/etc/", "/var/lib/"]
         .iter()
         .fold(remove_script(), |script, folder| script.replace(folder, &format!("{}{folder}", root.display())));
     let remove = || {
@@ -409,7 +410,7 @@ fn remove_keeps_the_manifest_when_the_config_or_sshd_is_not_restored() {
         fs::write(relay.join("MANIFEST"), "haproxy=present\n").unwrap();
         fs::write(&saved, "the box's own").unwrap();
         let real = |name: &str| ["/usr/bin", "/bin"].iter().map(|at| Path::new(at).join(name)).find(|at| at.is_file()).unwrap();
-        for name in ["grep", "mv", "rm", "find"] {
+        for name in ["grep", "mv", "rm", "find", "flock", "sed"] {
             std::os::unix::fs::symlink(real(name), stubs.join(name)).unwrap();
         }
         let stub = |name: &str, body: &str| {
@@ -420,7 +421,7 @@ fn remove_keeps_the_manifest_when_the_config_or_sshd_is_not_restored() {
         for name in ["systemctl", "sshd", "pkill", "userdel", "ufw", "firewall-cmd"] {
             stub(name, "exit 0");
         }
-        let script = ["/opt/", "/etc/"]
+        let script = ["/opt/", "/etc/", "/var/lib/"]
             .iter()
             .fold(remove_script(), |script, folder| script.replace(folder, &format!("{}{folder}", root.display())));
         let remove = || {
@@ -542,7 +543,6 @@ impl Ssh for FormerBox {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #7184: the product moves the relay by itself"]
 fn a_box_that_was_not_moved_is_refused_and_unchanged() {
     type Situation = (fn(&FormerBox), &'static str);
     let situations: [Situation; 3] = [
@@ -592,7 +592,6 @@ fn a_removal_after_a_move_by_hand_leaves_the_old_files() {
 /// What the box's command answers, and what status is to know of each relay service.
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #7184: the product moves the relay by itself"]
 fn each_relay_service_of_the_box_is_told_with_its_state() {
     let old = "formername-relay.service";
     let cases: [(fn(&FormerBox), [&str; 2]); 2] =

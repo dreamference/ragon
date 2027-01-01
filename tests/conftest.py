@@ -128,6 +128,7 @@ REAL_COMPILER_CACHE_ENVIRONMENT = CodexBrandedBuilder.compiler_cache_environment
 # possibly gigabytes. `ensure` is stubbed to "complete" so `server start` proceeds, `download` and
 # `_fetch` fail the test; a test of the downloader restores all three from these names.
 from dreamference.hardware.release_asset_downloader import ReleaseAssetDownloader  # noqa: E402
+from dreamference.remote.remote_box import RemoteBox  # noqa: E402
 from dreamference.remote.remote_settings import SERVER_IMAGE as REMOTE_SERVER_IMAGE  # noqa: E402
 
 REAL_RELEASE_ENSURE = ReleaseAssetDownloader.ensure
@@ -239,6 +240,15 @@ def log_in_file(fresh_log_writer, monkeypatch):
     exists = Path.exists
     monkeypatch.setattr(Path, "exists", lambda p: str(p) != "/.dockerenv" and exists(p))
     return fresh_log_writer
+
+
+@pytest.fixture
+def box_may_change(monkeypatch):
+    """A relay box without a former relay service, for tests that only fake its change.
+
+    The look itself has its own tests in `test_remote_old_relay_service.py`.
+    """
+    monkeypatch.setattr(RemoteBox, "refusal", classmethod(lambda cls, name, ssh_to=None: None))
 
 
 @pytest.fixture(autouse=True)

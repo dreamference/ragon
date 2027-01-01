@@ -407,6 +407,12 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
             boxes.push(unfinished.clone());
         }
     }
+    // Every box before the first one is changed: a removal that one refuses leaves all as they are.
+    for named in &boxes {
+        if let Some(refused) = box_deploy::refusal(&program, setup_run::destination(named).unwrap_or_default(), ssh) {
+            return Err((1, format!("❌ {refused}")));
+        }
+    }
     let mut unclean = Vec::new();
     for named in &boxes {
         match box_deploy::remove(&program, setup_run::destination(named).unwrap_or_default(), ssh) {

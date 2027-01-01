@@ -70,6 +70,7 @@ pub mod cluster_certificate;
 pub mod cluster_port;
 pub mod confine;
 pub mod control_plane;
+pub mod former_relay;
 pub mod inventory;
 pub mod link_report;
 pub mod management;

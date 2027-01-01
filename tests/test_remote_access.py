@@ -55,6 +55,9 @@ from dreamference.remote.remote_settings import CLIENT_ARCHIVES, NODE_PEER_PREFI
 from dreamference.remote.remote_unfinished_box import RemoteUnfinishedBox
 from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
+# A change of the relay box first looks at it over ssh.
+pytestmark = pytest.mark.usefixtures("box_may_change")
+
 NODE_ID = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
 BOX = "relay.example.org"
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBoxHostKey root@box"
@@ -3408,7 +3411,7 @@ def test_box_remove_fails_and_keeps_manifest_when_package_purge_fails(manager, t
     manifest = relay_dir / "MANIFEST"
     manifest.write_text("haproxy=installed\n", encoding="utf-8")
     (relay_dir / "netbird-relay").write_text("binary", encoding="utf-8")
-    for name in ("grep", "mv", "rm", "find"):
+    for name in ("grep", "mv", "rm", "find", "flock", "sed"):
         (stubs / name).symlink_to(shutil.which(name))
     quiet = ("systemctl", "sshd", "pkill", "userdel", "ufw", "firewall-cmd", manager)
     for name in quiet:
@@ -3454,7 +3457,7 @@ def test_box_remove_keeps_manifest_when_a_restore_or_reload_fails(tmp_path, tool
     manifest.write_text("haproxy=present\n", encoding="utf-8")
     saved = root / "etc/haproxy/haproxy.cfg.ragon-orig"
     saved.write_text("the box's own", encoding="utf-8")
-    for name in ("grep", "mv", "rm", "find"):
+    for name in ("grep", "mv", "rm", "find", "flock", "sed"):
         (stubs / name).symlink_to(shutil.which(name))
 
     def stub(name, text):

@@ -82,6 +82,15 @@ RUST_UNIT_DROP_INS = {
         ),
     ),
 }
+# The files that LOOK for the relay unit of a setup before the rename (#7184), one in each language.
+# With why, and the one line that may name `ExecStart=`: the start command the unit must have.
+FORMER_UNIT_READERS = dict.fromkeys(
+    ("dreamference/remote/remote_former_relay.py", "ragon-rs/remote-node/src/former_relay.rs"),
+    (
+        "compares a unit of the box with the one that setup wrote; writes no unit",
+        ("ExecStart=/opt/@/netbird-relay",),
+    ),
+)
 # Files whose test module alone writes such units, as fixtures: no production line may name `ExecStart=`.
 RUST_UNIT_FIXTURES = {"ragon-rs/src/uninstall.rs"}
 # A top-level `#[cfg(test)] mod name {` up to its closing `}` in column 0 (rustfmt's layout). A
@@ -105,7 +114,8 @@ def _unlisted_writers(sources: dict[Path, str], writers: set[Path]) -> set[Path]
             continue
         if path.as_posix() in RUST_UNIT_FIXTURES and not _production_code_lines(text):
             continue
-        reader = (RUST_UNIT_READERS | RUST_UNIT_DROP_INS).get(path.as_posix())
+        readers = RUST_UNIT_READERS | RUST_UNIT_DROP_INS | FORMER_UNIT_READERS
+        reader = readers.get(path.as_posix())
         if reader is not None and _production_code_lines(text) == list(reader[1]):
             continue
         unlisted.add(path)
@@ -198,6 +208,7 @@ def test_the_box_relay_unit_is_the_only_remote_node_unit_writer():
         f.relative_to(ROOT).as_posix()
         for f in (ROOT / "ragon-rs/remote-node/src").rglob("*.rs")
         if "ExecStart=" in f.read_text(errors="ignore", encoding="utf-8")
+        and f.relative_to(ROOT).as_posix() not in FORMER_UNIT_READERS
     )
     assert writers == ["ragon-rs/remote-node/src/box_deploy.rs"], writers
     assert RUST_UNIT_FILES[writers[0]] == "relay"
@@ -232,8 +243,6 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
         for p in (
             "remote/remote_tunnel",
             "remote/remote_box",
-            # Looks for the unit of a setup before the rename; writes none.
-            "remote/remote_former_relay",
             "remote/remote_control_plane",
             "remote/remote_public_certificate",
             "remote/remote_public_web_timer",
@@ -281,6 +290,15 @@ def test_the_drop_in_only_replaces_the_start_command(path, drop_in):
     assert _production_code_lines(source) == list(lines)
     assert all(r"[Service]\nExecStart=\nExecStart=" in line for line in lines)
     assert not re.search("SyslogIdentifier=|LogExtraFields=|LogRateLimit", source)
+
+
+@pytest.mark.parametrize("path", sorted(FORMER_UNIT_READERS))
+def test_the_look_for_a_former_relay_may_name_its_start_command_only(path):
+    """One more unit line in the file, or the whole file as a writer, fails the guard."""
+    text = (ROOT / path).read_text(encoding="utf-8")
+    assert _unlisted_writers({Path(path): text}, set()) == set()
+    more = text + "\nExecStart=/opt/other/netbird-relay\n"
+    assert _unlisted_writers({Path(path): more}, set()) == {Path(path)}
 
 
 def test_a_new_unlisted_writer_still_fails():

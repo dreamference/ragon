@@ -316,8 +316,7 @@ fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
     }
     let root = Some(ragon_safegit::programs::system_root());
     let ssh = tunnel::ssh_program(cfg!(windows), root.as_deref(), None);
-    let units = box_deploy::unit_states(&ssh, record.ssh_to().unwrap_or(dns), &mut SystemSsh)
-        .map(|all| all.into_iter().map(|(unit, state)| (unit.to_string(), state)).collect());
+    let units = box_deploy::unit_states(&ssh, record.ssh_to().unwrap_or(dns), &mut SystemSsh);
     let public = record.public_certificate;
     let served = public_cert::fingerprint_file(&public_cert::served_files(dirs).0).unwrap_or_default();
     let node_ca = std::fs::read(ca::ca_certificate(dirs)).unwrap_or_default();

@@ -12,6 +12,9 @@ from dreamference.remote.remote_public_certificate import RemotePublicCertificat
 from dreamference.remote.remote_tunnel import RemoteTunnel
 from tests.test_remote_access import seams  # noqa: F401 - fixture
 
+# A change of the relay box first looks at it over ssh.
+pytestmark = pytest.mark.usefixtures("box_may_change")
+
 FIRST, SECOND = "first.example.org", "second.example.org"
 NOTE = "box-unfinished.json"
 

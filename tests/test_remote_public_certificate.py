@@ -33,6 +33,9 @@ from dreamference.remote import (
 )
 from dreamference.remote import remote_public_certificate as module
 
+# A change of the relay box first looks at it over ssh.
+pytestmark = pytest.mark.usefixtures("box_may_change")
+
 BOX = "remote.example.org"
 ACCOUNT = "https://acme-v02.api.letsencrypt.org/acme/acct/1"
 

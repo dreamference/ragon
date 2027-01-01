@@ -253,15 +253,21 @@ fn the_listing_command_is_run_and_its_answer_read_for_the_thumbprint() {
     assert!(missing.starts_with(&format!("{program}: ")), "{missing}");
 }
 
-/// An ssh that writes down every command and answers as given.
+/// An ssh that writes down every command and answers as given. The look before a change stands apart.
+#[derive(Default)]
 pub(crate) struct Asked {
     pub commands: Vec<String>,
+    pub looks: usize,
     pub answer: RunOutput,
 }
 
 impl Ssh for Asked {
-    fn run(&mut self, argv: &[String], _input: Option<&[u8]>, _timeout: Duration) -> RunOutput {
-        self.commands.push(argv.join(" "));
+    fn run(&mut self, argv: &[String], input: Option<&[u8]>, _timeout: Duration) -> RunOutput {
+        if input == Some(ragon_remote_node::former_relay::look_script().as_bytes()) {
+            self.looks += 1;
+        } else {
+            self.commands.push(argv.join(" "));
+        }
         self.answer.clone()
     }
 }
@@ -368,7 +374,7 @@ pub(crate) fn removed_answering(dirs: &RemoteDirs, switches: &[PathBuf], supervi
 
 /// The same with what is known of the installed service.
 fn removed_by(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: Result<PathBuf, Unsure>, args: &RemoveArgs, answer: RunOutput) -> (Result<(), Failure>, Vec<String>) {
-    let mut ssh = Asked { commands: Vec::new(), answer };
+    let mut ssh = Asked { answer, ..Default::default() };
     let machine = Machine {
         dirs,
         switches,
@@ -555,8 +561,8 @@ fn an_enrolled_windows_purge_can_retry_after_the_box_answers() {
     let key = ca::ca_key(&dirs);
     std::fs::write(&key, "fixture key").unwrap();
     let mut ssh = Asked {
-        commands: Vec::new(),
         answer: RunOutput { code: 255, stdout: String::new(), stderr: String::new() },
+        ..Default::default()
     };
     let mut left = Vec::new();
     let mut leave = |enrolled: bool| {
@@ -598,7 +604,6 @@ pub(crate) fn refused() -> RunOutput {
 }
 
 #[test]
-#[ignore = "bug #7184: the product moves the relay by itself"]
 fn a_removal_changes_nothing_while_the_old_relay_runs() {
     for purge in [false, true] {
         let root = tempfile::tempdir().unwrap();

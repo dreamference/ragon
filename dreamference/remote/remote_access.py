@@ -33,6 +33,7 @@ from dreamference.remote.remote_bundle_options import BundleOptions
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_enrolment import OLDER_CLIENT, RemoteEnrolment
+from dreamference.remote.remote_former_relay import RemoteFormerRelay
 from dreamference.remote.remote_hooks import LOCK_FILE, RemoteHooks
 from dreamference.remote.remote_hooks import RECORD_KEY as HOOKS_RECORD_KEY
 from dreamference.remote.remote_join_script import RemoteJoinScript
@@ -424,6 +425,8 @@ class RemoteAccess:
             problem = f"{dns_name} has neither apt nor dnf to install haproxy from."
         elif not facts.get("host_key", "").startswith(ED25519):
             problem = f"{dns_name} has no ed25519 host key for the tunnel to check."
+        elif refused := RemoteBox.refusal(dns_name, ssh_to=run["ssh_to"]):
+            problem = refused
         else:
             return True
         print(f"❌ {problem}")
@@ -922,6 +925,26 @@ class RemoteAccess:
 
     # -- status, peers, revoke --------------------------------------------------------------------
 
+    @staticmethod
+    def _box_unit_lines(dns_name: str, ssh_to: str | None) -> bool:
+        """Prints the state of haproxy and of each relay service on the box.
+
+        Args:
+            dns_name: The box's name.
+            ssh_to: The box's SSH destination, when it is not its name.
+
+        Returns:
+            bool: Whether haproxy and one relay run.
+        """
+        units = RemoteBox.unit_states(dns_name, ssh_to=ssh_to)
+        if units is None:
+            print(f"Box units:  `ssh {ssh_to or dns_name}` did not answer")
+            return False
+        print("Box units:  " + ", ".join(f"{name} {state}" for name, state in units.items()))
+        if advice := RemoteFormerRelay.advice(units):
+            print(f"            ⚠️ {advice}")
+        return RemoteFormerRelay.units_ok(units)
+
     @classmethod
     @RemoteRecordError.said
     def status(cls) -> int:
@@ -936,15 +959,8 @@ class RemoteAccess:
             return 3
         dns_name = record["dns_name"]
         ssh_to = record.get("ssh")
-        healthy = True
         print(f"Box:        {dns_name}" + (f" (ssh {ssh_to})" if ssh_to else ""))
-        units = RemoteBox.unit_states(dns_name, ssh_to=ssh_to)
-        if units is None:
-            healthy = False
-            print(f"Box units:  `ssh {ssh_to or dns_name}` did not answer")
-        else:
-            healthy &= units == {"haproxy": "active", "relay": "active"}
-            print(f"Box units:  haproxy {units['haproxy']}, relay {units['relay']}")
+        healthy = cls._box_unit_lines(dns_name, ssh_to)
         port = RemoteBox.check_public_port(dns_name, RemoteCertificateAuthority.ca_certificate())
         healthy &= port == {"own": "verified", "other": "closed"}
         print(f"Port {BOX_PUBLIC_PORT}:   {RemoteBox.public_port_line(port)}")
@@ -1248,9 +1264,11 @@ class RemoteAccess:
         print(f"🔐 A public certificate for the relay, {relay_name}, from {where}…")
         # Before the challenge even in a test: a name that does not exist yet makes the resolvers answer
         # NXDOMAIN for `_acme-challenge.<name>` from their cache, and lego's propagation check times out.
-        if not RemoteRelayCertificate.ensure_addresses(relay_name, dns_name):
-            return 1
-        if not RemoteRelayCertificate.obtain(relay_name, staging=staging):
+        if (
+            cls._box_refuses([record])
+            or not RemoteRelayCertificate.ensure_addresses(relay_name, dns_name)
+            or not RemoteRelayCertificate.obtain(relay_name, staging=staging)
+        ):
             return 1
         certificate = RemotePublicCertificate.files(relay_name, staging)[0]
         facts = RemotePublicCertificate.describe(certificate) or {"issuer": "?", "days": "?"}
@@ -1783,7 +1801,7 @@ class RemoteAccess:
         # `hooks on`, `certificate` or a setup may have changed the records since the question: they
         # are read again under the lock, which stays held until everything they name is gone.
         with RemoteHooks.lock():
-            if cls._public_route_stays():
+            if cls._public_route_stays() or cls._box_refuses(cls._boxes_to_remove()):
                 print("Nothing changed.")
                 return 1
             status, left = cls._remove_parts(purge, yes)
@@ -1799,6 +1817,30 @@ class RemoteAccess:
                 "everyone back."
             )
         return status
+
+    @staticmethod
+    def _boxes_to_remove() -> list[dict[str, Any]]:
+        """Every box that `remove` would change.
+
+        A record that cannot be used names no box here: `_remove_parts` says so.
+        """
+        boxes = []
+        for read in (RemoteUnfinishedBox.boxes, lambda: [RemoteSettings.read()]):
+            with contextlib.suppress(RemoteRecordError):
+                boxes += [box for box in read() if box]
+        return list({RemoteUnfinishedBox.destination(box): box for box in boxes}.values())
+
+    @staticmethod
+    def _box_refuses(boxes: list[dict[str, Any]]) -> bool:
+        """Whether a box must not be changed now; prints what to do then."""
+        refusals = [
+            refused
+            for box in boxes
+            if (refused := RemoteBox.refusal(box["dns_name"], ssh_to=box.get("ssh")))
+        ]
+        for refused in refusals:
+            print(f"❌ {refused}")
+        return bool(refusals)
 
     @classmethod
     def _remove_parts(cls, purge: bool, yes: bool) -> tuple[int, list[str]]:

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use ragon_supervisor::json;
 
+use crate::former_relay;
 use crate::paths::SERVER_SIDECAR;
 
 /// The tunnel's sidecar id (`../supervisor/sidecars/netbird-tunnel.json`).
@@ -352,9 +353,10 @@ pub fn lines(f: &Facts) -> (Vec<String>, bool) {
             out.push(format!("Box units:  `ssh {}` did not answer", ssh.unwrap_or(&f.dns_name)));
         }
         Some(units) => {
-            let state = |name: &str| units.iter().find(|(u, _)| u == name).map_or("unknown", |(_, s)| s.as_str());
-            healthy &= state("haproxy") == "active" && state("relay") == "active";
-            out.push(format!("Box units:  haproxy {}, relay {}", state("haproxy"), state("relay")));
+            healthy &= former_relay::units_ok(units);
+            let told: Vec<String> = units.iter().map(|(unit, state)| format!("{unit} {state}")).collect();
+            out.push(format!("Box units:  {}", told.join(", ")));
+            out.extend(former_relay::advice(units).map(|advice| format!("⚠️  {advice}")));
         }
     }
     healthy &= f.own == Handshake::Verified && f.other == Handshake::Closed;

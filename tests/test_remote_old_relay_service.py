@@ -23,6 +23,7 @@ from dreamference.remote.remote_access import RemoteAccess
 from dreamference.remote.remote_box import RemoteBox
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
+from dreamference.remote.remote_former_relay import RemoteFormerRelay
 from dreamference.remote.remote_hooks import RemoteHooks
 from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
 from dreamference.remote.remote_settings import RemoteSettings
@@ -191,7 +192,7 @@ class Box:
         for folder in folders or ("etc", "opt", "var", "active", "enabled", "accounts"):
             top = self.root / folder
             for path in [top] if top.is_file() else sorted(top.rglob("*")):
-                text = f"-> {os.readlink(path)}" if path.is_symlink() else ""
+                text = f"-> {path.readlink()}" if path.is_symlink() else ""
                 if path.is_file() and not path.is_symlink():
                     text = path.read_text()
                 found[str(path.relative_to(self.root))] = text
@@ -294,7 +295,6 @@ SITUATIONS: Final[dict[str, tuple[Callable[[Box], None], str]]] = {
 
 @pytest.mark.parametrize("change", [_deploy, _update, _remove])
 @pytest.mark.parametrize("situation", SITUATIONS)
-@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
 def test_a_box_that_was_not_moved_is_refused_and_unchanged(
     box: Box,
     tmp_path: Path,
@@ -312,7 +312,6 @@ def test_a_box_that_was_not_moved_is_refused_and_unchanged(
 
 
 @pytest.mark.parametrize("change", [_deploy, _update, _remove])
-@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
 def test_nothing_changes_while_a_move_is_at_work(
     box: Box, tmp_path: Path, caplog: pytest.LogCaptureFixture, change: Callable[[Path], bool]
 ) -> None:
@@ -331,7 +330,6 @@ def test_nothing_changes_while_a_move_is_at_work(
 
 
 @pytest.mark.parametrize("change", [_deploy, _update])
-@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
 def test_after_a_move_by_hand_the_old_files_stay(
     box: Box, tmp_path: Path, change: Callable[[Path], bool]
 ) -> None:
@@ -374,7 +372,6 @@ def _never(monkeypatch: pytest.MonkeyPatch, owner: type, *names: str) -> None:
         monkeypatch.setattr(owner, name, reached)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
 def test_a_setup_stops_before_it_changes_anything(
     box: Box, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -396,7 +393,6 @@ def test_a_setup_stops_before_it_changes_anything(
     ],
     ids=["renew", "off", "switch", "issue"],
 )
-@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
 def test_a_certificate_command_stops_before_it_changes_anything(
     box: Box,
     record: dict[str, Any],
@@ -416,7 +412,6 @@ def test_a_certificate_command_stops_before_it_changes_anything(
     assert not [line for line in box.commands if "stage.tgz" in line], "nothing was sent"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
 def test_a_removal_keeps_the_boxs_record_while_the_old_relay_runs(
     box: Box,
     record: dict[str, Any],
@@ -438,7 +433,6 @@ def test_a_removal_keeps_the_boxs_record_while_the_old_relay_runs(
 # -- the status -------------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
 @pytest.mark.parametrize(
     ("arrange", "states"),
     [
@@ -457,7 +451,6 @@ def test_the_state_of_each_relay_service_is_told(
     assert told == {"haproxy": "active", "relay": states[0], OLD_UNIT: states[1]}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
 def test_the_state_of_two_former_services_is_told(box: Box) -> None:
     _two(box)
     told = RemoteBox.unit_states(BOX)
@@ -466,25 +459,24 @@ def test_the_state_of_two_former_services_is_told(box: Box) -> None:
 
 
 @pytest.mark.parametrize(
-    ("arrange", "healthy", "advised"),
+    ("arrange", "healthy_advised"),
     [
-        (lambda box: box.add_relay(OLD), True, True),
-        (_stopped_at_the_box, False, False),
-        (Box.moved_by_hand, True, False),
-        (lambda box: (box.moved_by_hand(), (box.root / "active" / OLD).touch()), False, True),
+        (lambda box: box.add_relay(OLD), (True, True)),
+        (_stopped_at_the_box, (False, False)),
+        (Box.moved_by_hand, (True, False)),
+        (lambda box: (box.moved_by_hand(), (box.root / "active" / OLD).touch()), (False, True)),
     ],
     ids=["former", "former-stopped", "moved", "both"],
 )
-@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
 def test_the_status_command_judges_the_relay_that_runs(
     box: Box,
     record: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     arrange: Callable[[Box], object],
-    healthy: bool,
-    advised: bool,
+    healthy_advised: tuple[bool, bool],
 ) -> None:
+    healthy, advised = healthy_advised
     arrange(box)
     port = {"own": "verified", "other": "closed"}
     for owner, name, answer in (
@@ -529,7 +521,6 @@ def _empty_manifest(unit: str, _manifest: str) -> tuple[str, str]:
     "change",
     [_other_program, _own_start, _other_first_line, _own_manifest, _empty_manifest],
 )
-@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
 def test_a_service_that_only_resembles_the_old_one_is_somebody_elses(
     box: Box, change: Callable[[str, str], tuple[str, str]]
 ) -> None:
@@ -574,3 +565,4 @@ def test_the_rust_side_sends_the_box_the_same_words(box: Box) -> None:
     RemoteBox.unit_states(BOX)
     assert box.commands == [(RUST_TEXTS / "unit-states.sh").read_text()]
     assert RemoteBox.update_relay_script(FOLDER) == (RUST_TEXTS / "update-relay.sh").read_text()
+    assert RemoteFormerRelay.look_script() == (RUST_TEXTS / "look.sh").read_text()

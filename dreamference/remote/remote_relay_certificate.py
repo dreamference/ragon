@@ -234,6 +234,14 @@ class RemoteRelayCertificate:
         RemoteSettings.write({**updated, "relay_pushed": expected})
         return True
 
+    @staticmethod
+    def _refused(record: dict[str, Any]) -> bool:
+        """Whether the box must not be changed now (`RemoteBox.refusal`), with the reason logged."""
+        refused = RemoteBox.refusal(record["dns_name"], ssh_to=record.get("ssh"))
+        if refused:
+            LOG.error(f"❌ {refused}")
+        return refused is not None
+
     @classmethod
     def switch(cls, record: dict[str, Any], relay_name: str) -> bool:
         """Moves the relay to its own name: the box first, then management's relay address.
@@ -247,6 +255,8 @@ class RemoteRelayCertificate:
             the relay's new address. On a failure after the box changed, the node CA's certificate and
             the old address are put back.
         """
+        if cls._refused(record):
+            return False
         if not cls.push(record, relay_name):
             cls.off(record)
             return False
@@ -278,6 +288,8 @@ class RemoteRelayCertificate:
             bool: True when the relay and management are back on the box's name.
         """
         dns_name = record["dns_name"]
+        if cls._refused(record):
+            return False
         node_ca = RemoteCertificateAuthority.issue("relay", [dns_name])
         if node_ca is None:
             return False
@@ -302,6 +314,8 @@ class RemoteRelayCertificate:
             restarts, and only for a new certificate.
         """
         relay_name = RemoteSettings.relay_name(record["dns_name"])
+        if cls._refused(record):
+            return False
         if not cls.obtain(relay_name):
             return False
         if cls.pushed(record, relay_name):

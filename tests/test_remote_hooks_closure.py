@@ -13,6 +13,9 @@ from dreamference.remote import RemoteAccess, RemoteBox, RemoteHooks, RemoteSett
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
 from tests.test_remote_hooks import BOX, HOOKS, OTHER_BOX, setup_world, world  # noqa: F401 - fixtures
 
+# A change of the relay box first looks at it over ssh.
+pytestmark = pytest.mark.usefixtures("box_may_change")
+
 OTHER = "bot.example.org"
 SWITCH = "hooks.json"
 

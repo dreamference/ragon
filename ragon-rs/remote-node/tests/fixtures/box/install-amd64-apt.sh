@@ -1,24 +1,78 @@
 set -eu
+former_relays() {
+  wanted='#
+[Unit]
+Description=
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=@
+EnvironmentFile=/opt/@/relay.env
+ExecStart=/opt/@/netbird-relay
+  --listen-address :33080
+  --exposed-address @
+  --tls-cert-file /opt/@/relay.crt
+  --tls-key-file /opt/@/relay.key
+  --enable-stun
+  --stun-ports 3478
+  --health-listen-address 127.0.0.1:9000
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target'
+  for unit in /etc/systemd/system/*.service; do
+    name=${unit##*/}
+    name=${name%.service}
+    record=/opt/$name/MANIFEST
+    case $name in ragon-relay|*[!a-z0-9-]*) continue;; esac
+    [ -f "$unit" ] && [ ! -L "$unit" ] && [ -f "$record" ] || continue
+    grep -qxE 'haproxy=(installed|present)' "$record" || continue
+    if grep -qvxE 'haproxy=(installed|present)|firewall=(ufw|firewalld)' "$record"; then continue; fi
+    seen=$(sed -e '1s/^# Written by `[a-z]*-admin remote setup` on the [A-Za-z]* node (REMOTE_ACCESS .*3)\.$/#/' \
+      -e 's/^Description=[A-Za-z]* remote access: NetBird relay and STUN$/Description=/' \
+      -e 's#rels://[A-Za-z0-9.-]*:33080#@#' -e "s|/opt/$name/|/opt/@/|g" -e "s|^User=$name\$|User=@|" \
+      -e 's/ --/\n  --/g' "$unit")
+    [ "$seen" != "$wanted" ] || echo "$name.service"
+  done
+}
+ask='Ask whoever runs the relay box'
+refused() { echo "ragon-box-refused $1; nothing on the box was changed."; return 1; }
+look() {
+  keep=/var/lib/ragon-relay-move state=
+  if ! { exec 9</etc/systemd/system && flock -n 9; } 2>/dev/null; then
+    refused 'Another change of the relay on this box is at work. Run this again when it has finished'
+    return
+  fi
+  { read -r state <"$keep/state"; } 2>/dev/null || :
+  case $state in moved|back) ;; *)
+    if find "$keep" -mindepth 1 2>/dev/null | grep -q .; then state=unfinished; fi;;
+  esac
+  link=/etc/systemd/system/multi-user.target.wants/ragon-relay-move.service
+  if [ "$state" = unfinished ] || [ -e "$link" ] || [ -L "$link" ]; then
+    refused "The move of the relay on this box to its new service is not finished. $ask to finish it first"
+    return
+  fi
+  set -- $(former_relays)
+  if [ $# -gt 1 ]; then
+    refused "This box has more than one former relay service ($*). $ask which one is in use"
+    return
+  fi
+  [ $# -eq 1 ] || return 0
+  case $(systemctl is-active "$1"):$(systemctl is-enabled "$1" 2>/dev/null) in
+    inactive:disabled|failed:disabled) return 0;;
+  esac
+  refused "The relay on this box still runs under its former service, $1. $ask to move it first"
+}
+look || { rm -rf /tmp/ragon-remote-stage-00112233445566778899aabbccddeeff; exit 1; }
 stage=$(mktemp -d)
 tar -xzf /tmp/ragon-remote-stage-00112233445566778899aabbccddeeff/stage.tgz -C "$stage" && rm -rf /tmp/ragon-remote-stage-00112233445566778899aabbccddeeff
 echo '8fbaf4085cb98db91e5538b443941c3b097b56441c7d150e8c92618bf3b62c92  '"$stage"/netbird-relay | sha256sum -c --quiet -
-former=
-for unit in /etc/systemd/system/*.service; do
-  folder=$(sed -n 's|^ExecStart=\(/opt/[a-z-]*\)/netbird-relay --listen-address :33080 .*|\1|p' "$unit" | head -n 1)
-  if [ -n "$folder" ] && [ "$folder" != /opt/ragon-relay ] && [ -f "$folder"/MANIFEST ]; then
-    former=${unit##*/} former_folder=$folder
-  fi
-done
-if [ -n "$former" ]; then
-  install -d -m 0755 /opt/ragon-relay
-  id -u ragon-relay >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin ragon-relay
-  for file in netbird-relay relay.env MANIFEST; do
-    if [ ! -f /opt/ragon-relay/"$file" ]; then
-      cp -p "$former_folder/$file" /opt/ragon-relay/"$file".part
-      mv /opt/ragon-relay/"$file".part /opt/ragon-relay/"$file"
-    fi
-  done
-fi
 install -d -m 0755 /opt/ragon-relay
 manifest=/opt/ragon-relay/MANIFEST
 ours=$(grep -x 'haproxy=installed' "$manifest" 2>/dev/null || true); : > "$manifest"
@@ -46,24 +100,6 @@ global_after=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null | 
 if [ "$global_before" != "$global_after" ]; then rm -f /etc/ssh/sshd_config.d/ragon-tunnel.conf; echo 'the sshd drop-in changed settings beyond the tunnel account; undone' >&2; exit 1; fi
 systemctl reload ssh 2>/dev/null || systemctl reload sshd
 systemctl daemon-reload
-if [ -n "$former" ]; then
-  systemctl enable ragon-relay.service
-  systemctl stop "$former"
-  systemctl restart ragon-relay.service || true
-  sleep 3
-  if ! systemctl is-active --quiet ragon-relay.service; then
-    systemctl disable --now ragon-relay.service
-    systemctl start "$former"
-    echo "ragon-relay.service did not start; $former runs again" >&2
-    exit 1
-  fi
-  systemctl disable "$former"
-  rm -f "/etc/systemd/system/${former:?}"
-  for file in netbird-relay relay.crt relay.key relay.env MANIFEST; do rm -f "${former_folder:?}/$file"; done
-  rmdir "$former_folder" 2>/dev/null || true
-  if [ "${former_folder##*/}" = "${former%.service}" ]; then userdel "${former%.service}" 2>/dev/null || true; fi
-  systemctl daemon-reload
-fi
 systemctl enable --now ragon-relay.service
 systemctl restart ragon-relay.service
 systemctl enable haproxy

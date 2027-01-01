@@ -4545,13 +4545,14 @@ class AdminRunner:
         from dreamference.remote.remote_box import RemoteBox
         from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
         from dreamference.remote.remote_control_plane import RemoteControlPlane
+        from dreamference.remote.remote_former_relay import RemoteFormerRelay
         from dreamference.remote.remote_settings import RemoteSettings
         from dreamference.remote.remote_tunnel import RemoteTunnel
 
         dns_name = str(record["dns_name"])
         ssh_to = record.get("ssh")
         units = RemoteBox.unit_states(dns_name, ssh_to=ssh_to)
-        units_ok = units == {"haproxy": "active", "relay": "active"}
+        units_ok = RemoteFormerRelay.units_ok(units)
         port = RemoteBox.check_public_port(dns_name, RemoteCertificateAuthority.ca_certificate())
         port_ok = port == {"own": "verified", "other": "closed"}
         expiry = RemoteCertificateAuthority.expiry(

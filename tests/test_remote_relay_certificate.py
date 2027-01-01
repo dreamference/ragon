@@ -19,6 +19,10 @@ from dreamference.remote import (
     remote_settings,
 )
 from dreamference.remote.hooks_certificate import HooksCertificate
+from dreamference.remote.remote_former_relay import RemoteFormerRelay
+
+# A change of the relay box first looks at it over ssh.
+pytestmark = pytest.mark.usefixtures("box_may_change")
 
 BOX = "remote.example.org"
 RELAY = "relay.example.org"
@@ -256,7 +260,7 @@ def test_the_box_gets_the_relays_certificate_key_and_unit_and_nothing_else(monke
         assert names == ["ragon-relay.service", "relay.crt", "relay.key"]
         assert tar.extractfile("relay.key").read() == b"KEY"
         assert f"rels://{RELAY}:33080".encode() in tar.extractfile("ragon-relay.service").read()
-    text = script.decode()
+    text = script.decode().replace(RemoteFormerRelay.LOOK, "")
     folder = re.fullmatch(r"umask 077; mkdir (\S+) && cat > \1/stage\.tgz", copy[-1]).group(1)
     assert folder.startswith("/tmp/ragon-remote-stage-") and f"tar -xzf {folder}/stage.tgz " in text
     assert "systemctl restart ragon-relay.service" in text

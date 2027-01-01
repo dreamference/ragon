@@ -255,6 +255,9 @@ fn set_up_here(
     if let Some(problem) = setup_run::box_problem(&facts, &run) {
         return Err(fail(1, problem));
     }
+    if let Some(refused) = box_deploy::refusal(&ssh, run.destination(), ssh_runner) {
+        return Err(fail(1, refused));
+    }
 
     println!("🔐 Certificates…");
     let relay_name = setup_run::relay_name(existing.as_ref(), &run.dns_name).to_string();

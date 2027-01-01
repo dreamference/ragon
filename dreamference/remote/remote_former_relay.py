@@ -1,91 +1,190 @@
 """The relay service of a box set up before the product's rename.
 
 A setup of October 2026 left the relay under the product's former name: its service, its folder and
-its account. The code does not know that name. It finds the service by what it runs, the pinned
-relay on the relay's port from a folder of /opt with this setup's MANIFEST beside it, so a relay
-the box's owner installed is never taken for it.
+its account. The product never moves it: whoever runs the box does that by hand, and the way back
+needs the old files. So every change of the box looks first, and refuses when the relay still runs
+there or a move is not finished. The code does not know the former name: it knows the service by
+the unit and the MANIFEST that setup wrote, so a relay the box's owner installed is never taken for
+it.
 """
 
+import re
+from collections.abc import Mapping
 from typing import Final
 
 
 class RemoteFormerRelay:
-    """The shell texts that find the former service, name it in the status and move it.
+    """The shell texts that find the former service and the sentences about it.
 
-    The Rust node has the same texts (`ragon-rs/remote-node/src/box_deploy.rs`).
+    The Rust node has the same texts (`ragon-rs/remote-node/src/former_relay.rs`); the fixtures of
+    its tests hold both to one wording.
     """
 
-    # Leaves `former` (the unit) and `former_folder`, or an empty `former`.
-    FIND: Final[str] = r"""former=
-for unit in /etc/systemd/system/*.service; do
-  folder=$(sed -n 's|^ExecStart=\(/opt/[a-z-]*\)/netbird-relay --listen-address :33080 .*|\1|p' "$unit" | head -n 1)
-  if [ -n "$folder" ] && [ "$folder" != /opt/ragon-relay ] && [ -f "$folder"/MANIFEST ]; then
-    former=${unit##*/} former_folder=$folder
-  fi
-done"""
-    # Before anything is installed: the relay, its secret and the record of what the first setup
-    # installed come along, each only where the relay's folder has none yet.
-    ADOPT: Final[str] = (
+    HAPROXY: Final[str] = "haproxy"
+    RELAY: Final[str] = "relay"
+    RUNS: Final[str] = "active"
+    REFUSED_MARK: Final[str] = "ragon-box-refused"
+    ASK: Final[str] = "Ask whoever runs the relay box"
+    # Prints each former service whose unit and MANIFEST are wholly those of that setup.
+    FIND: Final[str] = r"""former_relays() {
+  wanted='#
+[Unit]
+Description=
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=@
+EnvironmentFile=/opt/@/relay.env
+ExecStart=/opt/@/netbird-relay
+  --listen-address :33080
+  --exposed-address @
+  --tls-cert-file /opt/@/relay.crt
+  --tls-key-file /opt/@/relay.key
+  --enable-stun
+  --stun-ports 3478
+  --health-listen-address 127.0.0.1:9000
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target'
+  for unit in /etc/systemd/system/*.service; do
+    name=${unit##*/}
+    name=${name%.service}
+    record=/opt/$name/MANIFEST
+    case $name in ragon-relay|*[!a-z0-9-]*) continue;; esac
+    [ -f "$unit" ] && [ ! -L "$unit" ] && [ -f "$record" ] || continue
+    grep -qxE 'haproxy=(installed|present)' "$record" || continue
+    if grep -qvxE 'haproxy=(installed|present)|firewall=(ufw|firewalld)' "$record"; then continue; fi
+    seen=$(sed -e '1s/^# Written by `[a-z]*-admin remote setup` on the [A-Za-z]* node (REMOTE_ACCESS .*3)\.$/#/' \
+      -e 's/^Description=[A-Za-z]* remote access: NetBird relay and STUN$/Description=/' \
+      -e 's#rels://[A-Za-z0-9.-]*:33080#@#' -e "s|/opt/$name/|/opt/@/|g" -e "s|^User=$name\$|User=@|" \
+      -e 's/ --/\n  --/g' "$unit")
+    [ "$seen" != "$wanted" ] || echo "$name.service"
+  done
+}"""
+    # Root's look before a change. It holds the lock of a move by hand until the script ends, so
+    # neither starts while the other is at work.
+    LOOK: Final[str] = (
         FIND
         + r"""
-if [ -n "$former" ]; then
-  install -d -m 0755 /opt/ragon-relay
-  id -u ragon-relay >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin ragon-relay
-  for file in netbird-relay relay.env MANIFEST; do
-    if [ ! -f /opt/ragon-relay/"$file" ]; then
-      cp -p "$former_folder/$file" /opt/ragon-relay/"$file".part
-      mv /opt/ragon-relay/"$file".part /opt/ragon-relay/"$file"
-    fi
-  done
-fi"""
-    )
-    # With the new files in place. Both services want one port, so the former one stops first; it
-    # runs again when the new one does not start, and its files go only once the new one runs.
-    MOVE: Final[str] = r"""if [ -n "$former" ]; then
-  systemctl enable ragon-relay.service
-  systemctl stop "$former"
-  systemctl restart ragon-relay.service || true
-  sleep 3
-  if ! systemctl is-active --quiet ragon-relay.service; then
-    systemctl disable --now ragon-relay.service
-    systemctl start "$former"
-    echo "ragon-relay.service did not start; $former runs again" >&2
-    exit 1
+ask='Ask whoever runs the relay box'
+refused() { echo "ragon-box-refused $1; nothing on the box was changed."; return 1; }
+look() {
+  keep=/var/lib/ragon-relay-move state=
+  if ! { exec 9</etc/systemd/system && flock -n 9; } 2>/dev/null; then
+    refused 'Another change of the relay on this box is at work. Run this again when it has finished'
+    return
   fi
-  systemctl disable "$former"
-  rm -f "/etc/systemd/system/${former:?}"
-  for file in netbird-relay relay.crt relay.key relay.env MANIFEST; do rm -f "${former_folder:?}/$file"; done
-  rmdir "$former_folder" 2>/dev/null || true
-  if [ "${former_folder##*/}" = "${former%.service}" ]; then userdel "${former%.service}" 2>/dev/null || true; fi
-  systemctl daemon-reload
-fi"""
-    # The two states, and with a relay that does not run the former service and its state.
+  { read -r state <"$keep/state"; } 2>/dev/null || :
+  case $state in moved|back) ;; *)
+    if find "$keep" -mindepth 1 2>/dev/null | grep -q .; then state=unfinished; fi;;
+  esac
+  link=/etc/systemd/system/multi-user.target.wants/ragon-relay-move.service
+  if [ "$state" = unfinished ] || [ -e "$link" ] || [ -L "$link" ]; then
+    refused "The move of the relay on this box to its new service is not finished. $ask to finish it first"
+    return
+  fi
+  set -- $(former_relays)
+  if [ $# -gt 1 ]; then
+    refused "This box has more than one former relay service ($*). $ask which one is in use"
+    return
+  fi
+  [ $# -eq 1 ] || return 0
+  case $(systemctl is-active "$1"):$(systemctl is-enabled "$1" 2>/dev/null) in
+    inactive:disabled|failed:disabled) return 0;;
+  esac
+  refused "The relay on this box still runs under its former service, $1. $ask to move it first"
+}"""
+    )
+    # The states of haproxy and the relay, one a line, then each former service with its own.
     STATES: Final[str] = (
-        r"""systemctl is-active haproxy ragon-relay.service
-if ! systemctl is-active --quiet ragon-relay.service; then
-"""
-        + FIND
+        FIND
         + r"""
-if [ -n "$former" ]; then echo "$former $(systemctl is-active "$former")"; fi
-fi"""
+systemctl is-active haproxy ragon-relay.service
+for unit in $(former_relays); do echo "$unit $(systemctl is-active "$unit")"; done"""
     )
 
-    @staticmethod
-    def states(answer: str) -> list[str] | None:
+    @classmethod
+    def look_script(cls) -> str:
+        """The root script that only looks.
+
+        Returns:
+            str: It prints `REFUSED_MARK` and a sentence when the box must not be changed.
+        """
+        return f"set -u\n{cls.LOOK}\nlook\n"
+
+    @classmethod
+    def refused(cls, answer: str) -> str | None:
+        """Reads a refusal from what a script of the box printed.
+
+        Args:
+            answer: The script's output.
+
+        Returns:
+            Optional[str]: The sentence for the user, or None when the box did not refuse.
+        """
+        for line in answer.splitlines():
+            if line.startswith(f"{cls.REFUSED_MARK} "):
+                return line.removeprefix(f"{cls.REFUSED_MARK} ").strip()
+        return None
+
+    @classmethod
+    def states(cls, answer: str) -> dict[str, str] | None:
         """Reads what `STATES` printed.
 
         Args:
             answer: The command's output.
 
         Returns:
-            Optional[List[str]]: haproxy's and the relay's states. The relay's is the former
-            service's with its name and what moves it, when the box has one. None when the answer
-            is not the command's.
+            Optional[Dict[str, str]]: The states of `haproxy`, of `relay` and of each former
+            service under its own name; None when the answer is not the command's.
         """
-        match answer.split():
-            case [haproxy, relay]:
-                return [haproxy, relay]
-            case [haproxy, _, former, state]:
-                moves = "`ragon-admin remote setup` moves it"
-                return [haproxy, f"{state} (old service {former}; {moves})"]
-        return None
+        lines = answer.splitlines()
+        named = [
+            f"{name} {line}" for name, line in zip((cls.HAPROXY, cls.RELAY), lines, strict=False)
+        ]
+        states = [re.fullmatch(r"(\S+) (\S+)", line.strip()) for line in named + lines[2:]]
+        if not lines[1:] or None in states:
+            return None
+        return {state[1]: state[2] for state in states if state}
+
+    @classmethod
+    def units_ok(cls, units: Mapping[str, str] | None) -> bool:
+        """Whether haproxy and exactly one relay service run, whichever name it has.
+
+        Args:
+            units: `RemoteBox.unit_states`.
+
+        Returns:
+            bool: False too when the box did not answer.
+        """
+        running = {name for name, state in (units or {}).items() if state == cls.RUNS}
+        return cls.HAPROXY in running and len(running - {cls.HAPROXY}) == 1
+
+    @classmethod
+    def advice(cls, units: Mapping[str, str]) -> str | None:
+        """What to do about a former service that runs.
+
+        Args:
+            units: `RemoteBox.unit_states`.
+
+        Returns:
+            Optional[str]: The sentence, or None when none runs.
+        """
+        running = [
+            name
+            for name, state in units.items()
+            if name not in (cls.HAPROXY, cls.RELAY) and state == cls.RUNS
+        ]
+        if not running:
+            return None
+        return (
+            f"{' '.join(running)} is the relay's former service. {cls.ASK} to move it; "
+            "setup, renewal and removal wait for that."
+        )

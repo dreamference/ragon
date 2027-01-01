@@ -35,6 +35,9 @@ from dreamference.remote.remote_settings import HOOKS_PORT
 from tests.test_remote_access import seams  # noqa: F401 - fixture
 from tests.test_remote_hooks import BOX, HOOKS, setup_world, world  # noqa: F401 - fixtures
 
+# A change of the relay box first looks at it over ssh.
+pytestmark = pytest.mark.usefixtures("box_may_change")
+
 NODE_ID = "0123456789abcdef"
 OVERLAY = f"ragon-{NODE_ID}.netbird.selfhosted"
 RECORD = {

@@ -56,7 +56,6 @@ STAGE_PREFIX: str = "/tmp/ragon-remote-stage-"
 OTHER_NAME: str = "not-this-box.invalid"
 RELAY_USER: str = "ragon-relay"
 RELAY_UNIT: str = "ragon-relay.service"
-BOX_UNITS: Final[tuple[str, str]] = ("haproxy", "relay")
 APT: Final[str] = "apt"
 # What the box's scripts print last, so a script that stopped half-way is not taken for done.
 READY_MARK: Final[str] = "ragon-box-ready"
@@ -419,7 +418,8 @@ class RemoteBox:
                 secret.
 
         Returns:
-            str: The root script that installs the staged files. It fails at the first error.
+            str: The root script that installs the staged files. It fails at the first error, and
+            changes nothing while the relay runs under its former service.
         """
         install_haproxy = (
             "DEBIAN_FRONTEND=noninteractive apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q "
@@ -436,10 +436,11 @@ class RemoteBox:
         return "\n".join(
             [
                 "set -eu",
+                RemoteFormerRelay.LOOK,
+                f"look || {{ rm -rf {shlex.quote(folder)}; exit 1; }}",
                 "stage=$(mktemp -d)",
                 f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
                 f"echo '{RELAY_BINARY_SHA256[arch]}  '\"$stage\"/netbird-relay | sha256sum -c --quiet -",
-                RemoteFormerRelay.ADOPT,
                 f"install -d -m 0755 {BOX_RELAY_DIR}",
                 # A rerun (a redeploy, or `setup` after `--box-only`) finds haproxy installed by the
                 # first run; it must stay recorded as ours, or `remove` would leave the package behind.
@@ -477,7 +478,6 @@ class RemoteBox:
                 "echo 'the sshd drop-in changed settings beyond the tunnel account; undone' >&2; exit 1; fi",
                 "systemctl reload ssh 2>/dev/null || systemctl reload sshd",
                 cls.start_step(),
-                RemoteFormerRelay.MOVE,
                 f"systemctl enable --now {RELAY_UNIT}",
                 f"systemctl restart {RELAY_UNIT}",
                 "systemctl enable haproxy",
@@ -516,6 +516,8 @@ class RemoteBox:
         return "\n".join(
             [
                 "set -u",
+                RemoteFormerRelay.LOOK,
+                "look || exit 1",
                 "failed=0",
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
                 'has() { grep -qx "$1" "$manifest" 2>/dev/null; }',
@@ -576,6 +578,50 @@ class RemoteBox:
         return buffer.getvalue()
 
     # -- the two operations -----------------------------------------------------------------------
+
+    @classmethod
+    def refusal(cls, dns_name: str, ssh_to: str | None = None) -> str | None:
+        """Looks whether the box may be changed, before anything here or there is.
+
+        Args:
+            dns_name: The box's public DNS name.
+            ssh_to: The user's SSH destination for the box, when not the DNS name.
+
+        Returns:
+            Optional[str]: Why not: the relay still runs under its former service, or its move by
+            hand is not finished. None otherwise, also when SSH failed (the change itself says so).
+        """
+        result = cls._run(
+            cls.ssh(ssh_to or dns_name, AS_ROOT),
+            input_bytes=RemoteFormerRelay.look_script().encode(),
+            timeout=60,
+        )
+        return RemoteFormerRelay.refused(result.stdout)
+
+    @staticmethod
+    def _finished(
+        done: subprocess.CompletedProcess, mark: str, problem: str, tail: int = 600
+    ) -> bool:
+        """Whether a script of the box ran to its end; says what went wrong when not.
+
+        Args:
+            done: The finished SSH command.
+            mark: What the script prints last.
+            problem: The start of the message.
+            tail: How much of the script's output the message shows.
+
+        Returns:
+            bool: True when it did.
+        """
+        if done.returncode == 0 and mark in done.stdout:
+            return True
+        refused = RemoteFormerRelay.refused(done.stdout)
+        LOG.error(
+            f"❌ {refused}"
+            if refused
+            else f"{problem}:\n{(done.stderr or done.stdout).strip()[-tail:]}"
+        )
+        return False
 
     @classmethod
     def deploy(  # noqa: PLR0913 - every input of the box's half, named
@@ -648,10 +694,9 @@ class RemoteBox:
                 arch, packages, folder, config_mode="0600" if public else "0644"
             ).encode(),
         )
-        if installed.returncode != 0 or READY_MARK not in installed.stdout:
-            LOG.error(
-                f"❌ Installing on {dns_name} failed:\n{(installed.stderr or installed.stdout).strip()[-800:]}"
-            )
+        if not cls._finished(
+            installed, READY_MARK, f"❌ Installing on {dns_name} failed", tail=800
+        ):
             return False
         cls.report_ipv6(installed)
         return True
@@ -695,12 +740,7 @@ class RemoteBox:
         done = cls._run(
             cls.ssh(destination, AS_ROOT), input_bytes=cls.update_relay_script(folder).encode()
         )
-        if done.returncode != 0 or READY_MARK not in done.stdout:
-            LOG.error(
-                f"❌ Updating the relay on {dns_name} failed:\n{(done.stderr or done.stdout).strip()[-600:]}"
-            )
-            return False
-        return True
+        return cls._finished(done, READY_MARK, f"❌ Updating the relay on {dns_name} failed")
 
     @classmethod
     def update_relay_script(cls, folder: str) -> str:
@@ -710,20 +750,21 @@ class RemoteBox:
             folder: Where the archive was staged (`upload_command`).
 
         Returns:
-            str: Installs the staged certificate, key and unit, moves a relay that still runs under
-            its former service, restarts the relay unit alone and checks that it is active.
+            str: Installs the staged certificate, key and unit, restarts the relay unit alone and
+            checks that it is active. It changes nothing while the relay runs under its former
+            service.
         """
         return "\n".join(
             [
                 "set -eu",
+                RemoteFormerRelay.LOOK,
+                f"look || {{ rm -rf {shlex.quote(folder)}; exit 1; }}",
                 "stage=$(mktemp -d)",
                 f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
-                RemoteFormerRelay.ADOPT,
                 f'install -m 0644 -o {RELAY_USER} "$stage"/relay.crt {BOX_RELAY_DIR}/relay.crt',
                 f'install -m 0600 -o {RELAY_USER} "$stage"/relay.key {BOX_RELAY_DIR}/relay.key',
                 f'install -m 0644 "$stage"/{RELAY_UNIT} /etc/systemd/system/{RELAY_UNIT}',
                 "systemctl daemon-reload",
-                RemoteFormerRelay.MOVE,
                 f"systemctl restart {RELAY_UNIT}",
                 "sleep 3",
                 f"systemctl is-active --quiet {RELAY_UNIT}",
@@ -747,12 +788,7 @@ class RemoteBox:
         result = cls._run(
             cls.ssh(ssh_to or dns_name, AS_ROOT), input_bytes=cls.remove_script().encode()
         )
-        if result.returncode != 0 or REMOVED_MARK not in result.stdout:
-            LOG.error(
-                f"⚠️  Removing from {dns_name} did not finish:\n{(result.stderr or result.stdout).strip()[-600:]}"
-            )
-            return False
-        return True
+        return cls._finished(result, REMOVED_MARK, f"⚠️  Removing from {dns_name} did not finish")
 
     @classmethod
     def unit_states(cls, dns_name: str, ssh_to: str | None = None) -> dict[str, str] | None:
@@ -763,11 +799,11 @@ class RemoteBox:
             ssh_to: The user's SSH destination for the box, when not the DNS name.
 
         Returns:
-            Optional[Dict[str, str]]: haproxy's and the relay's states, or None when SSH failed.
+            Optional[Dict[str, str]]: haproxy's and the relay's states and, under its own name, the
+            state of each former relay service; None when SSH failed.
         """
         result = cls._run(cls.ssh(ssh_to or dns_name, RemoteFormerRelay.STATES), timeout=60)
-        states = RemoteFormerRelay.states(result.stdout)
-        return dict(zip(BOX_UNITS, states, strict=True)) if states else None
+        return RemoteFormerRelay.states(result.stdout)
 
     # -- the public port, from the node -----------------------------------------------------------
 

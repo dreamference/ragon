@@ -24,6 +24,9 @@ from dreamference.remote import (
     remote_box,
 )
 
+# A change of the relay box first looks at it over ssh.
+pytestmark = pytest.mark.usefixtures("box_may_change")
+
 NODE_ID = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
 BOX = "relay.example.org"
 RELAY = "turn.example.org"

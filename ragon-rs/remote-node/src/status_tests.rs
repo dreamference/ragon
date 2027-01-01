@@ -306,7 +306,6 @@ fn everything_answering_is_healthy_and_prints_the_linux_lines() {
 /// The relay of a box set up before the product's rename (tracker #7184): what runs is judged, and the
 /// former service is told with what to do about it.
 #[test]
-#[ignore = "bug #7184: the product moves the relay by itself"]
 fn the_relay_that_runs_is_judged_whatever_its_service() {
     let old = "formername-relay.service";
     for (new, former, healthy, advice) in [

@@ -480,7 +480,7 @@ fn set_up_on(root: &Path, dns_name: &str) -> (Result<(), Failure>, Vec<String>) 
     let install = root.join("install");
     std::fs::create_dir_all(&install).unwrap();
     std::fs::write(install.join(control_plane::program_name(cfg!(windows))), "x").unwrap();
-    let mut ssh = Asked { commands: Vec::new(), answer: RunOutput { code: 255, stdout: String::new(), stderr: "no way in".into() } };
+    let mut ssh = Asked { answer: RunOutput { code: 255, stdout: String::new(), stderr: "no way in".into() }, ..Default::default() };
     let args = SetupArgs { dns_name: dns_name.into(), narrow_ca: true, yes: true, ..Default::default() };
     let outcome = set_up_here(&args, &dirs, &switches, &install, Some("01234567-89ab-cdef-0123-456789abcdef".into()), &mut ssh);
     (outcome, ssh.commands)
@@ -530,7 +530,7 @@ fn a_windows_purge_allows_setup_again_with_the_profile_listener_off() {
     let install = root.path().join("install");
     std::fs::create_dir_all(&install).unwrap();
     std::fs::write(install.join(control_plane::program_name(cfg!(windows))), "x").unwrap();
-    let mut ssh = super::super::remove::tests::Asked { commands: Vec::new(), answer: RunOutput { code: 255, stdout: String::new(), stderr: "no way in".into() } };
+    let mut ssh = super::super::remove::tests::Asked { answer: RunOutput { code: 255, stdout: String::new(), stderr: "no way in".into() }, ..Default::default() };
     let args = SetupArgs { dns_name: "remote.example.org".into(), narrow_ca: true, yes: true, ..Default::default() };
     let outcome = set_up_here(&args, &node, &switches, &install, Some("01234567-89ab-cdef-0123-456789abcdef".into()), &mut ssh);
     // The ssh here gets in nowhere: setup must have got as far as asking the box.
@@ -736,7 +736,6 @@ impl Ssh for NotMoved {
 }
 
 #[test]
-#[ignore = "bug #7184: the product moves the relay by itself"]
 fn a_setup_changes_nothing_on_a_box_that_was_not_moved() {
     let root = tempfile::tempdir().unwrap();
     let dirs = RemoteDirs::unix(root.path());
