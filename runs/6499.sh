@@ -13,6 +13,11 @@ cp "$RUN_REPO/ragon-rs/src/worktree.rs" .
 copy_source ragon-rs
 rm "$fixture/source/ragon-rs/Cargo.toml"
 printf 'mod worktree;\n' > lib.rs
+# The one helper of the launcher's root that the module uses.
+{
+    printf 'use std::path::Path;\n'
+    sed -n '/^pub(crate) fn read_config_for_update/,/^}/p' "$RUN_REPO/ragon-rs/src/lib.rs"
+} >> lib.rs
 
 # Use the release's real home-directory utilities in the isolated worktree crate.
 pin=$(sed -n 's/^CODEX_LOCKFILE_COMMIT: Final\[str\] = "\([0-9a-f]*\)"$/\1/p' \

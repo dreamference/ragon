@@ -1700,7 +1700,7 @@ mod tests {
         let (home, repo) = (fixture.home(), fixture.repo());
         let (session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
         std::fs::remove_file(session.checkout.join(".git")).unwrap_or_else(|err| panic!("{err}"));
-        assert_eq!(remove(&session), None);
+        assert_eq!(remove_locked(&session), Ok(None));
         let listed = git_text(&repo, &["worktree", "list", "--porcelain"]).unwrap_or_else(|| panic!("no list"));
         assert!(!listed.contains(&session.branch), "{listed}");
         assert!(git_text(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", session.branch)]).is_none());
