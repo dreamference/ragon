@@ -110,7 +110,6 @@
 /runs/6950.sh @dreamference/messengers
 /runs/5245.sh @dreamference/agent
 /runs/5265.sh @dreamference/security
-/runs/6560.sh @dreamference/agent
 /runs/5493.sh @dreamference/agent
 /runs/5975.sh @dreamference/agent
 /runs/6029.sh                                   @dreamference/release
