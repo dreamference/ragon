@@ -649,16 +649,13 @@ def test_notification_status_updates_when_the_open_phone_is_signed_out(
 
 
 @pytest.fixture
-def outside(
+def restartable_node(
     claim,
     stack: dict[str, Any],  # noqa: F811
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[tuple[Browser, Path, Callable[[], None]]]:
-    """A phone on the internet, signed in at a second node's public front, and that node's home.
-
-    The node's phone page is switched on for the internet.
-    """
+) -> Iterator[tuple[str, Path, str, Callable[[], None]]]:
+    """A second web process on the fixture accounts service, with LAN and public listeners."""
     home = tmp_path / "public"
     served = home / ".ragon" / "web"
     served.mkdir(parents=True)
@@ -697,18 +694,47 @@ def outside(
     web = start_web()
     try:
         ready()
-        with relay() as at:
-            rules = f"MAP {NAME} 127.0.0.1:{at}"
-            with browser(f"https://{NAME}", FRONT_RULES=rules, FRONT_KEY=key) as opened:
-                opened("open")
-                assert opened("go", to="/phone") == 401
-                opened("go", to="/")
-                assert opened("signIn", user="alice", password=PASSWORD) == 200
-                assert opened("go", to="/phone") == 200
-                opened("see", at="#route", text="")
-                yield opened, home, restart
+        yield f"http://127.0.0.1:{web_port}", home, key, restart
     finally:
         stop_web()
+
+
+@pytest.fixture
+def outside(
+    restartable_node: tuple[str, Path, str, Callable[[], None]],
+) -> Iterator[tuple[Browser, Path, Callable[[], None]]]:
+    """A phone signed in through the public relay."""
+    _, home, key, restart = restartable_node
+    with relay() as at:
+        rules = f"MAP {NAME} 127.0.0.1:{at}"
+        with browser(f"https://{NAME}", FRONT_RULES=rules, FRONT_KEY=key) as opened:
+            opened("open")
+            assert opened("go", to="/phone") == 401
+            opened("go", to="/")
+            assert opened("signIn", user="alice", password=PASSWORD) == 200
+            assert opened("go", to="/phone") == 200
+            opened("see", at="#route", text="")
+            yield opened, home, restart
+
+
+def test_a_remembered_phone_subscription_registers_again_after_web_restarts(
+    restartable_node: tuple[str, Path, str, Callable[[], None]],
+) -> None:
+    base, home, _, restart = restartable_node
+    enable_notifications(home)
+    with browser(base) as opened:
+        opened("open", pushFixture="available")
+        opened("go", to="/")
+        assert opened("signIn", user="alice", password=PASSWORD) == 200
+        opened.attach()
+        assert opened("post", at="#notify", to="/api/phone/push") == 200
+        opened("see", at="#notify", text="Stop notifying me")
+        restart()
+        opened("see", at="#route", text="Disconnected")
+        assert opened("reopenWithSubscription") == 200
+        opened("see", at="#notify", text="Stop notifying me")
+        assert opened("worker") == {"scope": "/phone", "script": "/phone-sw.js"}
+        assert opened("post", at="#notify", to="/api/phone/push", method="DELETE") == 200
 
 
 def test_the_public_front_serves_the_phone_page_with_its_risk(

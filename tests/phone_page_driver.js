@@ -54,25 +54,33 @@ const steps = {
       await context.grantPermissions(["notifications"], { origin: new URL(env.BASE).origin });
       await page.addInitScript((fixture) => {
         // Keep Chromium's worker and permissions. Replace only the delivery provider.
-        let subscription = null;
-        PushManager.prototype.getSubscription = async () => subscription;
-        PushManager.prototype.subscribe = async (options) => {
+        const entry = "fixture.pushSubscription";
+        const subscription = (key) => ({
+          options: { applicationServerKey: Uint8Array.from(key).buffer },
+          unsubscribe: async () => { sessionStorage.removeItem(entry); return true; },
+          toJSON: () => ({
+            endpoint: "https://fcm.googleapis.com/fcm/send/phone-page-fixture",
+            keys: {
+              // Public fixture key from RFC 8291, Appendix A.
+              p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+              auth: "BTBZMqHH6r4Tts7J_aSIgg",
+            },
+          }),
+        });
+        PushManager.prototype.getSubscription = async () => {
+          const key = sessionStorage.getItem(entry);
+          return key && subscription(JSON.parse(key));
+        };
+        PushManager.prototype.subscribe = async ({ applicationServerKey }) => {
           if (fixture === "offline") {
             throw new DOMException("fixture push provider is unavailable", "AbortError");
           }
-          subscription = {
-            options,
-            unsubscribe: async () => { subscription = null; return true; },
-            toJSON: () => ({
-              endpoint: "https://fcm.googleapis.com/fcm/send/phone-page-fixture",
-              keys: {
-                // Public fixture key from RFC 8291, Appendix A.
-                p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
-                auth: "BTBZMqHH6r4Tts7J_aSIgg",
-              },
-            }),
-          };
-          return subscription;
+          if (sessionStorage.getItem(entry + ".requireExisting")) {
+            throw new DOMException("the remembered subscription should be reused", "AbortError");
+          }
+          const key = Array.from(applicationServerKey);
+          sessionStorage.setItem(entry, JSON.stringify(key));
+          return subscription(key);
         };
       }, pushFixture);
     }
@@ -154,6 +162,16 @@ const steps = {
       page.click(at),
     ]);
     return answer.status();
+  },
+  async reopenWithSubscription({ page }) {
+    await page.evaluate(() => sessionStorage.setItem("fixture.pushSubscription.requireExisting", "1"));
+    const [registered, loaded] = await Promise.all([
+      page.waitForResponse((response) =>
+        response.url().endsWith("/api/phone/push") && response.request().method() === "POST"),
+      page.reload(),
+    ]);
+    if (loaded?.status() !== 200) throw new Error("the phone page did not reload");
+    return registered.status();
   },
   async tapNotification({ page }) {
     await page.evaluate(() => {
