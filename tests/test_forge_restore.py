@@ -436,11 +436,9 @@ def test_an_update_tells_once_that_the_copy_stopped_and_stays(machine, monkeypat
 # -- a restore that a power cut or a kill breaks off ------------------------------------------------
 
 
-requires_fork = pytest.mark.xfail(
-    sys.platform == "win32",
-    raises=AttributeError,
-    strict=True,
-    reason="bug #7258: native Windows has no os.fork",
+requires_fork = pytest.mark.skipif(
+    not hasattr(os, "fork"),
+    reason="Crash recovery fixture requires os.fork (bug #7258)",
 )
 
 
