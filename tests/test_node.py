@@ -3149,6 +3149,71 @@ def test_a_checkout_that_is_not_clean_is_not_blamed_on_the_setup_command(job_nod
     assert outcomes[1][2] == "(reused)"
 
 
+@pytest.mark.parametrize("setup", ["echo two > crlf.txt", "chmod +x crlf.txt"])
+def test_setup_that_changes_an_already_modified_file_is_refused_for_both_jobs(
+    job_node, tmp_path, setup
+):
+    """The file is ` M` before and after the setup: only its content or mode tells."""
+    from dreamference.node import NodeJob
+
+    def git(*args):
+        command = ["git", "-C", str(tmp_path / "source"), *args]
+        return subprocess.run(command, capture_output=True, text=True, check=True).stdout
+
+    (tmp_path / "source" / "crlf.txt").write_bytes(b"one\r\n")
+    git("-c", "core.autocrlf=false", "add", "crlf.txt")
+    (tmp_path / "source" / ".gitattributes").write_text("*.txt text eol=lf\n", encoding="utf-8")
+    git("add", ".gitattributes")
+    git("commit", "-q", "-m", "a CRLF file under eol=lf")
+    commit = git("rev-parse", "HEAD").strip()
+    git("push", "-q", str(job_node["repo"]), f"{commit}:refs/jobs/y")
+    fresh = tmp_path / "fresh"
+    git("worktree", "add", "-q", "--detach", str(fresh), commit)
+    assert git("-C", str(fresh), "status", "--porcelain") == " M crlf.txt\n"
+    subprocess.run(["bash", "-c", setup], cwd=fresh, check=True)
+    assert git("-C", str(fresh), "status", "--porcelain") == " M crlf.txt\n"
+
+    outcomes = []
+    for job_id in ("20151002-1300-aaa", "20151002-1301-bbb"):
+        NodeJob.submit(job_request(id=job_id, commit=commit, command=["true"], setup=setup), "/x")
+        code = NodeJob.execute(job_id)
+        outcomes.append((code, NodeJob.read(job_id).get("note")))
+
+    message = "the environment's setup command changed the worktree; build into $RAGON_ENV"
+    assert outcomes == [(1, message), (1, message)]
+
+
+def test_setup_output_is_refused_when_git_is_set_to_hide_untracked_files(job_node):
+    from dreamference.node import NodeJob
+
+    config = ["config", "status.showUntrackedFiles", "no"]
+    subprocess.run(["git", "--git-dir", str(job_node["repo"]), *config], check=True)
+    request = job_request(
+        commit=job_node["commit"], command=["true"], setup="echo ready > local-deps"
+    )
+    job = NodeJob.submit(request, "/x")
+    code = NodeJob.execute(job["id"])
+    message = "the environment's setup command changed the worktree; build into $RAGON_ENV"
+    assert (code, NodeJob.read(job["id"]).get("note")) == (1, message)
+
+
+def test_a_jobs_new_files_come_back_when_git_is_set_to_hide_untracked_files(job_node):
+    from dreamference.node import NodeJob
+
+    config = ["config", "status.showUntrackedFiles", "no"]
+    subprocess.run(["git", "--git-dir", str(job_node["repo"]), *config], check=True)
+    request = job_request(commit=job_node["commit"], command=["bash", "-c", "echo new > out.txt"])
+    job = NodeJob.submit(request, "/x")
+    assert NodeJob.execute(job["id"]) == 0
+    branch = f"job/{job['id']}"
+    assert NodeJob.read(job["id"])["branch"] == branch
+    show = ["show", "--name-only", "--format=", branch]
+    shown = subprocess.run(
+        ["git", "--git-dir", str(job_node["repo"]), *show], capture_output=True, text=True
+    )
+    assert shown.stdout.split() == ["out.txt"]
+
+
 def test_a_changed_lock_file_or_setup_command_is_a_new_environment(tmp_path):
     from dreamference.node import NodeJob
 
