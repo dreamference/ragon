@@ -6,9 +6,12 @@ loopback fixture server over HTTP only, and the live entry runs a stand-in for `
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
+import threading
 from collections import Counter
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import ModuleType
 
@@ -248,3 +251,60 @@ def test_the_live_entry_fails_without_a_browser_receipt_of_the_fixture(tmp_path,
     done, report = _live_smoke(tmp_path, mode)
     assert done.returncode == 1, done.stdout + done.stderr
     assert [task["passed"] for task in report["tasks"]] == [False] * len(be.NIGHTLY_TASKS)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the nightly runs on a Linux node")
+@pytest.mark.parametrize(
+    ("mode", "models_status", "code", "alerts", "tasks_run"),
+    [
+        ("reads", 200, 0, 0, True),
+        ("elsewhere", 200, 1, 1, True),
+        ("reads", 403, 75, 0, False),
+        ("reads", 500, 1, 1, False),
+    ],
+)
+def test_the_nightly_browser_smoke_alerts_on_a_failure_and_waits_for_a_held_model(
+    tmp_path, mode, models_status, code, alerts, tasks_run
+):
+    """403 is the node's answer while a benchmark holds the model server."""
+
+    class Models(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(models_status)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    notify = home / ".local" / "bin" / "owner-notify"
+    notify.write_text('#!/bin/sh\necho "$1" >> "$(dirname "$0")/alerts"\n', encoding="utf-8")
+    ragon = tmp_path / "ragon"
+    ragon.write_text(FAKE_RAGON.format(python=sys.executable, mode=mode), encoding="utf-8")
+    for path in (notify, ragon):
+        path.chmod(0o755)
+    server = HTTPServer(("127.0.0.1", 0), Models)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        done = subprocess.run(
+            [str(REPO_ROOT / "scripts" / "qa" / "browser_smoke_nightly.sh"), "--notify"]
+            + ["--ragon", str(ragon), "--chromium", "/bin/true", "--out", str(tmp_path / "out")],
+            env=os.environ
+            | {
+                "HOME": str(home),
+                "RUN_PYTHON": sys.executable,
+                "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{server.server_port}",
+            },
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert done.returncode == code, done.stdout + done.stderr
+    sent = notify.with_name("alerts")
+    assert (len(sent.read_text(encoding="utf-8").splitlines()) if sent.exists() else 0) == alerts
+    assert (tmp_path / "out" / "browser-smoke.json").exists() == tasks_run
