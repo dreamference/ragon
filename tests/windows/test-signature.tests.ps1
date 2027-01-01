@@ -39,8 +39,6 @@ if ($env:SystemRoot) {
     $Hanging = Join-Path $Temp "hanging.cmd"
     $Loopback = [Net.IPAddress]::Loopback.ToString()
     [IO.File]::WriteAllText($Hanging, "@`"$env:SystemRoot\System32\ping.exe`" -n 600 $Loopback`r`n")
-<<<<<<< HEAD
-=======
     # Not every ssh-keygen of Windows hangs on a signed file over 8192 bytes (9.5p2 does not): the one
     # that hangs takes its place for such a file, so the result is the same on every PC.
     function Start-Process {
