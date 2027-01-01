@@ -205,7 +205,7 @@ describe("the app's first start", () => {
     expect(sent.some((message) => message.type === "node/list")).toBe(false);
   });
 
-  it.fails("#7040 covers the workspace below the title row with the first-machine question", async () => {
+  it("#7040 covers the workspace below the title row with the first-machine question", async () => {
     const stylesheet = document.createElement("style");
     stylesheet.textContent = workspaceStyles;
     document.head.append(stylesheet);

@@ -61,7 +61,7 @@ export function InstallQuestionPage(props: {
   });
   const none = found.state === "found" && found.primaries.length === 0;
   return (
-    <div className="welcome-page">
+    <div className="welcome-page install-question-page">
       <section className="welcome" role="dialog" aria-label={WORDS.question}>
         <header className="welcome-head"><RagonMark size={44} /></header>
         <h2>{WORDS.question}</h2>

@@ -203,7 +203,9 @@ button.worked-for:hover { background: none; color: var(--text); }
 .night-timer.off { color: var(--danger); }
 /* First run (DESKTOP §16 B6). */
 /* First run (owner answer 10): a page of its own, one step at a time, dots for the place. */
+.install-question-page,
 .welcome-page[open] { position: fixed; inset: var(--title-row, 0px) 0 0; margin: 0; border: 0; padding: 0; width: auto; height: auto; max-width: none; max-height: none; color: inherit; background: var(--canvas); display: flex; justify-content: center; overflow-y: auto; }
+.install-question-page { z-index: 60; }
 .welcome-page::backdrop { background: transparent; }
 .welcome-page .welcome { width: 100%; max-width: 640px; padding: 56px 24px 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; }
 .welcome-page h2 { font-size: 24px; font-weight: 600; margin: 24px 0 0; }
