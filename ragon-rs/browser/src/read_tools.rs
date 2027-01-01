@@ -7877,7 +7877,7 @@ mod tests {
             return;
         }
         for value in [Some("first"), Some(""), None] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::downloads::canonical_tempdir();
             let (first, second) = (root.path().join("first"), root.path().join("second"));
             for home in [&first, &second] {
                 std::fs::create_dir_all(home).unwrap();
@@ -7908,7 +7908,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6979: the download fixture inherits a linked temp path"]
     fn a_download_test_works_with_a_linked_temp_directory() {
         let root = crate::downloads::canonical_tempdir();
         let real = root.path().join("real");
