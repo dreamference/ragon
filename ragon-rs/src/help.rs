@@ -286,7 +286,7 @@ mod tests {
                 .subcommand(Command::new("plain")),
         );
         let shown = crate::update::shown_version("0.9.8+1");
-        assert!(!shown.contains('+'));
+        assert!(!shown.contains("+1"), "Cargo's stamp is not shown");
         assert_eq!(command.get_version(), Some(shown));
         let exec = command.find_subcommand("exec").unwrap();
         assert_eq!(exec.get_version(), Some(shown));

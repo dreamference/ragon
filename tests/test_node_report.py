@@ -677,7 +677,8 @@ def test_a_gate_that_never_opens_its_port_is_stopped_with_its_engine(
     node = nodes[NODE]
     with pytest.raises(AssertionError, match="never opened"):
         Rig(node, folder)
-    assert left_running(started) == [False]
+    gate = f"{node.program} {node.kept} doors" if node.program else "model_gate_service"
+    assert left_running(started, gate) == [False]
     assert len(stopped) == 1
 
 

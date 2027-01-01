@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { occurrences } from "./find";
 import type { Thread } from "./protocol/v2/Thread";
+import { ago, collectionSummary, humanBytes, memorySwitches } from "./SettingsDialog";
 import { NAME_MAX, moveToSection, nextAttention, pinnedFirst, recentThreads, renameStart, stepThread, threadLink, toggled } from "./threads";
 
 const thread = (id: string, updatedAt: number) => ({ id, updatedAt, recencyAt: null } as unknown as Thread);
@@ -76,7 +77,6 @@ describe("subagents and memories", () => {
     expect(isWorking(state, "a")).toBe(false);
     state = step(state, { type: "notification", notification: { method: "turn/started", params: { threadId: "b", turn: { id: "t", status: "inProgress", items: [], error: null } } } as never });
     expect(workingCount(state)).toBe(1);
-    const { memorySwitches } = await import("./SettingsDialog");
     expect(memorySwitches({})).toEqual({ enabled: false, use: true, generate: true, external: true });
     expect(memorySwitches({ features: { memories: true }, memories: { use_memories: false, disable_on_external_context: true } })).toEqual({ enabled: true, use: false, generate: true, external: false });
   });
@@ -84,7 +84,6 @@ describe("subagents and memories", () => {
 
 describe("Settings › Your documents", () => {
   it("says what each collection holds, what failed and when it was indexed", async () => {
-    const { collectionSummary, ago, humanBytes } = await import("./SettingsDialog");
     const counts = { documents: 12, indexed: 10, pending: 1, failed: 1, duplicates: 0, skipped: 0, chunks: 80, embedded: 70, needs_ocr_pages: 3, needs_ocr_documents: 1 };
     const now = Date.now() / 1000;
     const summary = collectionSummary({ name: "documents", root: "/home/x/Documents", enabled: true, default: true, counts, last_status: "ok", last_run: now - 600, disk_bytes: 3 << 20 });

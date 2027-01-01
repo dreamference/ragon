@@ -156,9 +156,17 @@ fn switched_on_it_writes_the_snapshot_and_asks_the_peer() {
     });
 }
 
+/// The monitor's store once the monitor has set it up, which its write-ahead log shows. Opened
+/// earlier, by the test too, the two can lock each other out of the new file: the monitor then ends.
+fn store(db: &Path) -> Option<ragon_node_monitor::store::Store> {
+    let log = db.with_extension("sqlite-wal");
+    log.exists()
+        .then(|| ragon_node_monitor::store::Store::open(db).ok())?
+}
+
 /// What the primary has stored about its one peer.
 fn states(db: &Path) -> Option<String> {
-    let store = ragon_node_monitor::store::Store::open(db).ok()?;
+    let store = store(db)?;
     let mut stmt = store.conn().prepare("SELECT doc FROM health_state").ok()?;
     stmt.query_row([], |row| row.get(0)).ok()
 }
@@ -185,9 +193,7 @@ fn switched_off_it_samples_and_neither_writes_nor_asks() {
     let state = home.path().join(".local/share/dreamference/monitor/node");
     let db = state.join("monitor.sqlite");
     wait_for("no sample", || {
-        db.exists()
-            && ragon_node_monitor::store::Store::open(&db)
-                .is_ok_and(|store| store.sample_count() > 0)
+        store(&db).is_some_and(|store| store.sample_count() > 0)
     });
     std::thread::sleep(Duration::from_secs(7));
     assert!(
@@ -319,11 +325,8 @@ fn without_a_home_the_sampler_runs_on() {
     command.env_remove("HOME").env_remove("USERPROFILE");
     command.args(["run", "--port", "1", "--engine-port", "2", "--db"]);
     let mut monitor = Monitor(command.arg(&db).spawn().unwrap());
-    let samples = || {
-        let store = ragon_node_monitor::store::Store::open(&db);
-        store.map_or(0, |store| store.sample_count())
-    };
-    wait_for("no sample", || db.exists() && samples() > 0);
+    let samples = || store(&db).map_or(0, |store| store.sample_count());
+    wait_for("no sample", || samples() > 0);
     let first = samples();
     // The loop looks at its workers once a second.
     std::thread::sleep(Duration::from_secs(12));
@@ -348,7 +351,7 @@ fn two_monitors_with_other_stores_share_the_tries_and_the_notice() {
     let _monitors = dbs
         .each_ref()
         .map(|db| monitor(home.path(), &["--db", db.to_str().unwrap()]));
-    let samples = |db: &Path| db.exists() && Store::open(db).is_ok_and(|s| s.sample_count() > 0);
+    let samples = |db: &Path| store(db).is_some_and(|store| store.sample_count() > 0);
     wait_for("both sample", || dbs.iter().all(|db| samples(db)));
     let ours = state.join("monitor.sqlite");
     wait_for("no notice", || told_of(&ours, |node| node != "peer") > 0);
@@ -417,8 +420,7 @@ fn checks(home: &Path) -> usize {
 
 fn samples(home: &Path) -> bool {
     let db = home.join(".local/share/dreamference/monitor/node/monitor.sqlite");
-    db.exists()
-        && ragon_node_monitor::store::Store::open(&db).is_ok_and(|store| store.sample_count() > 0)
+    store(&db).is_some_and(|store| store.sample_count() > 0)
 }
 
 /// #1871: a primary without the door has its older pairings checked by the monitor, once per start.

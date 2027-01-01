@@ -4,11 +4,13 @@ This module provides the SyncEgressAudit class (specs/DREAMFERENCE_RAGON_SYNC.md
 specs/DREAMFERENCE_RAGON_EGRESS.md). It builds a throwaway node and a throwaway device on this
 machine: the node's `ragon web serve` on a free loopback port with its sync hub turned on
 (`ragon sync enable`), and a device paired with it by a code from `ragon web pair`, exactly as a user
-pairs a laptop. The device holds two rollouts, an interactive thread and a `ragon exec` session. It
-then runs one cycle of the device's agent (`ragon sync agent --once`) under `strace -f`, and passes
-only if every connection went to the hub's port, no name was asked of a resolver, the interactive
-thread reached the hub and the `ragon exec` session did not (O2). The node is named to the device in
-`DREAMFERENCE_VLLM_HOST`, as every unattended caller names it, so the cycle browses for nothing.
+pairs a laptop. The device is signed in to the node, whose machine certificate it trusts, since an
+agent syncs only with its own primary. The device holds two rollouts, an interactive thread and a
+`ragon exec` session. It then runs one cycle of the device's agent (`ragon sync agent --once`) under
+`strace -f`, and passes only if every connection went to the hub's port, no name was asked of a
+resolver, the interactive thread reached the hub and the `ragon exec` session did not (O2). The node
+is named to the device in `DREAMFERENCE_VLLM_HOST`, as every unattended caller names it, so the
+cycle browses for nothing.
 No model server is needed: sync never talks to one.
 """
 
@@ -21,6 +23,7 @@ import os
 import re
 import shutil
 import signal
+import ssl
 import subprocess
 import tempfile
 import time
@@ -31,6 +34,7 @@ from typing import TYPE_CHECKING, Final
 from dreamference.audit.egress_trace import EgressTrace
 from dreamference.audit.egress_verdict import FAIL, PASS, TRACE_FAILED, EgressVerdict
 from dreamference.audit.strace_parser import StraceParser
+from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -46,6 +50,10 @@ SYNC_SESSION: Final[str] = "sync"
 # `ragon exec` session, which must not.
 THREAD_ID: Final[str] = "01501d9e-35a4-7942-99ae-c3151dc1a0d1"
 EXEC_ID: Final[str] = "01501d9e-35a4-7942-99ae-c3151dc1e8ec"
+# The throwaway node's id, which the device's sign-in names.
+NODE_ID: Final[str] = "audit-node"
+# Where a machine keeps its certificate, under its HOME.
+TLS_DIR: Final[Path] = Path(".local/share/dreamference/tls")
 PAIRING_CODE: Final[re.Pattern[str]] = re.compile(r"type this code: (\d{4}) (\d{4})")
 
 
@@ -147,6 +155,33 @@ class SyncEgressAudit:
         (folder / f"rollout-2020-10-22T10-00-00-{thread}.jsonl").write_text(text_of)
 
     @classmethod
+    def sign_in(cls, codex_home: str, authority: Path) -> None:
+        """Leaves the device as `ragon login` at the node does: its primary, and the certificate it trusts.
+
+        The record names no account and holds no token: pairing gives the agent its own secret.
+
+        Args:
+            codex_home (str): The device's `CODEX_HOME`.
+            authority (Path): The node's certificate authority, as PEM.
+        """
+        pem = authority.read_text()
+        fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+        home = Path(codex_home)
+        for pin in (
+            home / "authorities" / f"{fingerprint}.pem",
+            home / "nodes" / NODE_ID / "ca.pem",
+        ):
+            pin.parent.mkdir(parents=True, exist_ok=True)
+            pin.write_text(pem)
+        record = {
+            "primary_id": NODE_ID,
+            "primary_name": NODE_ID,
+            "authority_sha256": fingerprint,
+            "kind": "account",
+        }
+        (home / "primary.json").write_text(json.dumps(record))
+
+    @classmethod
     def environment(cls, work_dir: str, name: str, extra: dict[str, str]) -> dict[str, str]:
         """A throwaway user: its own HOME, CODEX_HOME and runtime folder, and none of the user's configuration.
 
@@ -233,7 +268,8 @@ class SyncEgressAudit:
         node = cls.environment(work_dir, "node", {"DREAMFERENCE_VLLM_HOST": "http://127.0.0.1:9"})
         node_id = Path(node["HOME"]) / ".config" / "dreamference" / "node-id"
         node_id.parent.mkdir(parents=True, exist_ok=True)
-        node_id.write_text("audit-node\n")
+        node_id.write_text(f"{NODE_ID}\n")
+        tls = ModelGateTls.ensure(Path(node["HOME"]) / TLS_DIR, ["localhost", "127.0.0.1"])
         server_file = Path(node["CODEX_HOME"]) / "web" / "server.json"
         trace_path = Path(work_dir) / "trace.txt"
         try:
@@ -263,6 +299,7 @@ class SyncEgressAudit:
             device = cls.environment(
                 work_dir, "device", {"DREAMFERENCE_VLLM_HOST": "http://127.0.0.1:8000"}
             )
+            cls.sign_in(device["CODEX_HOME"], tls / CA_CERT)
             if code:
                 pairing = ["--code", code.group(1) + code.group(2), "--name", "audit-device"]
                 outputs["device"] = cls.step(

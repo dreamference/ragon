@@ -47,7 +47,7 @@ let page;
   // The page opens the fix's job by itself.
   const log = page.locator('[data-admin-control="job-log"]');
   const drawer = page.locator("dialog").filter({ has: log });
-  await drawer.getByText(env.RESULT).waitFor();
+  await drawer.getByText(new RegExp(env.RESULT)).waitFor();
   await drawer.getByText("Completed").waitFor();
   out.drawer = await words(drawer);
 

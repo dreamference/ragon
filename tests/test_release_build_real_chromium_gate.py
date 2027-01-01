@@ -15,25 +15,45 @@ SMOKE = ROOT / "ragon-rs" / "browser" / "tests" / "real_chromium_smoke.rs"
 INSTALL = "Install Chromium for the release tests"
 CRATES = "Test every ragon-rs crate"
 PAGES = "Test the web pages in a real browser"
+SHIPPED_PAGES = "Test the web pages in a real browser (shipped TypeScript builders)"
 
 
-def _steps() -> list[dict[str, Any]]:
-    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ragon"]["steps"]
+def _steps(job: str = "ragon-crates") -> list[dict[str, Any]]:
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][job]["steps"]
     assert isinstance(steps, list)
     return steps
 
 
-def _index(name: str) -> int:
-    found = [i for i, step in enumerate(_steps()) if step.get("name") == name]
+def _index(name: str, job: str = "ragon-crates") -> int:
+    found = [i for i, step in enumerate(_steps(job)) if step.get("name") == name]
     assert len(found) == 1, f"expected one step named {name!r}, found {len(found)}"
     return found[0]
 
 
 def test_chromium_is_installed_before_the_crate_tests_and_the_step_cannot_be_skipped() -> None:
-    assert _index(INSTALL) < _index(CRATES) < _index(PAGES)
-    for name in (INSTALL, CRATES):
-        step = _steps()[_index(name)]
+    assert _index(INSTALL) < _index(CRATES)
+    assert _index(INSTALL, "ragon") < _index(PAGES, "ragon")
+    for name, job in ((INSTALL, "ragon-crates"), (CRATES, "ragon-crates"), (INSTALL, "ragon")):
+        step = _steps(job)[_index(name, job)]
         assert "if" not in step and "continue-on-error" not in step
+
+
+def test_the_crate_tests_are_a_job_the_release_needs_and_build_the_same_ragon() -> None:
+    """GitHub ends a job after 6 hours: with these 170 minutes in it, `ragon` never reached its upload."""
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    ragon, crates = jobs["ragon"], jobs["ragon-crates"]
+    assert {"ragon", "ragon-crates"} <= set(jobs["required-jobs"]["needs"])
+    for key in ("needs", "if", "runs-on", "env"):
+        assert crates[key] == ragon[key], key
+    built = _index("Build ragon")
+    assert built == _index("Build ragon", "ragon")
+    assert crates["steps"][: built + 1] == ragon["steps"][: built + 1]
+    assert crates["steps"][_index(INSTALL)] == ragon["steps"][_index(INSTALL, "ragon")] | {
+        "run": crates["steps"][_index(INSTALL)]["run"]
+    }
+    assert not {s.get("name") for s in crates["steps"][built + 1 :]} & {"Package"}
+    assert "upload-artifact" not in str(crates)
+    assert CRATES not in [step.get("name") for step in ragon["steps"]]
 
 
 def test_the_crate_tests_get_that_browser_and_fail_without_one() -> None:
@@ -49,9 +69,25 @@ def test_the_crate_tests_get_that_browser_and_fail_without_one() -> None:
 
 
 def test_the_page_tests_look_where_the_browser_was_installed() -> None:
-    directory = _steps()[_index(INSTALL)]["env"]["PLAYWRIGHT_BROWSERS_PATH"]
+    directory = _steps("ragon")[_index(INSTALL, "ragon")]["env"]["PLAYWRIGHT_BROWSERS_PATH"]
     assert directory == "${{ runner.temp }}/ms-playwright"
-    assert 'PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"' in _steps()[_index(PAGES)]["run"]
+    assert (
+        'PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"'
+        in _steps("ragon")[_index(PAGES, "ragon")]["run"]
+    )
+
+
+def test_every_page_test_step_builds_the_server_with_the_shipped_pages() -> None:
+    """Without the folder the test server holds no page: `bundled_chunk` then finds no file."""
+    page_tests = [
+        step
+        for step in _steps("ragon")
+        if "-p ragon-web-server" in step.get("run", "") and "--test browser_" in step["run"]
+    ]
+    dist = 'RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \\\n'
+    assert [step["name"] for step in page_tests] == [PAGES, SHIPPED_PAGES]
+    for step in page_tests:
+        assert dist in step["run"], step["name"]
 
 
 def test_the_browser_keeps_its_own_sandbox() -> None:
