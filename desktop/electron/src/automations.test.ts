@@ -461,8 +461,27 @@ describe("desktop automations bridge", () => {
       }
     });
 
+    if (platform === "win32" && process.platform !== "win32") {
+      it.fails("uses the host lock even for a Windows scheduler scenario (bug #6995)", async () => {
+        const { home, codexHome, cleanup } = tempHome();
+        try {
+          const sidecars = path.join(codexHome, "ragon-automations");
+          fs.mkdirSync(sidecars, { recursive: true });
+          fs.writeFileSync(path.join(sidecars, "scheduler.json"), JSON.stringify({ last_tick_ms: Date.now() + 3 * 60_000 }));
+          setStoreLockOptionsForTests({ commands: [] });
+          await expect(on(() => automationsRequest(codexHome, home, "POST", "/api/automations", DAILY)))
+            .rejects.toThrow("automations store lock unavailable");
+        } finally {
+          setStoreLockOptionsForTests(null);
+          cleanup();
+        }
+      });
+    }
+
     if (platform !== "freebsd") {
-      it("accepts a live scheduler after a short clock correction (bug #5811)", async () => {
+      // Bug #6995: the simulated Mac otherwise asks the Windows host to run POSIX lock helpers.
+      const clockTest = platform === "darwin" && process.platform === "win32" ? it.fails : it;
+      clockTest("accepts a live scheduler after a short clock correction (bug #5811)", async () => {
         const { home, codexHome, cleanup } = tempHome();
         const sidecars = path.join(codexHome, "ragon-automations");
         fs.mkdirSync(sidecars, { recursive: true });
