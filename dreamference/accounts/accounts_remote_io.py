@@ -33,10 +33,11 @@ def read_json(path: Path) -> Any:  # noqa: ANN401
         return None
 
 
-def read_json_strict(path: Path) -> Any:  # noqa: ANN401
+def read_json_strict(path: Path, *, any_size: bool = False) -> Any:  # noqa: ANN401
     """The file's JSON; None only when the file does not exist (first use).
 
     An unreadable or damaged file raises, so a caller never mistakes damage for an empty file.
+    So does one over `STATE_LIMIT` bytes, unless `any_size` is set.
     """
     try:
         expected = path.lstat()
@@ -45,14 +46,15 @@ def read_json_strict(path: Path) -> Any:  # noqa: ANN401
     except (OSError, ValueError) as error:
         raise AccountsError("The stored state cannot be read; nothing was changed.") from error
     try:
-        if not stat.S_ISREG(expected.st_mode) or expected.st_size > STATE_LIMIT:
+        oversize = expected.st_size > STATE_LIMIT and not any_size
+        if not stat.S_ISREG(expected.st_mode) or oversize:
             raise ValueError("unusable state")
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(os.open(path, flags), "rb") as stream:
             if not os.path.samestat(expected, os.fstat(stream.fileno())):
                 raise ValueError("state replaced")
-            raw = stream.read(STATE_LIMIT + 1)
-        if len(raw) > STATE_LIMIT:
+            raw = stream.read(-1 if any_size else STATE_LIMIT + 1)
+        if len(raw) > STATE_LIMIT and not any_size:
             raise ValueError("oversize state")
         document = json.loads(raw)
     except (OSError, ValueError, RecursionError) as error:
@@ -79,11 +81,14 @@ def exclusive(path: Path) -> Iterator[None]:
             FileLock.unlock(stream)
 
 
-def write_json(path: Path, document: Any) -> None:  # noqa: ANN401
-    """Writes through a private temp file and an atomic rename; the file stays 0600."""
+def write_json(path: Path, document: Any, *, any_size: bool = False) -> None:  # noqa: ANN401
+    """Writes through a private temp file and an atomic rename; the file stays 0600.
+
+    More than `STATE_LIMIT` bytes are refused, unless `any_size` is set.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = json.dumps(document).encode()
-    if len(raw) > STATE_LIMIT:
+    if len(raw) > STATE_LIMIT and not any_size:
         raise AccountsError("The policy store is full.")
     fd, name = tempfile.mkstemp(dir=path.parent)
     temp = Path(name)

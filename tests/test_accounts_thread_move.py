@@ -1500,9 +1500,6 @@ def test_a_rollback_keeps_what_the_owner_wrote_during_the_move(tmp_path):
 
 
 @pytest.mark.parametrize("wal", [False, True])
-@pytest.mark.xfail(
-    strict=True, reason="bug #6753: a cut leaves a root database that no next run accepts"
-)
 def test_a_move_cut_off_at_any_write_can_be_undone_or_run_again(tmp_path, wal):
     threads, seen = [THEIR_SIGNAL, THEIR_OLDER], set()
     for number in itertools.count(1):
@@ -1687,7 +1684,6 @@ def test_a_move_with_a_linked_file_is_refused_before_anything_is_written(tmp_pat
 
 @pytest.mark.skipif(os.name == "nt", reason="the long names need long paths on Windows")
 @pytest.mark.parametrize("stopped", ["", "rollback", "restore"])
-@pytest.mark.xfail(strict=True, reason="bug #6753: the undo's record has a size limit")
 def test_a_large_history_can_be_put_back(tmp_path, stopped):
     home, root, manifest = _home(tmp_path), tmp_path / "root", tmp_path / "move.json"
     folder = home.joinpath("ask", "chat-" + "0" * 16, "a" * 200, "b" * 200)

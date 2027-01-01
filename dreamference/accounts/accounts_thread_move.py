@@ -471,7 +471,7 @@ class AccountsThreadMove:
         archived = ARCHIVED in record
         state = cls._restore_state(home, root, archived=archived)
         try:
-            checkpoint = read_json_strict(started)
+            checkpoint = read_json_strict(started, any_size=True)  # it grows with the history
         except AccountsError as error:
             raise AccountsError(f"{started} could not be verified") from error
         if checkpoint is None:
@@ -487,7 +487,7 @@ class AccountsThreadMove:
             staged = {"home": Path(h), "root": Path(r)}
             final = cls._stage_restore(root, backup, record["moved"], staged, state)
             if checkpoint is None:
-                write_json(started, {"initial": state, "final": final})
+                write_json(started, {"initial": state, "final": final}, any_size=True)
                 cls._sync(backup)
             elif checkpoint["final"] != final:
                 raise AccountsError(f"{started} no longer matches the staged restore")
@@ -1485,9 +1485,12 @@ class AccountsThreadMove:
     def _create_like(cls, source: Path, target: Path) -> None:
         """A new database with the source's schema and its applied migrations, and no other rows."""
         target.parent.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
+        temporary = target.with_name(target.name + ".tmp")  # a cut leaves no half made database
+        for suffix in ("", "-journal"):
+            Path(str(temporary) + suffix).unlink(missing_ok=True)
         with (
             contextlib.closing(cls._open(source, read_only=True)) as src,
-            contextlib.closing(sqlite3.connect(target)) as db,
+            contextlib.closing(sqlite3.connect(temporary)) as db,
             db,
         ):
             query = "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type='table' DESC"
@@ -1500,7 +1503,9 @@ class AccountsThreadMove:
                 db.executemany(
                     f"INSERT INTO {MIGRATIONS_TABLE} VALUES ({marks})", cursor.fetchall()
                 )
-        target.chmod(PRIVATE_FILE)
+        temporary.chmod(PRIVATE_FILE)
+        cls._sync(temporary)
+        temporary.replace(target)
 
     @classmethod
     def _same_schema(cls, src: sqlite3.Connection, dst: sqlite3.Connection, name: str) -> None:
