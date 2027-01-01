@@ -539,6 +539,8 @@ pub(crate) async fn listen(server: Arc<Server>) {
     };
     // Kept from one look to the next: a wait that began before a look has already used up its notice.
     let mut losing = Box::pin(lost());
+    // A loss whose wait is over, during a look or between two: the host is connected again beside the look.
+    let mut reconnect = false;
     'watch: loop {
         let on = wanted();
         if on && !was_on {
@@ -564,6 +566,16 @@ pub(crate) async fn listen(server: Arc<Server>) {
             let asking = server.clone();
             let mut asked = tokio::spawn(async move { phone_hosts::linked(&asking).await });
             let linked = loop {
+                if std::mem::take(&mut reconnect) {
+                    // A previously connected host can retry while the lookup is pending.
+                    // Connecting still checks that the host is linked now.
+                    for (host, task) in &mut listening {
+                        if task.0.is_finished() && task.1.load(Ordering::Relaxed) {
+                            *task = Listening::start(&server, host, &ended);
+                            soon_from = Some(Instant::now());
+                        }
+                    }
+                }
                 tokio::select! {
                     linked = &mut asked => break linked.unwrap_or_else(|err| Err(err.to_string())),
                     () = &mut switched => continue 'watch,
@@ -572,14 +584,7 @@ pub(crate) async fn listen(server: Arc<Server>) {
                         if !wanted() || server.push.devices().is_empty() {
                             continue 'watch;
                         }
-                        // A previously connected host can retry while the lookup is pending.
-                        // Connecting still checks that the host is linked now.
-                        for (host, task) in &mut listening {
-                            if task.0.is_finished() && task.1.load(Ordering::Relaxed) {
-                                *task = Listening::start(&server, host, &ended);
-                                soon_from = Some(Instant::now());
-                            }
-                        }
+                        reconnect = true;
                     }
                 }
             };
@@ -612,7 +617,10 @@ pub(crate) async fn listen(server: Arc<Server>) {
         let pace = if soon_from.is_some_and(|at| at.elapsed() < SOON_FOR) { SOON } else { LOOK_EVERY };
         tokio::select! {
             _ = tokio::time::sleep(pace) => {}
-            () = &mut losing => losing.set(lost()),
+            () = &mut losing => {
+                losing.set(lost());
+                reconnect = true;
+            }
             () = &mut switched => {}
             _ = server.push.changed.notified() => {}
         }
