@@ -182,3 +182,13 @@ def test_members_that_are_not_a_list_of_names_are_refused(groups, members):
     with pytest.raises(AccountsError):
         groups.edit_group("team", {"members": members})
     assert groups.list_groups()["team"]["members"] == ["bob"]
+
+
+def test_forget_removed_says_when_the_file_cannot_be_written(groups, monkeypatch):
+    def full_disk(_self, _data):
+        raise OSError("No space left on device")
+
+    groups.set_group("research", ["ann"])
+    assert groups.forget_removed("bo") == ""
+    monkeypatch.setattr(AccountsGroups, "_save", full_disk)
+    assert "groups.json" in groups.forget_removed("ann")

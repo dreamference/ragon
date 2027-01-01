@@ -217,6 +217,17 @@ def test_a_missing_name_is_refused(stack, body):
     assert alive(stack, "alice") and alive(stack, "bob")
 
 
+def test_remove_succeeds_and_says_so_with_damaged_groups(stack):
+    groups = stack["path"] / GROUPS_FILE
+    groups.write_text("{", encoding="utf-8")
+    status, answer = act(stack, "remove", "bob", token(stack))
+    assert status == 200, answer
+    assert "groups.json" in answer["message"]
+    assert "later account called bob" in answer["message"]
+    assert not alive(stack, "bob")
+    assert groups.read_text(encoding="utf-8") == "{"
+
+
 def test_an_admin_called_me_is_an_account_like_any_other(stack):
     store = stack["store"]
     store.create_user("me", OTHER)
