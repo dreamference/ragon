@@ -1663,6 +1663,19 @@ mod tests {
         assert_eq!(argv.contains(&FROM_SESSION.to_string()), !cfg!(target_os = "macos"));
     }
 
+    /// Another program's folder comes and goes in `folder` for a moment, as in the temporary folder of a
+    /// busy machine.
+    #[cfg(unix)]
+    fn busy_for_a_moment(folder: &Path) -> std::thread::JoinHandle<()> {
+        let (other, began) = (folder.join("of-another-program"), Instant::now());
+        std::thread::spawn(move || {
+            while began.elapsed() < Duration::from_millis(500) {
+                std::fs::create_dir(&other).unwrap();
+                std::fs::remove_dir(&other).unwrap();
+            }
+        })
+    }
+
     #[cfg(unix)]
     #[test]
     async fn desktop_installer_fresh_install_from_the_primary_opens_the_project() {
@@ -1674,7 +1687,10 @@ mod tests {
             let mut machine = Machine::new(os, arch, true, &secondary);
             machine.sign_in(&pem);
             machine.primary = Some(primary);
+            // #5092: the folder above the project is busy when the app is asked for.
+            let other = busy_for_a_moment(machine.dir.path());
             assert_eq!(machine.open(&[]).await, 0, "{os}");
+            other.join().unwrap();
             assert_eq!(machine.installs(), [installer]);
             assert_eq!(machine.searches(), [PRIMARY]);
             assert!(!asked_for_an_installer(&asked), "{asked:?}");
