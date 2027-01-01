@@ -486,6 +486,10 @@ fn a_stream_list_left_by_an_interrupted_snapshot_is_dropped() {
     let retry = store.snapshot_at(Some("t"), None, 2).unwrap().snapshot;
     assert_eq!(retry.id, interrupted_id);
     assert_eq!(retry.streams, None);
+    assert!(
+        git_store::run_git_checked(store.store_dir(), &["rev-parse", "--verify", &stream_ref], &[]).is_err(),
+        "a snapshot without streams keeps the interrupted stream ref of its id"
+    );
     let retained = store.snapshot_at(Some("t"), None, MAX_AGE_SECS + 3).unwrap();
     assert!(retained.dropped_ids.contains(&interrupted_id));
 
@@ -498,6 +502,34 @@ fn a_stream_list_left_by_an_interrupted_snapshot_is_dropped() {
         (has_ref, has_object(&stream_tree), has_object(&stream_oid)),
         (false, false, false),
         "expired snapshot still pins its interrupted stream ref, tree or blob"
+    );
+}
+
+#[test]
+#[ignore = "bug #5480"]
+fn a_stream_list_an_older_release_left_is_dropped_with_its_snapshot() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let doc = fx.folder.join("document.txt");
+    fs::write(&doc, b"before").unwrap();
+    let first = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot;
+    assert_eq!((&first.streams, &first.attributes), (&None, &None));
+    // An older release saved this record over the stream ref of an interrupted snapshot.
+    let store_dir = store.store_dir();
+    let stream_oid = git_store::hash_blob(store_dir, io::Cursor::new(b"interrupted stream")).unwrap();
+    let stream_ref = format!("refs/streams/{}", first.id);
+    git_store::run_git_checked(store_dir, &["update-ref", &stream_ref, &stream_oid], &[]).unwrap();
+
+    fs::write(&doc, b"after").unwrap();
+    let retained = store.snapshot_at(Some("t"), None, MAX_AGE_SECS + 2).unwrap();
+    assert_eq!(retained.dropped_ids, vec![first.id]);
+    let has_ref =
+        git_store::run_git_checked(store_dir, &["rev-parse", "--verify", &stream_ref], &[]).is_ok();
+    let has_object = git_store::run_git_checked(store_dir, &["cat-file", "-e", &stream_oid], &[]).is_ok();
+    assert_eq!(
+        (has_ref, has_object),
+        (false, false),
+        "dropped snapshot still pins the stream ref or blob its record does not name"
     );
 }
 
