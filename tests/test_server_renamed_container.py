@@ -5,6 +5,9 @@ import subprocess
 import pytest
 
 from dreamference.vllm_server import VLLMServerManager
+from dreamference.vllm_server.adapter_intents import AdapterIntents
+from dreamference.vllm_server.adapter_lists import AdapterLists
+from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.container_record import ContainerRecord
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
@@ -30,7 +33,8 @@ class _Docker:
             listed = "".join(
                 f"{cid[:12]}\n"
                 for cid, n in self.names.items()
-                if (
+                if ("-a" in command or cid in self.running)
+                and (
                     cid == wanted
                     if key == "id"
                     else n == wanted.removeprefix("^/").removesuffix("$")
@@ -102,3 +106,26 @@ def test_a_record_of_a_container_that_is_gone_stops_what_has_the_name(monkeypatc
     docker.running.discard(SERVER)
     assert VLLMServerManager().stop_server(8000) is True
     assert docker.running == set()
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #4932: recovery misses the engine")
+@pytest.mark.parametrize("renamed", [False, True], ids=["stopped", "renamed-stop-refused"])
+def test_adapter_recovery_keeps_the_list_of_an_extant_server(monkeypatch, renamed):
+    docker = _renamed(monkeypatch, another=False)
+    if renamed:
+        docker.refuses.add(SERVER)
+    else:
+        docker.names[SERVER] = NAME
+        docker.running.clear()
+        ContainerRecord.path(NAME).unlink()  # A launch with only its original name.
+
+    path = AdapterServing.list_path(8000)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    listing = b'{"adapters":{}}'
+    path.write_bytes(listing)
+    with AdapterIntents.begin(path, AdapterLists.stamp(path)):
+        pass  # The interrupted start released its lock and left the intent.
+
+    assert VLLMServerManager().stop_server(8000) is not renamed
+    assert path.is_file(), "recovery withdrew the adapter list of a container that still exists"
+    assert path.read_bytes() == listing
