@@ -439,9 +439,9 @@ pub(crate) struct BridgePrimary {
     node_id: Option<String>,
 }
 
-/// The CA that `primary.json` itself holds.
+/// The CA that `primary.json` itself holds. An empty one is none: `primary-ca.pem` decides then.
 fn own_ca(setup: &Value) -> Option<Vec<u8>> {
-    setup.get("ca_pem").and_then(Value::as_str).map(|pem| pem.as_bytes().to_vec())
+    setup.get("ca_pem").and_then(Value::as_str).filter(|pem| !pem.is_empty()).map(|pem| pem.as_bytes().to_vec())
 }
 
 impl BridgePrimary {
