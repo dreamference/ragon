@@ -1532,6 +1532,11 @@ const DETAIL_READ_MAX: usize = 16 * 1024;
 /// [`DETAIL_DEADLINE`] after the call, however slowly the sidecar answers.
 pub fn status_detail(plan: &Plan) -> Option<String> {
     let (Health::Http { .. }, Some(port)) = (&plan.health, plan.health_port()) else { return None };
+    detail_at(port)
+}
+
+/// [`status_detail`] of the sidecar whose health port is `port`.
+pub fn detail_at(port: u16) -> Option<String> {
     detail_from_answer(&get_json_response(port, "/status")?)
 }
 

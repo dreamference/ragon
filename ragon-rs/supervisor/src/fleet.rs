@@ -823,6 +823,9 @@ pub fn mib(bytes: u64) -> String {
     if mib >= 1024 { format!("{:.1} GiB", bytes as f64 / f64::from(1u32 << 30)) } else { format!("{mib} MiB") }
 }
 
+/// How the `reason` of a card begins whose sidecar nobody set up yet ([`EXIT_CONFIG`]); `ragon pair` reads it.
+pub const AWAITING_SETUP: &str = "awaiting setup: ";
+
 /// What a sidecar held on [`EXIT_CONFIG`] shows: which setup it needs and that
 /// nothing is wrong meanwhile (it is looked at again every minute, and at once on a start request).
 fn setup_text(plan: &Plan) -> String {
@@ -836,7 +839,7 @@ fn setup_text(plan: &Plan) -> String {
         "bridge-telegram" => "set up Telegram with `ragon chat telegram setup`".to_string(),
         _ => "finish this service's setup".to_string(),
     };
-    format!("awaiting setup: {next}; not an error, checked again every minute (`ragon server sidecar start {id}` checks now)")
+    format!("{AWAITING_SETUP}{next}; not an error, checked again every minute (`ragon server sidecar start {id}` checks now)")
 }
 
 fn state_text(m: &Member, now: Instant) -> String {
