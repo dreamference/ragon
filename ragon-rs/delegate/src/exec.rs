@@ -353,6 +353,10 @@ pub fn main_checkout(worktree: &Path) -> Option<PathBuf> {
 /// `PATH`. Never the worktree's own `.venv`: the model writes the worktree, so an interpreter
 /// there is the model's program.
 pub fn venv_tool(worktree: &Path, name: &str) -> String {
+    venv_tool_for_platform(worktree, name, cfg!(windows))
+}
+
+pub(super) fn venv_tool_for_platform(worktree: &Path, name: &str, _windows: bool) -> String {
     if let Some(main) = main_checkout(worktree) {
         let path = main.join(".venv/bin").join(name);
         if path.is_file() {

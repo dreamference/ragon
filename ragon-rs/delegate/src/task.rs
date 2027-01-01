@@ -2535,6 +2535,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn venv_tool_finds_the_windows_environment() {
+        let (world, _, _) = repository("windows venv", &[], |main| {
+            put(main, ".venv/Scripts/python.exe", "");
+            put(main, ".venv/Scripts/ruff.exe", "");
+        });
+        let main = crate::exec::main_checkout(&world.wt).unwrap();
+        for name in ["python", "ruff"] {
+            let path = crate::exec::venv_tool_for_platform(&world.wt, name, true);
+            assert_eq!(path, crate::copy::plain(&main.join(".venv/Scripts").join(format!("{name}.exe"))));
+        }
+    }
+
+    #[test]
     fn pytest_prompt_uses_the_acceptance_interpreter() {
         let (world, _, _) = repository("pytest prompt", &[], |main| {
             put(main, ".venv/bin/python", "");
@@ -3581,6 +3594,22 @@ pub(crate) mod tests {
         assert_eq!(r.reason, "gate");
         let tail = &r.gates.iter().find(|g| !g.ok).unwrap().tail;
         assert!(tail.contains("src/a.py at HEAD"), "{tail}");
+    }
+
+    #[test]
+    fn the_gate_rejects_an_error_from_working_tree_ruff() {
+        let (wt, env) = setup("rufferror");
+        let mut w = world(&wt);
+        w.ruff_exit = 2;
+        w.ruff_out = "src/a.py:3:1: F401 unused import\nRuff could not finish checking".into();
+        w.ruff_base_out = "src/a.py:3:1: F401 unused import".into();
+        w.ruff_base_exit = Some(1);
+
+        let r = execute(&request(&wt, "T1"), &w, &env).unwrap();
+        assert_eq!((r.pass, r.reason.as_str()), (false, "gate"), "{:?}", r.gates);
+        let gate = r.gates.iter().find(|g| g.name == "ruff check").unwrap();
+        assert!(gate.tail.contains("Ruff could not finish checking"), "{gate:?}");
+        assert!(!w.log.borrow().iter().any(|line| line.contains("--stdin-filename")));
     }
 
     #[test]
