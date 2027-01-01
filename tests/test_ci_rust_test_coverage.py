@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,7 +47,6 @@ def test_the_windows_supervisor_drills_have_time_for_a_slow_machine():
     assert data["jobs"]["supervisor-drills"]["timeout-minutes"] >= 60
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4771: no workflow asks the supervised bridges")
 def test_windows_asks_both_supervised_bridges_for_their_health():
     """The crates' tests start no bridge under the supervisor: its arguments and the bridge's can part."""
     found = [s for s in steps("windows.yml") if "supervised-bridges-proof.py" in s.get("run", "")]

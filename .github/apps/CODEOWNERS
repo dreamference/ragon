@@ -3760,3 +3760,7 @@
 /runs/7050.sh @dreamference/desktop
 /runs/7052.sh @dreamference/desktop
 /runs/7042.sh @dreamference/nodes
+/runs/4511.sh @dreamference/desktop
+/runs/4511.ps1 @dreamference/desktop
+/runs/4771.sh @dreamference/release
+/tests/windows/supervised-bridges-proof.py @dreamference/release
