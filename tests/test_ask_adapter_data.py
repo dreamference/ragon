@@ -98,16 +98,19 @@ def test_an_evaluation_question_blocks_the_corpus(tmp_path, monkeypatch, turn, v
 def test_the_corpus_reads_only_files_of_the_repository(tmp_path):
     """No conversation, log or node state of a user: whatever the generator opens is a tracked file of this checkout."""
     program = """
-import os, sys
+import json, os, sys
 opened = []
-sys.addaudithook(lambda event, args: opened.append((args[0], args[1])) if event == "open" else None)
+sys.addaudithook(lambda event, args: opened.append((args[0], args[2])) if event == "open" else None)
 from pathlib import Path
 from scripts.adapters import ask_data
 opened.clear()
 ask_data.generate(Path(sys.argv[1]))
-for path, mode in opened:
-    if isinstance(path, (str, bytes)) and not set(mode or "r") & set("wax"):
-        print(os.path.realpath(os.fsdecode(path)))
+reads = {
+    os.path.realpath(os.fsdecode(path))
+    for path, flags in opened
+    if isinstance(path, (str, bytes)) and flags & (os.O_WRONLY | os.O_RDWR) != os.O_WRONLY
+}
+print(json.dumps(sorted(reads)))
 """
     result = subprocess.run(
         [sys.executable, "-c", program, str(tmp_path / "corpus")],
@@ -118,8 +121,11 @@ for path, mode in opened:
         encoding="utf-8",
     )
     assert result.returncode == 0, result.stderr[-2000:]
-    library = (os.path.realpath(sys.prefix), os.path.realpath(sys.base_prefix))
-    read = {p for p in result.stdout.splitlines()[:-1] if not p.startswith(library)}
+    library = (Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve())
+    read = {
+        path for path in json.loads(result.stdout)
+        if not any(Path(path).is_relative_to(prefix) for prefix in library)
+    }
     root = os.path.realpath(ROOT)
     names = subprocess.run(
         ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
