@@ -54,6 +54,8 @@ rust_names=(
     "destination::tests::a_test_without_a_vpn_never_asks_the_hosts_netbird_client"
     "jobs_in_flight explains a service without node jobs and a failing listing"
     "an_expired_sign_in_handed_over_by_a_browser_is_renewed_for_a_cloud_task"
+    "web_login::tests::an_answer_that_came_whole_counts_though_the_close_is_a_reset"
+    'stop runs `server stop` for the service and a refusal is an error'
 )
 
 # The checkout under test, exported into the pinned workspace.

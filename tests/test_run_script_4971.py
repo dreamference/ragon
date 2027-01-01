@@ -1,6 +1,7 @@
 """runs/4971.sh: every round keeps its limit, and only the rounds of the run itself are counted."""
 
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -78,12 +79,12 @@ def test_a_run_counts_the_rounds_of_its_own_run_only(tmp_path):
     text = script.read_text()
     names = {
         kind: [
-            line.strip().strip('"')
+            shlex.split(line)[0]
             for line in text.split(f"{kind}_names=(\n")[1].split("\n)")[0].splitlines()
         ]
         for kind in ("python", "rust")
     }
-    lines = "\n".join(f"echo 'PASSED {name}'" for name in names["python"])
+    lines = "\n".join(f"echo {shlex.quote(f'PASSED {name}')}" for name in names["python"])
     python = _program(
         tmp_path / "programs",
         "python",
@@ -92,7 +93,7 @@ def test_a_run_counts_the_rounds_of_its_own_run_only(tmp_path):
     _program(
         tmp_path / "programs",
         "cargo",
-        "\n".join(f"echo 'test {name} ... ok'" for name in names["rust"]),
+        "\n".join(f"echo {shlex.quote(f'test {name} ... ok')}" for name in names["rust"]),
     )
     work = tmp_path / "work"
     for rounds in (3, 1):  # the second run finds what the first one kept
