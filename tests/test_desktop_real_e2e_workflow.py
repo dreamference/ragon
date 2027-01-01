@@ -273,3 +273,55 @@ def test_the_real_node_gate_is_reached_over_https_as_a_node_with_accounts_is(tmp
         gate.stdin.close()
         gate.kill()
         gate.wait(timeout=30)
+
+
+def release_jobs() -> dict:
+    workflow = ROOT / ".github" / "workflows" / "release-build.yml"
+    return yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+
+
+def spec_cases(name: str) -> int:
+    return len(re.findall(r"^\s*test\(", (E2E / name).read_text(encoding="utf-8"), re.M))
+
+
+def test_no_release_build_requires_the_candidate_model_runner():
+    # Tracker #6896: no runner with the candidate model is registered, so a job that needs one fails
+    # every release build. runs/6896.sh is the proof with the model.
+    assert "RAGON_CANDIDATE_MODEL" not in json.dumps(release_jobs())
+
+
+def test_the_mac_release_job_runs_the_approval_spec_in_a_step_of_its_own():
+    steps = release_jobs()["desktop-stop-revert-mac"]["steps"]
+    (step,) = [s for s in steps if "real-gate-approval" in s.get("run", "")]
+    script = step["run"]
+    assert "real-work-stop-revert" not in script
+    assert re.search(r"RAGON_GATE_APP=\S+ npm run e2e -- \S+ real-gate-approval\.e2e\.ts ", script)
+    passed = int(re.search(r"^grep -Eq '\^ \+(\d+) passed", script, re.M)[1])
+    assert passed == spec_cases("real-gate-approval.e2e.ts") == 3
+    guard = re.search(r"^if grep -Eq '\^ \+\[0-9\]\+ \(([^)]*)\)' approvals\.log; then exit 1; fi$", script, re.M)
+    assert set(guard[1].split("|")) == {"skipped", "failed", "flaky", "did not run"}
+
+
+@pytest.mark.parametrize("script", ["1311.sh", "1321.sh"])
+def test_the_stop_and_revert_receipts_find_their_release_steps(script):
+    # These run scripts look the release steps up by job and name, in the source and in the hosted run.
+    checks = re.findall(
+        r"release-build\.yml#(desktop-stop-revert-\w+)#([^|]+)\|([^\"]+)",
+        (ROOT / "runs" / script).read_text(encoding="utf-8"),
+    )
+    assert checks
+    jobs = release_jobs()
+    for job, name, literal in checks:
+        runs = [s["run"] for s in jobs[job]["steps"] if s.get("name") == name]
+        assert len(runs) == 1, f"{job} has no step {name!r}"
+        assert literal in runs[0], (job, name, literal)
+
+
+def test_the_windows_release_job_leaves_the_approval_spec_to_its_run_script():
+    # It has not passed on Windows yet: a fresh home there has no sandbox set up (airgapped.rs), so
+    # `Read only blocks a shell write` may be red. Add it to the job after runs/6896.ps1 has passed.
+    steps = release_jobs()["desktop-stop-revert-windows"]["steps"]
+    assert not [s for s in steps if "gate-approval" in s.get("run", "")]
+    script = (ROOT / "runs" / "6896.ps1").read_text(encoding="utf-8")
+    passed = re.search(r"^ +Invoke-PackagedSpec 'real-gate-approval\\.e2e\\.ts\$' \S+ (\d+)$", script, re.M)
+    assert int(passed[1]) == spec_cases("real-gate-approval.e2e.ts")

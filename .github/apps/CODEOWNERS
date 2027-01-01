@@ -4133,4 +4133,5 @@
 /tests/test_search_standin.py @dreamference/release
 /runs/7274-wave-a2.sh @dreamference/release
 
+/runs/6896.ps1 @dreamference/desktop
 /runs/6896.sh @dreamference/desktop
