@@ -846,6 +846,31 @@ class NodeProvisioner:
             self.results[host].pop("paired_record", None)
             return self._changed_meanwhile(host)
         self.results[host].update(paired_record=record, node=record["node"])
+        return self._stop_secondary_bridges(host, session)
+
+    def _stop_secondary_bridges(self, host: str, session: FleetSession) -> bool:
+        from dreamference.chat.secondary_bridge_migration import (
+            BRIDGE_MIGRATION_COMMAND,
+            SIGNAL_UNIT,
+            SIGNAL_UNIT_PREFIX,
+        )
+
+        answer = session.run_admin(["server", BRIDGE_MIGRATION_COMMAND], timeout=900, docker=True)
+        if answer.returncode != 0:
+            return self._fail(host, "check secondary phone bridges", "bridge migration failed", "")
+        units = []
+        for line in answer.stdout.splitlines():
+            unit = line.removeprefix(SIGNAL_UNIT_PREFIX)
+            if unit != line and SIGNAL_UNIT.fullmatch(unit):
+                units.append(unit)
+            elif line.startswith("👉 "):
+                _say(line)
+        if units:
+            disable = shlex.join(["systemctl", "disable", "--now", "--", *units])
+            stopped = session.sudo(disable, self.passwords.get(session.host))
+            if stopped.returncode != 0:
+                return self._fail(host, "stop secondary Signal bridges", "systemctl disable failed", disable)
+            self._done(host, "disabled Signal on the secondary; its linked devices were kept")
         return True
 
     def _changed_meanwhile(self, host: str) -> bool:

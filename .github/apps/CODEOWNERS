@@ -3855,3 +3855,6 @@
 /runs/7164.sh @dreamference/code-index
 /runs/7158.sh @dreamference/desktop
 /runs/6967.sh @dreamference/release
+
+/dreamference/chat/secondary_bridge_migration.py @dreamference/nodes
+/runs/6980.sh @dreamference/nodes
