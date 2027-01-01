@@ -275,9 +275,8 @@ def _rollback_node(node_id: str, binary: Path) -> None:
     installed = actions._installed_digests(binary)
     refused = _run_admin("update.rollback")
     assert refused["ok"] is False, refused
-    assert "The stored rollback backup does not match the installed programs." in (
-        refused["summary"]
-    )
+    mismatch = "The stored rollback backup does not match the installed programs."
+    assert mismatch in refused["summary"]
     assert actions._installed_digests(binary) == installed
 
     # Model the completed Admin update receipt for the successful rollback case.
