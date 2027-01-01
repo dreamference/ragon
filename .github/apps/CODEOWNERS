@@ -90,6 +90,7 @@
 /runs/7256.sh @dreamference/web
 /runs/7226.sh @dreamference/release
 /runs/7227.sh @dreamference/release
+/runs/4689.sh @dreamference/nodes
 /runs/7199.sh @dreamference/nodes
 /runs/7200.sh @dreamference/nodes
 /runs/7084.sh @dreamference/nodes
@@ -1422,6 +1423,7 @@
 /ragon-rs/node-monitor/tests/notice_add.rs        @dreamference/nodes
 /ragon-rs/node-monitor/tests/store_open.rs @dreamference/nodes
 /ragon-rs/node-monitor/tests/disk_probe.rs @dreamference/nodes
+/ragon-rs/supervisor/src/mac_pictures.rs        @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
 /runs/3709.ps1                                   @dreamference/nodes
 /ragon-rs/supervisor/tests/telemetry_store.rs     @dreamference/nodes
