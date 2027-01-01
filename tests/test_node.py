@@ -490,7 +490,6 @@ def machine(monkeypatch, ragon_web):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows does not run the search container")
-@pytest.mark.xfail(strict=True, reason="bug #7077: missing Docker aborts node status")
 def test_status_says_search_is_unknown_without_docker(tmp_path, monkeypatch):
     empty_path = tmp_path / "bin"
     empty_path.mkdir()

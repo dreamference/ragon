@@ -349,8 +349,11 @@ class NodeAdvertiser:
 
         if (lost_guard := PsiGuardUnit.notice()) is not None:
             lines.append(lost_guard)
-        searxng = cls.searxng_published_address()
-        lines.append(f"SearXNG published on: {searxng or 'not running'}")
+        try:
+            searxng = cls.searxng_published_address() or "not running"
+        except FileNotFoundError:
+            searxng = "unknown (no Docker client)"
+        lines.append(f"SearXNG published on: {searxng}")
         found = NodeBrowser.browse()
         if not found:
             lines.append(
