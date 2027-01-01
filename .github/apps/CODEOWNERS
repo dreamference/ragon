@@ -3530,6 +3530,7 @@
 /runs/6680.sh                                   @dreamference/messengers
 /runs/5287.sh @dreamference/benchmarks
 /runs/5310.sh @dreamference/benchmarks
+/runs/5518.sh @dreamference/web
 /runs/6910.sh @dreamference/benchmarks
 /runs/6897.sh @dreamference/benchmarks
 /runs/6857.sh @dreamference/benchmarks
