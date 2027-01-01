@@ -19,5 +19,5 @@ cd "$fixture/source/desktop/ui"
 install_js 2>&1 | tee "$RUN_EVIDENCE/npm.log"
 npm test -- src/admin/pages/accounts/AccountsPage.test.tsx -t 'bug #6377' --reporter=json \
     --outputFile="$RUN_EVIDENCE/form.json" 2>&1 | tee "$RUN_EVIDENCE/form.log"
-expect_vitest_passes "$RUN_EVIDENCE/form.json" 3 'bug #6377' || exit 1
+expect_vitest_passes "$RUN_EVIDENCE/form.json" 4 'bug #6377' || exit 1
 finish_run
