@@ -104,7 +104,7 @@ KNOWN: dict[tuple[str, str], tuple[int, str]] = {
     ("ragon-rs/src/node_update.rs", "&exe"): (1, CALLER),
     ("ragon-rs/src/node_update.rs", "self.install.ragon()"): (1, INSTALLED),
     ("ragon-rs/src/refine.rs", "std::env::current_exe()?"): (1, CALLER),
-    ("ragon-rs/src/remote_join.rs", "netbird"): (5, NETBIRD),
+    ("ragon-rs/src/remote_join.rs", "netbird"): (4, NETBIRD),
     ("ragon-rs/src/remote_join.rs", "systemctl"): (1, FIXED),
     ("ragon-rs/src/remote_primary.rs", "ssh"): (1, SSH),
     ("ragon-rs/src/remote_setup.rs", "&command.program"): (1, INSTALLED),
