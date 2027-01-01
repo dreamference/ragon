@@ -267,6 +267,30 @@ def test_unrepresentable_legacy_key_marks_key_inventory_unavailable(
     assert "node.user.keys" not in AdminAccounts(primary_env.home).lists()
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5268: damaged groups hide every Admin picker")
+def test_damaged_groups_hide_only_the_group_picker(primary_env: PrimaryAccountsEnv) -> None:
+    """Independent account picks and device stop still work with damaged groups."""
+    store = primary_env.open_store()
+    try:
+        store.issue_refresh_token("ana", "ragon-web", "laptop")
+    finally:
+        store.db.close()
+    assert primary_env.run("node.group.set", {"group": "research", "members": ["ana"]})["ok"]
+
+    accounts = AdminAccounts(primary_env.home)
+    actor = AdminRunner._admin.set(primary_env.admin)
+    try:
+        expected = accounts.lists()
+        assert expected.pop("node.group.list") == ["research"]
+        accounts.groups_path.write_text("{", encoding="utf-8")
+        assert accounts.lists() == expected
+    finally:
+        AdminRunner._admin.reset(actor)
+
+    stopped = primary_env.run("node.user.stop", {"name": "ana", "device": "laptop"})
+    assert stopped["ok"] is True
+
+
 def test_invites_reset_groups_limits_stop_and_lifecycle(
     primary_env: PrimaryAccountsEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
