@@ -1,6 +1,7 @@
 # est_minutes=15 needs=model platform=windows scope=platform-specific kit=none tools=python3.11,tar.exe
 # covers: CA13 on Windows with an AMD or RTX card: every Claude field against the gate of this commit with the box's own
 # model, the switch off and on, as runs/920.sh does elsewhere.
+param([switch]$WindowsAmdProof)
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 # The engine behind the box's own gate, or alone at the public port. It is asked and never changed.
 $engine = $null
@@ -34,7 +35,12 @@ if ($proven.Count -ne 1) {
     exit 75
 }
 Write-Output "Platform: $proven"
-Invoke-IssueRun '920' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=model' {
+if ($WindowsAmdProof -and $proven[0] -cne 'windows-amd') {
+    Write-Output 'BLOCKED: this proof needs an engine on an AMD card'
+    exit 75
+}
+$issue = if ($WindowsAmdProof) { '6929' } else { '920' }
+Invoke-IssueRun $issue 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=model' {
     $checkout = Copy-RunSource @('dreamference', 'tests/fixtures', 'tests/claude_api', 'scripts', 'runs/920.py', 'pyproject.toml')
     $python = if ($env:RUN_PYTHON) { $env:RUN_PYTHON } else { 'python3' }
     Invoke-Logged 'venv.log' $python @('-m', 'venv', (Join-Path $fixture 'venv'))

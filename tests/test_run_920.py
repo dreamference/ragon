@@ -219,7 +219,6 @@ exit $LASTEXITCODE
 
 
 @NEEDS_PWSH
-@pytest.mark.xfail(strict=True, reason="bug #6929: no run script of its own")
 def test_the_windows_amd_proof_gives_a_receipt_for_its_own_issue(tmp_path):
     amd = [("127.0.0.1", 4, "amdhip64_7.dll")]
     code, said = run_windows(tmp_path, "6929.ps1", amd)
@@ -230,7 +229,6 @@ def test_the_windows_amd_proof_gives_a_receipt_for_its_own_issue(tmp_path):
 
 
 @NEEDS_PWSH
-@pytest.mark.xfail(strict=True, reason="bug #6929: no run script of its own")
 def test_the_windows_amd_proof_gives_no_receipt_on_another_card(tmp_path):
     code, said = run_windows(tmp_path, "6929.ps1", [("127.0.0.1", 4, "nvcuda.dll")])
     assert code == 75 and "BLOCKED: " in said and "RUN-RESULT" not in said, said
