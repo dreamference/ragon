@@ -1253,6 +1253,15 @@ jobs:
           test -x "$RAGON_SUPERVISOR_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_round_trip.py tests/test_messenger_bound_round_trip.py 2>&1 | tee "$RUNNER_TEMP/messenger-round-trip.log"
           grep -q '^7 passed in ' "$RUNNER_TEMP/messenger-round-trip.log" || { echo "::error::not all seven messenger cases passed"; exit 1; }
+      # Tracker #6863, #6865, #6866: approvals, stop, topics and groups from the phone on the same node with
+      # accounts, in Telegram, Signal, Matrix and Discord.
+      - name: Messenger approvals, stop and groups against the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_MESSENGER_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_MESSENGER_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_approvals.py tests/test_messenger_stop.py tests/test_messenger_topics_and_groups.py 2>&1 | tee "$RUNNER_TEMP/messenger-people.log"
+          grep -q '^23 passed in ' "$RUNNER_TEMP/messenger-people.log" || { echo "::error::not all 23 messenger cases passed"; exit 1; }
       # Tracker #793: a due heartbeat, with no client open, through the built `ragon web`, runner and
       # app-server into its own chat. A missing binary fails under the release gate.
       - name: Heartbeat in its chat against the built ragon
