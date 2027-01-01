@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -21,3 +23,21 @@ def test_scheduled_work_guides_disclose_mac_cli_limits() -> None:
     assert "Linux nodes only" in repeat
     assert "Linux nodes only" in autofill
     assert "Linux nodes only" in manage.split("## Start a run now", 1)[0]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6085: Mac guides omit the Desktop account requirement")
+def test_scheduled_desktop_creation_discloses_standalone_mac_account_requirement() -> None:
+    docs = ROOT / "docs"
+    scheduled = (docs / "night-shift" / "scheduled-tasks.md").read_text(encoding="utf-8")
+    desktop = (docs / "apps" / "desktop" / "automations.md").read_text(encoding="utf-8")
+
+    mac_prerequisites = scheduled.split("## On a Mac", 1)[1].split("ragon web start", 1)[0]
+    desktop_prerequisites = desktop.split("## Turn it on", 1)[1].split("1. Add this", 1)[0]
+    for prerequisites, nodes in (
+        (mac_prerequisites, "../nodes"),
+        (desktop_prerequisites, "../../nodes"),
+    ):
+        assert "account that this machine's Ragon web server serves" in prerequisites
+        assert "cannot save an automation from the desktop app" in prerequisites
+        assert f"]({nodes}/mac.md#mac-node-limitations)" in prerequisites
+        assert f"]({nodes}/accounts.md#sign-in-from-the-command-line)" in prerequisites
