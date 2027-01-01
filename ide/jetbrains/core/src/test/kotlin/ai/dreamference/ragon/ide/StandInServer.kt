@@ -7,10 +7,14 @@ package ai.dreamference.ragon.ide
  * `args[0]` picks a behaviour: `normal`, `die-first` (exits at once the first time, marked by the file in
  * `args[1]`), `chatty` (a stderr line, a non-JSON line and a bridge diagnostic first), `waits` (says that it
  * waits for the primary, and answers `initialize` a second later), `composer` (starts
- * threads and echoes each turn), `refuse-first-thread` (the same, but refuses the first thread) or `late-refusal`
- * (the refusal of `feedback/upload` comes after six seconds).
+ * threads and echoes each turn), `refuse-first-thread` (the same, but refuses the first thread),
+ * `error-thread` / `error-turn` (the same, but the app-server answers `thread/start` / `turn/start` with a
+ * JSON-RPC error and its reason), `late-refusal` (the refusal of `feedback/upload` comes after six seconds)
+ * or `die` (exits at once, every time).
  */
 object StandInServer {
+    const val SERVER_REASON = "no model is loaded on this node"
+
     @JvmStatic
     fun main(args: Array<String>) {
         val mode = args.getOrElse(0) { "normal" }
@@ -18,12 +22,13 @@ object StandInServer {
             val marker = java.io.File(args[1])
             if (!marker.exists()) { marker.writeText("x"); System.exit(3) }
         }
+        if (mode == "die") System.exit(3)
         if (mode == "chatty") {
             System.err.println("waiting for the model server")
             println("not json at all")
             println(Json.stringify(obj(DIAGNOSTIC to "bridge says hello")))
         }
-        val composer = mode == "composer" || mode == "refuse-first-thread"
+        val composer = mode in setOf("composer", "refuse-first-thread", "error-thread", "error-turn")
         if (mode == "ide-features" || composer) {
             val value = when (args.getOrNull(1)) {
                 "true" -> true
@@ -58,6 +63,9 @@ object StandInServer {
                 }
                 message["method"] == "feedback/upload" -> println(Json.stringify(obj(FAILED to "the Ragon UI does not send feedback/upload", "id" to id)))
                 message["method"] == "thread/read" -> println(Json.stringify(obj("id" to id, "error" to obj("code" to -32000L, "message" to "no"))))
+                mode == "error-thread" && message["method"] == "thread/start" ||
+                    mode == "error-turn" && message["method"] == "turn/start" ->
+                    println(Json.stringify(obj("id" to id, "error" to obj("code" to -32000L, "message" to SERVER_REASON))))
                 composer && message["method"] == "thread/start" -> {
                     starts++
                     println(Json.stringify(obj("method" to "stand-in/thread", "params" to message["params"])))

@@ -1663,6 +1663,8 @@
 /ide/jetbrains/core/src/main/resources/ai/dreamference/ragon/ide/i18n/ @dreamference/desktop
 /ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/MessagesTest.kt @dreamference/desktop
 /ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/PanelLanguageTest.kt @dreamference/desktop
+/ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/UserPathGapsTest.kt @dreamference/desktop
+/ide/jetbrains/plugin/src/test/kotlin/ai/dreamference/ragon/ide/plugin/RagonPanelTest.kt @dreamference/desktop
 /tests/test_node_remove.py                         @dreamference/nodes
 /tests/test_mac_scripts_keys_lock.py               @dreamference/nodes
 /dreamference/admin/root_ticket.py             @dreamference/nodes @dreamference/security
