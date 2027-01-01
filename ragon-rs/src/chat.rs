@@ -119,7 +119,7 @@ where
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     command.build();
-    let index = crate::first_positional(&command, &words)?;
+    let index = crate::first_command(&command, &words)?;
     match words.get(index).map(String::as_str) {
         Some("chat") => ragon_chat::check_primary_role_in(&words[index + 1..], home, service, browse).err(),
         Some("signal") => ragon_node_locator::signal_refusal(home, service, &words[index + 1..], browse),
@@ -550,7 +550,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6020"]
     fn a_prompt_after_the_separator_is_not_refused_on_a_secondary() {
         let home = tempfile::tempdir().unwrap();
         let advert = home.path().join(".config/dreamference/node-advertise.json");

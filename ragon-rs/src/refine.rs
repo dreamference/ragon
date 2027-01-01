@@ -379,14 +379,14 @@ pub struct ExecPrompt {
 /// Finds `exec` and its prompt. None for any other command, and for `exec resume`, `exec fork`
 /// and `exec review`, which continue or review work rather than start a task.
 pub fn exec_prompt(command: &Command, user_args: &[String]) -> Option<ExecPrompt> {
-    let exec = crate::first_positional(command, user_args)?;
+    let exec = crate::first_command(command, user_args)?;
     let subcommand = command.find_subcommand(&user_args[exec])?;
     if subcommand.get_name() != "exec" {
         return None;
     }
     let prompt = crate::first_positional(subcommand, &user_args[exec + 1..]).map(|index| exec + 1 + index);
-    if let Some(index) = prompt
-        && subcommand.find_subcommand(&user_args[index]).is_some()
+    if let Some(index) = crate::first_command(subcommand, &user_args[exec + 1..])
+        && subcommand.find_subcommand(&user_args[exec + 1 + index]).is_some()
     {
         return None;
     }
@@ -943,7 +943,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6020"]
     fn a_word_after_the_separator_is_the_prompt_and_not_a_command() {
         let command = codex_like();
         let found = |words: &[&str]| exec_prompt(&command, &strings(words));

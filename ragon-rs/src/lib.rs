@@ -640,7 +640,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         }
         std::process::exit(compat_print::run(&user_args, adapter_flag.as_deref()).await);
     }
-    let subcommand = first_positional(command, &user_args);
+    let subcommand = first_command(command, &user_args);
     // The advisor's variables come from its setup state only, set when a session starts; the
     // `advise` hook a session starts keeps what its parent handed it (advise.rs).
     advise::export_setup_env_for(subcommand.map(|index| user_args[index].as_str()));
@@ -1852,9 +1852,15 @@ pub fn first_positional(command: &Command, user_args: &[String]) -> Option<usize
     None
 }
 
+/// [`first_positional`] when a command may stand there: what follows `--` is the prompt, as Clap
+/// reads it.
+pub fn first_command(command: &Command, user_args: &[String]) -> Option<usize> {
+    first_positional(command, user_args).filter(|&index| index == 0 || user_args[index - 1] != "--")
+}
+
 /// Returns the switched-off subcommand a command line asks for, with the reason to give, if any.
 ///
-/// `subcommand` is the index [`first_positional`] found.
+/// `subcommand` is the index [`first_command`] found.
 pub fn removed_command(
     user_args: &[String],
     subcommand: Option<usize>,
@@ -1881,7 +1887,7 @@ fn generates_protocol(command: &Command, rest: &[String]) -> bool {
 
 /// Tells whether a command line talks to the model at all.
 ///
-/// `subcommand` is the index [`first_positional`] found.
+/// `subcommand` is the index [`first_command`] found.
 pub fn needs_model(command: &Command, user_args: &[String], subcommand: Option<usize>) -> bool {
     if user_args
         .iter()
@@ -3642,7 +3648,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6020"]
     async fn a_word_after_the_separator_is_not_run_as_a_command() {
         const CASE: &str = "RAGON_TEST_WORD_AFTER_SEPARATOR";
         const NAME: &str = "tests::a_word_after_the_separator_is_not_run_as_a_command";

@@ -76,7 +76,7 @@ pub(crate) fn exit_if_requested(command: &clap::Command, argv: &[std::ffi::OsStr
     {
         return;
     }
-    if let Some(index) = crate::first_positional(&command, &words)
+    if let Some(index) = crate::first_command(&command, &words)
         && words[index] == "uninstall"
     {
         std::process::exit(run_cli(&words[index + 1..]));
