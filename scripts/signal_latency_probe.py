@@ -133,12 +133,19 @@ def text(rng: random.Random, tokens: int) -> str:
 
 
 def served_model(url: str) -> str:
-    """The first model the server lists; empty when it lists none or does not answer."""
+    """The first model the server lists; raises ValueError with the reason when there is none."""
     try:
         with urllib.request.urlopen(url + "/v1/models", timeout=5) as resp:
-            return str(json.load(resp)["data"][0]["id"] or "")
-    except (OSError, ValueError, KeyError, IndexError, TypeError):
-        return ""
+            name = json.load(resp)["data"][0]["id"]
+    except OSError as error:
+        refused = getattr(error, "code", 0) in (401, 403)
+        raise ValueError("wants a key for its model list" if refused else "does not answer") from error
+    except (ValueError, KeyError, IndexError, TypeError):
+        name = None
+    if not isinstance(name, str) or not name:
+        raise ValueError("lists no model")
+    return name
+
 
 def chat(url: str, model: str, messages: list[dict], key: str | None, max_tokens: int, timeout: float) -> tuple[float, float, str]:
     """One streamed chat call: (seconds to first token, total seconds, reply)."""
@@ -217,9 +224,10 @@ def render(summary: dict[str, dict[str, dict[str, float]]]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    args.model = served_model(args.url)
-    if not args.model:
-        print(f"{args.url}/v1/models lists no model: nothing was measured", file=sys.stderr)
+    try:
+        args.model = served_model(args.url)
+    except ValueError as error:
+        print(f"{args.url}/v1/models {error}: nothing was measured", file=sys.stderr)
         return 1
     samples: list[Sample] = []
     for variant in args.variants:
