@@ -38,9 +38,10 @@ const MONITOR: &str = ".local/share/dreamference/monitor/node";
 /// The accounts have one entry for each table, index and trigger, because parts of the product add theirs
 /// when they are first used: the nodes of one version differ. An older version does not know a new one.
 const ACCOUNTS: (&str, &str) = ("accounts", ".local/share/dreamference/accounts/accounts.db");
-/// Forgejo makes all of its tables at once, so they have one entry together.
+/// Forgejo makes all of its tables at once, so they have one entry together. It is not named `forge`:
+/// 0.9.12 reports that name without a form, and refuses an update to a version that lists forms for it.
 const FORGE: (&str, &str) = (
-    "forge",
+    "forge/tables",
     ".local/share/dreamference/forge/data/data/forgejo.db",
 );
 /// The fingerprints of both that this version reads. Those of older versions stay in the list, because
@@ -59,8 +60,9 @@ pub fn known_stores() -> BTreeMap<String, Vec<String>> {
 }
 
 /// The stores below these home folders, and in these folders of image search. Of one that several files
-/// hold, the newest format counts: an older file is what a newer version left behind.
-pub fn live(homes: &[PathBuf], images: &[PathBuf]) -> Result<BTreeMap<String, String>> {
+/// hold, the newest number counts: an older file is what a newer version left behind. A store without a
+/// number has every form that one of the home folders holds.
+pub fn live(homes: &[PathBuf], images: &[PathBuf]) -> Result<BTreeMap<String, Vec<String>>> {
     let mut folders: Vec<(PathBuf, &str)> = Vec::new();
     for home in homes {
         for (folder, prefix) in [(HOME, ""), (DOCUMENTS, "documents"), (MONITOR, "monitor/")] {
@@ -93,16 +95,15 @@ pub fn live(homes: &[PathBuf], images: &[PathBuf]) -> Result<BTreeMap<String, St
             *newest = format.max(*newest);
         }
     }
-    let mut found: BTreeMap<String, String> = found
+    let mut found: BTreeMap<String, Vec<String>> = found
         .into_iter()
-        .map(|(name, format)| (name, format.to_string()))
+        .map(|(name, format)| (name, vec![format.to_string()]))
         .collect();
     for home in homes {
         for (name, form) in by_tables(home)? {
-            let others = found.entry(name).or_insert_with(|| form.clone());
-            // Nobody reads the accounts of two homes in different forms: no version lists this.
-            if *others != form {
-                *others = format!("{others} and {form}");
+            let forms = found.entry(name).or_default();
+            if !forms.contains(&form) {
+                forms.push(form);
             }
         }
     }
@@ -166,7 +167,7 @@ mod tests {
         fs::write(path, bytes).unwrap();
     }
 
-    fn formats(home: &Path) -> Vec<(String, String)> {
+    fn formats(home: &Path) -> Vec<(String, Vec<String>)> {
         let (homes, images) = ([home.to_path_buf()], [home.join("images")]);
         live(&homes, &images).unwrap().into_iter().collect()
     }
@@ -185,7 +186,7 @@ mod tests {
         fs::write(home.join(DOCUMENTS).join("empty.db"), "").unwrap();
         database(&home.join(MONITOR).join("monitor.sqlite"), 0);
         database(&home.join("images/db.sqlite"), 0);
-        let is = |name: &str, format: &str| (name.to_string(), format.to_string());
+        let is = |name: &str, format: &str| (name.to_string(), vec![format.to_string()]);
         assert_eq!(
             formats(home),
             [

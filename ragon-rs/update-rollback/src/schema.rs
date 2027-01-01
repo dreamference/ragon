@@ -22,6 +22,8 @@ const BETWEEN: Duration = Duration::from_millis(100);
 /// More than any store has; a damaged file must not keep a hold waiting.
 const MOST_PAGES: u32 = 20_000;
 const MOST_TEXT: usize = 1 << 20;
+/// The log is read from its start to the end of its last change. SQLite begins it anew after about 4 MB.
+const MOST_LOG: u64 = 1 << 30;
 
 const DAMAGED: &str = "is no database that this version can read";
 
@@ -115,7 +117,7 @@ fn read(path: &Path) -> Result<BTreeMap<String, String>> {
         .read_to_end(&mut header)
         .map_err(broken)?;
     let log = match open(&beside(path, "-wal"))? {
-        Some(log) => Log::read(log).map_err(broken)?,
+        Some(log) => Log::read(log, MOST_LOG).map_err(broken)?,
         None => None,
     };
     if header.is_empty() && log.is_none() {
@@ -184,7 +186,8 @@ struct Log {
 
 impl Log {
     /// `None` if nothing in it counts, as SQLite sees it.
-    fn read(file: File) -> io::Result<Option<Self>> {
+    /// More than `most` bytes that count are an error.
+    fn read(file: File, most: u64) -> io::Result<Option<Self>> {
         let mut from = BufReader::new(file);
         let mut head = [0; 32];
         if !filled(&mut from, &mut head)? {
@@ -212,6 +215,9 @@ impl Log {
             // What an earlier use of the log left behind ends it.
             if frame[8..16] != head[16..24] || sums != [word(&frame, 16)?, word(&frame, 20)?] {
                 break;
+            }
+            if place + 24 + size as u64 > most {
+                return Err(io::Error::other("has a log that is too long to read"));
             }
             let name = word(&frame, 0)?;
             open.insert(name, place + 24);
@@ -393,4 +399,29 @@ fn row(bytes: &[u8]) -> io::Result<Option<(String, String)>> {
         return Ok(None);
     }
     Ok(Some((name, text(columns[4])?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_that_is_too_long_is_an_error_and_what_an_earlier_use_left_does_not_count() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store.db");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE one (id); CREATE TABLE two (id)")
+            .unwrap();
+        let wal = beside(&path, "-wal");
+        let read = |most| Log::read(File::open(&wal).unwrap(), most);
+        let long = std::fs::metadata(&wal).unwrap().len();
+        assert!(read(long).unwrap().is_some());
+        let why = read(long - 1).err().unwrap().to_string();
+        assert!(why.contains("too long"), "{why}");
+        // The file keeps its length when SQLite begins it anew.
+        db.execute_batch("PRAGMA wal_checkpoint(RESTART); CREATE TABLE three (id)")
+            .unwrap();
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), long);
+        assert!(read(long - 1).unwrap().is_some());
+    }
 }

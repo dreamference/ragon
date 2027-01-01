@@ -243,8 +243,9 @@ pub trait Host {
     }
     /// Give up what is held for the containers of every version but `previous`.
     fn forget_containers(&mut self, _layout: &Layout, _previous: Option<&Generation>) {}
-    /// Every live store and its format, opened read-only. An unreadable store is an error.
-    fn stores(&self) -> Result<BTreeMap<String, String>>;
+    /// Every live store and its formats, opened read-only: several if two home folders differ. An
+    /// unreadable store is an error.
+    fn stores(&self) -> Result<BTreeMap<String, Vec<String>>>;
     /// An error names the running job or open session that [`Host::hold`] would refuse for. Asked before
     /// a download and before the question; it changes nothing.
     fn busy(&self) -> Result<()> {

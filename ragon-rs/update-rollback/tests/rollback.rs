@@ -88,7 +88,7 @@ fn b6_a_store_no_version_lists_stops_the_way_back_and_no_update() {
     let root = tempfile::tempdir().unwrap();
     let mut machine = Machine::new(root.path());
     let stores = machine.stores.as_mut().unwrap();
-    stores.insert("accounts".into(), "without a number".into());
+    stores.insert("accounts".into(), vec!["without a number".into()]);
     assert_eq!(machine.update(true, N1).unwrap(), Outcome::Done);
     machine.assert_installed(N1, &[N, N1]);
     machine.log.clear();
@@ -423,7 +423,7 @@ fn b6_what_the_previous_version_needs_is_checked_first() {
             .stores
             .as_mut()
             .unwrap()
-            .insert(name.into(), format.into());
+            .insert(name.into(), vec![format.into()]);
         refuses(&mut machine, &[words], Machine::rollback);
         machine.stores = good;
     }

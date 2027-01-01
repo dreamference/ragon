@@ -25,7 +25,9 @@ pub struct Machine {
     pub images: BTreeSet<String>,
     /// How the containers run now, if not as the generation says.
     pub containers: Option<Launch>,
-    pub stores: std::result::Result<BTreeMap<String, String>, String>,
+    pub stores: std::result::Result<BTreeMap<String, Vec<String>>, String>,
+    /// What the version that is set up says that it reads.
+    pub reads: BTreeMap<String, Vec<String>>,
     /// The format of `accounts.db` once the services have stopped, if it changes until then.
     pub store_after_stop: Option<String>,
     pub stop_error: Option<String>,
@@ -142,7 +144,7 @@ impl Machine {
             id: N,
             version: N,
             launch,
-            stores: stores(),
+            stores: self.reads.clone(),
             asked_by: "test",
         })
     }
@@ -161,7 +163,7 @@ impl Machine {
             id: N,
             version: N,
             launch,
-            stores: stores(),
+            stores: self.reads.clone(),
             asked_by: "test",
         };
         let mut engine = Engine {
@@ -203,7 +205,8 @@ impl Machine {
             images: [N, N1, N2]
                 .map(|version| format!("sha256:engine-{version}"))
                 .into(),
-            stores: Ok(BTreeMap::from([("accounts.db".into(), "7".into())])),
+            stores: Ok(BTreeMap::from([("accounts.db".into(), vec!["7".into()])])),
+            reads: stores(),
             store_after_stop: None,
             stop_error: None,
             damaged_after_stop: None,
@@ -808,7 +811,7 @@ impl Host for Machine {
         assert_eq!(layout.state, self.layout.state);
         Ok(self.kept(&generation.id))
     }
-    fn stores(&self) -> Result<BTreeMap<String, String>> {
+    fn stores(&self) -> Result<BTreeMap<String, Vec<String>>> {
         self.stores.clone()
     }
     fn hold(&mut self) -> Result<()> {
@@ -827,7 +830,7 @@ impl Host for Machine {
         self.running = None;
         self.open = false;
         if let (Some(format), Ok(stores)) = (&self.store_after_stop, &mut self.stores) {
-            stores.insert("accounts.db".into(), format.clone());
+            stores.insert("accounts.db".into(), vec![format.clone()]);
         }
         if let Some(path) = self.damaged_after_stop.take() {
             fs::write(path, "damaged").unwrap();

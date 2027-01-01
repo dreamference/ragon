@@ -937,7 +937,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         let manifest = files::manifest(self.layout, target)?;
         let before = from.map(|from| files::manifest(self.layout, from));
         let before = before.transpose()?;
-        for (name, format) in self.host.stores()? {
+        for (name, live) in self.host.stores()? {
             match manifest.stores.get(&name) {
                 None if before
                     .as_ref()
@@ -948,13 +948,14 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                         target.version
                     ));
                 }
-                Some(formats) if !formats.contains(&format) => {
-                    return Err(format!(
-                        "version {} cannot read {name} in the format {format}",
-                        target.version
-                    ));
+                Some(formats) => {
+                    if let Some(format) = live.iter().find(|format| !formats.contains(format)) {
+                        return Err(format!(
+                            "version {} cannot read {name} in the format {format}",
+                            target.version
+                        ));
+                    }
                 }
-                Some(_) => {}
             }
         }
         Ok(manifest)

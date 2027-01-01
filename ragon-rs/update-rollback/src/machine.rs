@@ -770,7 +770,7 @@ impl Machine<'_> {
 
 impl Machine<'_> {
     /// The data of the user, and of the accounts of the services.
-    fn live_stores(&self) -> Result<BTreeMap<String, String>> {
+    fn live_stores(&self) -> Result<BTreeMap<String, Vec<String>>> {
         let config = self.place.config.as_deref();
         let home = config
             .filter(|path| path.ends_with(CONFIG))
@@ -998,7 +998,7 @@ impl Host for Machine<'_> {
             let _ = launch::forget(&layout.state, previous, self.docker_tool);
         }
     }
-    fn stores(&self) -> Result<BTreeMap<String, String>> {
+    fn stores(&self) -> Result<BTreeMap<String, Vec<String>>> {
         if !self.has_control() {
             return unknown();
         }

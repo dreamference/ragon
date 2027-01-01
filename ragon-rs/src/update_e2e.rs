@@ -1299,7 +1299,7 @@ mod through_the_record {
         fn image_present(&self, _: &str) -> bool {
             true
         }
-        fn stores(&self) -> Answer<BTreeMap<String, String>> {
+        fn stores(&self) -> Answer<BTreeMap<String, Vec<String>>> {
             Ok(BTreeMap::new())
         }
         fn hold(&mut self) -> Answer<()> {

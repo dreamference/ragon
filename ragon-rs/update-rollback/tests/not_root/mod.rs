@@ -111,7 +111,7 @@ impl Host for NotRoot<'_> {
     fn image_present(&self, id: &str) -> bool {
         self.machine.image_present(id)
     }
-    fn stores(&self) -> Result<BTreeMap<String, String>> {
+    fn stores(&self) -> Result<BTreeMap<String, Vec<String>>> {
         self.machine.stores()
     }
     fn busy(&self) -> Result<()> {
