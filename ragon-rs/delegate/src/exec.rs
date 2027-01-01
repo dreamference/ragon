@@ -769,6 +769,78 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6125: losing the runner leaves the command tree alive"]
+    fn killing_parent_runner_terminates_contained_child_tree() {
+        use std::io::ErrorKind;
+        use std::net::{TcpListener, TcpStream};
+
+        const TEST: &str = "exec::tests::killing_parent_runner_terminates_contained_child_tree";
+        const ADDRESS: &str = "RAGON_TEST_PARENT_DEATH_ADDRESS";
+        const ROLE: &str = "RAGON_TEST_PARENT_DEATH_ROLE";
+        let exe = std::env::current_exe().unwrap();
+        let args = ["--include-ignored", "--exact", TEST];
+
+        if let Ok(address) = std::env::var(ADDRESS) {
+            match std::env::var(ROLE).as_deref() {
+                Ok("runner") => {
+                    let mut spec = RunSpec::new(&[], &std::env::temp_dir(), 60);
+                    spec.argv = std::iter::once(exe.to_str().unwrap())
+                        .chain(args)
+                        .map(str::to_owned)
+                        .collect();
+                    spec.env.push((ROLE.into(), "command".into()));
+                    SystemRunner.run(&spec).unwrap();
+                }
+                Ok("command") => {
+                    let mut leaf = Command::new(exe);
+                    leaf.args(args).env(ROLE, "leaf");
+                    // Out of the command's process group: ending that group alone is not enough.
+                    #[cfg(unix)]
+                    std::os::unix::process::CommandExt::process_group(&mut leaf, 0);
+                    assert!(leaf.status().unwrap().success());
+                }
+                Ok("leaf") => {
+                    let mut peer = TcpStream::connect(address).unwrap();
+                    // Closing the test end also cleans up the fixture when the assertion fails.
+                    peer.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+                    let _ = peer.read(&mut [0]);
+                }
+                _ => panic!("missing helper role"),
+            }
+            return;
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut runner = Command::new(exe)
+            .args(args)
+            .env(ADDRESS, listener.local_addr().unwrap().to_string())
+            .env(ROLE, "runner")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let leaf = loop {
+            match listener.accept() {
+                Ok((leaf, _)) => break Some(leaf),
+                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => break None,
+            }
+        };
+        runner.kill().unwrap();
+        runner.wait().unwrap();
+        let mut leaf = leaf.expect("the contained grandchild did not start");
+        leaf.set_nonblocking(false).unwrap();
+        leaf.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // It never writes: its end closes the connection, on Windows with a reset.
+        let gone = match leaf.read(&mut [0]) {
+            Ok(n) => n == 0,
+            Err(e) => e.kind() == ErrorKind::ConnectionReset,
+        };
+        assert!(gone, "the grandchild survived the runner");
+    }
+
+    #[test]
     fn the_timeout_ends_what_the_command_started_too() {
         // The shell waits for a program of its own, which holds the pipes (tracker #2874).
         let waits: &[&str] = if cfg!(windows) {
