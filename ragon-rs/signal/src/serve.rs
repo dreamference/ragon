@@ -4157,8 +4157,36 @@ done
         let _ = app_child.kill().await;
     }
 
+    #[test]
+    #[ignore = "bug #7137: report fetch failures are silent"]
+    fn report_fetch_outages_are_logged_once_in_signal() {
+        const CHILD: &str = "RAGON_REPORT_FETCH_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+                .block_on(exercise_signal_report_polls(true));
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["serve::tests::report_fetch_outages_are_logged_once_in_signal", "--exact", "--include-ignored", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        for report in ["scheduled automation", "Night Shift"] {
+            let failure = format!("ragon-signal: could not fetch {report} reports: ragon web is not reachable");
+            let recovery = format!("ragon-signal: fetching {report} reports recovered");
+            assert_eq!(log.lines().filter(|line| *line == failure).count(), 1, "{log}");
+            assert_eq!(log.lines().filter(|line| *line == recovery).count(), 1, "{log}");
+        }
+    }
+
     #[tokio::test]
     async fn automation_report_cursor_waits_for_successful_signal_send() {
+        exercise_signal_report_polls(false).await;
+    }
+
+    async fn exercise_signal_report_polls(refuse_fetches: bool) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         struct TempDir(PathBuf);
@@ -4178,10 +4206,26 @@ done
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
+            let mut automation_refusals = if refuse_fetches { 2 } else { 0 };
+            let mut night_refusals = automation_refusals;
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut buf = [0u8; 2048];
                 let n = stream.read(&mut buf).await.unwrap_or(0);
                 let first = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                let remaining = if first.starts_with("GET /api/automations/reports?after=100 ") {
+                    Some(&mut automation_refusals)
+                } else if first.starts_with("GET /api/night/reports?after=2026-12-28.md ") {
+                    Some(&mut night_refusals)
+                } else {
+                    None
+                };
+                if let Some(remaining) = remaining && *remaining > 0 {
+                    *remaining -= 1;
+                    let body = r#"{"error":"ragon web is not reachable"}"#;
+                    let reply = format!("HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    continue;
+                }
                 let run1 = json!({
                     "run_id": "run-1",
                     "stamp_ms": 200,
@@ -4279,6 +4323,14 @@ for line in sys.stdin:
         // Scheduled automation reports: bootstrap, fail first send of two-report page, retry, then steady.
         daemon.push_automation_reports().await;
         assert_eq!(Conversation::load(&state).automation_seen, Some(100));
+        if refuse_fetches {
+            let sent = delivered(&log);
+            for _ in 0..2 {
+                daemon.push_automation_reports().await;
+                assert_eq!(Conversation::load(&state).automation_seen, Some(100));
+                assert_eq!(delivered(&log), sent);
+            }
+        }
 
         std::fs::write(&fail_once, b"1").unwrap();
         daemon.push_automation_reports().await;
@@ -4307,6 +4359,14 @@ for line in sys.stdin:
         // Morning reports: bootstrap, fail first send of two-report page, retry, then steady.
         daemon.push_reports().await;
         assert_eq!(Conversation::load(&state).night_seen.as_deref(), Some("2026-12-28.md"));
+        if refuse_fetches {
+            let sent = delivered(&log);
+            for _ in 0..2 {
+                daemon.push_reports().await;
+                assert_eq!(Conversation::load(&state).night_seen.as_deref(), Some("2026-12-28.md"));
+                assert_eq!(delivered(&log), sent);
+            }
+        }
 
         std::fs::write(&fail_once, b"1").unwrap();
         daemon.push_reports().await;

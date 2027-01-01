@@ -2624,19 +2624,64 @@ async fn auto_commands_reach_ragon_web_over_get_patch_and_post() {
     assert_eq!(runs.len(), 1);
 }
 
+#[test]
+#[ignore = "bug #7137: report fetch failures are silent"]
+fn report_fetch_outages_are_logged_once_in_chat() {
+    const CHILD: &str = "RAGON_REPORT_FETCH_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+            .block_on(exercise_automation_report_polls(true));
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["report_fetch_outages_are_logged_once_in_chat", "--exact", "--include-ignored", "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{log}");
+    for report in ["scheduled automation", "Night Shift"] {
+        let failure = format!("ragon chat: could not fetch {report} reports: ragon web is not reachable");
+        let recovery = format!("ragon chat: fetching {report} reports recovered");
+        assert_eq!(log.lines().filter(|line| *line == failure).count(), 1, "{log}");
+        assert_eq!(log.lines().filter(|line| *line == recovery).count(), 1, "{log}");
+    }
+}
+
 #[tokio::test]
 async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_when_airgapped() {
+    exercise_automation_report_polls(false).await;
+}
+
+async fn exercise_automation_report_polls(refuse_fetches: bool) {
     let dir = scratch("auto-reports");
     let (agent, mut commands) = AgentHandle::channel();
     tokio::spawn(async move {
         let script = default_script();
+        let mut automation_refusals = if refuse_fetches { 2 } else { 0 };
+        let mut night_refusals = automation_refusals;
         while let Some(command) = commands.recv().await {
             match command {
                 AgentCommand::Request { method, params, reply, .. } => {
                     let _ = reply.send(script(&method, &params));
                 }
                 AgentCommand::Web { path, reply, .. } => {
-                    let answer = if path == "/api/automations/reports?after=0" {
+                    let answer = if path == "/api/automations/reports?after=1000" && automation_refusals > 0 {
+                        automation_refusals -= 1;
+                        let _ = reply.send(Err("ragon web is not reachable".into()));
+                        continue;
+                    } else if path == "/api/night/reports?after=" {
+                        json!({ "reports": [], "latest": "2026-12-29.md" })
+                    } else if path == "/api/night/reports?after=2026-12-29.md" {
+                        if night_refusals > 0 {
+                            night_refusals -= 1;
+                            let _ = reply.send(Err("ragon web is not reachable".into()));
+                            continue;
+                        }
+                        json!({ "reports": [{ "name": "2026-12-30.md", "text": "Night report" }], "latest": "2026-12-30.md" })
+                    } else if path == "/api/night/reports?after=2026-12-30.md" {
+                        json!({ "reports": [], "latest": "2026-12-30.md" })
+                    } else if path == "/api/automations/reports?after=0" {
                         json!({
                             "reports": [{ "run_id": "run-old", "stamp_ms": 1_000, "text": "**Old**\nOld\nragon://automations/run-old" }],
                             "latest": 900,
@@ -2679,6 +2724,12 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
     // Back at `/airgapped off`: Matrix gets `run-2` once; Telegram does not unless named.
     *airgapped.lock().unwrap() = false;
     hub.on_inbound(text("matrix:!r:x", "/status")).await;
+    if refuse_fetches {
+        for _ in 0..2 {
+            hub.push_automation_reports().await;
+            assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "1000");
+        }
+    }
     hub.push_automation_reports().await;
     hub.push_automation_reports().await;
     let mut mx_msgs = Vec::new();
@@ -2694,6 +2745,21 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
         assert!(!matches!(&out, Outbound::Message { markdown, .. } if markdown.contains("ragon://automations/")), "Telegram only when named");
     }
     assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "2000");
+
+    if refuse_fetches {
+        hub.push_reports().await;
+        for _ in 0..2 {
+            hub.push_reports().await;
+            assert_eq!(std::fs::read_to_string(dir.join("night-report-seen")).unwrap(), "2026-12-29.md");
+            assert!(mx_rx.try_recv().is_err());
+        }
+        hub.push_reports().await;
+        hub.push_reports().await;
+        assert!(matches!(mx_rx.try_recv().unwrap(), Outbound::Message { chat, markdown }
+            if chat == "matrix:!r:x" && markdown.contains("Night report")));
+        assert!(mx_rx.try_recv().is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("night-report-seen")).unwrap(), "2026-12-30.md");
+    }
 }
 
 #[tokio::test]
