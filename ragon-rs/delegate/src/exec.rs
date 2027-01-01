@@ -770,14 +770,35 @@ pub(crate) mod tests {
 
     #[test]
     fn killing_parent_runner_terminates_contained_child_tree() {
+        ends_with_its_runner("exec::tests::killing_parent_runner_terminates_contained_child_tree", "waits");
+    }
+
+    /// Only macOS can lose it: elsewhere the system keeps the family together.
+    #[test]
+    fn killing_parent_runner_terminates_a_grandchild_whose_parent_has_ended() {
+        const TEST: &str = "exec::tests::killing_parent_runner_terminates_a_grandchild_whose_parent_has_ended";
+        ends_with_its_runner(TEST, "ends at once");
+    }
+
+    /// As above, and the grandchild has left the command's session too.
+    #[test]
+    fn killing_parent_runner_terminates_a_grandchild_of_another_session() {
+        const TEST: &str = "exec::tests::killing_parent_runner_terminates_a_grandchild_of_another_session";
+        ends_with_its_runner(TEST, "ends later");
+    }
+
+    /// Kills a runner whose command has started a middle process, and that one a leaf out of the
+    /// command's process group. `middle`: whether it waits for the leaf, ends at once, or ends after
+    /// some looks at what runs, with the leaf in a session of its own.
+    fn ends_with_its_runner(test: &str, middle: &str) {
         use std::io::ErrorKind;
         use std::net::{TcpListener, TcpStream};
 
-        const TEST: &str = "exec::tests::killing_parent_runner_terminates_contained_child_tree";
+        const MIDDLE: &str = "RAGON_TEST_PARENT_DEATH_MIDDLE";
         const ADDRESS: &str = "RAGON_TEST_PARENT_DEATH_ADDRESS";
         const ROLE: &str = "RAGON_TEST_PARENT_DEATH_ROLE";
         let exe = std::env::current_exe().unwrap();
-        let args = ["--include-ignored", "--exact", TEST];
+        let args = ["--include-ignored", "--exact", test];
 
         if let Ok(address) = std::env::var(ADDRESS) {
             match std::env::var(ROLE).as_deref() {
@@ -789,6 +810,33 @@ pub(crate) mod tests {
                         .collect();
                     spec.env.push((ROLE.into(), "command".into()));
                     SystemRunner.run(&spec).unwrap();
+                }
+                Ok("command") if std::env::var(MIDDLE).unwrap() != "waits" => {
+                    let mut middle = Command::new(exe);
+                    assert!(middle.args(args).env(ROLE, "middle").status().unwrap().success());
+                    // It was waited for. Now the test may end the runner.
+                    let mut peer = TcpStream::connect(address).unwrap();
+                    peer.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+                    let _ = peer.read(&mut [0]);
+                }
+                Ok("middle") => {
+                    let mut leaf = Command::new(exe);
+                    leaf.args(args).env(ROLE, "leaf");
+                    let later = std::env::var(MIDDLE).unwrap() == "ends later";
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::process::CommandExt;
+                        if later {
+                            // SAFETY: one system call.
+                            unsafe { leaf.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
+                        } else {
+                            leaf.process_group(0);
+                        }
+                    }
+                    leaf.spawn().unwrap();
+                    if later {
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
                 }
                 Ok("command") => {
                     let mut leaf = Command::new(exe);
@@ -815,28 +863,33 @@ pub(crate) mod tests {
             .args(args)
             .env(ADDRESS, listener.local_addr().unwrap().to_string())
             .env(ROLE, "runner")
+            .env(MIDDLE, middle)
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
-        let leaf = loop {
+        // The leaf, and the command once it has waited for the middle process.
+        let due = if middle == "waits" { 1 } else { 2 };
+        let mut peers = Vec::new();
+        while peers.len() < due && Instant::now() < deadline {
             match listener.accept() {
-                Ok((leaf, _)) => break Some(leaf),
-                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-                Err(_) => break None,
+                Ok((peer, _)) => peers.push(peer),
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
             }
-        };
+        }
         runner.kill().unwrap();
         runner.wait().unwrap();
-        let mut leaf = leaf.expect("the contained grandchild did not start");
-        leaf.set_nonblocking(false).unwrap();
-        leaf.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        // It never writes: its end closes the connection, on Windows with a reset.
-        let gone = match leaf.read(&mut [0]) {
-            Ok(n) => n == 0,
-            Err(e) => e.kind() == ErrorKind::ConnectionReset,
-        };
-        assert!(gone, "the grandchild survived the runner");
+        assert_eq!(peers.len(), due, "the contained grandchild did not start");
+        for mut peer in peers {
+            peer.set_nonblocking(false).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            // It never writes: its end closes the connection, on Windows with a reset.
+            let gone = match peer.read(&mut [0]) {
+                Ok(n) => n == 0,
+                Err(e) => e.kind() == ErrorKind::ConnectionReset,
+            };
+            assert!(gone, "the grandchild survived the runner");
+        }
     }
 
     #[test]

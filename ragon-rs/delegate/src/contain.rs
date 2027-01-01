@@ -344,23 +344,28 @@ mod guard {
     use std::ptr::null_mut;
 
     use super::family::{Family, unique};
-
-    /// Processes looked at in one pass, and processes of the family kept in mind.
-    const PROCESSES: usize = 16 * 1024;
+    use super::kin::{Kin, PROCESSES, Seen, System};
 
     pub struct Guard(libc::pid_t);
 
     impl Guard {
         pub fn of(family: &Family) -> io::Result<Self> {
             // The child must not allocate: it is forked from a process with other threads.
-            let mut pids = vec![0i32; PROCESSES];
-            let mut ours = vec![0u64; PROCESSES];
-            ours[0] = family.own;
-            let runner = std::process::id() as libc::pid_t;
+            let mut kin = Kin::of(family.own, PROCESSES);
+            let mut macos = MacOs { runner: std::process::id() as libc::pid_t, own: family.own, pids: vec![0; PROCESSES] };
             // SAFETY: the child makes system calls only, then `_exit`.
             match unsafe { libc::fork() } {
                 -1 => Err(io::Error::last_os_error()),
-                0 => unsafe { wait_and_end(runner, &mut pids, &mut ours) },
+                0 => unsafe {
+                    // What ends the runner's terminal or its group leaves this process alone.
+                    libc::setsid();
+                    // It holds no pipe open: others wait for their ends.
+                    for fd in 0..65536 {
+                        libc::close(fd);
+                    }
+                    kin.guard(&mut macos);
+                    libc::_exit(0)
+                },
                 guard => Ok(Self(guard)),
             }
         }
@@ -378,61 +383,117 @@ mod guard {
         }
     }
 
-    /// # Safety
-    /// Only in a freshly forked child: system calls alone.
-    unsafe fn wait_and_end(runner: libc::pid_t, pids: &mut [i32], ours: &mut [u64]) -> ! {
-        let pause = |milliseconds: i64| {
-            let time = libc::timespec { tv_sec: 0, tv_nsec: milliseconds * 1_000_000 };
-            // SAFETY: a plain system call.
-            unsafe { libc::nanosleep(&time, null_mut()) };
-        };
-        unsafe {
-            // What ends the runner's terminal or its group leaves this process alone.
-            libc::setsid();
-            // It holds no pipe open: others wait for their ends.
-            for fd in 0..65536 {
-                libc::close(fd);
-            }
-            while libc::getppid() == runner {
-                pause(50);
-            }
-            let mut known = 1;
-            // What a process starts while it is killed is met in the next pass: the system keeps
-            // who started it.
-            for _ in 0..super::ENDS.as_millis() / 5 {
-                if !end_known(pids, ours, &mut known) {
-                    break;
-                }
-                pause(5);
-            }
-            libc::_exit(0)
-        }
+    /// System calls alone, nothing allocated.
+    struct MacOs {
+        runner: libc::pid_t,
+        own: u64,
+        pids: Vec<i32>,
     }
 
-    /// Kills each process that is in `ours` or was started by one that is; `false` when there was none.
-    unsafe fn end_known(pids: &mut [i32], ours: &mut [u64], known: &mut usize) -> bool {
-        let bytes = size_of_val(pids) as c_int;
-        // SAFETY: the buffer is as long as said.
-        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-        let mut met = false;
-        for pid in pids.iter().take(usize::try_from(n).unwrap_or(0)) {
-            if *pid <= 0 {
-                continue;
-            }
-            let Some(found) = unique(*pid) else { continue };
-            let is_known = ours[..*known].contains(&found.id);
-            if !is_known && !ours[..*known].contains(&found.parent) {
-                continue;
-            }
-            if !is_known && *known < ours.len() {
-                ours[*known] = found.id;
-                *known += 1;
-            }
-            met = true;
-            // SAFETY: a signal to one process, just seen to be of the family.
-            unsafe { libc::kill(*pid, libc::SIGKILL) };
+    impl System for MacOs {
+        fn runner_lives(&mut self) -> bool {
+            // SAFETY: a plain system call.
+            unsafe { libc::getppid() == self.runner }
         }
-        met
+
+        fn look(&mut self, seen: &mut [Seen]) -> Option<usize> {
+            let bytes = size_of_val(self.pids.as_slice()) as c_int;
+            // SAFETY: the buffer is as long as said.
+            let n = unsafe { libc::proc_listallpids(self.pids.as_mut_ptr().cast(), bytes) };
+            let n = usize::try_from(n).ok().filter(|n| *n > 0 && *n < self.pids.len())?;
+            let mut met = 0;
+            for pid in self.pids[..n].iter().filter(|pid| **pid > 0) {
+                if let Some(found) = unique(*pid).filter(|found| found.id >= self.own) {
+                    seen[met] = Seen { pid: *pid, id: found.id, parent: found.parent, in_session: false };
+                    met += 1;
+                }
+            }
+            Some(met)
+        }
+
+        fn kill(&mut self, pid: i32) {
+            // SAFETY: a signal to one process, just seen to be of the family.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+
+        fn pause(&mut self, milliseconds: u64) {
+            let time = libc::timespec { tv_sec: 0, tv_nsec: milliseconds as i64 * 1_000_000 };
+            // SAFETY: a plain system call.
+            unsafe { libc::nanosleep(&time, null_mut()) };
+        }
+    }
+}
+
+/// What the [`guard`] does, apart from the system it asks. Nothing here allocates after [`Kin::of`].
+#[cfg(any(target_os = "macos", test))]
+mod kin {
+    /// The processes of one look, at most.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub const PROCESSES: usize = 16 * 1024;
+
+    /// A process that runs and is no older than the command.
+    #[derive(Clone, Copy, Default)]
+    pub struct Seen {
+        pub pid: i32,
+        pub id: u64,
+        /// The number of the process that started it.
+        pub parent: u64,
+        /// It is in the session the command was started in.
+        pub in_session: bool,
+    }
+
+    pub trait System {
+        fn runner_lives(&mut self) -> bool;
+        /// Writes what runs to `seen` and says how many; `None` when the system did not tell it all.
+        fn look(&mut self, seen: &mut [Seen]) -> Option<usize>;
+        fn kill(&mut self, pid: i32);
+        fn pause(&mut self, milliseconds: u64);
+    }
+
+    pub struct Kin {
+        seen: Vec<Seen>,
+        known: Vec<u64>,
+        len: usize,
+    }
+
+    impl Kin {
+        /// The family of the command `own`, with room for `processes` at a time.
+        pub fn of(own: u64, processes: usize) -> Self {
+            let mut known = vec![0; processes];
+            known[0] = own;
+            Self { seen: vec![Seen::default(); processes], known, len: 1 }
+        }
+
+        /// Waits for the runner's end, then ends the family.
+        pub fn guard(&mut self, system: &mut impl System) {
+            while system.runner_lives() {
+                system.pause(50);
+            }
+            for _ in 0..super::ENDS.as_millis() / 5 {
+                if !self.end_known(system) {
+                    break;
+                }
+                system.pause(5);
+            }
+        }
+
+        fn end_known(&mut self, system: &mut impl System) -> bool {
+            let n = system.look(&mut self.seen).unwrap_or(0);
+            let mut met = false;
+            for found in &self.seen[..n] {
+                let is_known = self.known[..self.len].contains(&found.id);
+                if !is_known && !self.known[..self.len].contains(&found.parent) {
+                    continue;
+                }
+                if !is_known && self.len < self.known.len() {
+                    self.known[self.len] = found.id;
+                    self.len += 1;
+                }
+                met = true;
+                system.kill(found.pid);
+            }
+            met
+        }
     }
 }
 
@@ -828,5 +889,121 @@ pub fn finish(
                 return Err(e.to_string());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kin::{Kin, Seen, System};
+    use std::ops::Range;
+
+    const COMMAND: u64 = 100;
+
+    /// One that runs from a moment to another, if it is not ended.
+    struct Runs {
+        id: u64,
+        parent: u64,
+        in_session: bool,
+        when: Range<u32>,
+    }
+
+    fn runs(id: u64, parent: u64, when: Range<u32>) -> Runs {
+        Runs { id, parent, in_session: false, when }
+    }
+
+    /// A system whose clock moves one step at each pause.
+    #[derive(Default)]
+    struct Played {
+        processes: Vec<Runs>,
+        now: u32,
+        runner_ends: u32,
+        /// When the system tells nothing.
+        silent: Range<u32>,
+        /// A process that one look misses, and when.
+        missed: Option<(u64, u32)>,
+        ended: Vec<u64>,
+    }
+
+    impl Played {
+        fn lives(&self, process: &Runs) -> bool {
+            process.when.contains(&self.now) && !self.ended.contains(&process.id)
+        }
+
+        /// Which of the processes still run after the guard has done its work.
+        fn left(mut self, room: usize) -> Vec<u64> {
+            Kin::of(COMMAND, room).guard(&mut self);
+            self.processes.iter().filter(|p| self.lives(p)).map(|p| p.id).collect()
+        }
+    }
+
+    impl System for Played {
+        fn runner_lives(&mut self) -> bool {
+            self.now < self.runner_ends
+        }
+        fn look(&mut self, seen: &mut [Seen]) -> Option<usize> {
+            if self.silent.contains(&self.now) {
+                return None;
+            }
+            let missed = |p: &Runs| self.missed == Some((p.id, self.now));
+            let met = self.processes.iter().filter(|p| self.lives(p) && !missed(p));
+            let met = met.map(|p| Seen { pid: p.id as i32, id: p.id, parent: p.parent, in_session: p.in_session });
+            Some(met.zip(seen).map(|(from, to)| *to = from).count())
+        }
+        fn kill(&mut self, pid: i32) {
+            self.ended.push(pid as u64);
+        }
+        fn pause(&mut self, _milliseconds: u64) {
+            self.now += 1;
+        }
+    }
+
+    const ALWAYS: Range<u32> = 0..u32::MAX;
+
+    #[test]
+    fn the_guard_knows_one_whose_parent_ended_before_the_runner() {
+        // 102 is listed before 101, and there is one look that meets both.
+        let processes = vec![runs(COMMAND, 1, ALWAYS), runs(102, 101, 3..u32::MAX), runs(101, COMMAND, 1..4)];
+        let played = Played { processes, runner_ends: 9, ..Played::default() };
+        assert_eq!(played.left(16), [0; 0]);
+    }
+
+    #[test]
+    fn the_guard_knows_one_of_the_commands_session_without_its_parent() {
+        let mut orphan = runs(102, 101, ALWAYS);
+        orphan.in_session = true;
+        let played = Played { processes: vec![orphan], runner_ends: 3, ..Played::default() };
+        assert_eq!(played.left(16), [0; 0]);
+    }
+
+    #[test]
+    fn a_system_that_does_not_answer_is_asked_again() {
+        let processes = vec![runs(COMMAND, 1, ALWAYS), runs(101, COMMAND, ALWAYS)];
+        let played = Played { processes, runner_ends: 3, silent: 3..8, ..Played::default() };
+        assert_eq!(played.left(16), [0; 0]);
+    }
+
+    #[test]
+    fn one_look_that_meets_nobody_is_not_the_end() {
+        // It was started while the processes were being looked at.
+        let processes = vec![runs(COMMAND, 1, 0..3), runs(101, COMMAND, 2..u32::MAX)];
+        let played = Played { processes, runner_ends: 3, missed: Some((101, 3)), ..Played::default() };
+        assert_eq!(played.left(16), [0; 0]);
+    }
+
+    #[test]
+    fn a_long_run_leaves_room_for_the_last_process() {
+        let mut processes = vec![runs(COMMAND, 1, ALWAYS)];
+        processes.extend((0..40).map(|i| runs(101 + u64::from(i), COMMAND, i..i + 1)));
+        processes.push(runs(151, COMMAND, 41..46));
+        processes.push(runs(152, 151, 44..u32::MAX));
+        let played = Played { processes, runner_ends: 50, ..Played::default() };
+        assert_eq!(played.left(8), [0; 0]);
+    }
+
+    #[test]
+    fn the_guard_leaves_others_alone() {
+        let processes = vec![runs(COMMAND, 1, ALWAYS), runs(101, 7, ALWAYS), runs(103, 101, ALWAYS)];
+        let played = Played { processes, runner_ends: 3, ..Played::default() };
+        assert_eq!(played.left(16), [101, 103]);
     }
 }
