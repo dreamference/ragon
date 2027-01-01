@@ -5420,6 +5420,47 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #4707: a legacy custom install keeps a stale VERSION silently"]
+    fn a_legacy_custom_install_warns_when_its_version_stays_stale() {
+        const CHILD_BIN: &str = "RAGON_TEST_LEGACY_CUSTOM_INSTALL_BIN";
+        if let Some(bin) = std::env::var_os(CHILD_BIN) {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(mend_version(Path::new(&bin), "ragon", "0.9.12"));
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("custom-install/bin");
+        let version = bin.with_file_name("VERSION");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(&version, "v0.9.10\n").unwrap();
+        write_fake_launcher(&bin, "ragon", "0.9.12");
+
+        // Use a child to capture the real update notice without changing global test state.
+        let module = module_path!().split_once("::").unwrap().1;
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture", "--include-ignored"])
+            .arg(format!("{module}::a_legacy_custom_install_warns_when_its_version_stays_stale"))
+            .env(CHILD_BIN, &bin)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{output:?}");
+        assert_eq!(std::fs::read_to_string(&version).unwrap(), "v0.9.10\n");
+        assert!(!bin.with_file_name(crate::install_record::NAME).exists());
+        assert!(
+            stdout.lines().any(|line| line.contains(&format!(
+                "{} still names the previous release: ownership could not be verified",
+                version.display()
+            ))),
+            "expected a notice that VERSION was left unchanged: {stdout}"
+        );
+    }
+
     /// #2726: a link at the record's name is no record of this folder, so another package's `VERSION` stays.
     #[cfg(unix)]
     #[test]
