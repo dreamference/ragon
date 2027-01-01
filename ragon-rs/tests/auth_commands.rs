@@ -843,7 +843,6 @@ async fn pair_telegram_on_unwritable_supervised_node_dir_does_not_silently_drop_
 /// The Matrix bridge a node supervises reads the primary from its own folder (`bridge-matrix`), not
 /// from the user's. A node where Matrix was never set up gets no such folder.
 #[test]
-#[ignore = "bug #6939"]
 async fn pair_matrix_gives_the_supervised_bridge_its_primary() {
     let (stub, base) = (stub(&[]), tempdir("pair-matrix-node"));
     let (home, node) = (base.join("client"), base.join("node"));
@@ -865,7 +864,6 @@ async fn pair_matrix_gives_the_supervised_bridge_its_primary() {
 }
 
 #[test]
-#[ignore = "bug #6939"]
 async fn pair_matrix_prints_no_code_the_supervised_bridge_cannot_redeem() {
     let (stub, base) = (stub(&[]), tempdir("pair-matrix-unwritable"));
     let (home, node) = (base.join("client"), base.join("node"));

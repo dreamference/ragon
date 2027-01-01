@@ -1593,7 +1593,11 @@ fn user_service_key(profile: Option<&Path>) -> Option<String> {
     }
 }
 
-fn telegram_pair_node_dir() -> Result<Option<PathBuf>, &'static str> {
+/// The folder of the Matrix bridge a node supervises (`sidecars/bridge-matrix.json`).
+const MATRIX_SIDECAR_ID: &str = "bridge-matrix";
+
+/// The folder of the node on this machine whose supervisor runs the bridge called LABEL.
+fn pair_node_dir(label: &str) -> Result<Option<PathBuf>, String> {
     if let Some(dir) = std::env::var_os("RAGON_NODE_DIR").filter(|dir| !dir.is_empty()) {
         return Ok(Some(PathBuf::from(dir)));
     }
@@ -1608,13 +1612,16 @@ fn telegram_pair_node_dir() -> Result<Option<PathBuf>, &'static str> {
         if matches!(marker, Ok(true)) {
             return Ok(Some(default));
         }
-        let unclear = "Could not identify the supervised Telegram bridge. Check the Ragon node setup from an elevated prompt and retry.";
+        let unclear = format!("Could not identify the supervised {label} bridge. Check the Ragon node setup from an elevated prompt and retry.");
         match ragon_supervisor::installed_node::find() {
-            Ok(Some(node)) => return Ok(Some(node.state)),
+            // The bridges' folders lie beside the service's state folder, not in it.
+            Ok(Some(node)) => return Ok(Some(node.state.parent().map(Path::to_path_buf).unwrap_or(node.state))),
             Ok(None) if matches!(marker, Ok(false)) => {}
             _ => return Err(unclear),
         }
     }
+    #[cfg(not(windows))]
+    let _ = label;
     Ok(None)
 }
 
@@ -1694,26 +1701,33 @@ async fn run_pair_with_primary(
     let authority = primary.proof.as_ref().map(|peer| peer.pem()).map(|pem| ragon_chat::bindings::Authority { pem, node_id: primary.verified_node_id.as_deref() });
     ragon_chat::bindings::write_primary(&codex_home.join("chat"), &primary.gate, &primary.node_name(), authority)?;
     let mut node_service_root = None;
-    if kind == "telegram" {
-        let node_root = match telegram_pair_node_dir() {
+    let supervised = match kind {
+        "telegram" => Some((ragon_chat::sidecar::SIDECAR_ID, "Telegram")),
+        "matrix" => Some((MATRIX_SIDECAR_ID, "Matrix")),
+        _ => None,
+    };
+    if let Some((id, label)) = supervised {
+        let node_root = match pair_node_dir(label) {
             Ok(root) => root,
             Err(why) => {
                 writeln!(io.out, "{why}")?;
                 return Ok(Outcome::done(1));
             }
         };
-        if let Some(root) = node_root {
-            if let Err(why) = ragon_chat::bindings::write_primary(
-                &root.join(ragon_chat::sidecar::SIDECAR_ID),
-                &primary.gate,
-                &primary.node_name(),
-                authority,
-            ) {
-                writeln!(io.out, "Could not prepare the supervised Telegram bridge ({why}). Check the node setup{} and retry.",
+        // A node where Matrix was never set up has no folder for its bridge, and gets none here.
+        let set_up = |root: &PathBuf| {
+            kind != "matrix" || !matches!(root.join(id).symlink_metadata(), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+        };
+        if let Some(root) = node_root.filter(set_up) {
+            if let Err(why) = ragon_chat::bindings::write_primary(&root.join(id), &primary.gate, &primary.node_name(), authority) {
+                writeln!(io.out, "Could not prepare the supervised {label} bridge ({why}). Check the node setup{} and retry.",
                     if cfg!(windows) { " from an elevated prompt" } else { "" })?;
                 return Ok(Outcome::done(1));
             }
-            node_service_root = Some(root);
+            // Only Telegram's bridge reads the node's own key places.
+            if kind == "telegram" {
+                node_service_root = Some(root);
+            }
         }
     }
     writeln!(io.out, "Pairing code for {kind}: {code}")?;
