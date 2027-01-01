@@ -3869,3 +3869,4 @@
 /tests/test_desktop_accounts_gate.py @dreamference/desktop
 /runs/7217.sh @dreamference/desktop
 /runs/6786.sh @dreamference/release
+/scripts/stable_release_channel.sh @dreamference/release

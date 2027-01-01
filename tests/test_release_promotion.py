@@ -46,6 +46,7 @@ def test_release_cannot_build():
         "promote_engine_tags.sh",
         "promotion_checksums.py",
         "release_workflow_files.py",
+        "stable_release_channel.sh",
     ):
         data = (ROOT / "scripts" / name).read_bytes()
         if (
@@ -53,7 +54,7 @@ def test_release_cannot_build():
         ):  # A checkout there may hold CRLF; the pin is of the committed text.
             data = data.replace(b"\r\n", b"\n")
         digest.update(data)
-    assert digest.hexdigest() == "e136e6350be4cd96abdc6182f9e9fd789dcba4af90337ef4756f0df245afd827"
+    assert digest.hexdigest() == "e4d196f4dc0e5fb6ca71c3d48fe83d3fd06cba4d84e900eb78dd952a39d22fb5"
 
 
 @pytest.mark.skipif(
@@ -658,6 +659,7 @@ def publish(folder, version, latest):
         '  "release edit "*) echo "$*" > published-as;;\n'
         "  *) exit 99;;\nesac\n",
     )
+    (folder / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
     text = step_text("release-promote.yml", "publish", "Publish the verified draft")
     return bash(["-e", "-c", text], folder, version, LATEST=latest)
 
