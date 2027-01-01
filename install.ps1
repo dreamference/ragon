@@ -3072,6 +3072,9 @@ Say "PREVIEW: these Windows builds are not signed. If Windows blocks ragon.exe, 
 Say "is on; turn it off in Windows Security > App & browser control > Smart App Control settings."
 Say ""
 Say "Next:"
+if ($Role -eq "client") {
+    Say "If a Ragon web server is still running, run 'ragon web stop', then 'ragon web start' with its original options."
+}
 Say "  ragon node list          # the Ragon nodes (DGX Spark or another GB10) on your network"
 Say "  cd <your project>; ragon # start working; it finds the node by itself"
 Say "  ragon login --primary <address> # if your network is marked Public and discovery finds nothing"

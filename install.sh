@@ -2199,6 +2199,10 @@ if [ "$ROLE" != "node" ] || [ "$MAC_NODE" != 0 ]; then
 fi
 say "✅ Installed$INSTALLED in $INSTALL_DIR/bin"
 step done "Ragon $TAG installed:$INSTALLED"
+if [ "$os" = apple-darwin ] && [ "$ROLE" = client ]; then
+    say 'If a Ragon web server is still running, run `ragon web stop`, then `ragon web start` with its original options.'
+    say 'If the standalone automations agent is running, run `launchctl kickstart -k "gui/$(id -u)/ai.dreamference.ragon-automations"`.'
+fi
 
 # Linux: the primary's CA (pinned at `ragon login`) goes into the system store, replacing an older
 # one, so an unmodified Codex's `--remote` trusts it as on macOS and Windows (A11; `ragon uninstall`

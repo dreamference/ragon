@@ -1163,6 +1163,11 @@ async fn web_update_messages(
     platform: &str,
     restart: impl FnOnce() -> Vec<String> + Send + 'static,
 ) -> Vec<String> {
+    if platform == "windows" {
+        return vec![
+            "If a Ragon web server is still running, run `ragon web stop`, then `ragon web start` with its original options.".into(),
+        ];
+    }
     if platform != "macos" {
         return Vec::new();
     }
@@ -4059,7 +4064,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6944: Windows update omits instructions for a running web server"]
     async fn windows_update_names_the_web_restart_commands() {
         let lines = web_update_messages("windows", || panic!("unexpected web restart")).await;
         assert!(lines.iter().any(|line| {
