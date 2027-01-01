@@ -448,6 +448,9 @@ impl Scheduler {
     /// interrupted `failed` ("interrupted"); they are never rerun (the history key blocks it).
     fn boot(&mut self, machine: &dyn Machine, now_ms: i64, report: &mut TickReport) -> Result<()> {
         self.booted = true;
+        if let Err(err) = crate::host::take_over_local(&self.store, &self.settings.machine) {
+            report.errors.push(format!("the automations made before this machine had a node identity could not be taken over: {err}"));
+        }
         let mut summaries: Vec<(String, i64)> = Vec::new();
         for mut record in self.store.list_runs(None, None)? {
             let id = record.automation_id.clone();
@@ -455,7 +458,7 @@ impl Scheduler {
                 summaries.push((id.clone(), record.scheduled_at_ms));
             }
             let in_flight = matches!(record.state, RunState::Starting | RunState::Running | RunState::NeedsApproval);
-            let ours = record.machine.as_deref().is_none_or(|machine_name| machine_name == self.settings.machine);
+            let ours = record.machine.as_deref().is_none_or(|name| crate::host::is_our_name(&self.store, &self.settings.machine, name));
             if in_flight && ours && !machine.run_alive(&record) {
                 record.state = RunState::Failed;
                 record.error = Some(REASON_INTERRUPTED.to_string());

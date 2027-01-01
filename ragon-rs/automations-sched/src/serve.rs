@@ -167,9 +167,17 @@ pub fn prepare_on(
     let handle = Handle::default();
     let waker = handle.clone();
     let machine = crate::host::machine_name(&home);
+    // The API answers before the first tick, and also while no loop can start here.
+    let store = AutomationStore::new(codex_home.clone());
+    if store.sidecars_root().is_dir()
+        && let Some(_lock) = crate::host::acquire_instance_lock(&store.sidecars_root().join(".scheduler.lock"))
+        && let Err(err) = crate::host::take_over_local(&store, &machine)
+    {
+        eprintln!("ragon automations: the automations made before this machine had a node identity could not be taken over: {err}");
+    }
     let settings = Settings::load(&codex_home, machine.clone(), crate::host::local_timezone());
     let api = crate::api::Api::new(
-        AutomationStore::new(codex_home.clone()),
+        store,
         machine,
         handle.control.clone(),
         Arc::new(move || waker.wake()),

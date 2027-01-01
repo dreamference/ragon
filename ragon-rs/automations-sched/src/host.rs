@@ -76,7 +76,50 @@ pub fn machine_name(home: &Path) -> String {
     {
         return name.trim().to_string();
     }
-    std::fs::read_to_string(home.join(".config/dreamference/node-id")).ok().map(|id| id.trim().to_string()).filter(|id| !id.is_empty()).unwrap_or_else(|| "local".to_string())
+    std::fs::read_to_string(home.join(".config/dreamference/node-id")).ok().map(|id| id.trim().to_string()).filter(|id| !id.is_empty()).unwrap_or_else(|| NO_IDENTITY.to_string())
+}
+
+/// What [`machine_name`] answers while the machine has no node identity.
+const NO_IDENTITY: &str = "local";
+
+/// Names the identity that took the entries of [`NO_IDENTITY`] over in this store.
+fn first_identity_path(store: &AutomationStore) -> PathBuf {
+    store.sidecars_root().join(".first-identity")
+}
+
+/// An automation made while the machine had no node identity belongs to this machine: its first
+/// identity takes those entries over, once. An entry of another node is never taken. The caller
+/// holds the scheduler's instance lock: a loop that still runs without an identity keeps its entries.
+///
+/// # Errors
+/// An entry or the note that it is done could not be written; the next start tries again.
+pub(crate) fn take_over_local(store: &AutomationStore, machine: &str) -> ragon_automations::Result<()> {
+    let done = first_identity_path(store);
+    if machine == NO_IDENTITY || done.try_exists()? {
+        return Ok(());
+    }
+    let mut failed = None;
+    for automation in store.list()? {
+        if automation.sidecar.node.as_deref() == Some(NO_IDENTITY)
+            && let Err(err) = store.save_sidecar(&automation.id, &Sidecar { node: Some(machine.to_string()), ..automation.sidecar })
+        {
+            failed = Some(err);
+        }
+    }
+    if let Some(err) = failed {
+        return Err(err);
+    }
+    std::fs::create_dir_all(store.sidecars_root())?;
+    let tmp = done.with_extension("tmp");
+    std::fs::write(&tmp, machine)?;
+    std::fs::rename(&tmp, &done)?;
+    Ok(())
+}
+
+/// Whether the machine named in a run record is this one. A record from before the first identity
+/// keeps the name of that time.
+pub(crate) fn is_our_name(store: &AutomationStore, machine: &str, name: &str) -> bool {
+    name == machine || (name == NO_IDENTITY && std::fs::read_to_string(first_identity_path(store)).is_ok_and(|first| first == machine))
 }
 
 /// Why a node of `primary` starts no automation and takes no new one. The id is empty when it is not

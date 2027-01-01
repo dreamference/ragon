@@ -2548,7 +2548,6 @@ fn the_list_names_the_zone_of_the_schedules_this_machine_runs() {
 }
 
 #[tokio::test]
-#[ignore = "bug #6384"]
 async fn local_automation_survives_first_node_identity() {
     use std::time::{Duration, Instant};
 
@@ -2694,4 +2693,50 @@ async fn local_automation_survives_first_node_identity() {
     assert_eq!(patched.status, 200, "{:?}", patched.body);
     assert_eq!(old_run.status, 200, "{:?}", old_run.body);
     assert_eq!(deleted.status, 200, "{:?}", deleted.body);
+}
+
+#[test]
+fn the_first_identity_takes_over_once_and_only_from_a_stopped_scheduler() {
+    use ragon_automations::Sidecar;
+    use ragon_automations_sched::engine::{Scheduler, Settings};
+    use ragon_automations_sched::host::{HostMachine, acquire_instance_lock};
+    use ragon_automations_sched::serve::prepare_on;
+
+    let dir = TempDir::new().unwrap();
+    let codex_home = dir.path().join(".ragon");
+    let store = AutomationStore::new(&codex_home);
+    let owner = |id: &str| store.load(id).unwrap().sidecar.node.unwrap();
+    let made_as = |id: &str, node: &str| {
+        let sidecar = Sidecar { node: Some(node.to_owned()), ..Sidecar::default() };
+        let api = Api::new(store.clone(), node.to_owned(), Arc::new(Control::default()), Arc::new(|| {}), Arc::new(|| false));
+        assert_eq!(ask(&api, "POST", "/api/automations", standalone(id)).status, 201);
+        store.save_sidecar(id, &sidecar).unwrap();
+    };
+    let start = |name: &str| {
+        let mut scheduler = Scheduler::new(store.clone(), Settings::new(name, "UTC"));
+        let mut machine = HostMachine::new(dir.path(), &codex_home);
+        scheduler.tick(&mut machine, &Control::default(), NOW).unwrap();
+    };
+
+    made_as("before", "local");
+    made_as("theirs", "box-b");
+    start("local");
+    assert_eq!(owner("before"), "local");
+
+    // A loop that still runs without an identity keeps its entries.
+    std::fs::create_dir_all(dir.path().join(".config/dreamference")).unwrap();
+    std::fs::write(dir.path().join(".config/dreamference/node-id"), "box-a\n").unwrap();
+    let lock = acquire_instance_lock(&store.sidecars_root().join(".scheduler.lock")).expect("no loop runs");
+    drop(prepare_on("linux", codex_home.clone(), dir.path().to_path_buf(), Arc::new(|| false)));
+    assert_eq!(owner("before"), "local");
+    drop(lock);
+
+    start("box-a");
+    assert_eq!((owner("before"), owner("theirs")), ("box-a".to_owned(), "box-b".to_owned()));
+
+    // Only the first identity, once: neither a later start nor a second identity takes an entry.
+    made_as("copied", "local");
+    start("box-a");
+    start("box-c");
+    assert_eq!((owner("before"), owner("copied")), ("box-a".to_owned(), "local".to_owned()));
 }

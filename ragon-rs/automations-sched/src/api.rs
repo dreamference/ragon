@@ -945,7 +945,7 @@ impl Api {
     }
 
     fn run_owned_elsewhere(&self, record: &RunRecord) -> Option<ApiResponse> {
-        if let Some(owner) = record.machine.as_deref().filter(|m| !m.is_empty() && *m != self.machine) {
+        if let Some(owner) = record.machine.as_deref().filter(|m| !m.is_empty() && !crate::host::is_our_name(&self.store, &self.machine, m)) {
             return Some(error(409, format!("owned by {owner}")));
         }
         if let Ok(automation) = self.store.load(&record.automation_id)
@@ -1660,7 +1660,7 @@ impl Api {
         matches!(record.state, RunState::Done | RunState::Failed | RunState::TimedOut | RunState::NeedsApproval | RunState::Skipped)
             && record.automation_id != "night-shift"
             && record.night_task_id.is_none()
-            && record.machine.as_deref().is_none_or(|machine| machine == self.machine)
+            && record.machine.as_deref().is_none_or(|name| crate::host::is_our_name(&self.store, &self.machine, name))
     }
 
     fn reports_automation(&self, automation: &LoadedAutomation) -> bool {
