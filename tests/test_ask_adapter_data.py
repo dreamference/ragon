@@ -100,7 +100,20 @@ def test_the_corpus_reads_only_files_of_the_repository(tmp_path):
     program = """
 import json, os, sys
 opened = []
-sys.addaudithook(lambda event, args: opened.append((args[0], args[2])) if event == "open" else None)
+stage_dirs = set()
+output_parent = os.path.dirname(os.path.abspath(sys.argv[1]))
+
+def audit(event, args):
+    if event == "tempfile.mkdtemp" and os.path.dirname(args[0]) == output_parent:
+        stage_dirs.add(args[0])
+    elif event == "open":
+        path, _, flags = args
+        # rmtree opens the empty staging directory itself during cleanup.
+        if path in stage_dirs and os.path.isdir(path):
+            return
+        opened.append((path, flags))
+
+sys.addaudithook(audit)
 from pathlib import Path
 from scripts.adapters import ask_data
 opened.clear()
@@ -121,12 +134,11 @@ print(json.dumps(sorted(reads)))
         encoding="utf-8",
     )
     assert result.returncode == 0, result.stderr[-2000:]
-    # The generator also opens the folder it stages the corpus in, to clear it; this test made its parent, empty.
-    own = (Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve(), tmp_path.resolve())
+    library = (Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve())
     read = {
         path
         for path in json.loads(result.stdout)
-        if not any(Path(path).is_relative_to(prefix) for prefix in own)
+        if not any(Path(path).is_relative_to(prefix) for prefix in library)
     }
     root = os.path.realpath(ROOT)
     names = subprocess.run(
