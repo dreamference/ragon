@@ -738,6 +738,9 @@ impl NodeHost for CommandHost<'_> {
     fn stop(&self) -> anyhow::Result<()> {
         let state = self.install.state_dir.display().to_string();
         self.answer(&["stop", "--name", &self.install.service, "--state-dir", &state], |output| {
+            if !output.status.success() && String::from_utf8_lossy(&output.stderr).trim().is_empty() {
+                bail!("ragon server stop: it ended with {} and said nothing", output.status);
+            }
             succeeded(output).map_err(|error| anyhow::anyhow!("ragon server stop: {error}"))
         })?;
         #[cfg(windows)]
