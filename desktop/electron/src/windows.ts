@@ -182,6 +182,11 @@ export class WindowHub {
     this.sends.closed(id);
   }
 
+  /** A window's page is gone or is loaded again: the window stays, and what the page before had sent is nobody's to follow. */
+  pageGone(id: string): void {
+    this.sends.closed(id);
+  }
+
   /** A window came to the front. */
   focus(id: string): void {
     if (!this.windows.has(id)) return;
