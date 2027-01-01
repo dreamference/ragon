@@ -73,11 +73,33 @@ async function allocate(root: string, name: string): Promise<string> {
 
 const pendingCreation = (checkout: string) => path.join(path.dirname(checkout), `.${path.basename(checkout)}.pending`);
 
+export const isIncomplete = async (checkout: string): Promise<boolean> => (await userFs.present(pendingCreation(checkout))) !== false;
+
+/** Beside a checkout made for a new chat, from before Git makes it until the chat's link is saved (worktree-start.ts, tracker #6463). */
+export const startRecord = (checkout: string) => path.join(path.dirname(checkout), `.${path.basename(checkout)}.start`);
+
+/** What the checkout was made for; null when no start waits for its link. */
+export async function readStart(checkout: string): Promise<{ cwd: string; source: string; sourceCwd: string } | null> {
+  const text = await userFs.readText(startRecord(checkout)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (text === null) return null;
+  try {
+    const { version, cwd, source, sourceCwd } = JSON.parse(text);
+    if (version === 1 && [cwd, source, sourceCwd].every((place) => typeof place === "string")) return { cwd, source, sourceCwd };
+  } catch {
+    // The app was closed while it wrote the record: Git had not made the checkout yet.
+  }
+  return null;
+}
+
 const removeEmptyBucket = async (checkout: string) => {
   try {
-    const marker = pendingCreation(checkout);
-    if (await userFs.present(checkout) === false && await userFs.present(marker) === true) {
-      await userFs.removeFile(marker);
+    for (const marker of [pendingCreation(checkout), startRecord(checkout)]) {
+      if (await userFs.present(checkout) === false && await userFs.present(marker) === true) {
+        await userFs.removeFile(marker);
+      }
     }
     await userFs.removeEmptyFolder(path.dirname(checkout));
   } catch {
@@ -230,6 +252,8 @@ export interface CreateOptions {
   permanent?: boolean;
   /** A snapshot whose work goes in on top; the checkout is listed as incomplete until it is in. */
   snapshot?: string;
+  /** For a new chat in `folder`: recorded beside the checkout, whose place `reserved` is told first. */
+  start?: { folder: string; reserved: (checkout: string) => void };
 }
 
 export interface Created extends ManagedWorktree {
@@ -249,6 +273,10 @@ export async function create(options: CreateOptions): Promise<Created> {
   const headSha = (await git(sourceRoot, ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`])).trim();
   const root = await allocate(worktreeRoot, path.basename(sourceRoot));
   try {
+    if (options.start) {
+      options.start.reserved(root);
+      await userFs.writeText(startRecord(root), JSON.stringify({ version: 1, cwd: path.join(root, relative), source: sourceRoot, sourceCwd: options.start.folder }));
+    }
     // The marker must exist before Git can register the worktree and outlive an interrupted population.
     await userFs.writeText(pendingCreation(root), "");
     await git(sourceRoot, ["worktree", "add", "--detach", "--no-checkout", root, headSha]);
@@ -307,13 +335,14 @@ export async function owner(checkout: string): Promise<string | null> {
   return record.ownerThreadId;
 }
 
-/** Binds a worktree to its thread once (the crate's `bind_thread`): the same thread again is a no-op, another is refused. */
-export async function bindThread(checkout: string, threadId: string): Promise<void> {
+/** Binds a worktree to its thread once (the crate's `bind_thread`): the same thread again is a no-op, another is refused, unless the owner is `gone`, a chat the server no longer has. */
+export async function bindThread(checkout: string, threadId: string, gone: string | null = null): Promise<void> {
   if (!threadId) throw new GitError("worktree owner thread ID cannot be empty");
   const existing = await owner(checkout);
   if (existing === threadId) return;
-  if (existing) throw new GitError(`worktree already belongs to thread ${existing}`);
+  if (existing && existing !== gone) throw new GitError(`worktree already belongs to thread ${existing}`);
   const file = path.resolve(checkout, printedPath(await git(checkout, ["rev-parse", "--git-path", OWNER_FILE])));
+  if (existing) await userFs.removeFile(file);
   // One name per bind, not per process: two binds at once (two windows) must not write each other's file.
   const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
   await userFs.writeText(temporary, JSON.stringify({ version: 1, ownerThreadId: threadId }));
@@ -372,7 +401,7 @@ export async function list(sourceCwd: string, worktreeRoot: string): Promise<Lis
       root: checkout, cwd: checkout, sourceRoot, sourceCwd: sourceRoot, headSha: head, branch,
       owner: await owner(checkout).catch(() => null), modified: (await userFs.statOrNull(checkout))?.mtimeMs ?? 0,
       permanent: (await isPermanent(checkout)) !== false,
-      incomplete: (await userFs.present(pendingCreation(checkout))) !== false,
+      incomplete: await isIncomplete(checkout),
     });
   }
   return found.sort((a, b) => a.root.localeCompare(b.root));

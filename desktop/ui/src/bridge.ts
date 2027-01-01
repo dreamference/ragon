@@ -479,10 +479,15 @@ export interface ManagedWorktree {
   incomplete?: boolean;
 }
 
+export type CutOffStart = import("../../electron/src/worktree-start").CutOffStart;
+
 /** Managed worktrees and hand-off (desktop/electron/src/worktree.ts); `root` is the configured worktree root, null for the default. */
 export const worktrees = {
-  create: (sourceCwd: string, base: string | null, withChanges: boolean, root: string | null, permanent = false) => send<ManagedWorktree>({ type: "worktree/create", sourceCwd, base, withChanges, root, ...(permanent ? { permanent } : {}) }),
-  bind: (checkout: string, thread: string) => send<void>({ type: "worktree/bind", checkout, thread }),
+  create: (sourceCwd: string, base: string | null, withChanges: boolean, root: string | null, permanent = false, start = false) => send<ManagedWorktree>({ type: "worktree/create", sourceCwd, base, withChanges, root, ...(permanent ? { permanent } : {}), ...(start ? { start } : {}) }),
+  bind: (checkout: string, thread: string, gone?: string) => send<void>({ type: "worktree/bind", checkout, thread, ...(gone ? { gone } : {}) }),
+  /** The checkouts of new chats whose start was cut off before the link was saved (desktop/electron/src/worktree-start.ts). */
+  starts: (root: string | null) => send<CutOffStart[] | null>({ type: "worktree/starts", root }),
+  start: (operation: "resume" | "linked" | "left", checkout: string) => send<void>({ type: "worktree/start", operation, checkout }),
   list: (sourceCwd: string, root: string | null) => send<ManagedWorktree[]>({ type: "worktree/list", sourceCwd, root }),
   cleanup: (request: import("../../electron/src/worktree-cleanup").CleanupRequest) =>
     send<import("../../electron/src/worktree-cleanup").CleanupResult>({ type: "worktree/cleanup", ...request }),

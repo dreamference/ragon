@@ -75,6 +75,10 @@ export class RpcError extends Error {
   }
 }
 
+/** Whether `error` is the server's answer that it has no such chat, neither saved nor open. Any other failure says nothing of it. */
+export const chatUnknown = (error: unknown, threadId: string): boolean =>
+  error instanceof RpcError && error.code === -32600 && /^thread not loaded: (.*)$/.exec(error.message)?.[1] === threadId;
+
 /** Whether the main process refused a request because the chat's composer is in another window (its windows.ts and main.ts). */
 export const composerElsewhere = (error: unknown): boolean =>
   error instanceof Error && /composer of this thread is in another window/.test(error.message);

@@ -181,7 +181,7 @@ const linked = (id: string, checkout: string) => vi.waitFor(async () => {
 }, { timeout: 5_000 });
 
 describe("a new chat in a new worktree that is cut off before its link is saved", { timeout: 60_000 }, () => {
-  it.fails("#6463: a failed start leaves the checkout under its project, and Recover starts the chat there", async () => {
+  it("#6463: a failed start leaves the checkout under its project, and Recover starts the chat there", async () => {
     starting = "fails";
     await open();
     await firstMessage();
@@ -196,7 +196,7 @@ describe("a new chat in a new worktree that is cut off before its link is saved"
     await vi.waitFor(() => expect(host.textContent).not.toContain("Recover"));
   });
 
-  it.fails("#6463: a quit before the chat is made leaves the checkout under its project at the next start", async () => {
+  it("#6463: a quit before the chat is made leaves the checkout under its project at the next start", async () => {
     starting = "hangs";
     await open();
     await firstMessage();
@@ -207,7 +207,7 @@ describe("a new chat in a new worktree that is cut off before its link is saved"
     await linked("chat-2", startedIn[0]);
   });
 
-  it.fails("#6463: a quit after the chat is made restores its link at the next start", async () => {
+  it("#6463: a quit after the chat is made restores its link at the next start", async () => {
     heldBack = "worktree/bind";
     await open();
     await firstMessage();
@@ -218,6 +218,29 @@ describe("a new chat in a new worktree that is cut off before its link is saved"
     await open();
     await linked("chat-1", startedIn[0]);
     expect(startedIn).toHaveLength(1);
+    expect(host.textContent).not.toContain("Recover");
+  });
+
+  it("#6463: a checkout given to a chat the server no longer has is recovered with a new chat", async () => {
+    heldBack = "prefs/write";
+    await open();
+    await firstMessage();
+    await vi.waitFor(async () => expect(await owner(startedIn[0])).toBe("chat-1"), { timeout: 5_000 });
+    await quit();
+    heldBack = null;
+    chats = [];
+    await open();
+    await click(await recover());
+    await linked("chat-2", startedIn[0]);
+  });
+
+  it("#6463: a start that ends well leaves nothing to recover", async () => {
+    await open();
+    await firstMessage();
+    await linked("chat-1", startedIn[0]);
+    await vi.waitFor(() => expect(fs.readdirSync(path.dirname(startedIn[0]))).toEqual(["project"]));
+    await quit();
+    await open();
     expect(host.textContent).not.toContain("Recover");
   });
 });

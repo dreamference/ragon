@@ -10,6 +10,7 @@ import * as userFs from "../../electron/src/userfs";
 import type { SendQueueMessage } from "../../electron/src/send-queue";
 import { WindowHub } from "../../electron/src/windows";
 import * as worktree from "../../electron/src/worktree";
+import { WorktreeStarts } from "../../electron/src/worktree-start";
 
 /** An authoritative reading for window tests exercising actions on a node with accounts off. */
 export const ACCOUNT_FREE_NODE = {
@@ -51,6 +52,8 @@ export const page = { id: "1", has: null as boolean | null };
 /** `worktreeHome`: where `worktree/create` puts checkouts when the page names no root. `first` may answer before the real code. */
 export function installMain(worktreeHome: string | null, other: Other = () => undefined, first: (message: Sent) => unknown = () => undefined): void {
   const rootOf = (given: unknown) => (typeof given === "string" && given ? worktree.checkWorktreeRoot(given) : worktree.defaultRoot(worktreeHome ?? ""));
+  const starts = new WorktreeStarts();
+  const page = { isDestroyed: () => false };
   const checked = async (root: unknown) => git.checkRoot(root);
   window.ragonWindowType = "electron";
   hub = new WindowHub();
@@ -99,8 +102,14 @@ export function installMain(worktreeHome: string | null, other: Other = () => un
         case "git/push": return git.push(await checked(message.root), Boolean(message.force));
         case "git/branches": return git.branches(await checked(message.root));
         case "editors/list": return [];
-        case "worktree/create": return worktree.create({ sourceCwd: text("sourceCwd"), base: message.base as string | null, withChanges: Boolean(message.withChanges), worktreeRoot: rootOf(message.root), permanent: message.permanent === true });
-        case "worktree/bind": return worktree.bindThread(await checked(message.checkout), text("thread"));
+        case "worktree/create": {
+          const options = { sourceCwd: text("sourceCwd"), base: message.base as string | null, withChanges: Boolean(message.withChanges), worktreeRoot: rootOf(message.root), permanent: message.permanent === true };
+          return message.start ? starts.create(options, text("sourceCwd"), page) : worktree.create(options);
+        }
+        case "worktree/bind": return worktree.bindThread(await checked(message.checkout), text("thread"), message.gone as string | undefined);
+        case "worktree/starts": return starts.list(rootOf(message.root));
+        case "worktree/start":
+          return message.operation === "resume" ? starts.resume(text("checkout"), page) : starts.end(text("checkout"), message.operation === "linked");
         case "worktree/handoff": return worktree.handOff(message.direction === "toLocal" ? "toLocal" : "toWorktree",
           message.worktree === null ? null : text("worktree"), text("local"), rootOf(message.root), text("thread"), async link => {
             const saved = await answer({ type: "prefs/read" }) as { worktreeThreads?: object } | null;

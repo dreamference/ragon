@@ -79,6 +79,7 @@ import { TerminalMirror } from "./terminal-mirror";
 import { WindowSession, cascade, follow } from "./window-state";
 import * as worktree from "./worktree";
 import { WorktreeCleanup } from "./worktree-cleanup";
+import { WorktreeStarts } from "./worktree-start";
 import { setOpenThreads } from "./worktree-use";
 import { installMenu, installTray, type MenuCommand, keepAwake, notify, setMenuLanguage, showAppMenu, showContextMenu, updateTray } from "./shell";
 import { Notices } from "./notices";
@@ -922,6 +923,7 @@ export function createMessageHandler({
 }: MessageHandlerContext) {
   let editors: Editor[] | null = null;
   const worktreeCleanup = new WorktreeCleanup();
+  const worktreeStarts = new WorktreeStarts();
   /** The worktree root the page read from the agent's config, or `$CODEX_HOME/worktrees`. */
   const worktreeRoot = (root: string | null) => {
     if (root) return worktree.checkWorktreeRoot(root);
@@ -1367,10 +1369,16 @@ export function createMessageHandler({
       }
       case "worktree/create": {
         const root = worktreeRoot(message.root);
-        return worktree.create({ sourceCwd: await folder(message.sourceCwd), base: message.base, withChanges: Boolean(message.withChanges), worktreeRoot: root, permanent: message.permanent === true });
+        const options = { sourceCwd: await folder(message.sourceCwd), base: message.base, withChanges: Boolean(message.withChanges), worktreeRoot: root, permanent: message.permanent === true };
+        return message.start ? worktreeStarts.create(options, message.sourceCwd, own) : worktree.create(options);
       }
       case "worktree/bind":
-        return worktree.bindThread(await git.checkRoot(message.checkout), message.thread);
+        return worktree.bindThread(await git.checkRoot(message.checkout), message.thread, message.gone);
+      case "worktree/starts":
+        return worktreeStarts.list(worktreeRoot(message.root));
+      case "worktree/start":
+        await git.checkRoot(message.checkout);
+        return message.operation === "resume" ? worktreeStarts.resume(message.checkout, own) : worktreeStarts.end(message.checkout, message.operation === "linked");
       case "worktree/list":
         return worktree.list(await folder(message.sourceCwd), worktreeRoot(message.root));
       case "worktree/cleanup":

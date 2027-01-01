@@ -1035,6 +1035,19 @@ const cases = {
       expect(JSON.parse(fs.readFileSync(path.join(checkout, "codex-thread.json"), "utf8"))).toEqual({ version: 1, ownerThreadId: thread });
     })];
   },
+  "worktree/starts": (f) => {
+    const { checkout } = worktreeFixture(f);
+    const start = { cwd: checkout, source: f.home, sourceCwd: f.home };
+    fs.writeFileSync(path.join(path.dirname(checkout), `.${path.basename(checkout)}.start`), JSON.stringify({ version: 1, ...start }));
+    fs.writeFileSync(path.join(checkout, ".git"), "");
+    return [{ root: path.dirname(path.dirname(checkout)) }, value([{ checkout, ...start, owner: null, incomplete: false }])];
+  },
+  "worktree/start": (f) => {
+    const { checkout } = worktreeFixture(f);
+    const record = path.join(path.dirname(checkout), `.${path.basename(checkout)}.start`);
+    fs.writeFileSync(record, JSON.stringify({ version: 1, cwd: checkout, source: f.home, sourceCwd: f.home }));
+    return [{ operation: "linked", checkout }, value(undefined, () => expect(fs.existsSync(record)).toBe(false))];
+  },
   "worktree/list": (f) => {
     const { base, checkout } = worktreeFixture(f);
     fs.writeFileSync(path.join(checkout, "codex-thread.json"), JSON.stringify({ version: 1, ownerThreadId: thread }));

@@ -39,7 +39,7 @@ import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, savePrefs, 
 import { offeredPlugins, pluginMentions, type OfferedPlugin } from "./plugins";
 import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
 import { theme, useShownTheme } from "./theme";
-import { composerElsewhere, RpcClient, RpcError, type ParamsOf } from "./rpc";
+import { chatUnknown, composerElsewhere, RpcClient, RpcError, type ParamsOf } from "./rpc";
 import { AdvisorAnswers } from "./AdvisorAnswers";
 import type { FuzzyFileSearchResult } from "./protocol/FuzzyFileSearchResult";
 import type { ServerNotification } from "./protocol/ServerNotification";
@@ -964,6 +964,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [envsRead, setEnvsRead] = useState<{ folder: string; found: bridge.LocalEnvironment[] } | null>(null);
   const [editingEnv, setEditingEnv] = useState(false);
   const [missingWorktree, setMissingWorktree] = useState<string | null>(null);
+  /** Checkouts of new chats that were never linked, and the connections after which they are to be looked for: the settings are known then. */
+  const [cutOffStarts, setCutOffStarts] = useState<bridge.CutOffStart[]>([]);
+  const [startsDue, setStartsDue] = useState(0);
   // In the app a tab drawn here starts from what it showed so far, which the main process keeps (several windows, §13).
   const hub = useMemo(() => new TerminalHub(client, bridge.terminals.available() ? (processId) => bridge.terminals.backlog(processId).then(decode) : null), [client]);
   const [terminals, setTerminals] = useState<TerminalSession[]>([]);
@@ -1170,6 +1173,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         setUserConfig(config);
         const desktop = (config as { desktop?: Record<string, unknown> | null } | null)?.desktop;
         setWtSettings(worktreeSettings(desktop));
+        setStartsDue((due) => due + 1);
         // Local or Worktree for new threads: the user's choice, shared with `/worktree on|off`.
         modeKnown.current.read = true;
         if (!modeKnown.current.picked) setNewChoice((choice) => ({ ...choice, mode: defaultCheckout(desktop) }));
@@ -2042,13 +2046,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const startInWorktree = async (cwd: string, choice: NewThreadChoice, front: Front, browserUse = false, message: Composed | null = null): Promise<Thread> => {
     const reviewFields = await commandReviewFields();
     if (message) await stillTheirs(message.tenure);
-    const created = await bridge.worktrees.create(cwd, choice.base, choice.withChanges && !choice.base, wtSettingsRef.current.root);
-    const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
-    if (browserUse) await readBrowserStatus();
-    await bridge.worktrees.bind(created.root, started.thread.id).catch(notice);
+    const created = await bridge.worktrees.create(cwd, choice.base, choice.withChanges && !choice.base, wtSettingsRef.current.root, false, true);
+    let started: { thread: Thread };
+    try {
+      started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
+      if (browserUse) await readBrowserStatus();
+    } catch (error) {
+      await bridge.worktrees.start("left", created.root).catch(notice);
+      void settleStarts();
+      throw error;
+    }
     const listed = projects(stateRef.current, askRoot, (thread) => projectFolder(thread, prefsRef.current.worktreeThreads)).map((group) => group.cwd);
     const sourceCwd = sourceFolder(cwd, created.sourceCwd, listed);
-    setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd, location: "worktree", snapshot: null });
+    const { linked } = await linkStart({ checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd }, started.thread.id);
+    void linked.then((done) => bridge.worktrees.start(done ? "linked" : "left", created.root)).catch(notice);
     if (showOpened(started.thread, front)) setDrawer(false);
     const environment = newEnvs.find((entry) => entry.file === choice.environment) ?? null;
     if (environment?.setup.trim()) {
@@ -2057,6 +2068,88 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
     void cleanUp(cwd, created.root);
     return started.thread;
+  };
+
+  /**
+   * Gives a start's checkout to its chat and links the chat to it at once; `linked` tells when that is saved.
+   * False when either failed: the next start of the app tries again.
+   */
+  const linkStart = async (start: Pick<bridge.CutOffStart, "checkout" | "cwd" | "source" | "sourceCwd">, threadId: string, gone?: string): Promise<{ linked: Promise<boolean> }> => {
+    const bound = await bridge.worktrees.bind(start.checkout, threadId, gone).then(() => true, (error) => {
+      notice(error);
+      return false;
+    });
+    const { checkout, cwd, source, sourceCwd } = start;
+    const saved = setLink(threadId, { checkout, cwd, source, sourceCwd, location: "worktree", snapshot: null });
+    return { linked: saved.then((done) => bound && done) };
+  };
+
+  /** The chat of a start that was cut off: the one its checkout was given to, or the first one started there. Null when the server has none. */
+  const chatOfStart = async (start: bridge.CutOffStart): Promise<Thread | null> => {
+    if (start.owner) {
+      try {
+        return (await client.request("thread/read", { threadId: start.owner, includeTurns: false })).thread;
+      } catch (error) {
+        if (!chatUnknown(error, start.owner)) throw error;
+      }
+    }
+    for (const archived of [false, true]) {
+      const { data } = await client.request("thread/list", { cwd: start.cwd, archived, limit: 1, sortKey: "created_at", sortDirection: "asc" });
+      if (data[0]) return data[0];
+    }
+    return null;
+  };
+
+  /** Starts of chats in new worktrees that were cut off (tracker #6463): a found chat gets its link back; a checkout without one is offered under its project. */
+  const settleStarts = async () => {
+    if (HOST !== "electron" || POPOUT || !bridge.git.available()) return;
+    try {
+      const left: bridge.CutOffStart[] = [];
+      for (const start of await bridge.worktrees.starts(wtSettingsRef.current.root) ?? []) {
+        try {
+          const known = Object.entries(prefsRef.current.worktreeThreads).find(([, link]) => link.checkout === start.checkout)?.[0];
+          const chat = known ?? (await chatOfStart(start))?.id;
+          if (!chat) {
+            left.push(start);
+            continue;
+          }
+          if (known) await bridge.worktrees.bind(start.checkout, known);
+          else if (!await (await linkStart(start, chat, start.owner ?? undefined)).linked) continue;
+          await bridge.worktrees.start("linked", start.checkout);
+        } catch (error) {
+          left.push(start);
+          notice(error);
+        }
+      }
+      setCutOffStarts(left);
+    } catch (error) {
+      notice(error);
+    }
+  };
+
+  /** Recover on a checkout without a chat: its chat when the server has it by now, else a new one there. Nothing in the checkout changes. */
+  const recoverStart = async (start: bridge.CutOffStart, front: Front) => {
+    const refused = refusal.current();
+    if (refused) return notice(refused);
+    try {
+      await bridge.worktrees.start("resume", start.checkout);
+      let linked = false;
+      try {
+        const reviewFields = await commandReviewFields();
+        const found = await chatOfStart(start);
+        const project = serverProjects.find((entry) => entry.id === projectOfStart(start)) ?? null;
+        const chat = found ?? (await client.request("thread/start", { cwd: start.cwd, model: servedModel, permissions: profile, ...projectFields(true, project), ...windowToolFields(), ...reviewFields } as ParamsOf<"thread/start">)).thread;
+        linked = await (await linkStart(start, chat.id, start.owner ?? undefined)).linked;
+        if (start.incomplete) notice("This worktree was still being made when the app closed: files may be missing from it.");
+        if (found) void openThread(chat.id, front);
+        else if (showOpened(chat, front)) setDrawer(false);
+      } finally {
+        await bridge.worktrees.start(linked ? "linked" : "left", start.checkout);
+      }
+    } catch (error) {
+      notice(error);
+    }
+    await settleStarts();
   };
 
   /** Keeps the most recent managed worktrees (Settings › Worktrees), snapshotting the ones it removes. */
@@ -3858,6 +3951,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     };
   }, [newFolder, state.server]);
 
+  const settleStartsRef = useRef(settleStarts);
+  settleStartsRef.current = settleStarts;
+  useEffect(() => {
+    if (startsDue) void settleStartsRef.current();
+  }, [startsDue]);
+
   // A worktree thread whose worktree was removed (archived, cleaned up): offer Restore.
   useEffect(() => {
     setMissingWorktree(null);
@@ -5030,6 +5129,19 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** The outline of a list still being read. */
   const readingRows = chatsRead ? null : <div className="skeleton-rows" aria-hidden="true">{[70, 52, 84].map((width) => <span key={width} style={{ width: `${width}%` }} />)}</div>;
 
+  const projectOfStart = (start: bridge.CutOffStart) => listedProjects.find((project) => project.roots.some((root) => root.path === start.sourceCwd))?.id;
+  const startRows = (starts: bridge.CutOffStart[]) => starts.map((start) => (
+    <button key={start.checkout} className="thread" title={`${start.checkout}\nThis worktree has no chat: its start was cut off. Recover opens a chat in it, with its files as they are.`}
+      onClick={() => void recoverStart(start, destination.asks())}>
+      <span className="thread-label"><Icon name="gitFork" size={12} /> Recover worktree {start.checkout.split(/[\\/]/).slice(-2).join("/")}</span>
+    </button>
+  ));
+  // By date no project is listed, so each of these folders is, for its checkouts alone.
+  const byDate = prefs.threadOrder === "chronological";
+  const folderStarts = (folder: string) => cutOffStarts.filter((start) => start.sourceCwd === folder && (byDate || !projectOfStart(start)));
+  const sidebarFolders = [...(byDate ? [] : standaloneFolders),
+    ...[...new Set(cutOffStarts.map((start) => start.sourceCwd))].filter((cwd) => byDate || !standaloneFolders.some((group) => group.cwd === cwd)).map((cwd) => ({ cwd, threads: [] as Thread[] }))];
+
   /** A project in the sidebar: its name (a click makes it where the next thread or question starts), its menu, its threads. */
   const projectSection = (project: Project, threads: Thread[], where: "ask" | "work") => (
     <section key={`project-${project.id}`} className={`project server-project${next.project === project.id ? " starting" : ""}`}>
@@ -5051,6 +5163,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         </span>
       </h2>
       {threads.map((thread) => threadRow(thread, where === "ask" ? askTitle(thread) : workLabel(thread)))}
+      {where === "work" ? startRows(cutOffStarts.filter((start) => projectOfStart(start) === project.id)) : null}
     </section>
   );
 
@@ -5340,8 +5453,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               <button className="nav-row new-project-button" onClick={() => setSshProjectOpen(true)}><Icon name="folderTree" />Open SSH project</button>
             ) : null}
             {!prefs.projectsOpen || prefs.threadOrder === "chronological" ? null : listedProjects.map((project) => projectSection(project, workByProject.get(project.id) ?? [], "work"))}
-            {!prefs.projectsOpen || prefs.threadOrder === "chronological" ? null : pinnedFirst(standaloneFolders, prefs.pinnedProjects, (project) => project.cwd)
-              .filter((project) => project.threads.some((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)) || prefs.pinnedProjects.includes(project.cwd)).map((project) => (
+            {!prefs.projectsOpen ? null : pinnedFirst(sidebarFolders, prefs.pinnedProjects, (project) => project.cwd)
+              .filter((project) => project.threads.some((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)) || folderStarts(project.cwd).length > 0 || (!byDate && prefs.pinnedProjects.includes(project.cwd))).map((project) => (
               <section key={project.cwd} className="project">
                 <h2 title={project.cwd} {...dragHeader(`folder:${project.cwd}`)} onClick={() => newChatIn(destination.asks(), project.cwd)}>
                   <Icon name="folder" size={14} />{project.cwd.split(/[\\/]/).filter(Boolean).pop() ?? project.cwd}
@@ -5351,6 +5464,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                     onClick={(event) => { event.stopPropagation(); void permanentWorktree(project.cwd); }}><Icon name="gitFork" size={12} /></button> : null}
                 </h2>
                 {project.threads.filter((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)).map((thread) => threadRow(thread, workLabel(thread)))}
+                {startRows(folderStarts(project.cwd))}
               </section>
             ))}
             <section className="project recents">

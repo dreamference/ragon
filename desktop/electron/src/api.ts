@@ -101,8 +101,11 @@ export type FromView =
   | { type: "git/push"; root: string; force: boolean; thread: string | null }
   | { type: "git/pull-request"; root: string; thread: string | null }
   /** Managed worktrees and hand-off (worktree.ts); `root` is the worktree root from the agent's config. */
-  | { type: "worktree/create"; sourceCwd: string; base: string | null; withChanges: boolean; root: string | null; permanent?: boolean }
-  | { type: "worktree/bind"; checkout: string; thread: string }
+  | { type: "worktree/create"; sourceCwd: string; base: string | null; withChanges: boolean; root: string | null; permanent?: boolean; start?: boolean }
+  | { type: "worktree/bind"; checkout: string; thread: string; gone?: string }
+  /** New chats in new worktrees (worktree-start.ts): the ones that were cut off, and the one a window takes up or ends. */
+  | { type: "worktree/starts"; root: string | null }
+  | { type: "worktree/start"; operation: "resume" | "linked" | "left"; checkout: string }
   | { type: "worktree/list"; sourceCwd: string; root: string | null }
   | ({ type: "worktree/cleanup" } & import("./worktree-cleanup").CleanupRequest)
   | ({ type: "worktree/remove" } & import("./worktree-cleanup").RemoveRequest)

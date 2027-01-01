@@ -558,6 +558,12 @@
   },
   "worktree/restore": {
    "ide": "none"
+  },
+  "worktree/start": {
+   "ide": "none"
+  },
+  "worktree/starts": {
+   "ide": "none"
   }
  },
  "sites": [
