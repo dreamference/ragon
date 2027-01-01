@@ -307,10 +307,10 @@ rename to "a\"b"
 describe("saving an edited hunk whose last line is blank", () => {
   // Bug #6320: editPatch took the textarea's last separator for a stray newline, and the blank line with it.
   const run = (cwd: string, args: string[], input?: string) => execFileSync("git", ["-c", "core.autocrlf=false", ...args], {
-    cwd, input, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull },
+    cwd, input, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
   });
 
-  it.fails("initializes the hunk fixture when Git cannot read the OS null path (bug #6977)", () => {
+  it("initializes the hunk fixture when Git cannot read the OS null path (bug #6977)", () => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-hunk-config-"));
     const devNull = Object.getOwnPropertyDescriptor(os, "devNull")!;
     try {
