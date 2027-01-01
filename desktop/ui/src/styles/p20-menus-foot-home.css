@@ -30,7 +30,9 @@
 .advisor-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .advisor-line.waiting { font-style: italic; }
 .sidebar-foot .menu { top: auto; bottom: calc(100% + 6px); right: 0; }
-@media (max-width: 760px) { .rail { display: none; } }
+/* Without the rail its More menu is away: the chats' drawer has the way to Explore. */
+.nav-row.explore-entry { display: none; }
+@media (max-width: 760px) { .rail { display: none; } .nav-row.explore-entry { display: flex; } }
 .section-toggle { display: inline-flex; align-items: center; gap: 6px; border: none; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
 .palette-project { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); }
 .palette-summary { display: block; color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }

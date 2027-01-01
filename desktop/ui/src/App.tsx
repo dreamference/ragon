@@ -5366,7 +5366,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <span className="spacer" />
           <TipButton label={desktopText(activitySide ? "hideActivity" : "viewActivity")} keys={shortcutLabel("activityView")} pressed={activitySide} icon="bell" className="bell-button" onClick={commands.activityView} />
           <TipButton label={sharedText("admin.audit.auditText.search")} keys={shortcutLabel("searchChats")} icon="search" onClick={() => setSearchOpen(true)} />
-        </div>        {chosen.size ? (
+        </div>
+        {POPOUT || IN_EDITOR ? null : <button className="nav-row explore-entry" onClick={() => { setDrawer(false); openExplore(); }}><Icon name="search" />{desktopText("explore")}</button>}
+        {chosen.size ? (
           <SelectionBar count={chosen.size} projects={listedProjects} busy={choiceBusy}
             inProject={[...chosen].some((id) => Boolean(state.threads[id]?.thread.projectId && knownProjects.has(state.threads[id].thread.projectId!)))}
             onArchive={() => actOnChoice(archiveChosen)} onDelete={() => actOnChoice(deleteThreads)} onClear={() => setChoice(NO_CHOICE)}
