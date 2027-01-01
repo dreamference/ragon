@@ -411,7 +411,8 @@ def test_occupied_service_port(tmp_path, service):
 )
 def test_occupied_second_port(tmp_path, service):
     offset = NODE_LINK_PORT_OFFSET if service == "advisor-link" else 1
-    with claimed_pair(offset, wildcard_second=service == "siglip-images") as (first, holder):
+    wildcard_second = service in {"advisor-link", "siglip-images"}
+    with claimed_pair(offset, wildcard_second=wildcard_second) as (first, holder):
         front, occupied = first.getsockname()[1], holder.getsockname()[1]
         first.close()
         check_service(tmp_path, service, occupied, front)
@@ -525,7 +526,7 @@ def test_advisor_setup_with_occupied_cluster_link(box):
 
     one = box()
     certificate(Path.home())
-    with claimed_pair(NODE_LINK_PORT_OFFSET) as (first, link):
+    with claimed_pair(NODE_LINK_PORT_OFFSET, wildcard_second=True) as (first, link):
         front = first.getsockname()[1]
         first.close()
         one.engine.port = front
