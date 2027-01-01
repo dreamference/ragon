@@ -229,9 +229,11 @@ def _upload(address: tuple[str, int], answers: list[object]) -> None:
 
 
 @pytest.fixture
-def late_drain(running, monkeypatch):
-    """A busy sidecar with one place, whose first drain thread does not get to run."""
-    monkeypatch.setattr(sidecar_http_server, "MAX_REFUSALS", 1, raising=False)
+def late_drain(request, running, monkeypatch):
+    """A busy sidecar whose first drain thread does not get to run."""
+    monkeypatch.setattr(
+        sidecar_http_server, "MAX_REFUSALS", getattr(request, "param", 4), raising=False
+    )
     server = SidecarHTTPServer(("127.0.0.1", 0), _Quick)
     drain = server._drain_refusal
     begun, go_on = threading.Event(), threading.Event()
@@ -247,8 +249,10 @@ def late_drain(running, monkeypatch):
     address = running(server)
     with socket.create_connection(address, timeout=20):
         assert begun.wait(20)
-        yield server, address
-        go_on.set()
+        try:
+            yield server, address
+        finally:
+            go_on.set()
 
 
 class _Quick(BaseHTTPRequestHandler):
@@ -276,15 +280,62 @@ def test_uploads_get_their_whole_answer_while_another_drain_is_late(late_drain, 
     assert answers == [(503, {"error": "sidecar busy"})] * 3
 
 
-def test_a_late_drain_does_not_hold_up_the_next_caller(late_drain):
+def test_a_late_drain_does_not_hold_up_the_next_caller(late_drain, monkeypatch):
     """The accept thread waits for no drain: a caller that comes when the work is done is served."""
     server, address = late_drain
+    refusing = threading.Event()
+    refuse = server._refuse
+
+    def observe(request: socket.socket) -> None:
+        refusing.set()
+        refuse(request)
+
+    monkeypatch.setattr(server, "_refuse", observe)
     with socket.create_connection(address, timeout=20) as refused:
         refused.sendall(_request("POST", "/", LOCAL) + b"x")
-        time.sleep(0.3)  # the accept thread is at the refusal
+        assert refusing.wait(20)
         server._active.release()
         started = time.monotonic()
         with socket.create_connection(address, timeout=20) as following:
             following.sendall(b"GET / HTTP/1.0\r\n\r\n")
             assert _all(following).endswith(b"ok")
         assert time.monotonic() - started < 1.5
+
+
+@pytest.mark.parametrize("late_drain", [1], indirect=True)
+def test_a_stalled_refusal_keeps_the_worker_count_bounded(late_drain, monkeypatch):
+    server, address = late_drain
+    drain = server._drain_refusal
+    extra_workers = []
+
+    def observe(request: socket.socket) -> None:
+        extra_workers.append(threading.current_thread())
+        drain(request)
+
+    monkeypatch.setattr(server, "_drain_refusal", observe)
+    for _ in range(3):
+        with socket.create_connection(address, timeout=5) as caller:
+            assert _answer(_all(caller)) == (503, {"error": "sidecar busy"})
+    assert not extra_workers
+
+
+def test_a_refusal_is_sent_if_its_drain_worker_cannot_start(running, monkeypatch):
+    server = SidecarHTTPServer(("127.0.0.1", 0), _Quick)
+    address = running(server)
+    assert server._active.acquire(blocking=False)
+    start = threading.Thread.start
+    tried = threading.Event()
+
+    def fail_once(thread: threading.Thread) -> None:
+        if not tried.is_set():
+            tried.set()
+            raise RuntimeError("thread unavailable")
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", fail_once)
+    with socket.create_connection(address, timeout=5) as caller:
+        assert _answer(_all(caller)) == (503, {"error": "sidecar busy"})
+    assert tried.is_set()
+    answers: list[object] = []
+    _upload(address, answers)
+    assert answers == [(503, {"error": "sidecar busy"})]
