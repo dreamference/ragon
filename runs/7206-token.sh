@@ -2,7 +2,8 @@
 # est_minutes=15
 set -euo pipefail
 cd "$(dirname "$0")/.."
-head=$(git rev-parse HEAD)
+head=${S12A_SOURCE_HEAD:-$(git rev-parse HEAD)}
+[[ $head =~ ^[0-9a-f]{40}$ ]]
 result=FAIL
 finish() {
     printf 'RUN-RESULT issue=7206 result=%s platform=linux-amd64 head=%s needs=none\n' "$result" "$head"

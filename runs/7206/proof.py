@@ -50,6 +50,7 @@ DOCKER = ("docker", "--host=unix:///var/run/docker.sock")
 UID = f"{os.getuid()}:{os.getgid()}"
 FULL_ID = re.compile(r"[0-9a-f]{64}")
 REDIRECT_CODES = (302, 303, 307)
+MIN_FREE_BYTES = 20 * 1024**3
 
 
 class ProofError(Exception):
@@ -91,7 +92,8 @@ class Fixture:
     def __init__(self, path):
         """Allocate the fixture paths and object IDs."""
         self.path = path
-        self.name = f"token-proof-{secrets.token_hex(8)}"
+        self.name = f"s12a-{secrets.token_hex(8)}"
+        self.container_count = 0
         self.containers = []
         self.network = None
         self.clock_image = None
@@ -118,8 +120,12 @@ class Fixture:
 
     def add(self, *args):
         """Record the full container ID before starting it."""
+        self.container_count += 1
+        name = f"{self.name}-{self.container_count}"
         container = (
-            docker("create", "--network", self.network, "--log-driver", "none", *args)
+            docker(
+                "create", "--name", name, "--network", self.network, "--log-driver", "none", *args
+            )
             .stdout.decode()
             .strip()
         )
@@ -131,9 +137,11 @@ class Fixture:
     def prepare(self):
         """Fetch and verify the shipped artifact pins and build fixture tools."""
         self.prepare_tls()
-        docker("pull", SERVER_IMAGE, timeout=180)
-        docker("pull", RELAY_IMAGES["amd64"], timeout=180)
-        docker("pull", "alpine:3.24", timeout=180)
+        docker_root = docker("info", "--format", "{{.DockerRootDir}}").stdout.decode().strip()
+        require(docker_root, "Docker did not report its storage directory")
+        for image in (SERVER_IMAGE, RELAY_IMAGES["amd64"], "alpine:3.24"):
+            self.check_disk(docker_root)
+            docker("pull", image, timeout=180)
         archive = self.path / "client.tar.gz"
         command(
             "curl",
@@ -166,11 +174,17 @@ class Fixture:
                 shutil.copyfileobj(binary, target)
         (self.path / "netbird").chmod(0o755)
         archive.unlink()
+        self.check_disk(docker_root)
         self.build_clock_image()
         self.build_rust()
         network = docker("network", "create", "--internal", self.name).stdout.decode().strip()
         require(FULL_ID.fullmatch(network), "Docker did not return a full network ID")
         self.network = network
+
+    def check_disk(self, docker_root):
+        """Keep pulls off the host when either fixture filesystem is low on space."""
+        for directory in (Path(docker_root), self.path):
+            require(shutil.disk_usage(directory).free >= MIN_FREE_BYTES, "less than 20 GiB free")
 
     def prepare_tls(self):
         """Issue a TLS leaf for both private endpoints from a disposable fixture CA."""
@@ -828,7 +842,7 @@ def main():
     signal.signal(signal.SIGINT, interrupted)
     logging.disable(logging.CRITICAL)
     try:
-        with tempfile.TemporaryDirectory(prefix="token-proof-7206-") as directory:
+        with tempfile.TemporaryDirectory(prefix="s12a-7206-") as directory:
             fixture = Fixture(Path(directory))
             try:
                 result = run(fixture)
