@@ -11,6 +11,7 @@ failure.
 """
 
 import json
+import multiprocessing
 import os
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from http.server import ThreadingHTTPServer
+from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import NamedTuple
 
@@ -113,10 +115,6 @@ class Gate(StandIn):
         self.wfile.write(event("response.completed", response={"id": "resp-1", "usage": usage}))
 
 
-class KilledError(Exception):
-    """The program that started the run has ended, and the run with it."""
-
-
 class Run:
     """A run that has started: its app-server, its id, and what starts a thread and a turn in it."""
 
@@ -170,9 +168,9 @@ class Node:
         return AppServer(RAGON, self.person, self.env)
 
     @contextmanager
-    def run(self, run_id: str, ended: tuple[str, ...] = ()) -> Iterator[Run]:
-        """A run, after those that have `ended`."""
-        with isolated(RAGON, self.home, run_id, self.host, TICKET, ended) as server:
+    def run(self, run_id: str) -> Iterator[Run]:
+        """A run."""
+        with isolated(RAGON, self.home, run_id, self.host, TICKET) as server:
             yield Run(server, run_id)
 
     def start(self, server: AppServer, config: dict, *, ephemeral: bool = False) -> str:
@@ -180,15 +178,25 @@ class Node:
         asked = {"cwd": str(self.person), "ephemeral": ephemeral, "config": config}
         return server.request("thread/start", asked)["thread"]["id"]
 
+    def record(self) -> list[Path]:
+        """The record of the runs, which stays (ST-30), and the journal of a write to it."""
+        runs = self.home / "self-test"
+        return [runs / "self-test.sqlite3", runs / "self-test.sqlite3-journal"]
+
     def files(self, run_id: str) -> dict[str, tuple[int, int]]:
-        """Each file of the node outside the run's folder, with its size and time; folders by name."""
-        found, folder = {}, self.folder(run_id)
+        """Each file of the node outside the run's folder, with its size and time; folders by name.
+
+        Without the record of the runs: `left` looks into that.
+        """
+        found, folder, record = {}, self.folder(run_id), self.record()
         for root, folders, names in os.walk(self.base):
             if Path(root) == folder.parent and run_id in folders:
                 folders.remove(run_id)
             for name in folders:
                 found[os.path.relpath(Path(root, name), self.base)] = (0, 0)
             for name in names:
+                if Path(root, name) in record:
+                    continue
                 with suppress(FileNotFoundError):
                     seen = Path(root, name).lstat()
                     found[os.path.relpath(Path(root, name), self.base)] = (
@@ -310,7 +318,11 @@ def left(node: Node, run_id: str, before: dict, words: list[str]) -> list[str]:
     """What a run has changed outside its folder."""
     now = node.files(run_id)
     changed = {name for name in {*before, *now} if before.get(name) != now.get(name)}
-    return [*sorted(changed), *holding(new_elsewhere(node), words)]
+    return [
+        *sorted(changed),
+        *holding(iter(node.record()), words),
+        *holding(new_elsewhere(node), words),
+    ]
 
 
 def asks_and_waits(node: Node, run: Run) -> str:
@@ -359,7 +371,41 @@ def programs_of(folder: Path) -> list[str]:
     return found
 
 
-def test_nothing_is_left_after_a_killed_run_and_the_next_start(node: Node) -> None:
+def hold_a_run(home: Path, host: str, run_id: str, ticket: str, say: Connection) -> None:
+    """A program of its own that starts a run, asks the question and never comes to the end."""
+    with isolated(RAGON, home, run_id, host, ticket) as server:
+        run = Run(server, run_id)
+        thread = run.start(home / "self-test" / run_id)
+        run.turn(thread)
+        say.send(thread)
+        threading.Event().wait()
+
+
+def kill_in_a_run(node: Node, run_id: str) -> str:
+    """Kills the program that started a run while its question is at the model; the thread's id."""
+    node.gate.asked.clear()
+    node.gate.go_on.clear()
+    spawn = multiprocessing.get_context("spawn")
+    hear, say = spawn.Pipe(duplex=False)
+    given = (node.home, node.host, run_id, TICKET, say)
+    program = spawn.Process(target=hold_a_run, args=given, daemon=True)
+    program.start()
+    say.close()
+    try:
+        if not hear.poll(2 * WAIT_S):
+            pytest.fail("the run never started")
+        thread = hear.recv()
+        wait_for("the run's request", node.gate.asked.is_set)
+    finally:
+        program.kill()
+        program.join()
+    node.gate.go_on.set()
+    return thread
+
+
+def test_nothing_is_left_after_a_killed_run_and_the_next_start(
+    node: Node, monkeypatch: pytest.MonkeyPatch
+) -> None:
     folders = node.home / "self-test"
     kept, linked = folders / "selftest-notes", node.person / "linked"
     for path in (kept, linked):
@@ -367,20 +413,23 @@ def test_nothing_is_left_after_a_killed_run_and_the_next_start(node: Node) -> No
         (path / "note").write_text("a person's")
     with node.server():
         pass
+    with node.run("run-0"):
+        pass
+    # A run that has ended, and a link of a person where its folder was.
     (folders / "run-0").symlink_to(linked)
     before = node.files("run-1")
-    with suppress(KilledError), node.run("run-1") as run:
-        thread = asks_and_waits(node, run)
-        run.server.proc.kill()
-        run.server.proc.wait()
-        raise KilledError
-    node.gate.go_on.set()
+    thread = kill_in_a_run(node, "run-1")
     assert left(node, "run-1", before, [thread, TICKET]) == []
     wait_for("the end of the run's programs", lambda: not programs_of(node.folder("run-1")))
     assert list(node.folder("run-1").iterdir())
-    with node.run("run-2", ended=("run-0", "run-1")) as run:
+    with node.run("run-2"):
+        # Its lease has not run out: for all that the next start knows, it is alive.
+        assert node.folder("run-1").exists()
+    now = time.time
+    monkeypatch.setattr(time, "time", lambda: now() + 91)
+    with node.run("run-3") as run:
         assert not node.folder("run-1").exists()
-        thread = run.start(node.folder("run-2"))
+        thread = run.start(node.folder("run-3"))
         run.turn(thread)
         completes(run.server, thread)
     assert node.files("run-none") == before

@@ -1,0 +1,118 @@
+"""Which folders a run of the bridges' self-test removes, and which it leaves alone (tracker #6846).
+
+ST-31 and ST-32 of specs/DREAMFERENCE_RAGON_CHAT.md, on the prototype `tests/self_test_server.py`. A
+run that fails removes its folder at once. A start removes only what the record of the runs shows as
+over. `tests/test_self_test_gate.py` has the killed program, and says how to run this.
+"""
+
+import sys
+import time
+
+import pytest
+
+from tests.self_test_server import isolated
+from tests.test_self_test_gate import (
+    TICKET,
+    Node,
+    asks_and_waits,
+    completes,
+    left,
+    node,
+    programs_of,
+)
+
+__all__ = ["node"]
+
+pytestmark = [
+    pytest.mark.installed_binary,
+    pytest.mark.skipif(sys.platform != "linux", reason="needs a ragon built on this machine"),
+]
+
+# Refuses the first request, and writes into its home until it is killed.
+REFUSES = """#!/bin/sh
+read -r _
+echo '{"id": 1, "error": {"message": "refused"}}'
+: > "%s"
+while :; do n=$((n + 1)); : > "$CODEX_HOME/$n"; done
+"""
+
+
+@pytest.mark.parametrize("what", ["the caller", "the server"])
+def test_a_run_that_fails_in_its_turn_leaves_nothing(node: Node, what: str) -> None:
+    with node.server():
+        pass
+    before = node.files("run-none")
+    with pytest.raises(ValueError, match="no answer"), node.run("run-1") as run:
+        thread = asks_and_waits(node, run)
+        if what == "the server":
+            run.server.proc.kill()
+            run.server.proc.wait()
+        raise ValueError("no answer")
+    assert not node.folder("run-1").exists()
+    assert left(node, "run-none", before, [thread, TICKET]) == []
+    assert programs_of(node.folder("run-1")) == []
+
+
+def test_a_run_that_fails_at_its_start_leaves_nothing(node: Node) -> None:
+    program, wrote = node.base / "refuses", node.marks / "wrote"
+    program.write_text(REFUSES % wrote)
+    program.chmod(0o700)
+    started = isolated(program, node.home, "run-1", node.host, TICKET)
+    with pytest.raises(AssertionError, match="refused"), started:
+        pass
+    assert wrote.exists()
+    assert not node.folder("run-1").exists()
+
+
+def test_a_start_leaves_a_live_run_alone(node: Node, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("tests.self_test_server.RENEW_S", 0.1, raising=False)
+    now = time.time
+    with node.run("run-1") as run:
+        thread = asks_and_waits(node, run)
+        # Longer than a lease, which the run renews on the way.
+        for later in (60, 120):
+            monkeypatch.setattr(time, "time", lambda later=later: now() + later)
+            time.sleep(2)
+        with node.run("run-2"):
+            assert list(node.folder("run-1").iterdir())
+        assert list(node.folder("run-1").iterdir())
+        node.gate.go_on.set()
+        completes(run.server, thread)
+    assert not node.folder("run-1").exists()
+
+
+def test_a_folder_that_was_there_before_the_run_stays(
+    node: Node, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note = node.folder("run-1") / "note"
+    note.parent.mkdir()
+    note.write_text("a person's")
+    with pytest.raises(FileExistsError), node.run("run-1"):
+        pass
+    now = time.time
+    monkeypatch.setattr(time, "time", lambda: now() + 91)
+    with node.run("run-2"):
+        pass
+    assert note.read_text() == "a person's"
+
+
+def test_a_link_in_the_place_of_the_runs_folder_is_refused(node: Node) -> None:
+    with node.run("run-0"):
+        pass
+    runs, elsewhere = node.home / "self-test", node.person / "elsewhere"
+    runs.rename(elsewhere)
+    (elsewhere / "run-0").mkdir()
+    (elsewhere / "run-0" / "note").write_text("a person's")
+    runs.symlink_to(elsewhere)
+    before = node.files("run-none")
+    with pytest.raises(NotADirectoryError), node.run("run-1"):
+        pass
+    assert node.files("run-none") == before
+
+
+def test_the_first_run_makes_the_folder_of_the_runs(node: Node) -> None:
+    runs = node.home / "self-test"
+    runs.rmdir()
+    with node.run("run-1"):
+        assert node.folder("run-1").is_dir()
+    assert runs.stat().st_mode & 0o777 == 0o700

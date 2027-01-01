@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=4 needs=none platform=linux,spark scope=shared tools=python3.11
-# covers: The four facts that the bridges' self-test rests on (piece 0), on an agent server of its own for each run.
+# covers: The four facts that the bridges' self-test rests on (piece 0), on an agent server of its own for each run, and which run folders are removed.
 # Only for a node without accounts.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
@@ -12,5 +12,5 @@ RAGON_BIN=$(linux_launcher) || exit 1
 export RAGON_BIN RAGON_RELEASE_GATE=1
 prepare_run_python pytest-xdist || exit 1
 cd "$RUN_REPO"
-run_pytest 5 -n 4 tests/test_self_test_gate.py || exit 1
+run_pytest 12 -n 4 tests/test_self_test_gate.py tests/test_self_test_runs.py || exit 1
 finish_run

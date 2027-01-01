@@ -3585,3 +3585,4 @@
 /runs/6846.sh @dreamference/quality
 /tests/test_self_test_gate.py @dreamference/quality
 /tests/self_test_server.py @dreamference/quality
+/tests/test_self_test_runs.py @dreamference/quality
