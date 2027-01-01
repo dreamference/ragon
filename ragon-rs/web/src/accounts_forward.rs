@@ -133,8 +133,8 @@ pub fn tls_config(upstream: &Upstream) -> Result<Arc<rustls::ClientConfig>, Stri
 }
 
 /// The request line's method and path, and the head rewritten for the primary: its own `Host`,
-/// `Connection: close`, and of the client's headers only [`FORWARD_HEADERS`], open for the caller to
-/// add `Content-Length` and the blank line. None for a head that is not HTTP/1.x in origin form.
+/// `Connection: close`, and of the client's headers only [`FORWARD_HEADERS`]. Device-code start
+/// also gets a public host derived from the request's Host. The caller adds the body framing.
 pub fn rewrite_head(head: &str, host: &str, port: u16) -> Option<(String, String, String)> {
     let mut lines = head.split("\r\n");
     if lines.clone().any(|line| line.contains(['\r', '\n'])) {
@@ -148,12 +148,21 @@ pub fn rewrite_head(head: &str, host: &str, port: u16) -> Option<(String, String
     }
     let authority = if port == 443 { host.to_string() } else { format!("{host}:{port}") };
     let mut out = format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n");
+    let device_start = method == "POST" && path.split('?').next() == Some("/api/accounts/deviceauth/usercode");
+    let mut public_host = None;
     for line in lines.filter(|line| !line.is_empty()) {
-        let name = line.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
+        let (name, value) = line.split_once(':').unwrap_or((line, ""));
+        let name = name.trim().to_ascii_lowercase();
+        if device_start && name == "host" && public_host.replace(value.trim()).is_some() {
+            return None;
+        }
         if FORWARD_HEADERS.contains(&name.as_str()) {
             out.push_str(line);
             out.push_str("\r\n");
         }
+    }
+    if let Some(host) = public_host.filter(|host| !host.is_empty() && *host != "127.0.0.1:18100") {
+        out.push_str(&format!("X-Ragon-Public-Host: {host}\r\n"));
     }
     Some((method.to_string(), path.to_string(), out))
 }
@@ -590,7 +599,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #7115: the secondary loses the device-code request's public host"]
     fn device_code_start_keeps_the_public_host_of_the_secondary() {
         let head = concat!(
             "POST /api/accounts/deviceauth/usercode HTTP/1.1\r\n",
