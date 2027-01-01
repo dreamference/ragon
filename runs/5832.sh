@@ -16,7 +16,7 @@ for test in uploads_keep_extension_on_duplicate_long_unicode_names uploads_keep_
 done
 cd "$fixture/desktop/electron"
 log="$RUN_EVIDENCE/5832-electron.log"
-ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund > "$log" 2>&1 ||
+ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund > "$log" 2>&1 ||
     { tail -n 25 "$log"; exit 1; }
 NO_COLOR=1 npm test -- src/ask.test.ts -t '#5832' --maxWorkers=2 >> "$log" 2>&1 ||
     { tail -n 25 "$log"; exit 1; }

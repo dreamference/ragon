@@ -19,7 +19,7 @@ for name in now_refuses schedule_refuses destination_refuses restore_refuses sta
 done
 
 cd desktop/ui
-npm ci --no-audit --no-fund
+npm ci --ignore-scripts --no-audit --no-fund
 npm test -- src/admin/pages/backups/backupsClick.test.tsx --reporter=json --outputFile="$RUN_EVIDENCE/page.json"
 expect_vitest_passes "$RUN_EVIDENCE/page.json" 3
 finish_run
