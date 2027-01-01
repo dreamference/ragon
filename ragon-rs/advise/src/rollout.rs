@@ -399,8 +399,8 @@ pub fn turn_start(items: &[Item]) -> usize {
 }
 
 /// Index of the newest message with the user role, a task or Codex's own. A turn that was sent back is
-/// remembered by it: Codex can begin a turn with a message of its own (it goes on with a goal), and that
-/// turn has a review of its own.
+/// remembered by it when its stop named no id: Codex can begin a turn with a message of its own (it goes on
+/// with a goal), and that turn has a review of its own.
 pub(crate) fn newest_message(items: &[Item]) -> usize {
     items.iter().rposition(|item| matches!(item, Item::User(_) | Item::Parts { .. })).unwrap_or(0)
 }

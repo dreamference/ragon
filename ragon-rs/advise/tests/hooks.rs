@@ -535,6 +535,48 @@ fn adv_t3_revise_blocks_once_and_the_second_stop_passes() {
     assert_eq!(stub.completions(), 1);
 }
 
+/// A stop as Codex sends it, with the id of its turn.
+fn stop(b: &Box_, lines: &[String], turn: &str) -> Option<String> {
+    let path = b.dir.join("rollout.jsonl");
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    let input = json!({"session_id": "s1", "turn_id": turn, "transcript_path": path, "cwd": b.dir, "stop_hook_active": false});
+    run_hook(Event::Stop, &input.to_string(), &b.env, &|_, _| "ledger: src/parser.py changed".to_string())
+}
+
+#[test]
+fn a_turn_is_sent_back_once_also_after_a_message_of_codexs_own() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.replace("src/parser.py", "src/cli.py")]);
+    let b = session_box(&stub);
+    let mut lines = turn_lines();
+    assert!(stop(&b, &lines, "turn-1").expect("the first revise blocks").contains("block"));
+    lines.extend([user("<subagent_notification>{}</subagent_notification>"), patch("src/cli.py"), assistant("Done, fixed.")]);
+    assert_eq!(stop(&b, &lines, "turn-1"), None);
+    assert_eq!(stub.completions(), 1);
+}
+
+#[test]
+fn a_new_turn_does_not_inherit_the_block_of_the_one_before() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.replace("src/parser.py", "src/cli.py"); 2]);
+    let b = session_box(&stub);
+    let mut lines = turn_lines();
+    assert!(stop(&b, &lines, "turn-1").is_some());
+    // Codex went on by itself and recorded no message for it.
+    lines.extend([patch("src/cli.py"), assistant("Done, the next part works.")]);
+    assert!(stop(&b, &lines, "turn-2").expect("a turn of its own").contains("block"));
+    assert_eq!(stub.completions(), 2);
+}
+
+/// A state of an earlier build names the turn by its newest message only.
+#[test]
+fn a_block_that_an_earlier_build_saved_still_counts() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.replace("src/parser.py", "src/cli.py")]);
+    let b = session_box(&stub);
+    std::fs::create_dir_all(b.dir.join("advisor")).unwrap();
+    std::fs::write(b.dir.join("advisor/s1.state.json"), r#"{"head":"","consult_at":1,"commands":{},"blocked_turns":[0]}"#).unwrap();
+    assert_eq!(stop(&b, &turn_lines(), "turn-1"), None);
+    assert_eq!(stub.completions(), 0);
+}
+
 #[test]
 fn accept_and_unsure_do_not_block() {
     for answer in [r#"{"verdict":"accept","findings":[],"next_step":""}"#, r#"{"verdict":"unsure","findings":[],"next_step":""}"#] {

@@ -977,6 +977,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     // failure: a tool that succeeds after it neither searches for the node nor asks. The command need not
     // be the newest: the next call may be written before this one ends.
     let own_command = data["tool_use_id"].as_str().and_then(|id| rollout.command(id));
+    let turn = data["turn_id"].as_str().filter(|id| !id.is_empty());
 
     let captured_diff = std::cell::OnceCell::new();
     let baseline = state.tree_start.as_ref().filter(|_| {
@@ -1021,6 +1022,11 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
                     }
                 });
             }
+            // The id stays the turn's own when Codex adds a message, and the next turn has another.
+            if turn.is_some_and(|id| state.blocked_ids.iter().any(|blocked| blocked == id)) {
+                return None;
+            }
+            // A turn that is not reviewed whatever the diff says does not wait for git.
             gate::verdict(items, &state, active, true).ok()?;
             let current = diff();
             // A diff that git did not finish may hold a change: the review is due, and ends below.
@@ -1114,7 +1120,10 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             }
         }
         if blocked {
-            saved.blocked_turns.push(rollout::newest_message(items));
+            match turn {
+                Some(id) => saved.blocked_ids.push(id.to_string()),
+                None => saved.blocked_turns.push(rollout::newest_message(items)),
+            }
         }
         let Consult::Stuck { key, .. } = &consult_kind else { return };
         let slot = crate::store::slot(key);

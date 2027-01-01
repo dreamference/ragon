@@ -85,6 +85,9 @@ pub struct State {
     pub tree_stop: Option<BTreeMap<String, String>>,
     pub tree_turn: Option<String>,
     pub commands: BTreeMap<String, CommandState>,
+    /// The turns that were sent back, by Codex's id of the turn.
+    pub blocked_ids: Vec<String>,
+    /// The same by the index of the turn's newest message: what an earlier build saved, and a stop without an id.
     pub blocked_turns: Vec<usize>,
     /// The last stuck consult, waiting to see whether the command passed afterwards.
     pub pending: Option<Watch>,
@@ -125,7 +128,7 @@ impl State {
             .map(|(k, c)| (k.clone(), json!({"rounds": c.rounds, "at": c.at, "at_ms": c.at_ms, "advice": c.advice, "told": c.told})))
             .collect();
         json!({"head": self.head, "consult_at": self.consult_at, "diff_hash": self.diff_hash,
-            "tree_start": self.tree_start, "tracked_only": self.tracked_only, "tree_stop": self.tree_stop, "tree_turn": self.tree_turn, "commands": commands, "blocked_turns": self.blocked_turns, "untimed_until_ms": self.untimed_until_ms,
+            "tree_start": self.tree_start, "tracked_only": self.tracked_only, "tree_stop": self.tree_stop, "tree_turn": self.tree_turn, "commands": commands, "blocked_ids": self.blocked_ids, "blocked_turns": self.blocked_turns, "untimed_until_ms": self.untimed_until_ms,
             "pending": self.pending.as_ref().map(watch), "passed": self.passed.iter().map(watch).collect::<Vec<_>>()})
     }
 
@@ -156,6 +159,7 @@ impl State {
                 );
             }
         }
+        state.blocked_ids = value["blocked_ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
         state.blocked_turns =
             value["blocked_turns"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect()).unwrap_or_default();
         let watch = |v: &Value| Some((v["call"].as_str()?.into(), v["key"].as_str()?.into(), v["at"].as_u64().unwrap_or(0) as usize));
