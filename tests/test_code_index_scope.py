@@ -137,6 +137,22 @@ def idle_model():
     model.server_close()
 
 
+def _end_manager(manager: subprocess.Popen, runtime: Path) -> None:
+    """Ends the test's user manager with all it runs, and removes its runtime folder."""
+    # SIGTERM reaches the manager's exit target: every scope it still has is stopped first.
+    manager.send_signal(signal.SIGTERM)
+    try:
+        manager.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        manager.kill()
+        manager.wait()
+    # The manager keeps a folder nobody may open there, which would keep the rest from going.
+    closed = runtime / "systemd" / "inaccessible" / "dir"
+    if closed.is_dir():
+        closed.chmod(0o700)
+    shutil.rmtree(runtime, ignore_errors=True)
+
+
 @pytest.fixture
 def index_host(tmp_path, monkeypatch, idle_model):
     assert Path(BINARY).is_file(), f"RAGON_TEST_CODE_BINARY is no file: {BINARY}"
@@ -189,8 +205,10 @@ exit $code
     inner = [f"{name}={os.environ[name]}" for name in ("XDG_RUNTIME_DIR", "SYSTEMD_UNIT_PATH")]
     manager_options = ("--user", "--unit=basic.target", "--log-target=console")
     with log.open("w") as output:
+        # Not the shim: a scope is then this very process, and the signal below is the manager's.
         manager = subprocess.Popen(
             [*scope, "env", *inner, str(MANAGER), *manager_options],
+            executable="/usr/bin/systemd-run",
             env={**os.environ, "XDG_RUNTIME_DIR": machine},
             stdout=output,
             stderr=output,
@@ -201,20 +219,13 @@ exit $code
             assert time.monotonic() < deadline, "the test's user manager did not answer in 30 s"
             time.sleep(0.05)
         assert manager.poll() is None, log.read_text()[-3000:]
+        running = Path(f"/proc/{manager.pid}/cmdline").read_bytes()
+        assert running.startswith(os.fsencode(MANAGER)), (
+            f"the manager would outlive us: {running!r}"
+        )
         yield IndexHost(ended)
     finally:
-        # SIGTERM reaches the manager's exit target: every scope it still has is stopped first.
-        manager.send_signal(signal.SIGTERM)
-        try:
-            manager.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            manager.kill()
-            manager.wait()
-        # The manager keeps a folder nobody may open there, which would keep the rest from going.
-        closed = runtime / "systemd" / "inaccessible" / "dir"
-        if closed.is_dir():
-            closed.chmod(0o700)
-        shutil.rmtree(runtime, ignore_errors=True)
+        _end_manager(manager, runtime)
 
 
 def _router(tmp_path, monkeypatch) -> str:
