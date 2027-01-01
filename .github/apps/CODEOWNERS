@@ -1128,6 +1128,7 @@
 /dreamference/node/secondary_pairing.py          @dreamference/nodes
 /dreamference/node/secondary_pairing_record.py   @dreamference/nodes
 /dreamference/node/primary_link.py               @dreamference/nodes
+/dreamference/node/verified_call.py              @dreamference/nodes
 /dreamference/node/primary_connection.py         @dreamference/nodes
 /dreamference/node/primary_door.py               @dreamference/nodes
 /dreamference/node/primary_trust.py              @dreamference/nodes

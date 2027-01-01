@@ -51,10 +51,11 @@ from dreamference.node.node_settings import (
 )
 from dreamference.node.pairing_completion import TERMINAL_REFUSALS, PairingCompletion
 from dreamference.node.pairing_requests import PENDING_TTL_S
-from dreamference.node.primary_link import PrimaryLink, VerifiedCall, Wire
+from dreamference.node.primary_link import PrimaryLink, Wire
 from dreamference.node.primary_trust import PrimaryTrust
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
 from dreamference.node.service_key import ServiceKey
+from dreamference.node.verified_call import VerifiedCall
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 DNS_NAME: Final = re.compile(
