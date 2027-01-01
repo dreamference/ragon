@@ -39,6 +39,8 @@ UNPUBLISHED: Final[re.Pattern[str]] = re.compile(
 CONTAINER_ID: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$", re.M)
 REMOVE_WAIT_S: Final[float] = 60.0
 WINDOWS: Final[str] = "win"  # how `sys.platform` begins there
+MACOS: Final[str] = "darwin"
+EVERY_IPV4: Final[str] = "0.0.0.0"
 
 
 class PortClaim:
@@ -70,7 +72,7 @@ class PortClaim:
     def taken(address: str, port: int) -> bool:
         """Whether a program listens there now; an address this machine lacks is not taken."""
         # Darwin lets a reusable wildcard probe bind beside an existing loopback listener.
-        if sys.platform == "darwin" and address == "0.0.0.0" and PortClaim.taken("127.0.0.1", port):
+        if sys.platform == MACOS and address == EVERY_IPV4 and PortClaim.taken("127.0.0.1", port):
             return True
 
         family = socket.AF_INET6 if address.count(":") else socket.AF_INET
