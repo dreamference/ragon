@@ -216,7 +216,11 @@ describe.skipIf(!ragon || process.platform !== "linux")("Work turns against a re
   });
 
   it("drops an approval that was open when the app was closed, and never runs its command", { timeout: 180_000 }, async () => {
-    const node = await model((request) => shellCallItem(request, { command: "touch ran.txt", sandboxPermissions: "require_escalated", justification: "to test" }) ?? "done");
+    const node = await model((request) => {
+      const latest = JSON.stringify((request.input as unknown[]).at(-1));
+      if (latest.includes("continue after restart")) return "ready again";
+      return shellCallItem(request, { command: "touch ran.txt", sandboxPermissions: "require_escalated", justification: "to test" }) ?? "done";
+    });
     await inHome(node.url, "", async (project, open) => {
       const window = await open();
       const threadId = await window.thread(project, { approvalPolicy: "on-request" });
@@ -231,7 +235,14 @@ describe.skipIf(!ragon || process.platform !== "linux")("Work turns against a re
       again.state = reduce(again.state, { type: "opened", thread: thread as never });
       expect(again.state.threads[threadId].activeTurnId).toBeNull();
       expect(again.turn(threadId)!.status).toBe("interrupted");
+      const interruptedId = again.turn(threadId)!.id;
+      await again.say(threadId, "continue after restart");
+      await expect.poll(() => again.turn(threadId)?.id ?? interruptedId, LIMIT).not.toBe(interruptedId);
+      const next = await again.ended(threadId);
+      expect(next.status).toBe("completed");
+      expect(JSON.stringify(next.items)).toContain("ready again");
       expect(again.requests).toEqual([]);
+      expect(again.state.requests).toEqual([]);
       expect(fs.existsSync(path.join(project, "ran.txt"))).toBe(false);
     });
   });
