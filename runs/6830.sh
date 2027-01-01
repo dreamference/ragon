@@ -11,8 +11,13 @@ git -C "$RUN_REPO" archive "$RUN_HEAD" ragon-rs/{supervisor,node-package,airgapp
 cd "$fixture/source"
 log="$RUN_EVIDENCE/killed-removal.log"
 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo test --manifest-path ragon-rs/supervisor/Cargo.toml \
-    -j "${CARGO_BUILD_JOBS:-4}" --test job_drills a_job_killed_while 2>&1 | tee "$log"
-for name in a_job_killed_while_its_worktree_is_removed_keeps_its_committed_result; do
+    -j "${CARGO_BUILD_JOBS:-4}" --lib --test job_drills -- \
+    a_job_killed_while a_job_that_is_done an_unreadable_record a_stop_before_the_end a_limit_after_the 2>&1 | tee "$log"
+for name in a_job_killed_while_its_worktree_is_removed_keeps_its_committed_result \
+    a_job_that_is_done_stays_done_when_its_limit_passes_during_the_removal \
+    job_exec::tests::an_unreadable_record_keeps_the_worktree \
+    job_exec::tests::a_stop_before_the_end_is_recorded_counts_at_once \
+    job_runner::tests::a_limit_after_the_recorded_end_changes_nothing_in_it; do
     grep -Fxq "test $name ... ok" "$log"
 done
 finish_run

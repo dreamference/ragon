@@ -11,9 +11,14 @@ git -C "$RUN_REPO" archive "$RUN_HEAD" ragon-rs/{supervisor,node-package,airgapp
 cd "$fixture/source"
 log="$RUN_EVIDENCE/orphan.log"
 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo test --manifest-path ragon-rs/supervisor/Cargo.toml \
-    -j "${CARGO_BUILD_JOBS:-4}" --lib --test job_drills -- a_job_ends_with a_settled_job 2>&1 | tee "$log"
+    -j "${CARGO_BUILD_JOBS:-4}" --lib --test job_drills -- \
+    a_job_ends_with a_job_whose_runner a_settled_job a_job_settled a_command_is_not_started 2>&1 | tee "$log"
 for name in a_job_ends_with_its_killed_runner_and_stays_as_the_next_runner_settled_it \
-    job_exec::tests::a_settled_job_stays_as_it_was_settled; do
+    a_job_ends_with_its_killed_runner_when_no_stop_file_can_be_written \
+    a_job_whose_runner_is_gone_at_its_start_stays_queued \
+    job_exec::tests::a_settled_job_stays_as_it_was_settled \
+    job_exec::tests::a_job_settled_during_its_setup_starts_no_command \
+    job_exec::tests::a_command_is_not_started_after_the_stop; do
     grep -Fxq "test $name ... ok" "$log"
 done
 finish_run

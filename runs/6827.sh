@@ -11,8 +11,10 @@ git -C "$RUN_REPO" archive "$RUN_HEAD" ragon-rs/{supervisor,node-package,airgapp
 cd "$fixture/source"
 log="$RUN_EVIDENCE/grace.log"
 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo test --manifest-path ragon-rs/supervisor/Cargo.toml \
-    -j "${CARGO_BUILD_JOBS:-4}" --test job_drills a_stopped_step_gives 2>&1 | tee "$log"
-for name in a_stopped_step_gives_the_programs_under_its_shell_the_grace; do
+    -j "${CARGO_BUILD_JOBS:-4}" --lib --test job_drills -- a_stopped_step_gives signals_no_group_whose_number 2>&1 | tee "$log"
+for name in a_stopped_step_gives_the_programs_under_its_shell_the_grace \
+    job_exec::tests::a_step_signals_no_group_whose_number_is_free_again \
+    job_runner::tests::an_ended_job_signals_no_group_whose_number_is_free_again; do
     grep -Fxq "test $name ... ok" "$log"
 done
 finish_run
