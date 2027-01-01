@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# est_minutes=5 needs=none platform=linux,spark scope=shared tools=python3.11
-# covers: Paired Matrix and Telegram chats get the model's answer on a node with accounts, through the built ragon.
+# est_minutes=10 needs=none platform=linux,spark scope=shared tools=python3.11,cargo
+# covers: Paired Matrix and Telegram chats get the model's answer on a node with accounts, through the built ragon, also under the node's supervisor.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
@@ -11,5 +11,12 @@ RAGON_MESSENGER_BIN=$(linux_launcher) || exit 1
 export RAGON_MESSENGER_BIN RAGON_RELEASE_GATE=1
 prepare_run_python || exit 1
 cd "$RUN_REPO"
+# A Linux kit has no supervisor: its launcher offers `ragon server` on Windows and macOS only.
+if [[ -z ${RAGON_SUPERVISOR_BIN:-} ]]; then
+    target=${CARGO_TARGET_DIR:-$RUN_EVIDENCE/target}
+    cargo build -j "${CARGO_BUILD_JOBS:-4}" --manifest-path ragon-rs/supervisor/Cargo.toml --target-dir "$target" \
+        --bin ragon-supervisor --bin ragon-standin-engine || exit 1
+    export RAGON_SUPERVISOR_BIN=$target/debug/ragon-supervisor
+fi
 run_pytest 5 tests/test_messenger_bound_round_trip.py || exit 1
 finish_run
