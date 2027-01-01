@@ -357,6 +357,42 @@ def test_build_makes_the_capped_builder_builds_each_image_and_records_it(machine
     )
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6855: an existing builder keeps old caps")
+def test_a_builder_with_stale_caps_is_recreated_once_with_its_cache(monkeypatch, machine):
+    docker, _ = machine
+    docker.builder = True
+    options = 'memory="24g" memory-swap="24g" cpuset-cpus="0-11"'
+
+    def inspect(args):
+        return 0, (
+            "Name: ragon-swe-bench\nDriver: docker-container\n"
+            f"Nodes:\nName: ragon-swe-bench0\nDriver Options: {options}\n"
+        )
+
+    monkeypatch.setattr(docker, "_buildx_inspect", inspect)
+    settings = SweBenchSettings({"build_memory": "8g", "build_cpus": "2-5"})
+    name = swe_bench_settings.BUILDER_NAME
+
+    assert SweBenchImageBuilder.ensure_builder(settings)
+    assert docker.calls == [
+        ["buildx", "inspect", name],
+        ["buildx", "rm", "--force", "--keep-state", name],
+        [
+            "buildx",
+            "create",
+            "--name",
+            name,
+            "--driver",
+            "docker-container",
+            "--driver-opt",
+            "memory=8g,memory-swap=8g,cpuset-cpus=2-5",
+        ],
+    ]
+    options = 'cpuset-cpus="2-5" memory-swap="8g" memory="8g"'
+    assert SweBenchImageBuilder.ensure_builder(settings)
+    assert docker.calls[3:] == [["buildx", "inspect", name]]
+
+
 def test_the_agent_check_notes_a_permission_failure_without_failing_the_build(machine):
     docker, _ = machine
     docker.check_output = (
