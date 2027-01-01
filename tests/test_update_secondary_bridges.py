@@ -55,7 +55,20 @@ DOCKER: Final = """#!/bin/sh
 [ ! -e '{state}/container' ] || echo dreamference-matrix
 """
 TAILSCALE: Final = """#!/bin/sh
-[ ! -e '{state}/served' ] || echo '{{"Proxy": "http://127.0.0.1:6167"}}'
+state='{state}'
+[ ! -e "$state/tailscale-silent" ] || exit 1
+if [ "$*" = "serve status --json" ]; then
+  if [ -e "$state/admin-probe-error" ]; then
+    rm -f "$state/admin-probe-error"
+    echo garbled
+  elif [ -e "$state/served" ]; then
+    echo '{{"Web": {{"box.test:443": {{"Handlers": {{"/": {{"Proxy": "http://127.0.0.1:6167"}}}}}}}}}}'
+  else
+    echo '{{}}'
+  fi
+elif [ "$*" = "serve --https=443 off" ]; then
+  rm -f "$state/served"
+fi
 """
 MATRIX_STOPPED: Final = f"The Matrix bridge was stopped: {MOVED_TO}"
 
@@ -307,3 +320,76 @@ def test_the_chat_service_is_named_by_the_users_own_folder_whatever_codex_home_s
     said = update(node, codex_home=other)
     for text in (said, node.kept()):
         assert f"The Telegram bridge was stopped: {MOVED_TO}" in text
+
+
+def test_update_stops_a_socketless_route_in_the_configured_home(
+    tmp_path: Path, update: Callable[..., str]
+) -> None:
+    node = Node(tmp_path, SECONDARY)
+    for gone in (
+        node.home / ".config/systemd/user" / MATRIX,
+        node.state / "on" / MATRIX,
+        node.state / "container",
+    ):
+        gone.unlink()
+    codex_home = node.home / "custom"
+    chat = codex_home / "chat"
+    chat.mkdir(parents=True)
+    (chat / "matrix-admin.json").write_text('{"server_name": "box.test"}')
+    assert MATRIX_STOPPED in update(node, codex_home=codex_home)
+    assert not (node.state / "served").exists()
+    assert MATRIX_STOPPED in node.kept()
+
+
+def test_update_retries_when_the_real_matrix_admin_cannot_confirm_shutdown(
+    tmp_path: Path, update: Callable[..., str]
+) -> None:
+    node = Node(tmp_path, SECONDARY)
+    (node.state / "served").unlink()
+    state = str(node.state)
+    node._program(
+        tmp_path / "tools/docker",
+        "#!/bin/sh\n"
+        f"if [ \"$1\" = stop ]; then rm -f '{state}/container'; exit 0; fi\n"
+        f"[ ! -e '{state}/container' ] || echo dreamference-matrix\n",
+    )
+    node._program(
+        node.admin,
+        "#!/bin/sh\n"
+        f"if [ -e '{state}/fail-admin-once' ]; then "
+        f"rm -f '{state}/fail-admin-once'; touch '{state}/admin-probe-error'; fi\n"
+        f"exec '{sys.executable}' -c "
+        "'from dreamference.chat.matrix_homeserver import MatrixHomeserver; "
+        "raise SystemExit(MatrixHomeserver.stop())'\n",
+    )
+    node.mark("fail-admin-once")
+    said = update(node)
+    assert "Tailscale did not confirm" in said
+    assert "The Matrix bridge was stopped" not in said + node.kept()
+    assert not (node.state / "container").exists()
+    assert MATRIX_STOPPED in update(node)
+    assert node.kept().count(MATRIX_STOPPED) == 1
+
+
+def test_update_does_not_call_a_silent_tailscale_route_gone(
+    tmp_path: Path, update: Callable[..., str]
+) -> None:
+    node = Node(tmp_path, SECONDARY)
+    silent = node.mark("tailscale-silent")
+    said = update(node)
+    assert "The Matrix bridge was stopped" not in said + node.kept()
+    assert "Run `ragon-admin matrix stop`" in said
+    silent.unlink()
+    assert MATRIX_STOPPED in update(node)
+
+
+def test_update_does_not_move_bridges_if_the_migration_lock_fails(
+    tmp_path: Path, update: Callable[..., str]
+) -> None:
+    node = Node(tmp_path, SECONDARY)
+    node.moved.parent.parent.mkdir(parents=True)
+    node.moved.parent.touch()
+    said = update(node)
+    assert "Could not lock secondary bridge migration" in said
+    assert node.on() == {CHAT, MATRIX}
+    assert not node.asked_admin()
