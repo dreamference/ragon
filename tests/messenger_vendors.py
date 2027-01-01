@@ -299,6 +299,7 @@ class WeComApi(Phone):
     def __init__(self):
         super().__init__(WeComHandler)
         self.secret = "wecom-fixture-secret"
+        self.drafts = Queue()
 
     def say(self, text, *, user=PHONE):
         number = self.next_number()
@@ -323,8 +324,19 @@ class WeComHandler(PhoneHandler):
                     self.server.opened(socket)
             elif frame["cmd"] == "ping":
                 socket.send({"headers": {"req_id": request}, "errcode": 0})
-            elif frame["cmd"] == "aibot_respond_msg" and body["stream"]["finish"]:
-                self.server.got(request.partition(":")[0], body["stream"]["content"])
+            elif frame["cmd"] == "aibot_respond_msg":
+                stream = body["stream"]
+                if stream["finish"]:
+                    self.server.messages.put(
+                        {
+                            "chat_id": request.partition(":")[0],
+                            "text": stream["content"],
+                            "request": request,
+                            "stream_id": stream["id"],
+                        }
+                    )
+                else:
+                    self.server.drafts.put((request, stream["id"]))
 
 
 class WeChatApi(Phone):
@@ -399,17 +411,23 @@ class KakaoApi(Phone):
         with opener.open(request, timeout=10) as answer:
             self.said(user, json.loads(answer.read()))
 
-    def said(self, user, reply):
+    def said(self, user, reply, *, callback=False):
         """The texts of a skill reply; `useCallback` alone has none."""
         for output in reply.get("template", {}).get("outputs", []):
-            self.got(user, output.get("simpleText", {}).get("text", ""))
+            self.messages.put(
+                {
+                    "chat_id": user,
+                    "text": output.get("simpleText", {}).get("text", ""),
+                    "callback": callback,
+                }
+            )
 
 
 class KakaoHandler(PhoneHandler):
     """One callback, which Kakao takes once."""
 
     def do_POST(self):
-        self.server.said(self.path.split("/")[2], self.body())
+        self.server.said(self.path.split("/")[2], self.body(), callback=True)
         return self.reply(200, {"status": "SUCCESS"})
 
 

@@ -9,7 +9,9 @@ import json
 import secrets
 import shutil
 import sys
+import time
 from pathlib import Path
+from queue import Empty
 
 import messenger_node
 import pytest
@@ -43,11 +45,39 @@ def pair_and_ask(node, kind, messenger, paired=f"Paired to {messenger_node.USER}
     messenger.say(f"/pair {node.code(kind)}")
     messenger.wait_for(paired)
     for text in ("What is the capital of France?", "And of Spain?"):
-        question = node.question(text)
-        messenger.say(question)
-        messenger.wait_for(node.reply_to(question))
+        if isinstance(messenger, WeComApi):
+            question = ask_over_wecom_stream(node, messenger, text)
+        else:
+            question = node.question(text)
+            messenger.say(question)
+            answer = messenger.wait_for(node.reply_to(question))
+            if isinstance(messenger, KakaoApi):
+                assert answer["callback"], "the model answer did not arrive via the callback"
         assert node.model_read(question)
     assert not node.model_read(stranger)
+
+
+def ask_over_wecom_stream(node, messenger, text):
+    question = node.question(f"{text} {messenger_node.HOLD}")
+    node.server.release.clear()
+    messenger.say(question)
+    request = f"{messenger.PHONE}:{messenger.number}"
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                draft_request, stream_id = messenger.drafts.get(
+                    timeout=max(0, deadline - time.monotonic())
+                )
+            except Empty:
+                pytest.fail("the phone received no draft for the held answer")
+            if draft_request == request:
+                break
+    finally:
+        node.server.release.set()
+    answer = messenger.wait_for(node.reply_to(question))
+    assert (answer["request"], answer["stream_id"]) == (request, stream_id)
+    return question
 
 
 def test_a_paired_wechat_chat_gets_the_models_answer(claim, tmp_path):
