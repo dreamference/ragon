@@ -145,6 +145,7 @@ function Invoke-RestMethod {{ [pscustomobject]@{{ data = @([pscustomobject]@{{ o
 function Get-NetTCPConnection {{ [pscustomobject]@{{ OwningProcess = 4 }} }}
 function Get-Process {{ [pscustomobject]@{{ Modules = @([pscustomobject]@{{ ModuleName = '{module}' }}) }} }}
 . '{ROOT / "runs" / "920.ps1"}'
+exit $LASTEXITCODE
 """
     (tmp_path / "start.ps1").write_text(script)
     done = subprocess.run(
