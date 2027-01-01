@@ -1093,16 +1093,16 @@ class AdapterServing:
             answer.intent.close()
 
     @classmethod
-    def settle(cls, port: int, runs: Callable[[], bool | None]) -> None:
-        """Withdraws the list of a start that broke off, if its engine does not run.
+    def settle(cls, port: int, exists: Callable[[], bool | None]) -> None:
+        """Withdraws the list of a start that broke off, if its engine is gone.
 
         Every start, stop and removal asks this first, while the engine is as the start left it. A
         list is withdrawn only when it is one of those in question and Docker says that no engine of
-        the port runs. Nothing is asked when no start broke off, nor while it still runs.
+        the port exists. Nothing is asked when no start broke off, nor while it still runs.
 
         Args:
             port: The gate's public port.
-            runs: Whether the port's engine runs; None when that cannot be told, and then all stays
+            exists: Whether the port's engine exists; None when that cannot be told, and all stays
                 as it is until the next command.
         """
         path = cls.list_path(port)
@@ -1111,23 +1111,23 @@ class AdapterServing:
         try:
             with cls._list_locked(path):
                 left = cls._left_text(path)
-            if left is None or (running := runs()) is None:
+            if left is None or (present := exists()) is None:
                 return
             with cls._list_locked(path):
                 # Another start may have come while docker was asked.
                 if cls._left_text(path) == left:
-                    cls._settle_left(path, running)
+                    cls._settle_left(path, present)
         except OSError as error:
             say(f"⚠️  The adapter list of a start that broke off stays: {error}.")
 
     @classmethod
-    def _settle_left(cls, path: Path, running: bool) -> None:
+    def _settle_left(cls, path: Path, present: bool) -> None:
         """Ends what a start that broke off left on record, and its list if no engine has it."""
         intent = AdapterIntents.left(path)
         if intent is None:
             return
         with intent:
-            if not running:
+            if not present:
                 cls._remove_list(path, AdapterIntents.stamps(intent))
             AdapterIntents.end(intent)
 

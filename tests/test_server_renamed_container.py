@@ -33,7 +33,7 @@ class _Docker:
             listed = "".join(
                 f"{cid[:12]}\n"
                 for cid, n in self.names.items()
-                if ("-a" in command or cid in self.running)
+                if ("-a" in command or "--all" in command or cid in self.running)
                 and (
                     cid == wanted
                     if key == "id"
@@ -108,7 +108,6 @@ def test_a_record_of_a_container_that_is_gone_stops_what_has_the_name(monkeypatc
     assert docker.running == set()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #4932: recovery misses the engine")
 @pytest.mark.parametrize("renamed", [False, True], ids=["stopped", "renamed-stop-refused"])
 def test_adapter_recovery_keeps_the_list_of_an_extant_server(monkeypatch, renamed):
     docker = _renamed(monkeypatch, another=False)

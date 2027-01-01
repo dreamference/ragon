@@ -3018,7 +3018,7 @@ class VLLMServerManager:
         # runs keeps its names and its gate's list until `_launch()` has removed it.
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
-        AdapterServing.settle(port, lambda: self._runs(f"dreamference-vllm-{port}"))
+        AdapterServing.settle(port, lambda: self._engine_exists(f"dreamference-vllm-{port}"))
         serve_adapters = AdapterServing.prepare(
             model, docker_image, gate and not api_key, engine, port=port
         )
@@ -3251,8 +3251,8 @@ class VLLMServerManager:
         """Withdraws the gate's list once no engine is left of a start that broke off.
 
         The list names what the removed engine had, or what this one was to have. While docker does
-        not say whether an engine runs, or the old one may only have been stopped, the list stays in
-        question for the next command on this port (`AdapterServing.settle`).
+        not say whether an engine exists, the list stays in question for the next command on this
+        port (`AdapterServing.settle`).
 
         Args:
             container_name: The engine's container.
@@ -3262,11 +3262,11 @@ class VLLMServerManager:
 
         if not self.old_engine_gone and getattr(self.adapter_start, "intent", None) is None:
             return
-        runs = self._runs(container_name)
-        if runs is False and self.old_engine_gone:
+        exists = self._engine_exists(container_name)
+        if exists is False and self.old_engine_gone:
             settled = AdapterServing.unserve(self.adapter_start, port)
         else:
-            settled = bool(runs)
+            settled = bool(exists)
         if settled:
             self._conclude_adapters(port)
 
@@ -3429,19 +3429,25 @@ class VLLMServerManager:
         self.psi_guard_running = False
 
     @staticmethod
-    def _runs(container_name: str) -> bool | None:
-        """Whether docker says that a container of this name runs; None when it does not answer."""
-        try:
-            running = subprocess.run(
-                ["docker", "ps", "-q", "--filter", f"name=^/{container_name}$"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return bool(running.stdout.strip()) if running.returncode == 0 else None
+    def _engine_exists(container_name: str) -> bool | None:
+        """Whether the engine is still registered with Docker, including stopped or renamed ones."""
+        for target in ContainerRecord.targets(container_name):
+            wanted = f"name=^/{target}$" if target == container_name else f"id={target}"
+            try:
+                listed = subprocess.run(
+                    ["docker", "ps", "-q", "--all", "--filter", wanted],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if listed.returncode != 0:
+                return None
+            if listed.stdout.strip():
+                return True
+        return False
 
     @staticmethod
     def _remove_container(container_name: str) -> str:
@@ -3687,7 +3693,7 @@ class VLLMServerManager:
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
         # First: once this has ended the engine, nobody can tell whether it ever ran.
-        AdapterServing.settle(port, lambda: self._runs(container_name))
+        AdapterServing.settle(port, lambda: self._engine_exists(container_name))
         # Disarmed only once docker says that it is gone: a stop can be refused or cut off, and the
         # server then runs on. Pressure that lasts through a stop still ends the container.
         for target in [container_id] if container_id else ContainerRecord.targets(container_name):
@@ -3726,7 +3732,7 @@ class VLLMServerManager:
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
         # First: once this has ended the engine, nobody can tell whether it ever ran.
-        AdapterServing.settle(port, lambda: self._runs(container_name))
+        AdapterServing.settle(port, lambda: self._engine_exists(container_name))
         for target in ContainerRecord.targets(container_name):
             if problem := self._remove_container(target):
                 raise SystemExit(

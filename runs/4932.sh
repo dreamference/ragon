@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=5
+# needs=none
 # Adapter library without the right to make symbolic links, and with overlapping starts. No model,
 # engine or container is started. Needs the development Python environment; run it with Git Bash on
 # Windows, where the ordinary account's own refusal of a link takes the place of the stand-in.
@@ -23,6 +24,7 @@ python -m pytest -q -rs --basetemp "$work/pytest" \
     tests/test_adapter_serving.py \
     tests/test_adapter_remove_withdraws.py \
     tests/test_adapter_refusal_branches.py \
+    tests/test_server_renamed_container.py \
     tests/test_file_lock.py \
     tests/test_model_gate_claude.py | tee "$work/pytest.log"
 
