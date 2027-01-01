@@ -718,12 +718,12 @@ describe("the session and the trust root", () => {
     const openssl = (...args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "ignore" });
     openssl("ecparam", "-name", "prime256v1", "-out", "fixture-curve.pem");
     for (const name of ["cluster", "machine", "stranger"]) {
-      openssl("req", "-x509", "-newkey", "ec:fixture-curve.pem", "-nodes", "-days", "1", "-subj", `/CN=${name}`, "-keyout", `${name}.key`, "-out", `${name}.pem`);
+      openssl("req", "-x509", "-sha256", "-newkey", "ec:fixture-curve.pem", "-nodes", "-days", "1", "-subj", `/CN=${name}`, "-keyout", `${name}.key`, "-out", `${name}.pem`);
     }
     const signer = who === "a stranger" ? "stranger" : "machine";
     fs.writeFileSync(path.join(dir, "ext"), "subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n");
-    openssl("req", "-new", "-newkey", "ec:fixture-curve.pem", "-nodes", "-subj", "/CN=page", "-keyout", "page.key", "-out", "page.csr");
-    openssl("x509", "-req", "-in", "page.csr", "-CA", `${signer}.pem`, "-CAkey", `${signer}.key`, "-CAcreateserial", "-days", "1", "-extfile", "ext", "-out", "page.pem");
+    openssl("req", "-new", "-sha256", "-newkey", "ec:fixture-curve.pem", "-nodes", "-subj", "/CN=page", "-keyout", "page.key", "-out", "page.csr");
+    openssl("x509", "-req", "-sha256", "-in", "page.csr", "-CA", `${signer}.pem`, "-CAkey", `${signer}.key`, "-CAcreateserial", "-days", "1", "-extfile", "ext", "-out", "page.pem");
     const asked: string[] = [];
     const read = (file: string) => fs.readFileSync(path.join(dir, file));
     const primary = https.createServer({ key: read("page.key"), cert: read("page.pem") }, (req, res) => {
