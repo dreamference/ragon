@@ -200,7 +200,7 @@ def test_an_answer_signal_does_not_deliver(claim, tmp_path):
         until(lambda: any(answer in each for each in signal.sent()), 60, "no answer was tried")
         status = signal.folder / "status.json"
         told = "could not send to Signal: "
-        until(lambda: told in status.read_text(), 30, "the status does not have the refusal")
+        until(lambda: status.is_file() and told in status.read_text(), 30, "no refusal in status")
         log = (node.home / "serve.log").read_text()
         assert told in log, "the refused answer is not in the log"
         for where, text in (("log", log), ("status", status.read_text())):
