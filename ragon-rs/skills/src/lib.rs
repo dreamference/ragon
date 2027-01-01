@@ -826,6 +826,43 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), typo);
     }
 
+    #[test]
+    fn enable_reports_catalogue_errors_without_writable_settings() {
+        let fixture = Fixture::new("enable-catalogue-errors");
+        fixture.skill(".hermes/skills/hidden", "hidden", "");
+        let broken = fixture.skill(".ragon/skills/broken", "broken", "");
+        std::fs::write(broken.join("SKILL.md"), "no frontmatter").unwrap();
+        let machine = fixture.machine();
+        let file = Settings::path(&machine.codex_home);
+        let source_off = "[sources]\nhermes = false\n";
+        std::fs::write(&file, source_off).unwrap();
+        let lock = machine.codex_home.join(".ragon-skills.toml.lock");
+        std::fs::create_dir(&lock).unwrap();
+
+        let missing = enable(&machine, "missing");
+        let hidden = enable(&machine, "hidden");
+        let unreadable = enable(&machine, "broken");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), source_off);
+
+        std::fs::remove_dir(&lock).unwrap();
+        let malformed = "disabled = [";
+        std::fs::write(&file, malformed).unwrap();
+        let missing_with_malformed_settings = enable(&machine, "missing");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), malformed);
+
+        let missing_error = Err("missing: no such skill (ragon skill list --all)".to_string());
+        assert_eq!(
+            (missing, hidden, unreadable, missing_with_malformed_settings, lock.exists()),
+            (
+                missing_error.clone(),
+                Err("hidden's source is switched off: ragon skill source hermes on".to_string()),
+                Err("broken cannot be offered: no frontmatter block (--- … ---) at the top".to_string()),
+                missing_error,
+                false,
+            ),
+        );
+    }
+
     /// #6204: `ragon skill disable` writes through a linked `ragon-skills.toml`.
     #[cfg(unix)]
     #[test]
