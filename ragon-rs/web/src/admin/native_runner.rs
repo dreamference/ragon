@@ -2246,11 +2246,11 @@ fn save_receipts(home: &Path, map: &Map<String, Value>) -> std::io::Result<()> {
     atomic_write_json(&receipts_path(home), &Value::Object(map.clone()))
 }
 
-/// The job index to be written back, on the same terms as `receipts_to_change`.
+/// The job index to be written back, on the same terms as `receipts_to_change`: a list of rows.
 fn index_to_change(home: &Path) -> Option<Vec<Value>> {
     match ragon_airgapped::read_file(&index_path(home)) {
         None => Some(Vec::new()),
-        Some(text) => serde_json::from_str(&text.ok()?).ok(),
+        Some(text) => serde_json::from_str(&text.ok()?).ok().filter(|rows: &Vec<Value>| rows.iter().all(Value::is_object)),
     }
 }
 
@@ -2315,9 +2315,9 @@ fn upsert_index_entry(home: &Path, record: &Value) -> std::io::Result<Value> {
     Ok(projected)
 }
 
-fn job_owner_in_index(home: &Path, job_id: &str) -> Option<String> {
-    load_index(home)
-        .into_iter()
+fn job_owner_in_index(index: &[Value], job_id: &str) -> Option<String> {
+    index
+        .iter()
         .find(|e| e.get("id").and_then(Value::as_str) == Some(job_id))
         .and_then(|e| e.get("node").and_then(Value::as_str).map(str::to_string))
 }
@@ -2443,7 +2443,10 @@ fn job_receipt(home: &Path, request: &Value, reserve: bool) -> Value {
             return refused(BUSY_UNREADABLE_MSG, "ownership");
         }
         if let Some(job_id) = existing.get("job").and_then(Value::as_str) {
-            if let Some(owner) = job_owner_in_index(home, job_id)
+            let Some(index) = index_to_change(home) else {
+                return refused(BUSY_UNREADABLE_MSG, "ownership");
+            };
+            if let Some(owner) = job_owner_in_index(&index, job_id)
                 && owner != node
             {
                 return refused(BUSY_UNREADABLE_MSG, "ownership");
@@ -2472,13 +2475,15 @@ fn job_index_op(home: &Path, op: &str, request: &Value) -> Value {
     let Some(record) = request.get("record").filter(|v| valid_index_record(v)) else {
         return refused(BAD_REQUEST_MSG, "request");
     };
+    // Bound only once the index has the job, and held until then.
+    let mut binding = None;
     if op == "job.index"
         && let Some(raw_key) = request.get("requestKey")
     {
         let Some(key) = raw_key.as_str().filter(|s| valid_hex_len(s, 64)) else {
             return refused(BAD_REQUEST_MSG, "request");
         };
-        let Ok(_held) = hold_store(home, "receipts") else {
+        let Ok(held) = hold_store(home, "receipts") else {
             return refused(BUSY_UNREADABLE_MSG, "ownership");
         };
         let Some(mut receipts) = receipts_to_change(home) else {
@@ -2502,14 +2507,17 @@ fn job_index_op(home: &Path, op: &str, request: &Value) -> Value {
             key.to_string(),
             json!({ "node": rec_node, "action": rec_action, "job": rec_id }),
         );
-        if save_receipts(home, &receipts).is_err() {
-            return refused(BUSY_UNREADABLE_MSG, "ownership");
-        }
+        binding = Some((held, receipts));
     }
-    match upsert_index_entry(home, record) {
-        Ok(entry) => json!({ "ok": true, "entry": entry }),
-        Err(_) => refused(BUSY_UNREADABLE_MSG, "ownership"),
+    let Ok(entry) = upsert_index_entry(home, record) else {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    };
+    if let Some((_held, receipts)) = &binding
+        && save_receipts(home, receipts).is_err()
+    {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
     }
+    json!({ "ok": true, "entry": entry })
 }
 
 fn job_unknown_op(home: &Path, request: &Value) -> Value {
@@ -2648,10 +2656,13 @@ fn job_start_with(home: &Path, request: &Value, write: impl Fn(&Path, &Value) ->
     {
         return answer;
     }
-    // Before the job's record is written: a refused start leaves none behind.
-    if index_to_change(home).is_none() {
+    // Held from here to the row: no other process changes the index in between.
+    let Ok(index_held) = hold_store(home, "index") else {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
-    }
+    };
+    let Some(index) = index_to_change(home) else {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    };
     let job_id = format!("{:016x}", rand::random::<u64>());
     let record = json!({
         "id": job_id,
@@ -2664,19 +2675,27 @@ fn job_start_with(home: &Path, request: &Value, write: impl Fn(&Path, &Value) ->
         "state": "running",
     });
     let rec_path = jobs_dir(home).join(format!("{job_id}.json"));
-    if write(&rec_path, &record).is_err() || upsert_index_entry(home, &record).is_err()
+    let mut listed = index.clone();
+    listed.push(index_projection(&record));
+    let mut written = write(&rec_path, &record).and_then(|()| write(&index_path(home), &Value::Array(listed)));
+    if written.is_ok()
+        && let Some(key) = req_key
     {
-        return refused(BUSY_UNREADABLE_MSG, "ownership");
-    }
-    if let Some(key) = req_key {
         receipts.insert(
             key,
             json!({ "node": node, "action": action, "job": job_id }),
         );
-        if write(&receipts_path(home), &Value::Object(receipts)).is_err() {
-            return refused(BUSY_UNREADABLE_MSG, "ownership");
+        written = write(&receipts_path(home), &Value::Object(receipts));
+        if written.is_err() {
+            let _ = write(&index_path(home), &Value::Array(index));
         }
     }
+    if written.is_err() {
+        // A refused start leaves nothing behind: no job runs that could end it.
+        let _ = std::fs::remove_file(&rec_path);
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    }
+    drop(index_held);
     drop(held);
     spawn_detached_job(home, &job_id);
     json!({ "ok": true, "job": job_id, "record": scrub_job_record(record) })
@@ -2842,7 +2861,10 @@ fn job_list_op(home: &Path, request: &Value) -> Value {
         Some(Value::String(s)) if valid_node_id(s) => Some(s.as_str()),
         Some(_) => return refused(BAD_REQUEST_MSG, "request"),
     };
-    let jobs: Vec<Value> = load_index(home)
+    let Some(index) = index_to_change(home) else {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    };
+    let jobs: Vec<Value> = index
         .into_iter()
         .filter(|row| match filter_node {
             Some(wanted) => row.get("node").and_then(Value::as_str) == Some(wanted),
@@ -4114,7 +4136,6 @@ mod tests {
 
     /// Tracker #4977: a job index or request receipts that cannot be read are not written over.
     #[test]
-    #[should_panic(expected = "bug #4977")]
     fn jobs_4977_an_unreadable_store_is_refused_and_left_as_it_is() {
         let node = "11111111-1111-4111-8111-111111111111";
         let row = json!({ "id": "0123456789abcdef", "node": node, "action": "chat.stop",
@@ -4177,7 +4198,6 @@ mod tests {
 
     /// Tracker #4977: a start that cannot write one of its files leaves none of it behind.
     #[test]
-    #[should_panic(expected = "bug #4977")]
     fn jobs_4977_a_start_that_cannot_be_written_down_leaves_nothing_behind() {
         let node = "11111111-1111-4111-8111-111111111111";
         let request = json!({ "op": "job.start", "node": node, "action": "diag.bundle", "inputs": { "node": node },
@@ -4210,7 +4230,6 @@ mod tests {
 
     /// Tracker #4977: no other process changes the index between a start's check of it and its row.
     #[test]
-    #[should_panic(expected = "bug #4977")]
     fn jobs_4977_a_start_holds_the_index_from_its_check_to_its_row() {
         let home = temp_home("start-holds");
         let node = "11111111-1111-4111-8111-111111111111";
