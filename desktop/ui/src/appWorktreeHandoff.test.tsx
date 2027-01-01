@@ -67,6 +67,8 @@ let storedPrefs: Record<string, unknown>;
 let onTurnStart: ((params: Record<string, unknown>) => void) | null;
 let firstMain: (message: Sent) => unknown;
 let otherChat: boolean;
+/** May answer a request in place of the server below, also later; a refusal is the server's error. */
+let serverAnswers: (request: Request) => unknown;
 
 beforeEach(() => {
   localStorage.clear();
@@ -90,6 +92,7 @@ beforeEach(() => {
   onTurnStart = null;
   firstMain = () => undefined;
   otherChat = false;
+  serverAnswers = () => undefined;
 }, 60_000);
 
 afterEach(async () => {
@@ -198,7 +201,10 @@ async function open(): Promise<void> {
         const request = message.message as Request;
         if (request.id === undefined || !request.method) return undefined;
         requests.push(request);
-        queueMicrotask(() => say({ id: request.id, result: answers(request.method, request.params) }));
+        Promise.resolve(serverAnswers(request)).then(
+          (given) => say({ id: request.id, result: given ?? answers(request.method, request.params) }),
+          (error: Error) => say({ id: request.id, error: { code: -32000, message: error.message } }),
+        );
         return undefined;
       }
       return null;
@@ -337,6 +343,353 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     expect(linked?.location).toBe("worktree");
     expect(fs.readFileSync(path.join(linked!.checkout, "a.txt"), "utf8")).toBe("alpha\npending\n");
     expect(fs.readFileSync(path.join(linked!.checkout, "note.txt"), "utf8")).toBe("draft\n");
+  });
+
+  it.fails("queues a second message sent while the first is still being sent, and a repeated Enter once (bug #6311)", async () => {
+    storedPrefs.followUp = "queue";
+    // The first message is held where the main process reserves its chat, before its words leave the composer.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let reserving = 0;
+    firstMain = async (message) => {
+      if (message.type === "worktree/reservation" && message.operation === "use" && ++reserving === 1) await held;
+      return undefined;
+    };
+    await open();
+    await openChat();
+    await act(async () => say({
+      method: "turn/started",
+      params: { threadId: "thread-0", turn: { id: "turn-0", items: [], status: "inProgress", error: null } },
+    }));
+    const queued = () => requests.filter((request) => request.method === "thread/queue/add").map((request) => request.params.input);
+    const words = (text: string) => [{ type: "text", text, text_elements: [] }];
+    const area = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    const enter = () => act(async () => {
+      area.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    try {
+      await act(async () => typeText(area, "Then add a line to the changelog."));
+      await enter();
+      await vi.waitFor(() => expect(reserving).toBe(1));
+      await enter();
+      await act(async () => typeText(area, "Then run the whole suite."));
+      await enter();
+    } finally {
+      await act(async () => release());
+    }
+    await vi.waitFor(() => expect(queued()).toEqual([words("Then add a line to the changelog."), words("Then run the whole suite.")]));
+    await vi.waitFor(() => expect(area.value).toBe(""));
+    expect(queued()).toHaveLength(2);
+  });
+
+  describe("a Send while the one before is still on its way (#6311)", () => {
+    /** Holds, or refuses, the nth answer of the main process to `type`. */
+    function held(type: string, nth = 1) {
+      let answer = { release: () => {}, refuse: (_why: string) => {} };
+      const wait = new Promise<void>((resolve, reject) => {
+        answer = { release: resolve, refuse: (why) => reject(new Error(why)) };
+      });
+      wait.catch(() => undefined);
+      const before = firstMain;
+      let asked = 0;
+      firstMain = async (message) => {
+        const use = message.type !== "worktree/reservation" || message.operation === "use";
+        if (message.type === type && use && ++asked === nth) await wait;
+        return before(message);
+      };
+      return { ...answer, asked: () => vi.waitFor(() => expect(asked).toBeGreaterThanOrEqual(nth)) };
+    }
+    const box = () => host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    const write = (text: string) => act(async () => typeText(box(), text));
+    const enter = () => act(async () => {
+      box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    const paste = (name: string) => act(async () => {
+      box().dispatchEvent(Object.assign(new Event("paste", { bubbles: true, cancelable: true }), {
+        clipboardData: { files: [new File(["x"], name, { type: "image/png" })], getData: () => "" },
+      }));
+    });
+    const chips = () => [...host.querySelectorAll(".attachment-name")].map((name) => name.textContent);
+    /** Time for a message that does not wait its turn to reach the server. */
+    const aWhile = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+    const toldBy = (method: string) => requests.filter((request) => request.method === method)
+      .map((request) => (request.params.input as { type: string; text?: string; path?: string }[]).map((item) => item.text ?? item.path));
+    const queued = () => toldBy("thread/queue/add");
+
+    beforeEach(() => {
+      storedPrefs.followUp = "queue";
+      firstMain = (message) => (message.type === "work/attach" ? { path: `/pictures/${String(message.name)}` } : undefined);
+    });
+
+    async function openRunning(): Promise<void> {
+      await open();
+      await openChat();
+      await act(async () => say({
+        method: "turn/started",
+        params: { threadId: "thread-0", turn: { id: "turn-0", items: [], status: "inProgress", error: null } },
+      }));
+    }
+
+    it.fails("goes after it, also when its picture takes longer to store (bug #6311)", async () => {
+      const upload = held("work/attach");
+      await openRunning();
+      await write("Look at the picture.");
+      await paste("first.png");
+      await enter();
+      await upload.asked();
+      await write("Then run the whole suite.");
+      await enter();
+      await aWhile();
+      const early = queued();
+      await act(async () => upload.release());
+      await vi.waitFor(() => expect(queued()).toHaveLength(2));
+      expect(early).toEqual([]);
+      expect(queued()).toEqual([["Look at the picture.", "/pictures/first.png"], ["Then run the whole suite."]]);
+    });
+
+    it.fails("keeps its own picture (bug #6311)", async () => {
+      const reservation = held("worktree/reservation");
+      await openRunning();
+      await write("Add a line to the changelog.");
+      await enter();
+      await reservation.asked();
+      await write("Look at the picture.");
+      await paste("second.png");
+      await enter();
+      await act(async () => reservation.release());
+      await vi.waitFor(() => expect(queued()).toHaveLength(2));
+      expect(queued()).toEqual([["Add a line to the changelog."], ["Look at the picture.", "/pictures/second.png"]]);
+      expect(chips()).toEqual([]);
+    });
+
+    it.fails("keeps its own long paste (bug #6311)", async () => {
+      const reservation = held("worktree/reservation");
+      await openRunning();
+      await write("Add a line to the changelog.");
+      await enter();
+      await reservation.asked();
+      await write("Look at the log.");
+      await act(async () => {
+        box().dispatchEvent(Object.assign(new Event("paste", { bubbles: true, cancelable: true }), {
+          clipboardData: { files: [], getData: () => "a line of the log\n".repeat(500) },
+        }));
+      });
+      await enter();
+      await act(async () => reservation.release());
+      await vi.waitFor(() => expect(queued()).toHaveLength(2));
+      expect(queued()[0]).toEqual(["Add a line to the changelog."]);
+      expect(queued()[1][0]).toMatch(/^Look at the log\.[^]*a line of the log/);
+    });
+
+    it.fails("is sent when it has the same words and another picture (bug #6311)", async () => {
+      const reservation = held("worktree/reservation");
+      await openRunning();
+      await write("Look at this.");
+      await paste("first.png");
+      await enter();
+      await reservation.asked();
+      await write("Look at this.");
+      await paste("second.png");
+      await enter();
+      await act(async () => reservation.release());
+      await vi.waitFor(() => expect(queued()).toHaveLength(2));
+      expect(queued()).toEqual([["Look at this.", "/pictures/first.png"], ["Look at this.", "/pictures/second.png"]]);
+    });
+
+    it.fails("leaves the refused one in the composer, words and picture (bug #6311)", async () => {
+      const reservation = held("worktree/reservation");
+      await openRunning();
+      await write("Look at the picture.");
+      await paste("first.png");
+      await enter();
+      await reservation.asked();
+      await write("Then run the whole suite.");
+      await enter();
+      await act(async () => reservation.refuse("the checkout is in use"));
+      await vi.waitFor(() => expect(queued()).toEqual([["Then run the whole suite."]]));
+      await vi.waitFor(() => expect(host.textContent).toContain("the checkout is in use"));
+      expect(box().value).toBe("Look at the picture.");
+      expect(chips()).toEqual(["first.png"]);
+    });
+
+    it.fails("comes back after the first when both are refused, before what was typed since (bug #6311)", async () => {
+      const first = held("worktree/reservation");
+      const second = held("worktree/reservation", 2);
+      await openRunning();
+      await write("Add a line to the changelog.");
+      await enter();
+      await first.asked();
+      await write("Then run the whole suite.");
+      await enter();
+      await write("And one more");
+      second.refuse("the checkout is in use");
+      await act(async () => first.refuse("the checkout is in use"));
+      await vi.waitFor(() => expect(box().value).toBe("Add a line to the changelog.\n\nThen run the whole suite.\n\nAnd one more"));
+      expect(queued()).toEqual([]);
+    });
+
+    it.fails("does not lend a new chat's first message its picture (bug #6311)", async () => {
+      const reservation = held("worktree/reservation");
+      await open();
+      await click(titled(host, ".project h2", repo), "the folder");
+      await write("Start the change.");
+      await enter();
+      await reservation.asked();
+      await write("Look at the picture.");
+      await paste("second.png");
+      await act(async () => reservation.release());
+      await vi.waitFor(() => expect(toldBy("turn/start")).toHaveLength(1));
+      expect(toldBy("turn/start")).toEqual([["Start the change."]]);
+      expect(requests.filter((request) => request.method === "thread/start")).toHaveLength(1);
+    });
+
+    it.fails("reaches its chat when another chat is opened meanwhile (bug #6311)", async () => {
+      otherChat = true;
+      const reservation = held("worktree/reservation");
+      await openRunning();
+      await write("Add a line to the changelog.");
+      await enter();
+      await reservation.asked();
+      await write("Look at the picture.");
+      await paste("second.png");
+      await enter();
+      await openChat("thread-other");
+      await act(async () => reservation.release());
+      await vi.waitFor(() => expect(queued()).toHaveLength(2));
+      expect(queued()).toEqual([["Add a line to the changelog."], ["Look at the picture.", "/pictures/second.png"]]);
+      expect(requests.filter((request) => request.method === "thread/queue/add").map((request) => request.params.threadId)).toEqual(["thread-0", "thread-0"]);
+      expect(toldBy("turn/start")).toEqual([]);
+    });
+
+    it.fails("stays in the composer while a new chat's first message waits (bug #6311)", async () => {
+      const reservation = held("worktree/reservation");
+      await open();
+      await click(titled(host, ".project h2", repo), "the folder");
+      await write("Start the change.");
+      await enter();
+      await reservation.asked();
+      await write("Then run the whole suite.");
+      await enter();
+      await aWhile();
+      expect(box().value).toBe("Then run the whole suite.");
+      await act(async () => reservation.release());
+      await vi.waitFor(() => expect(toldBy("turn/start")).toHaveLength(1));
+      await aWhile();
+      expect(toldBy("turn/start")).toEqual([["Start the change."]]);
+      expect(requests.filter((request) => request.method === "thread/start")).toHaveLength(1);
+    });
+
+    it.fails("comes back after the first when the server refuses both, before what was typed since (bug #6311)", async () => {
+      await openRunning();
+      serverAnswers = (request) => (request.method === "thread/queue/add" ? new Promise((_resolve, reject) => { refusals.push(reject); }) : undefined);
+      const refusals: ((why: Error) => void)[] = [];
+      await write("Look at the picture.");
+      await paste("first.png");
+      await enter();
+      await vi.waitFor(() => expect(refusals).toHaveLength(1));
+      await write("Then run the whole suite.");
+      await paste("second.png");
+      await enter();
+      await write("And one more");
+      await act(async () => refusals[0](new Error("the queue is full")));
+      await vi.waitFor(() => expect(refusals).toHaveLength(2));
+      await act(async () => refusals[1](new Error("the queue is full")));
+      await vi.waitFor(() => expect(box().value).toBe("Look at the picture.\n\nThen run the whole suite.\n\nAnd one more"));
+      expect(chips()).toEqual(["first.png", "second.png"]);
+    });
+
+    it.fails("steers the turn that the first one started, which did not run at its own Enter (bug #6311)", async () => {
+      storedPrefs.followUp = "steer";
+      let answer = (_turn: unknown) => {};
+      await open();
+      await openChat();
+      serverAnswers = (request) => (request.method === "turn/start" ? new Promise((resolve) => { answer = resolve; }) : undefined);
+      await write("Add a line to the changelog.");
+      await enter();
+      await vi.waitFor(() => expect(toldBy("turn/start")).toHaveLength(1));
+      await write("Then run the whole suite.");
+      await enter();
+      // The answer comes before the server says that the turn started.
+      await act(async () => answer({ turn: { id: "turn-7", items: [], status: "inProgress", error: null } }));
+      await vi.waitFor(() => expect(toldBy("turn/steer")).toEqual([["Then run the whole suite."]]));
+      expect(requests.find((request) => request.method === "turn/steer")!.params.expectedTurnId).toBe("turn-7");
+      expect(toldBy("turn/start")).toHaveLength(1);
+    });
+
+    it.fails("starts a turn when the one that ran at its Enter has ended, also before that is drawn (bug #6311)", async () => {
+      const reservation = held("worktree/reservation");
+      await openRunning();
+      await write("Add a line to the changelog.");
+      await enter();
+      await reservation.asked();
+      await act(async () => {
+        say({ method: "turn/completed", params: { threadId: "thread-0", turn: { id: "turn-0", items: [], status: "completed", error: null } } });
+        reservation.release();
+        // Nothing is drawn until this act ends.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+      await vi.waitFor(() => expect(toldBy("turn/start")).toEqual([["Add a line to the changelog."]]));
+      expect(queued()).toEqual([]);
+    });
+
+    it.fails("goes after a new chat's first message, which is not answered yet (bug #6311)", async () => {
+      let answer = (_turn: unknown) => {};
+      await open();
+      serverAnswers = (request) => (request.method === "turn/start" ? new Promise((resolve) => { answer = resolve; }) : undefined);
+      await click(titled(host, ".project h2", repo), "the folder");
+      await write("Start the change.");
+      await enter();
+      await vi.waitFor(() => expect(toldBy("turn/start")).toHaveLength(1));
+      await write("Then run the whole suite.");
+      await enter();
+      await aWhile();
+      expect(queued()).toEqual([]);
+      expect(box().value).toBe("");
+      await act(async () => answer({ turn: { id: "turn-7", items: [], status: "inProgress", error: null } }));
+      await vi.waitFor(() => expect(queued()).toEqual([["Then run the whole suite."]]));
+      expect(requests.find((request) => request.method === "thread/queue/add")!.params.threadId).toBe("thread-new");
+    });
+
+    it.fails("waits behind /init, whose turn it then finds (bug #6311)", async () => {
+      const reservation = held("worktree/reservation");
+      await open();
+      await openChat();
+      serverAnswers = (request) => (request.method === "turn/start" ? { turn: { id: "turn-7", items: [], status: "inProgress", error: null } } : undefined);
+      await submitComposer("/init");
+      await reservation.asked();
+      await write("Then run the whole suite.");
+      await enter();
+      await aWhile();
+      expect(queued()).toEqual([]);
+      await act(async () => reservation.release());
+      await vi.waitFor(() => expect(queued()).toEqual([["Then run the whole suite."]]));
+      expect(toldBy("turn/start")).toHaveLength(1);
+      expect(box().value).toBe("");
+    });
+
+    it.fails("typed while a command waits for the checkout is not cleared with the command (bug #6311)", async () => {
+      const reservation = held("worktree/reservation");
+      await open();
+      await openChat();
+      await submitComposer("/init");
+      await reservation.asked();
+      await write("Then run the whole suite.");
+      await act(async () => reservation.release());
+      await vi.waitFor(() => expect(toldBy("turn/start")).toHaveLength(1));
+      expect(box().value).toBe("Then run the whole suite.");
+    });
+
+    it.fails("typed while a picked command waits is kept when the command is refused (bug #6311)", async () => {
+      const reservation = held("worktree/reservation");
+      await openRunning();
+      await write("/init");
+      await enter();
+      await reservation.asked();
+      await write("Then run the whole suite.");
+      await act(async () => reservation.refuse("the checkout is in use"));
+      await vi.waitFor(() => expect(host.textContent).toContain("the checkout is in use"));
+      expect(box().value).toBe("/init\n\nThen run the whole suite.");
+    });
   });
 
   it("holds Send from a second chat in the same checkout during a move (#6311)", async () => {
