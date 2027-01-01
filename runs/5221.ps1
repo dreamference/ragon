@@ -48,6 +48,9 @@ if not v8:
     sys.exit("Could not verify the V8 build input")
 (fixture / "codex-env.json").write_text(json.dumps({**RELEASE_PROFILE_OVERRIDES, **v8}))
 '@ | Set-Content -LiteralPath $prepare -Encoding utf8 -ErrorAction Stop
+    # The builder prints signs that the console's own code page does not have.
+    $env:PYTHONUTF8 = '1'
+    $env:PYTHONIOENCODING = 'utf-8'
     Invoke-Logged 'prepare.log' python3 @($prepare, $checkout, $fixture)
     $settings = Get-Content -Raw -LiteralPath (Join-Path $fixture 'codex-env.json') | ConvertFrom-Json
     foreach ($setting in $settings.PSObject.Properties) {
