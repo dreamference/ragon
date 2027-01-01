@@ -597,7 +597,7 @@ def _bind_late_gate_holder(holder, port):
     from dreamference.vllm_server.model_gate import ModelGate
 
     gate_address = ModelGate.public_address()
-    holder.bind((LOCAL, port))
+    holder.bind((gate_address, port))
     holder.listen()
     bound_address = holder.getsockname()[0]
     if bound_address != gate_address:
@@ -630,19 +630,7 @@ def _run_with_gate_start_failure(port, late_holder, containers, enabled, active,
     return subprocess.CompletedProcess(command, status, stdout, stderr)
 
 
-@pytest.mark.parametrize(
-    "late_bind",
-    [
-        pytest.param(
-            True,
-            id="late-bind",
-            marks=pytest.mark.xfail(
-                strict=True, raises=LateGateBindScopeError, reason="bug #7065: wrong bind scope"
-            ),
-        ),
-        pytest.param(False, id="engine-fallback"),
-    ],
-)
+@pytest.mark.parametrize("late_bind", [True, False], ids=["late-bind", "engine-fallback"])
 def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(
     tmp_path, monkeypatch, capsys, late_bind
 ):

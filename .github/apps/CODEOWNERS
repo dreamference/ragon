@@ -3757,3 +3757,4 @@
 /tests/test_node_state_folder.py                      @dreamference/quality
 /tests/test_run_script_4925_drill.py                  @dreamference/quality
 /tests/test_sidecar_refused_uploads.py                @dreamference/quality
+/runs/7065.sh @dreamference/nodes
