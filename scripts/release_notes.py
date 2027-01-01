@@ -359,7 +359,8 @@ def _table_has_sources(
     if model_columns:
         # A source cell can identify one otherwise unlinked figure.
         missing = sum(
-            _figure_cell(cell, model) and not _links_to_source(cell) for model, cell in model_columns
+            _figure_cell(cell, model) and not _links_to_source(cell)
+            for model, cell in model_columns
         )
         return missing <= int(row_source)
     if row_source:
