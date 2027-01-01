@@ -3112,6 +3112,44 @@ def test_setup_output_in_the_worktree_is_there_for_the_second_job(job_node):
     assert outcomes == [(1, message), (1, message)]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6288: a checkout dirty before setup is refused")
+def test_a_checkout_that_is_not_clean_is_not_blamed_on_the_setup_command(job_node, tmp_path):
+    """A CRLF blob under `eol=lf` is modified right after the checkout, before any setup."""
+    from dreamference.node import NodeJob
+
+    def git(*args):
+        command = ["git", "-C", str(tmp_path / "source"), *args]
+        return subprocess.run(command, capture_output=True, text=True, check=True).stdout
+
+    (tmp_path / "source" / "crlf.txt").write_bytes(b"one\r\n")
+    git("-c", "core.autocrlf=false", "add", "crlf.txt")
+    git("commit", "-q", "-m", "a CRLF file")
+    (tmp_path / "source" / ".gitattributes").write_text("*.txt text eol=lf\n", encoding="utf-8")
+    git("add", ".gitattributes")
+    git("commit", "-q", "-m", "attributes")
+    commit = git("rev-parse", "HEAD").strip()
+    git("push", "-q", str(job_node["repo"]), f"{commit}:refs/jobs/y")
+    fresh = tmp_path / "fresh"
+    git("worktree", "add", "-q", "--detach", str(fresh), commit)
+    assert git("-C", str(fresh), "status", "--porcelain") == " M crlf.txt\n"
+
+    outcomes = []
+    for job_id, setup in (
+        ("20151002-1300-aaa", "true"),
+        ("20151002-1301-bbb", "true"),
+        ("20151002-1302-ccc", "echo ready > local-deps"),
+    ):
+        request = job_request(id=job_id, commit=commit, command=["true"], setup=setup)
+        NodeJob.submit(request, "/x")
+        code = NodeJob.execute(job_id)
+        record = NodeJob.read(job_id)
+        outcomes.append((code, record.get("note"), str(record.get("environment"))[-8:]))
+
+    message = "the environment's setup command changed the worktree; build into $RAGON_ENV"
+    assert [outcome[:2] for outcome in outcomes] == [(0, None), (0, None), (1, message)]
+    assert outcomes[1][2] == "(reused)"
+
+
 def test_a_changed_lock_file_or_setup_command_is_a_new_environment(tmp_path):
     from dreamference.node import NodeJob
 
