@@ -95,7 +95,7 @@ pub const WORKLOAD_KEY: &str = "ragon_workload";
 pub const NONTHINKING: &str = "nonthinking";
 
 /// The prefix of the error Codex makes of a `response.incomplete` event (codex-api's SSE parser): an invalid request
-/// for a length cut, which Codex does not retry (patch 0088), a stream error for any other reason.
+/// for a length cut, which Codex does not retry (patch 0110), a stream error for any other reason.
 const INCOMPLETE_PREFIX: &str = "Incomplete response returned";
 /// The largest `max_pattern_size` a file may set. The detector keeps three rings of this many
 /// entries for every watched response, and no reply repeats a pattern of more pieces than this.

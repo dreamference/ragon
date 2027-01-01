@@ -747,6 +747,8 @@ def test_the_patches_stay_small():
     assert sizes.pop("0095-exec-resume-missing-name.patch") <= 894
     # #6152: keep the unreadable local-image warning restricted to the user-input boundary.
     assert sizes.pop("0101-attached-image-warning.patch") <= 1_388
+    # #6378: an answer cut at its limit is not a finished one, whatever its last event is called.
+    assert sizes.pop("0110-cut-answer-is-incomplete.patch") <= 1_186
     # Raised from 133,294, by what was needed, for growth in 0001 (1,047 bytes, #5854), 0002
     # (1,651 bytes, #5716) and 0029 (221 bytes, #5894); 135,347 after.
     # Raised from 135,348, by what was needed, for 0034's Mac search fallback (832 bytes, #5597);
