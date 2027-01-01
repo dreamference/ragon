@@ -145,7 +145,7 @@ class NodeSelfTest:
         self,
         node: ForwardNode,
         floor: float | None,
-        model: str = ANY_MODEL,
+        model: str | None = None,
         limit: float | None = None,
     ) -> float:
         """Run the short generation, again while it is below the floor, and return the best speed.
@@ -153,24 +153,19 @@ class NodeSelfTest:
         Args:
             node: The node, or the primary's own engine.
             floor: Tokens per second that are enough; None for one run.
-            model: The model's name; an engine asked directly is asked for its own unless named.
+            model: The model's name, sent as given; the first one that the engine lists unless given.
             limit: Seconds for all runs together; `GENERATION_S` unless named.
 
         Raises:
             TimeoutError: It took too long, or it says that it has too much to do.
             NodeFailedError: The node is gone, refuses this primary, or a job took it.
             ClusterTlsError: This primary has no usable certificate.
-            ValueError: It ran and gave no whole answer, or the own engine lists no model; the text
+            ValueError: It ran and gave no whole answer, or the own engine names no model; the text
                 says what came.
         """
-        if node.local and model == ANY_MODEL:
-            from dreamference.night_shift.night_shift_host import NightShiftHost
-
-            served = NightShiftHost.served_model(f"http://{node.host}:{node.port}")
-            if served is None:
-                raise ValueError("the engine lists no model")
-            model = served[0]
         best, until = 0.0, time.monotonic() + (GENERATION_S if limit is None else limit)
+        if model is None:
+            model = self._own_model(node) if node.local else ANY_MODEL
         for _ in range(TRIES):
             try:
                 left = max(0.0, until - time.monotonic())
@@ -182,6 +177,19 @@ class NodeSelfTest:
             if floor is None or best >= floor:
                 break
         return best
+
+    @staticmethod
+    def _own_model(node: ForwardNode) -> str:
+        """Return the first model the primary's own engine lists; raises as `generation` does."""
+        from dreamference.night_shift.night_shift_host import NightShiftHost
+
+        url = f"http://{node.host}:{node.port}"
+        try:
+            return NightShiftHost.listed_model(url, key=node.engine_key)[0]
+        except OSError as error:
+            raise NodeFailedError(UNREACHABLE) from error
+        except ValueError as error:
+            raise ValueError(f"the engine {error}") from error
 
     async def _generate(self, node: ForwardNode, model: str, limit: float) -> float:
         body = {
