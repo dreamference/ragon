@@ -794,6 +794,17 @@ def test_a_base_ref_that_cannot_be_read_still_fails(tmp_path, monkeypatch):
         _check_patch_directory(repo / "codex-patches")
 
 
+def test_a_base_ref_does_not_make_a_retired_approval_new(tmp_path, monkeypatch):
+    repo = _patch_record_repo(
+        tmp_path,
+        monkeypatch,
+        [(2, 2, ()), (3, 3, APPROVED_THREE), (2, 2, ()), (3, 3, APPROVED_THREE)],
+    )
+    monkeypatch.setenv("RAGON_PATCH_BASE_REF", "HEAD^")
+    with pytest.raises(AssertionError, match="without a new owner approval"):
+        _check_patch_directory(repo / "codex-patches")
+
+
 def _checked_patch_sizes() -> dict[str, int]:
     _check_patch_directory(Path(builder_module.CODEX_PATCH_DIR))
     return {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
