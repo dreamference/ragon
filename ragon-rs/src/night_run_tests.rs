@@ -437,9 +437,15 @@ fn the_judge_only_attaches_the_key_to_https_or_direct_loopback() {
 
 fn check_judge_reply_limit(size: usize, expected: Option<(f64, f64)>, bearer: &str) {
     let (url, handle) = gate_stub("sk-ragon-test", 1, Some(size));
-    let reply = ask_judge(url, Some(bearer.into()), json!({"model": "m"}));
+    let started = Instant::now();
+    let reply = ask_judge(url.clone(), Some(bearer.into()), json!({"model": "m"}));
     handle.join().unwrap();
-    assert_eq!(reply.as_deref().and_then(ratings), expected, "body size {size}");
+    assert_eq!(
+        reply.as_deref().and_then(ratings),
+        expected,
+        "body size {size}, judge stub {url}, request took {:?}",
+        started.elapsed()
+    );
 }
 
 #[test]
@@ -500,15 +506,26 @@ fn model_server_stub(listing_size: usize) -> (String, std::thread::JoinHandle<Ve
 fn check_model_list_limit(size: usize, expected: Option<(f64, f64)>, logs: &Path) {
     use std::io::Write as _;
     let (host, handle) = model_server_stub(size);
+    let started = Instant::now();
     let judge = server_judge(&host, logs, None);
+    let discovery = started.elapsed();
     let present = judge.is_some();
     let rated = judge.and_then(|judge| judge("issue", "a", "b"));
     let mut stop = std::net::TcpStream::connect(host.trim_start_matches("http://")).unwrap();
     stop.write_all(b"GET /stop HTTP/1.1\r\n\r\n").unwrap();
     let asked = handle.join().unwrap();
-    assert_eq!(present, expected.is_some(), "model list of {size} bytes");
-    assert_eq!(rated, expected, "model list of {size} bytes");
-    assert_eq!(asked, expected.map(|_| "served".to_string()).into_iter().collect::<Vec<_>>());
+    let evidence = format!(
+        "model list of {size} bytes, stub {host}/v1/models, discovery took {discovery:?}, \
+         models asked: {asked:?}, judge log: {}",
+        logs.join("judge.jsonl").display()
+    );
+    assert_eq!(present, expected.is_some(), "{evidence}");
+    assert_eq!(rated, expected, "{evidence}");
+    assert_eq!(
+        asked,
+        expected.map(|_| "served".to_string()).into_iter().collect::<Vec<_>>(),
+        "{evidence}"
+    );
 }
 
 #[test]
@@ -522,7 +539,6 @@ fn a_model_list_over_the_byte_limit_gives_no_judge() {
 }
 
 #[test]
-#[ignore = "bug #6595: byte-limit assertion failures omit the judge and stub locations"]
 fn judge_byte_limit_failures_report_the_stub_and_judge_log() {
     let limit = 1024 * 1024;
     let expected = Some((3.0, 8.0));
