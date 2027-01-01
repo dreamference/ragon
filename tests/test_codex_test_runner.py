@@ -27,6 +27,12 @@ from dreamference.runner.codex_test_runner import CodexTestRunner
 SUBMODULE_PRESENT = pathlib.Path(CODEX_SUBMODULE_DIR, "codex-rs").is_dir()
 
 
+@pytest.fixture(autouse=True)
+def outside_seatbelt(monkeypatch):
+    """`run()` refuses to start inside Seatbelt, where an agent on a Mac may run these tests."""
+    monkeypatch.delenv("CODEX_SANDBOX", raising=False)
+
+
 def _workspace_packages() -> dict:
     """Maps each Codex workspace package name to its directory, read from the submodule's manifests."""
     packages = {}
@@ -170,7 +176,6 @@ def test_a_run_started_over_ssh_hides_the_login_from_the_tests(tmp_path):
         assert shell.stdout == "yes\n"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5589: an inherited sandbox marker skips Codex's tests")
 def test_a_run_started_by_a_sandboxed_agent_hides_the_sandbox_from_the_tests(tmp_path):
     # Codex's sandbox and network tests return early, as passed, when they inherit either (#5589).
     markers = {"CODEX_SANDBOX": "seatbelt", "CODEX_SANDBOX_NETWORK_DISABLED": "1"}
@@ -179,7 +184,6 @@ def test_a_run_started_by_a_sandboxed_agent_hides_the_sandbox_from_the_tests(tmp
     assert not markers.keys() & environment.keys()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5589: a run inside Seatbelt is not refused")
 @pytest.mark.skipif(os.name == "nt", reason="Windows runs the sandbox crate alone")
 def test_a_run_inside_seatbelt_is_refused_before_the_build(capsys, monkeypatch):
     # macOS refuses a sandbox inside a sandbox, so every Seatbelt test would fail (#5589).
@@ -192,7 +196,6 @@ def test_a_run_inside_seatbelt_is_refused_before_the_build(capsys, monkeypatch):
     assert "Seatbelt" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5589: Apple's linker is replaced by lld on a Mac")
 def test_a_mac_links_with_apples_own_linker(tmp_path, monkeypatch):
     target = "aarch64-apple-darwin"
     gcc_ld = tmp_path / "toolchains" / f"1.95.0-{target}" / "lib/rustlib" / target / "bin/gcc-ld"
@@ -204,7 +207,6 @@ def test_a_mac_links_with_apples_own_linker(tmp_path, monkeypatch):
     assert "RUSTFLAGS" not in CodexTestRunner.environment({}, "/tools", 6, str(tmp_path))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5589: the Mac's own temporary folder is used")
 @pytest.mark.skipif(os.name == "nt", reason="the root upstream's tests expect is a POSIX path")
 @pytest.mark.parametrize("prefix", ["", "/private"])
 def test_a_macs_own_temporary_folder_gives_way_to_tmp(prefix, monkeypatch):
@@ -229,7 +231,6 @@ def test_a_macs_own_temporary_folder_gives_way_to_tmp(prefix, monkeypatch):
     assert CodexTestRunner.unusual_temp_root() == mac_root
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5589: no cargo-nextest is pinned for a Mac")
 @pytest.mark.skipif(os.name == "nt", reason="the binary in the Windows archive is an .exe")
 @pytest.mark.parametrize("target", ["aarch64-apple-darwin", "x86_64-apple-darwin"])
 def test_a_mac_gets_the_published_universal_nextest(target, tmp_path, monkeypatch):

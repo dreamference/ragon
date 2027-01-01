@@ -94,6 +94,8 @@ NEXTEST_SHA256: Final[dict] = {
     "x86_64-unknown-linux-gnu": "b6b5daad02ddef2d0e1f1114c4cd708f2960fd421a415693f995cef3bef90036",
     "aarch64-pc-windows-msvc": "ed0eeef585f0ae55c3f367272dcf99cb14dd1d8ed97c0703fbce7553b0902293",
     "x86_64-pc-windows-msvc": "2f84a1cedcab0126b5889997e292e8c8de973d5997245c91fd455b1fdbdc737c",
+    # One archive for both kinds of Mac.
+    "universal-apple-darwin": "43c77af3ed69c4f404efc55105fdb9d31ac448595780ce08d0f4fe29d7a3b038",
 }
 
 # A closed local port. The launcher steps aside under RAGON_UPSTREAM_TESTS, so no test should look
@@ -102,6 +104,11 @@ NEXTEST_SHA256: Final[dict] = {
 CLOSED_MODEL_HOST: Final[str] = "http://127.0.0.1:9"
 # What sshd sets for a login: how the run was started is nothing a test should see.
 SSH_LOGIN_ENVS: Final[tuple[str, ...]] = ("SSH_CLIENT", "SSH2_CLIENT", "SSH_CONNECTION", "SSH_TTY")
+# What a Codex session sets for its commands. The sandbox and network tests return early, as
+# passed, when they inherit either.
+SEATBELT_ENV: Final[str] = "CODEX_SANDBOX"
+SEATBELT: Final[str] = "seatbelt"
+SANDBOX_ENVS: Final[tuple[str, ...]] = (SEATBELT_ENV, "CODEX_SANDBOX_NETWORK_DISABLED")
 
 # Memory the whole run may use. Test binaries link at up to ~4 GB each and eight tests run at once,
 # beside a resident model; the cap turns the worst case into an OOM kill of the run, not the host.
@@ -120,6 +127,9 @@ DEFAULT_BUILD_JOBS: Final[int] = 6
 DEFAULT_TEST_THREADS: Final[int] = 8
 # The temporary root upstream's tests are written for (see `make_temp_dir`).
 UPSTREAM_TEMP_ROOT: Final[str] = "/tmp"
+# The temporary folder launchd gives every login on a Mac.
+MAC_TEMP_ROOT: Final[re.Pattern] = re.compile(r"(/private)?/var/folders/[^/]+/[^/]+/T/?")
+MAC_TARGET_SUFFIX: Final[str] = "-apple-darwin"
 WINDOWS: Final[str] = "win32"
 
 
@@ -204,6 +214,8 @@ class CodexTestRunner:
                     return TOOLS_DIR
 
         target = CodexBrandedBuilder.host_target()
+        if target.endswith(MAC_TARGET_SUFFIX):
+            target = f"universal{MAC_TARGET_SUFFIX}"
         expected = NEXTEST_SHA256.get(target)
         if expected is None:
             _say(f"❌ No pinned cargo-nextest {NEXTEST_VERSION} checksum for {target}.")
@@ -450,13 +462,40 @@ class CodexTestRunner:
         return True
 
     @classmethod
+    def inside_seatbelt(cls) -> bool:
+        """Says so when the run is inside macOS's Seatbelt sandbox, which allows no second one.
+
+        Returns:
+            bool: Whether it is; the sandbox tests would all fail.
+        """
+        if os.environ.get(SEATBELT_ENV) != SEATBELT:
+            return False
+        _say(
+            "❌ This run is inside macOS's Seatbelt sandbox, where the sandbox tests cannot start "
+            "their own. Run it from a terminal outside Codex or Ragon."
+        )
+        return True
+
+    @classmethod
+    def temp_root(cls) -> str:
+        """Names the directory the tests' own temporary directory goes under.
+
+        Returns:
+            str: The caller's temporary root, or `/tmp` for the one a Mac sets by itself, whose
+                length leaves no room for a Unix socket's path (104 bytes there).
+        """
+        root = tempfile.gettempdir()
+        on_mac = CodexBrandedBuilder.host_target().endswith(MAC_TARGET_SUFFIX)
+        return UPSTREAM_TEMP_ROOT if on_mac and MAC_TEMP_ROOT.fullmatch(root) else root
+
+    @classmethod
     def stray_project_markers(cls) -> list[str]:
         """Lists project markers in the system temporary directory, above every test's own.
 
         Returns:
             List[str]: Their paths.
         """
-        root = tempfile.gettempdir()
+        root = cls.temp_root()
         return [
             str(pathlib.Path(root, name))
             for name in PROJECT_MARKERS
@@ -475,7 +514,7 @@ class CodexTestRunner:
         Returns:
             str | None: The root, or None when it is `/tmp`.
         """
-        root = tempfile.gettempdir()
+        root = cls.temp_root()
         return None if os.path.normpath(root) == UPSTREAM_TEMP_ROOT else root
 
     @classmethod
@@ -504,7 +543,7 @@ class CodexTestRunner:
         while True:
             path = str(
                 pathlib.Path(
-                    tempfile.gettempdir(),
+                    cls.temp_root(),
                     "pct" + "".join(secrets.choice(alphabet) for _ in range(11)),
                 )
             )
@@ -592,7 +631,7 @@ class CodexTestRunner:
         environment.pop("CODEX_HOME", None)
         # Debian's bash reads .bashrc and not BASH_ENV when it takes itself for sshd's first shell
         # (`SSH_CLIENT` with `SHLVL` below 2): a run started over ssh fails the shell snapshot tests.
-        for name in SSH_LOGIN_ENVS:
+        for name in (*SSH_LOGIN_ENVS, *SANDBOX_ENVS):
             environment.pop(name, None)
         # No test starts the file index over the real home's folders (docs/dev/testing.md).
         environment["DREAMFERENCE_RAGON_DOCS"] = "0"
@@ -607,10 +646,13 @@ class CodexTestRunner:
         """Finds the `gcc-ld` directory of the pinned toolchain, whose `ld.lld` gcc can link with.
 
         Returns:
-            Optional[str]: The directory, or None if this toolchain has none.
+            Optional[str]: The directory, or None if this toolchain has none or the host is a Mac,
+                which links with Apple's own linker.
         """
         rustup_home = os.environ.get("RUSTUP_HOME", str(pathlib.Path("~/.rustup").expanduser()))
         target = CodexBrandedBuilder.host_target()
+        if target.endswith(MAC_TARGET_SUFFIX):
+            return None
         toolchains = str(pathlib.Path(rustup_home, "toolchains"))
         if not pathlib.Path(toolchains).is_dir():
             return None
@@ -868,7 +910,7 @@ class CodexTestRunner:
             return cls._run_windows(user_filter, test_threads, jobs)
         import fcntl
 
-        if not DesktopInstaller.install_rust():
+        if cls.inside_seatbelt() or not DesktopInstaller.install_rust():
             return 1
         skips = cls.load_skips()
         pathlib.Path(BUILD_CACHE_DIR).mkdir(exist_ok=True, parents=True)
@@ -876,7 +918,7 @@ class CodexTestRunner:
             return 1
         markers_before = cls.stray_project_markers()
         warnings = [
-            f"⚠️ {marker} makes {tempfile.gettempdir()} a project root to the upstream tests; "
+            f"⚠️ {marker} makes {cls.temp_root()} a project root to the upstream tests; "
             "the skills tests will fail until it is removed."
             for marker in markers_before
         ]
