@@ -435,14 +435,18 @@ fn the_judge_only_attaches_the_key_to_https_or_direct_loopback() {
     }
 }
 
+fn check_judge_reply_limit(size: usize, expected: Option<(f64, f64)>, bearer: &str) {
+    let (url, handle) = gate_stub("sk-ragon-test", 1, Some(size));
+    let reply = ask_judge(url, Some(bearer.into()), json!({"model": "m"}));
+    handle.join().unwrap();
+    assert_eq!(reply.as_deref().and_then(ratings), expected, "body size {size}");
+}
+
 #[test]
 fn judge_reply_byte_limit_applies_without_a_content_length() {
     let limit = 1024 * 1024;
     for (size, expected) in [(limit, Some((3.0, 8.0))), (limit + 1, None)] {
-        let (url, handle) = gate_stub("sk-ragon-test", 1, Some(size));
-        let reply = ask_judge(url, Some("sk-ragon-test".into()), json!({"model": "m"}));
-        handle.join().unwrap();
-        assert_eq!(reply.as_deref().and_then(ratings), expected, "body size {size}");
+        check_judge_reply_limit(size, expected, "sk-ragon-test");
     }
 }
 
@@ -493,22 +497,50 @@ fn model_server_stub(listing_size: usize) -> (String, std::thread::JoinHandle<Ve
     (host, handle)
 }
 
+fn check_model_list_limit(size: usize, expected: Option<(f64, f64)>, logs: &Path) {
+    use std::io::Write as _;
+    let (host, handle) = model_server_stub(size);
+    let judge = server_judge(&host, logs, None);
+    let present = judge.is_some();
+    let rated = judge.and_then(|judge| judge("issue", "a", "b"));
+    let mut stop = std::net::TcpStream::connect(host.trim_start_matches("http://")).unwrap();
+    stop.write_all(b"GET /stop HTTP/1.1\r\n\r\n").unwrap();
+    let asked = handle.join().unwrap();
+    assert_eq!(present, expected.is_some(), "model list of {size} bytes");
+    assert_eq!(rated, expected, "model list of {size} bytes");
+    assert_eq!(asked, expected.map(|_| "served".to_string()).into_iter().collect::<Vec<_>>());
+}
+
 #[test]
 fn a_model_list_over_the_byte_limit_gives_no_judge() {
-    use std::io::Write as _;
     let limit = 1024 * 1024;
     let logs = scratch("model-list-limit");
     for (size, expected) in [(limit, Some((3.0, 8.0))), (limit + 1, None)] {
-        let (host, handle) = model_server_stub(size);
-        let judge = server_judge(&host, &logs, None);
-        assert_eq!(judge.is_some(), expected.is_some(), "model list of {size} bytes");
-        assert_eq!(judge.and_then(|judge| judge("issue", "a", "b")), expected, "model list of {size} bytes");
-        let mut stop = std::net::TcpStream::connect(host.trim_start_matches("http://")).unwrap();
-        stop.write_all(b"GET /stop HTTP/1.1\r\n\r\n").unwrap();
-        let asked = handle.join().unwrap();
-        assert_eq!(asked, expected.map(|_| "served".to_string()).into_iter().collect::<Vec<_>>());
+        check_model_list_limit(size, expected, &logs);
     }
     std::fs::remove_dir_all(logs).unwrap();
+}
+
+#[test]
+#[ignore = "bug #6595: byte-limit assertion failures omit the judge and stub locations"]
+fn judge_byte_limit_failures_report_the_stub_and_judge_log() {
+    let limit = 1024 * 1024;
+    let expected = Some((3.0, 8.0));
+    // The real judge call rejects an unauthorized request and an oversized model listing.
+    let reply = std::panic::catch_unwind(|| check_judge_reply_limit(limit, expected, "rejected"))
+        .unwrap_err();
+    let logs = scratch("model-list-limit-failure");
+    let listing = std::panic::catch_unwind(|| check_model_list_limit(limit + 1, expected, &logs))
+        .unwrap_err();
+    std::fs::remove_dir_all(&logs).unwrap();
+    let reply = reply.downcast_ref::<String>().unwrap();
+    let listing = listing.downcast_ref::<String>().unwrap();
+    assert!(reply.contains("/v1/chat/completions"), "missing judge stub in: {reply}");
+    assert!(listing.contains("/v1/models"), "missing model stub in: {listing}");
+    assert!(
+        listing.contains(logs.join("judge.jsonl").to_str().unwrap()),
+        "missing judge log location in: {listing}"
+    );
 }
 
 #[test]
