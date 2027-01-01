@@ -136,7 +136,7 @@ struct World {
     host: App,
     /// The browser sign-ins the accounts service knows; None: it does not answer.
     browsers: Mutex<Option<HashSet<String>>>,
-    push_status: Mutex<u16>,
+    push_status: Mutex<Result<u16, &'static str>>,
     /// How often the gate was asked for the hosts, and the accounts service for a browser's sign-in.
     asked_hosts: AtomicUsize,
     asked_browsers: AtomicUsize,
@@ -277,7 +277,7 @@ impl Node {
             attached: Mutex::default(),
             host: App::new(),
             browsers: Mutex::new(Some(HashSet::from([BROWSER.to_string()]))),
-            push_status: Mutex::new(201),
+            push_status: Mutex::new(Ok(201)),
             asked_hosts: AtomicUsize::new(0),
             asked_browsers: AtomicUsize::new(0),
             held_hosts: Mutex::default(),
@@ -322,7 +322,7 @@ impl Node {
             // Read before the test hears of the message: it changes the status for the next one.
             let status = *service.push_status.lock().unwrap();
             let _ = push.send(request);
-            Box::pin(async move { Ok(status) })
+            Box::pin(async move { status.map_err(str::to_string) })
         }));
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         tokio::spawn(server::serve(server.clone(), vec![listener], async move {
@@ -532,6 +532,21 @@ async fn an_event_on_a_linked_host_is_pushed_with_its_host_and_its_thread() {
     assert!(!host.methods().iter().any(|method| method == "thread/resume"), "the listener follows no thread");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_existing_subscription_can_receive_a_push_after_delivery_failure() {
+    let mut node = Node::listening().await;
+    let host = node.world.host.clone();
+    for failed in [Ok(403), Ok(503), Err("fixture connection refused")] {
+        *node.world.push_status.lock().unwrap() = failed;
+        host.status("t1", "active", &["waitingOnApproval"]);
+        assert_eq!(node.pushed().await["kind"], "approval");
+        *node.world.push_status.lock().unwrap() = Ok(201);
+        host.status("t1", "active", &[]);
+        host.status("t1", "idle", &[]);
+        assert_eq!(node.pushed().await["kind"], "turn");
+    }
+}
+
 /// Each reason not to notify, taken alone after a message that did arrive.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_refusal_stops_the_next_message() {
@@ -566,12 +581,12 @@ async fn a_browser_that_did_not_ask_or_asked_to_stop_gets_nothing() {
     host.asks_approval("t1");
     node.pushed().await;
     // Its push service ended the subscription: the next message is the last one tried.
-    *node.world.push_status.lock().unwrap() = 410;
+    *node.world.push_status.lock().unwrap() = Ok(410);
     host.asks_approval("t2");
     node.pushed().await;
     host.asks_approval("t3");
     node.silent(&host, "t3", "the push service ended the subscription").await;
-    *node.world.push_status.lock().unwrap() = 201;
+    *node.world.push_status.lock().unwrap() = Ok(201);
     assert_eq!(node.call("POST", "", Some(node.subscription("https://fcm.googleapis.com/fcm/send/2"))).await.0, StatusCode::OK);
     host.asks_approval("t4");
     assert_eq!(node.pushed().await["thread"], "t4");

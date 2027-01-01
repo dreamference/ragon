@@ -536,6 +536,12 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
   const shown = (done) => done.filter(([what]) => what === "show").map(([, title, o]) => [title, o.body, o.data]);
   const notice = [["Ragon", "An approval is waiting.", { host: "h1", thread: "t2" }]];
   assert.deepEqual(JSON.parse(JSON.stringify(shown(await push(event)))), notice);
+  // #7146 P15. The node currently gives a waiting question the same kind as an approval.
+  const [question] = shown(await push({ ...event, thread: "question" }));
+  assert.deepEqual(JSON.parse(JSON.stringify(question[2])), { host: "h1", thread: "question" });
+  assert.throws(() => assert.doesNotMatch(question[1], /approval/i), { code: "ERR_ASSERTION" },
+    "bug #7146 P15: the lock-screen text should also describe a waiting question");
+
   assert.deepEqual((await push(event))[0], ["ask", "/api/phone/push?host=h1"]);
   assert.equal(shown(await push({ ...event, host: null, kind: "turn" }))[0][1], "A turn finished.");
   assert.equal(shown(await push(event, [["https://h/phone", "hidden"]])).length, 1);

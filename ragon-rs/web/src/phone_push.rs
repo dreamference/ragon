@@ -279,7 +279,6 @@ fn message(key: &signature::EcdsaKeyPair, to: &Subscription, event: &Value) -> O
 
 /// Sends one message over HTTPS, checked against the system's certificates.
 async fn send_https(request: PushRequest) -> Result<u16, String> {
-    use axum::body::Body;
     static TLS: OnceLock<Option<Arc<rustls::ClientConfig>>> = OnceLock::new();
     let config = TLS.get_or_init(|| {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -287,9 +286,20 @@ async fn send_https(request: PushRequest) -> Result<u16, String> {
         Some(Arc::new(builder.with_root_certificates(ragon_remote_node::status::system_roots()).with_no_client_auth()))
     });
     let config = config.clone().ok_or("no TLS")?;
+    let target = (request.host.clone(), 443);
+    send_https_to(request, config, target).await
+}
+
+async fn send_https_to(
+    request: PushRequest,
+    config: Arc<rustls::ClientConfig>,
+    target: impl tokio::net::ToSocketAddrs,
+) -> Result<u16, String> {
+    use axum::body::Body;
+
     let name = rustls::pki_types::ServerName::try_from(request.host.clone()).map_err(|_| "bad name")?;
     let send = async {
-        let stream = tokio::net::TcpStream::connect((request.host.as_str(), 443)).await.map_err(|err| err.to_string())?;
+        let stream = tokio::net::TcpStream::connect(target).await.map_err(|err| err.to_string())?;
         let stream = tokio_rustls::TlsConnector::from(config).connect(name, stream).await.map_err(|err| err.to_string())?;
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|err| err.to_string())?;
@@ -679,6 +689,89 @@ mod tests {
         signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, bytes(public)).verify(signed.as_bytes(), &bytes(signature)).unwrap();
         let claims: Value = serde_json::from_slice(&bytes(signed.split_once('.').unwrap().1)).unwrap();
         assert_eq!((claims["aud"].as_str(), claims["exp"].as_u64()), (Some("https://web.push.apple.com"), Some(1000 + 12 * 3600)));
+    }
+
+    #[test]
+    fn push_key_survives_restart_and_a_damaged_key_is_replaced() {
+        let state = tempfile::tempdir().unwrap();
+        let state = state.path();
+        let first = Push::default().public_key(state).unwrap();
+        assert_eq!(Push::default().public_key(state).unwrap(), first);
+
+        std::fs::write(state.join(KEY_FILE), "invalid key").unwrap();
+        let push = Push::default();
+        let replacement = push.public_key(state).unwrap();
+        assert_ne!(replacement, first);
+        assert_eq!(Push::default().public_key(state).unwrap(), replacement);
+        let token = vapid(&push.key(state).unwrap(), "fcm.googleapis.com", 1000).unwrap();
+        let (token, public) = token.strip_prefix("vapid t=").unwrap().split_once(", k=").unwrap();
+        let (signed, signature) = token.rsplit_once('.').unwrap();
+        assert_eq!(public, replacement);
+        signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, bytes(public))
+            .verify(signed.as_bytes(), &bytes(signature)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn encrypted_push_is_posted_to_the_tls_peer() {
+        use axum::body::Body;
+        use hyper::service::service_fn;
+        use hyper_util::rt::TokioIo;
+
+        let host = "fcm.googleapis.com";
+        let peer = rcgen::generate_simple_self_signed(vec![host.to_string()]).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(peer.cert.der().clone()).unwrap();
+        let client = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions().unwrap()
+            .with_root_certificates(roots).with_no_client_auth();
+        let tls = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions().unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![peer.cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(peer.signing_key.serialize_der()).into(),
+            ).unwrap();
+
+        let state = tempfile::tempdir().unwrap();
+        let key = Push::default().key(state.path()).unwrap();
+        let to = Subscription::read(&example("https://fcm.googleapis.com/fcm/send/browser")).unwrap();
+        let request = message(&key, &to, &json!({ "v": 1, "thread": "t1", "host": null, "kind": "turn" })).unwrap();
+        let expected = request.body.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen, arrived) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let socket = tokio_rustls::TlsAcceptor::from(Arc::new(tls)).accept(socket).await.unwrap();
+            let seen = std::sync::Mutex::new(Some(seen));
+            let handle = service_fn(|request: hyper::Request<hyper::body::Incoming>| {
+                let seen = seen.lock().unwrap().take().unwrap();
+                async move {
+                    let (parts, body) = request.into_parts();
+                    seen.send((parts, axum::body::to_bytes(Body::new(body), 8192).await.unwrap())).unwrap();
+                    Ok::<_, std::convert::Infallible>(hyper::Response::builder().status(202).body(Body::empty()).unwrap())
+                }
+            });
+            hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(socket), handle).await
+        });
+
+        assert_eq!(send_https_to(request, Arc::new(client), address).await.unwrap(), 202);
+        let (parts, body) = arrived.await.unwrap();
+        assert_eq!(parts.method, hyper::Method::POST);
+        assert_eq!(parts.uri, "/fcm/send/browser");
+        for (header, expected) in [
+            ("host", host), ("content-encoding", "aes128gcm"),
+            ("content-type", "application/octet-stream"),
+            ("ttl", &TTL_S.to_string()), ("urgency", "high"),
+        ] {
+            assert_eq!(parts.headers[header], expected, "{header}");
+        }
+        let length = parts.headers["content-length"].to_str().unwrap().parse::<usize>().unwrap();
+        assert_eq!(length, expected.len());
+        assert_eq!(body.as_ref(), expected);
+        assert!(parts.headers["authorization"].to_str().unwrap().starts_with("vapid t="));
+        server.abort();
     }
 
     #[test]
