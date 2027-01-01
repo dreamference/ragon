@@ -97,12 +97,14 @@ impl Prepared {
 impl Bindings {
     /// Reads `bindings.json`; empty when there is none.
     pub fn load(dir: &Path) -> Bindings {
-        Self::read(dir, crate::kakao::KakaoConfig::path(dir).exists()).unwrap_or_else(|_| Bindings {
+        recover_interrupted_pairing(dir)
+            .and_then(|()| Self::read(dir, crate::kakao::KakaoConfig::path(dir).exists())).unwrap_or_else(|_| Bindings {
             map: BTreeMap::new(), original: Some(BTreeMap::new()),
         })
     }
 
     pub(crate) fn try_load(dir: &Path) -> std::io::Result<Bindings> {
+        recover_interrupted_pairing(dir)?;
         Self::read(dir, true)
     }
 
@@ -116,7 +118,7 @@ impl Bindings {
 
     /// The chats bound in the file, whichever primary they were bound with.
     pub(crate) fn all_chats(dir: &Path) -> Vec<String> {
-        Self::read_all(dir, false).unwrap_or_default().map.into_values().map(|binding| binding.chat).collect()
+        recover_interrupted_pairing(dir).and_then(|()| Self::read_all(dir, false)).unwrap_or_default().map.into_values().map(|binding| binding.chat).collect()
     }
 
     fn read_all(dir: &Path, kakao: bool) -> std::io::Result<Bindings> {
@@ -161,6 +163,7 @@ impl Bindings {
 
     fn save_checked(&self, dir: &Path, kakao: bool) -> std::io::Result<()> {
         let _guard = crate::kakao::file_lock(dir, "bindings.lock")?;
+        recover_bindings(dir)?;
         // A different adapter may have updated the shared file since this caller loaded it.
         // Apply only this caller's edits, so a stale writer cannot resurrect a removed key.
         let mut map = Self::read(dir, kakao)?.map;
@@ -185,6 +188,7 @@ impl Bindings {
     pub(crate) fn replace_if(dir: &Path, kind: &str, identity: &str, key: &str, new: Option<Binding>) -> std::io::Result<bool> {
         let kakao = crate::kakao::KakaoConfig::path(dir).exists();
         let _guard = crate::kakao::file_lock(dir, "bindings.lock")?;
+        recover_bindings(dir)?;
         let mut map = Self::read(dir, kakao)?.map;
         let id = identity_key(kind, identity);
         if map.get(&id).is_none_or(|now| now.key != key) {
@@ -561,64 +565,102 @@ pub struct Redeemed {
 /// Writes where the primary is, for the bridge: called by the pairing step. The bindings of another primary go:
 /// their keys are never sent to this one.
 ///
-/// All of it changes by the one rename of `primary.json`, which is the last step: a bridge that reads
-/// meanwhile, and one that is left with a pairing that failed, has the former setup whole.
-///
 /// # Errors
 /// The folder cannot be written.
 pub fn write_primary(dir: &Path, gate: &str, node: &str, authority: Option<Authority<'_>>) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    // One pairing at a time, and no binding is saved while they are set aside.
-    let _guard = crate::kakao::file_lock_in(dir, "bindings.lock")?;
-    let (file, ca_file) = (dir.join("primary.json"), dir.join("primary-ca.pem"));
-    let id = authority.and_then(|authority| authority.node_id);
-    let pem = authority.map(|authority| String::from_utf8_lossy(authority.pem));
-    let mut primary = json!({ "gate": gate, "node": node, "ca_pem": pem });
-    if let Some(id) = id {
-        primary["node_id"] = id.into();
+    PrimaryWrite::prepare(dir, gate, node, authority)?.commit()
+}
+
+/// A staged primary replacement. Holding it keeps other pairing and binding writers out
+/// while the caller checks the other destination.
+pub struct PrimaryWrite {
+    dir: PathBuf,
+    primary: Prepared,
+    ca: Option<(Prepared, Option<Vec<u8>>)>,
+    other: bool,
+    _guard: std::fs::File,
+}
+
+impl PrimaryWrite {
+    /// Stage the replacement files without changing the active primary or its bindings.
+    ///
+    /// # Errors
+    /// The current files cannot be recovered or the directory cannot accept the replacement.
+    pub fn prepare(dir: &Path, gate: &str, node: &str, authority: Option<Authority<'_>>) -> std::io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        // A node's bridge folder stays as it is: it is not the caller's to open or close.
+        let guard = crate::kakao::file_lock_in(dir, "bindings.lock")?;
+        recover_bindings(dir)?;
+        let file = dir.join("primary.json");
+        let ca_file = dir.join("primary-ca.pem");
+        check_not_directory(std::fs::metadata(&file), "primary.json")?;
+        let id = authority.and_then(|authority| authority.node_id);
+        let pem = authority.map(|authority| String::from_utf8_lossy(authority.pem));
+        let mut setup = json!({ "gate": gate, "node": node, "ca_pem": pem });
+        if let Some(id) = id {
+            setup["node_id"] = id.into();
+        }
+        let same = match (node_id(dir), id) {
+            (Some(former), Some(id)) => former == id,
+            // One of the two setups does not say whose it is: only the address can tell.
+            _ => setup_field(dir, "gate").is_some_and(|former| former.trim_end_matches('/') == gate.trim_end_matches('/')),
+        };
+        let other = !same && file.symlink_metadata().is_ok();
+        if other {
+            check_not_directory(path(dir).symlink_metadata(), "bindings.json")?;
+        }
+        let primary = Prepared::new(&file, &setup.to_string())?;
+        let ca = pem.map(|pem| {
+            let former = read_if_there(&ca_file)?;
+            Ok::<_, std::io::Error>((Prepared::new(&ca_file, &pem)?, former))
+        }).transpose()?;
+        Ok(Self { dir: dir.to_path_buf(), primary, ca, other, _guard: guard })
     }
-    let same = match (node_id(dir), id) {
-        (Some(former), Some(id)) => former == id,
-        // One of the two setups does not say whose it is: only the address can tell.
-        _ => setup_field(dir, "gate").is_some_and(|former| former.trim_end_matches('/') == gate.trim_end_matches('/')),
-    };
-    let other = !same && file.symlink_metadata().is_ok();
-    // What can fail comes first: the new setup is on the disk before anything of the former one changes.
-    let new = Prepared::new(&file, &primary.to_string())?;
-    let former_ca = match &pem {
-        Some(pem) => {
-            let former_ca = read_if_there(&ca_file)?;
-            keep_ca_with_setup(dir, former_ca.as_deref())?;
-            write_private(&ca_file, pem)?;
-            Some(former_ca)
-        }
-        None => None,
-    };
-    let aside = if other { set_aside(&path(dir)) } else { Ok(None) };
-    let done = aside.and_then(|aside| match new.put_in_place() {
-        Ok(()) => Ok(aside),
-        Err(err) => match aside.map(|aside| std::fs::rename(aside, path(dir))) {
-            Some(Err(lost)) => Err(std::io::Error::new(err.kind(), format!("{err}; the bindings stay in bindings.json.former: {lost}"))),
-            _ => Err(err),
-        },
-    });
-    match done {
-        Ok(aside) => {
-            if let Some(aside) = aside {
-                // Nothing reads it there; the next pairing takes it away if this does not.
-                let _ = std::fs::remove_file(aside);
+
+    /// Install the staged setup. The primary rename decides which bindings are active.
+    ///
+    /// # Errors
+    /// The replacement could not be installed.
+    pub fn commit(self) -> std::io::Result<()> {
+        let Self { dir, primary, ca, other, _guard } = self;
+        let former_ca = match ca {
+            Some((ca, former)) => {
+                keep_ca_with_setup(&dir, former.as_deref())?;
+                ca.put_in_place()?;
+                Some(former)
             }
-            Ok(())
-        }
-        Err(err) => {
+            None => None,
+        };
+        let result = (|| {
+            if other {
+                set_aside(&dir)?;
+            }
+            primary.put_in_place()
+        })();
+        // Keep the journal if recovery fails so the next restart or attempt can retry.
+        let recovered = recover_bindings(&dir);
+        if let Err(err) = result {
             // Only a bridge of an earlier release still reads this file: the former setup has its own.
+            let ca_file = dir.join("primary-ca.pem");
             let _ = match former_ca {
                 Some(Some(former)) => write_private(&ca_file, &String::from_utf8_lossy(&former)),
                 Some(None) => std::fs::remove_file(&ca_file),
                 None => Ok(()),
             };
-            Err(err)
+            recovered?;
+            return Err(err);
         }
+        // The new primary is active. A failed cleanup can be retried under the same lock.
+        Ok(())
+    }
+}
+
+fn check_not_directory(metadata: std::io::Result<std::fs::Metadata>, name: &str) -> std::io::Result<()> {
+    match metadata {
+        Ok(found) if found.is_dir() => Err(std::io::Error::other(format!("{name} is a folder"))),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
     }
 }
 
@@ -635,21 +677,57 @@ fn keep_ca_with_setup(dir: &Path, ca: Option<&[u8]>) -> std::io::Result<()> {
     write_private(&dir.join("primary.json"), &setup.to_string())
 }
 
-/// Takes the bindings out of the bridge's sight without losing them; `None` without any.
-fn set_aside(bindings: &Path) -> std::io::Result<Option<PathBuf>> {
-    let aside = bindings.with_extension("json.former");
+const FORMER_BINDINGS: &str = "bindings.json.former";
+const FORMER_PRIMARY: &str = "bindings.json.former-primary";
+
+/// Save which primary owns the archived bindings before moving them out of sight.
+fn set_aside(dir: &Path) -> std::io::Result<()> {
+    let bindings = path(dir);
     match bindings.symlink_metadata() {
-        Ok(there) if there.is_dir() => return Err(std::io::Error::other("bindings.json is a folder")),
         Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    }
+    let former = std::fs::read_to_string(dir.join("primary.json"))?;
+    if former.len() > MAX_BINDINGS {
+        return Err(std::io::Error::other("former primary file too large"));
+    }
+    write_private(&dir.join(FORMER_PRIMARY), &former)?;
+    std::fs::rename(bindings, dir.join(FORMER_BINDINGS))
+}
+
+/// Readers only need a lock when a writer left a journal.
+fn recover_interrupted_pairing(dir: &Path) -> std::io::Result<()> {
+    match dir.join(FORMER_PRIMARY).symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    let _guard = crate::kakao::file_lock_in(dir, "bindings.lock")?;
+    recover_bindings(dir)
+}
+
+/// Recover under bindings.lock. Once the primary changed, the archived keys must never be restored.
+fn recover_bindings(dir: &Path) -> std::io::Result<()> {
+    let marker = dir.join(FORMER_PRIMARY);
+    let former = match crate::hooks::read_regular(&marker, MAX_BINDINGS, false) {
+        Ok(former) => former,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    let aside = dir.join(FORMER_BINDINGS);
+    let bindings = path(dir);
+    match bindings.symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+            && read_if_there(&dir.join("primary.json"))?.as_ref() == Some(&former) => {
+            crate::kakao::already_removed(std::fs::rename(&aside, bindings))?;
+        }
+        Ok(_) => crate::kakao::already_removed(std::fs::remove_file(&aside))?,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            // Left by a pairing that was cut off; the keys in it are of no use to anybody.
-            crate::kakao::already_removed(std::fs::remove_file(aside))?;
-            return Ok(None);
+            crate::kakao::already_removed(std::fs::remove_file(&aside))?;
         }
         Err(err) => return Err(err),
     }
-    std::fs::rename(bindings, &aside)?;
-    Ok(Some(aside))
+    std::fs::remove_file(marker)
 }
 
 /// The node's service key: `RAGON_API_KEY`, else `~/.config/dreamference/service-key`.
