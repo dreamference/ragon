@@ -258,7 +258,6 @@ def no_reverse_dns(monkeypatch, stock_http_server_bind):
     monkeypatch.setattr(socket, "getfqdn", fail_lookup)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7094: Advisor binds via reverse DNS")
 def test_advisor_binds_without_reverse_dns_before_its_companion(no_reverse_dns):
     observed = []
 
@@ -267,13 +266,12 @@ def test_advisor_binds_without_reverse_dns_before_its_companion(no_reverse_dns):
         assert not accepting(httpd.server_port)
 
     server = AdvisorHttpServer(Generator(), lambda: True, 0, beside=companion)
-    with contextlib.closing(server.httpd):
+    with server.httpd:
         assert server.httpd.server_name == server.httpd.server_address[0]
         assert observed == [server.port]
         assert accepting(server.port)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7094: SigLIP binds via reverse DNS")
 @pytest.mark.parametrize("host", ["127.0.0.1", "::1"], ids=["ipv4", "ipv6"])
 def test_siglip_binds_without_reverse_dns(no_reverse_dns, host):
     with serve(StubSiglipBackend(), host=host, port=0) as server:

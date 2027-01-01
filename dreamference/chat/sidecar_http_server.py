@@ -4,12 +4,13 @@ import socket
 import threading
 from collections.abc import Callable
 from contextlib import suppress
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from io import BufferedIOBase
 from typing import Final, cast
 
 from dreamference.chat.embedding.unread_body import BACKLOG, drop_unread
 from dreamference.config.port_claim import PortClaim
+from dreamference.numeric_http_server import NumericHTTPServer
 
 IPV6_MARK: Final[str] = ":"
 ADMISSION_SECONDS: Final[float] = 0.05
@@ -40,7 +41,7 @@ def discard_unread(connection: socket.socket, stream: BufferedIOBase) -> None:
     drop_unread(connection, stream, DRAIN_SECONDS, DRAIN_BYTES)
 
 
-class SidecarHTTPServer(ThreadingHTTPServer):
+class SidecarHTTPServer(NumericHTTPServer):
     """Admit one request before creating a worker, reading a body or running inference."""
 
     # Connections waiting for the accept thread live in the socket backlog.

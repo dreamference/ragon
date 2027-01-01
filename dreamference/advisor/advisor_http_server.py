@@ -9,6 +9,7 @@ from dreamference.advisor.http_constants import DEFAULT_PORT, HOST
 from dreamference.advisor.stage_generator import StageGenerator
 from dreamference.advisor.stage_layout import PAIR
 from dreamference.config.port_claim import PortClaim
+from dreamference.numeric_http_server import NumericHTTPServer
 
 
 class AdvisorHttpServer:
@@ -40,7 +41,7 @@ class AdvisorHttpServer:
         """
         self.generator = generator
         generator.refusal = refusal
-        self.httpd = ThreadingHTTPServer((HOST, port), AdvisorHttpHandler, bind_and_activate=False)
+        self.httpd = NumericHTTPServer((HOST, port), AdvisorHttpHandler, bind_and_activate=False)
         self.httpd.generator = generator  # type: ignore[attr-defined]
         self.httpd.model = model  # type: ignore[attr-defined]
         self.httpd.ready = ready  # type: ignore[attr-defined]
