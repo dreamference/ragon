@@ -1330,6 +1330,22 @@ jobs:
           test -x "$RAGON_MESSENGER_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_signal_round_trip.py 2>&1 | tee "$RUNNER_TEMP/signal-round-trip.log"
           grep -q '^4 passed in ' "$RUNNER_TEMP/signal-round-trip.log" || { echo "::error::not all four Signal cases passed"; exit 1; }
+      # Tracker #6860: a paired Discord chat's question on a node with accounts. discord.com is a stand-in.
+      - name: Discord round trip against the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_MESSENGER_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_MESSENGER_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_discord_round_trip.py 2>&1 | tee "$RUNNER_TEMP/discord-round-trip.log"
+          grep -q '^1 passed in ' "$RUNNER_TEMP/discord-round-trip.log" || { echo "::error::the Discord case did not pass"; exit 1; }
+      # Tracker #6923: the Matrix bridge on the real pinned homeserver, in a container of its own.
+      - name: Matrix round trip on a real homeserver
+        run: |
+          set -o pipefail
+          export RAGON_MESSENGER_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_MESSENGER_BIN"
+          RAGON_MATRIX_LIVE=1 RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_matrix_homeserver.py 2>&1 | tee "$RUNNER_TEMP/matrix-homeserver.log"
+          grep -q '^1 passed in ' "$RUNNER_TEMP/matrix-homeserver.log" || { echo "::error::the real homeserver case did not pass"; exit 1; }
       # Tracker #793: a due heartbeat, with no client open, through the built `ragon web`, runner and
       # app-server into its own chat. A missing binary fails under the release gate.
       - name: Heartbeat in its chat against the built ragon
