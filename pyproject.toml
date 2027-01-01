@@ -109,4 +109,5 @@ markers = [
     "own_lan_address: the test reaches a server it started at this machine's own network address (tests/test_web_signin_real.py); nothing leaves the machine",
     "sshd_container: the test runs a throwaway OpenSSH sshd in Docker on loopback (tests/test_node_pairing.py); skipped unless RAGON_SSHD_CONTAINER_TESTS=1",
     "remote_container: the test runs a throwaway NetBird overlay in Docker (tests/test_remote_revoke_wire.py); skipped unless RAGON_REMOTE_CONTAINER_TESTS=1",
+    "public_door_containers: the test runs the public door's rig in Docker (tests/public_door_rig.py); skipped unless RAGON_PUBLIC_DOOR_RIG=1",
 ]

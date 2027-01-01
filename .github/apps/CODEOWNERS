@@ -275,6 +275,10 @@
 /runs/5243.sh                                    @dreamference/quality
 /tests/test_github_review_action.py            @dreamference/quality
 /tests/test_matrix_homeserver_live.py           @dreamference/quality
+/tests/public_door_rig.py                       @dreamference/nodes @dreamference/security
+/tests/test_public_door_rig.py                  @dreamference/nodes @dreamference/security
+/tests/fixtures/public_door/                    @dreamference/nodes @dreamference/security
+/runs/7182.sh                                   @dreamference/nodes @dreamference/security
 /tests/desk/                                    @dreamference/quality
 /tests/node_provision_ssh/                      @dreamference/nodes
 /tests/test_node_provision_ssh.py               @dreamference/nodes

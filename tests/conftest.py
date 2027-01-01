@@ -708,6 +708,7 @@ def _refuse_real_docker(monkeypatch, request):
                 and not _throwaway_remote(request, argv)
                 and not _throwaway_update_container(request, argv)
                 and not _throwaway_matrix(request, argv)
+                and not _throwaway_public_door(request, argv)
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -963,6 +964,49 @@ def _throwaway_keycloak(request, argv) -> bool:
     plain = [w for w in words[1:] if not w.startswith("-")][:2]
     networks = plain[:1] == ["network"] and plain[1:] in (["create"], ["rm"])
     return named and (words[1:2] in (["run"], ["rm"], ["logs"], ["exec"], ["stop"]) or networks)
+
+
+# The public door's rig (tests/public_door_rig.py): a test marked `public_door_containers`, run only when
+# RAGON_PUBLIC_DOOR_RIG=1, may run a program in the containers that its own module's rig created, in
+# the one form the rig writes, and nothing else. The rig registers their full ids for the module.
+PUBLIC_DOOR_MARK: str = "public_door_containers"
+PUBLIC_DOOR_EXEC: tuple[str, ...] = (
+    *("docker", "--host=unix:///var/run/docker.sock"),
+    *("exec", "-i"),
+)
+_ACTIVE_PUBLIC_DOOR_LEASES: WeakKeyDictionary[object, frozenset[str]] = WeakKeyDictionary()
+
+
+@contextlib.contextmanager
+def register_public_door_containers(request, containers) -> Iterator[None]:
+    module = request.node.getparent(pytest.Module)
+    ids = frozenset(containers)
+    if os.environ.get("RAGON_PUBLIC_DOOR_RIG") != "1":
+        raise AssertionError("the public door's rig needs RAGON_PUBLIC_DOOR_RIG=1")
+    if not ids or not all(re.fullmatch(r"[0-9a-f]{64}", one) for one in ids):
+        raise AssertionError(f"a rig registers the full ids of its containers, not {ids}")
+    if module in _ACTIVE_PUBLIC_DOOR_LEASES:
+        raise AssertionError("this module already has a public door rig")
+    _ACTIVE_PUBLIC_DOOR_LEASES[module] = ids
+    try:
+        yield
+    finally:
+        _ACTIVE_PUBLIC_DOOR_LEASES.pop(module, None)
+
+
+def _throwaway_public_door(request, argv) -> bool:
+    if os.environ.get("RAGON_PUBLIC_DOOR_RIG") != "1" or not isinstance(argv, (list, tuple)):
+        return False
+    if not request.node.get_closest_marker(PUBLIC_DOOR_MARK):
+        return False
+    words, known = [str(word) for word in argv], len(PUBLIC_DOOR_EXEC)
+    if tuple(words[:known]) != PUBLIC_DOOR_EXEC:
+        return False
+    if words[known : known + 1] not in (["--user=root"], ["--user=primary"]):
+        return False
+    rest = list(itertools.dropwhile(lambda word: word.startswith("--env="), words[known + 1 :]))
+    mine = _ACTIVE_PUBLIC_DOOR_LEASES.get(request.node.getparent(pytest.Module), frozenset())
+    return len(rest) > 1 and rest[0] in mine
 
 
 # The throwaway user-systemd container of tests/test_night_shift_timer.py and
