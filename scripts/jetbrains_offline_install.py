@@ -32,7 +32,8 @@ ROLLBACK_DIR: Final = "rollback"
 RETIRED_DIR: Final = "retired"
 WINDOWS: Final = "nt"
 INSTALLER_COMMAND: Final = re.compile(
-    r"""(?:^|[\s/\\"'])jetbrains_offline_install\.py(?:[\s"']|$)"""
+    r"""(?:^|[\s/\\"'])jetbrains_offline_install\.py(?:[\s"']|$)""",
+    re.IGNORECASE,
 )
 # One line per process: its number, its parent's number and its command line.
 PROCESS_LIST: Final = ("ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args=")
