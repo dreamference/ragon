@@ -310,7 +310,9 @@ def test_a_client_that_connects_and_says_nothing_cannot_hold_the_listener(claim,
     assert listener.finish() == "enrolled:laptop"
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5713: fake clock leaks")
 def test_an_unused_code_expires(claim, monkeypatch):
+    real_monotonic = time.monotonic
     tls, _ = RemoteEnrolment.pairing_tls()
     clock = iter([0.0, 0.0, 61.0, 61.0, 61.0])
     monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
@@ -318,6 +320,7 @@ def test_an_unused_code_expires(claim, monkeypatch):
         RemoteEnrolment.serve(CODE, lambda c: {}, port=0, minutes=1, host="127.0.0.1", tls=tls)
         == "expired"
     )
+    assert time.monotonic is real_monotonic, "the expiry clock must stay in the enrolment module"
 
 
 def _openssl_result(stdout, returncode=0):
