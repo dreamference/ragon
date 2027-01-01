@@ -13,5 +13,8 @@ fixture=$(mktemp -d) || exit 1
 export TMPDIR=$fixture
 name=tests::a_policy_probe_starts_after_a_temporarily_unsettled_look
 cargo test --manifest-path "$repo/ragon-rs/airgapped/Cargo.toml" --lib \
-    -j "${CARGO_BUILD_JOBS:-4}" "$name" -- --exact || exit 1
+    -j "${CARGO_BUILD_JOBS:-4}" "$name" -- --exact >"$fixture/run.log" 2>&1
+code=$?
+tail -n 25 "$fixture/run.log"
+[[ $code == 0 ]] && grep -q '^test result: ok[.] 1 passed;' "$fixture/run.log" || exit 1
 result=PASS

@@ -25,6 +25,10 @@ PYTHON
 fi
 cmp "$repo/ragon-rs/tests/airgapped_command.rs" "$workspace/ragon/tests/airgapped_command.rs" || exit 1
 cd "$workspace" || exit 1
-cargo test -p ragon-launcher --test airgapped_command -j "${CARGO_BUILD_JOBS:-4}" \
-    -- --exact '/airgapped can check the seal with HOME under /tmp' || exit 1
+name='/airgapped can check the seal with HOME under /tmp'
+output=$(cargo test -p ragon-launcher --test airgapped_command -j "${CARGO_BUILD_JOBS:-4}" \
+    -- --exact "$name" 2>&1)
+code=$?
+printf '%s\n' "$output" | tail -n 25
+[[ $code == 0 ]] && grep -Fxq "test $name ... ok" <<< "$output" || exit 1
 result=PASS
