@@ -295,6 +295,18 @@ jobs:
           python -m pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/build-clients.txt
           python -m pip install --no-build-isolation --no-deps -e .
           python scripts/desktop_signin_release_check.py --app "$APP/Contents/MacOS/Ragon" --version "$RAGON_VERSION"
+      # Tracker #6889: the first sign-in of a person with no Ragon home, by password and by company account
+      # (specs/DREAMFERENCE_AUTH.md section 18.1). Its own step: its time is not the older check's.
+      # The person approves in the runner's own Chrome: this job signs, so it fetches no browser.
+      - name: Packaged first sign-in
+        if: ${{ env.BUNDLED == 'true' }}
+        timeout-minutes: 15
+        env:
+          RAGON_GATE_CHANNEL: chrome
+        run: |
+          for row in desktop-password-mac desktop-company-mac; do
+            python scripts/desktop_first_signin_check.py "$row" --app "$APP/Contents/MacOS/Ragon"
+          done
 
       # Apple's notary, then the ticket stapled into the app, so Gatekeeper accepts it offline too (a
       # Ragon machine may have no internet); the dmg below is made from the stapled app.

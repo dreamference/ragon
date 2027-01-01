@@ -1471,6 +1471,21 @@ jobs:
           python -m pip install --no-build-isolation --no-deps -e .
           python scripts/desktop_signin_release_check.py \
             --app "desktop/electron/out/Ragon-win32-${{ matrix.arch }}/Ragon.exe" --version "$RAGON_VERSION"
+      # Tracker #6889: the first sign-in of a person with no Ragon home, by password and by company account
+      # (specs/DREAMFERENCE_AUTH.md section 18.1). Its own step: its time is not the older check's.
+      # The person approves in the runner's own Edge: this job signs, so it fetches no browser.
+      - name: Packaged first sign-in
+        timeout-minutes: 15
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+          RAGON_GATE_CHANNEL: msedge
+        run: |
+          set -euo pipefail
+          for row in desktop-password-windows desktop-company-windows; do
+            python scripts/desktop_first_signin_check.py "$row" \
+              --app "desktop/electron/out/Ragon-win32-${{ matrix.arch }}/Ragon.exe"
+          done
       # Sign the app and its bundled programs before NSIS embeds them.
       - name: Sign and verify packaged desktop programs
         shell: pwsh

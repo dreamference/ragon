@@ -809,7 +809,12 @@ def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
     desktop = workflow("release-build.yml")["jobs"]["desktop"]
     # A disabled step or job runs nothing and reports green: none of the e2e steps may carry an `if`.
     assert "if" not in desktop or "false" not in str(desktop["if"]).lower()
-    for name in ("Electron e2e specs", "Packaged desktop sign-in", "Admin and Ask browser suites"):
+    for name in (
+        "Electron e2e specs",
+        "Packaged desktop sign-in",
+        "Packaged first sign-in",
+        "Admin and Ask browser suites",
+    ):
         assert "if" not in steps[name], name
         assert steps[name].get("continue-on-error") in (None, False), name
     electron = steps["Electron e2e specs"]["run"]
@@ -821,21 +826,13 @@ def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
         'python scripts/desktop_signin_release_check.py --app "$app" --version "$RAGON_VERSION"'
         in steps["Packaged desktop sign-in"]["run"].splitlines()
     )
-    # Tracker #6889: each first sign-in the app offers, by its row in DREAMFERENCE_AUTH.md section 18.1.
-    signin = steps["Packaged desktop sign-in"]["run"]
-    assert (
-        "for row in desktop-password-linux desktop-company-linux; do\n"
-        '  python scripts/desktop_first_signin_check.py "$row" --app "$app"\n'
-        "done"
-    ) in signin
     artifact = next(
         step
         for step in desktop["steps"]
         if step.get("with", {}).get("name", "").startswith("desktop-bundles-")
     )
-    assert desktop["steps"].index(steps["Packaged desktop sign-in"]) < desktop["steps"].index(
-        artifact
-    )
+    for name in ("Packaged desktop sign-in", "Packaged first sign-in"):
+        assert desktop["steps"].index(steps[name]) < desktop["steps"].index(artifact), name
     admin = steps["Admin and Ask browser suites"]["run"]
     on_disk = {
         p.relative_to(ROOT / "desktop" / "ui").as_posix()

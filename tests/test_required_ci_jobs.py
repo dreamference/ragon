@@ -435,6 +435,16 @@ class TestRequiredCIJobs(unittest.TestCase):
                 if name == required_ci.DESKTOP_SIGNIN_STEP:
                     self.assertIn("scripts/desktop_signin_release_check.py", step["run"])
                     self.assertIn('--version "$RAGON_VERSION"', step["run"])
+                if name == required_ci.FIRST_SIGNIN_STEP:
+                    # Tracker #6889: both ways the app offers, on each of its systems.
+                    system = platform.split()[0].lower()
+                    self.assertIn(
+                        f"for row in desktop-password-{system} desktop-company-{system}; do\n"
+                        '  python scripts/desktop_first_signin_check.py "$row"',
+                        step["run"],
+                    )
+        for platform in ("Linux app", "Windows app", "Mac app"):
+            self.assertIn((platform, required_ci.FIRST_SIGNIN_STEP), rows)
 
     def test_candidate_requires_planned_jobs_and_allows_staging_alternatives(self) -> None:
         inputs = release_defaults()

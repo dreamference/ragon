@@ -100,6 +100,7 @@ ENGINE_PATHS: Final = {
     ),
 }
 DESKTOP_SIGNIN_STEP: Final = "Packaged desktop sign-in"
+FIRST_SIGNIN_STEP: Final = "Packaged first sign-in"
 # The release check's sign-in rows (tracker #862): the platform, the jobs that build it (by the start of
 # their name) and the steps of each such job that sign in for real. A job can be green with the step
 # skipped or taken out of the workflow, so the steps are checked by name.
@@ -112,9 +113,9 @@ SIGNIN_ROWS: Final = (
             "Test web sign-in in all browser engines",
         ),
     ),
-    ("Linux app", "build / desktop (", (DESKTOP_SIGNIN_STEP,)),
-    ("Windows app", "build / windows / Desktop app - ", (DESKTOP_SIGNIN_STEP,)),
-    ("Mac app", "build / desktop-mac / Mac preview - ", (DESKTOP_SIGNIN_STEP,)),
+    ("Linux app", "build / desktop (", (DESKTOP_SIGNIN_STEP, FIRST_SIGNIN_STEP)),
+    ("Windows app", "build / windows / Desktop app - ", (DESKTOP_SIGNIN_STEP, FIRST_SIGNIN_STEP)),
+    ("Mac app", "build / desktop-mac / Mac preview - ", (DESKTOP_SIGNIN_STEP, FIRST_SIGNIN_STEP)),
 )
 ENABLED: Final = "true"
 HOSTED_WINDOWS: Final = "github"
