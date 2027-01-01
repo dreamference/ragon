@@ -113,11 +113,15 @@ check_G3() {
     line G3 fail "node pair failed: $(tail -n 1 "$work/G3.log")"; return
   fi
   "$SSH_KEYGEN" -q -t ed25519 -N "" -f "$work/wrong_key" >/dev/null 2>&1 || { line G3 fail "ssh-keygen failed"; return; }
-  if "$SSH" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
-      -i "$work/wrong_key" "$target" true >/dev/null 2>&1; then
+  local ssh_status=0
+  LC_ALL=C "$SSH" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+      -i "$work/wrong_key" "$target" true >/dev/null 2>"$work/G3-ssh.err" || ssh_status=$?
+  if [ "$ssh_status" -eq 0 ]; then
     line G3 fail "a wrong key was accepted by $target"
-  else
+  elif [ "$ssh_status" -eq 255 ] && grep -Eq '^[^[:space:]]+: Permission denied \([^)]*\)\.$' "$work/G3-ssh.err"; then
     line G3 pass "paired; a wrong key was refused"
+  else
+    line G3 fail "could not verify key refusal (ssh exit $ssh_status): $(tail -n 1 "$work/G3-ssh.err")"
   fi
 }
 

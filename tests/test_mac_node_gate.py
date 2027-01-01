@@ -690,13 +690,26 @@ def test_client_g3_pairs_with_the_ragon_cli_not_ragon_admin(tmp_path: Path) -> N
     assert "node pair failed" in proc.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5324: an SSH transport failure passes the wrong-key check")
-def test_client_g3_rejects_an_ssh_transport_failure(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("ssh_status", "ssh_error", "expected_status", "expected_row"),
+    [
+        (255, "ssh: Could not resolve hostname gate-box", 1, "fail"),
+        (255, "Load key wrong_key: Permission denied", 1, "fail"),
+        (255, "gate-box: Permission denied (publickey).", 0, "pass"),
+        (1, "gate-box: Permission denied (publickey).", 1, "fail"),
+        (0, "", 1, "fail"),
+    ],
+    ids=["dns", "local-permissions", "key-refused", "remote-failure", "key-accepted"],
+)
+def test_client_g3_rejects_an_ssh_transport_failure(
+    tmp_path: Path, ssh_status: int, ssh_error: str, expected_status: int, expected_row: str
+) -> None:
     env = _env(tmp_path)
     for tool in ("RAGON", "SSH_KEYGEN"):
         Path(env[tool]).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    env.update(GATE_SSH_ERROR=ssh_error, GATE_SSH_STATUS=str(ssh_status))
     Path(env["SSH"]).write_text(
-        "#!/bin/sh\necho 'ssh: Could not resolve hostname gate-box' >&2\nexit 255\n",
+        '#!/bin/sh\nprintf "%s\\n" "$GATE_SSH_ERROR" >&2\nexit "$GATE_SSH_STATUS"\n',
         encoding="utf-8",
     )
     proc = subprocess.run(
@@ -708,7 +721,7 @@ def test_client_g3_rejects_an_ssh_transport_failure(tmp_path: Path) -> None:
         timeout=60,
         check=False,
     )
-    assert (proc.returncode, proc.stdout.split("\t")[:2]) == (1, ["G3", "fail"])
+    assert (proc.returncode, proc.stdout.split("\t")[:2]) == (expected_status, ["G3", expected_row])
 
 
 def _administrator(
