@@ -1118,6 +1118,22 @@ pub(crate) mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// A `ragon` that ends in silence leaves only its exit to tell; what one says is told as before.
+    #[test]
+    #[ignore = "bug #7039"]
+    fn a_job_list_or_a_stop_that_fails_in_silence_is_reported_with_its_exit() {
+        let (_dir, node) = node("mac-silent");
+        let host = CommandHost { node: &node, wait_s: 1 };
+        for (script, reason) in [("exit 43", "43"), ("kill -9 $$", "signal: 9"), ("echo no daemon >&2; exit 43", "no daemon")] {
+            put_script(&node.ragon(), format!("#!/bin/sh\n{script}\n").into_bytes());
+            for (command, error) in [("job list", host.jobs_in_flight().unwrap_err()), ("stop", host.stop().unwrap_err())] {
+                let error = format!("{error:#}");
+                assert!(error.contains(&format!("ragon server {command}")) && error.contains(reason), "{command}, {script}: {error}");
+                assert_eq!(error.contains("said nothing"), reason != "no daemon", "{command}, {script}: {error}");
+            }
+        }
+    }
+
     fn run_update(node: &MacNode, new_ragon: Vec<u8>) -> anyhow::Result<()> {
         run_update_with(node, vec![("ragon".to_string(), new_ragon)])
     }
