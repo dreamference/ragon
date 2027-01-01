@@ -35,4 +35,7 @@ check signal --lib \
 check web "--test primary_only" \
     the_bridge_on_this_machine_is_told_the_nodes_role \
     the_bridge_is_told_the_primarys_advertised_name
+check web "--test auth_login" \
+    a_bridge_set_up_at_this_primary_stops_once_the_home_belongs_to_another \
+    a_bridge_of_an_account_that_is_not_served_is_told_so_whoever_is_served
 finish_run
