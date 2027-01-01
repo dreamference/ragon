@@ -3320,7 +3320,8 @@ done
         let status = std::fs::read_to_string(dir.join("run/status.json")).unwrap();
         daemon.send_group_part("g1", &Styled::plain(words), None).await;
         said.push(daemon.last_error.clone().unwrap());
-        daemon.on_answered(Ok(Answered { group: "g1".to_string(), result: Err(agent::NoAnswer::Failed(words.to_string())) })).await;
+        let question = strangers::Question { text: "a question".to_string(), sender: "stranger".to_string(), stamp: 1 };
+        daemon.on_answered(Ok(Answered { group: "g1".to_string(), question, result: Err(agent::NoAnswer::Failed(words.to_string())) })).await;
         said.push(daemon.last_error.clone().unwrap());
         daemon.signal.kill().await;
         let _ = std::fs::remove_dir_all(&dir);
