@@ -498,9 +498,18 @@ mod tests {
         panic!("the store does not hold {n} records");
     }
 
-    #[ragon_test_home_macros::test]
+    /// Whether the level was known to be off at each time the turn `id` said where it works.
+    fn looks(tracer: &Tracer, id: &str) -> Vec<bool> {
+        let state = tracer.state();
+        let turn = state.turns.iter().find(|turn| turn.id.as_deref() == Some(id)).unwrap();
+        turn.open.iter().map(Option::is_some).collect()
+    }
+
+    #[test]
     fn only_a_turn_whose_folder_was_never_air_gapped_says_that_it_may_leave() {
-        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        if !crate::launcher_test_home::in_quiet_child(&crate::quiet_folder::quiet_base()) {
+            return;
+        }
         crate::airgapped::note_launch_level(ragon_airgapped::Level::Off);
         let home = tempfile::tempdir().unwrap();
         let _writer = Store::start(&home.path().join("t"));
@@ -520,49 +529,58 @@ mod tests {
         };
         let end = |id: &str| tracer.ended(id, || json!(["completed", null]));
 
-        // #6560: the first turn runs while another program's folder comes and goes in the temporary folder.
-        let busy = home.path().join("of-another-program");
-        let (started, done) = (AtomicBool::new(false), AtomicBool::new(false));
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !done.load(Relaxed) {
-                    std::fs::create_dir(&busy).unwrap();
-                    std::fs::remove_dir(&busy).unwrap();
-                    started.store(true, Relaxed);
-                }
-            });
-            while !started.load(Relaxed) {
-                std::thread::yield_now();
-            }
-            turn("u1", [Some(&off), Some(&off)]);
-            end("u1");
-            done.store(true, Relaxed);
-        });
-        // Such a turn may stay local, as a look that does not settle says nothing: repeat it.
-        let mut n = 1;
-        while !marked(n) {
-            n += 1;
-            assert!(n <= 50, "the completed open turn is exportable");
-            let id = format!("u1-{n}");
-            turn(&id, [Some(&off), Some(&off)]);
-            end(&id);
-        }
-        // The request brought another folder; one nobody knows; one that changed for a moment.
+        turn("u1", [Some(&off), Some(&off)]);
+        end("u1");
+        assert!(marked(1), "the completed open turn is exportable");
+        // The request brought another folder; one nobody knows; one that changed for a moment. What keeps
+        // each of them local is that alone: every other look knew that the level was off.
         turn("u2", [Some(&off), Some(&on)]);
+        assert_eq!(looks(&tracer, "u2"), [true, false]);
         end("u2");
-        assert!(!marked(n + 1));
+        assert!(!marked(2));
         turn("u3", [Some(&off), None]);
+        assert_eq!(looks(&tracer, "u3"), [true, false]);
         end("u3");
-        assert!(!marked(n + 2));
+        assert!(!marked(3));
         turn("u4", [Some(&changes), Some(&changes)]);
+        assert_eq!(looks(&tracer, "u4"), [true, true]);
         folder("changes", "on");
         std::thread::sleep(Duration::from_millis(20));
         folder("changes", "off");
         end("u4");
-        assert!(!marked(n + 3));
+        assert!(!marked(4));
         tracer.received("t1", Some(IPC)).started("u5");
         end("u5");
-        assert!(!marked(n + 4), "nobody said where it works");
+        assert!(!marked(5), "nobody said where it works");
+    }
+
+    /// #6560: a look that does not settle says nothing, so its turn stays local, whatever the level is.
+    #[test]
+    fn a_turn_whose_look_does_not_settle_stays_local() {
+        if !crate::launcher_test_home::in_quiet_child(&crate::quiet_folder::quiet_base()) {
+            return;
+        }
+        crate::airgapped::note_launch_level(ragon_airgapped::Level::Off);
+        let home = tempfile::tempdir().unwrap();
+        let _writer = Store::start(&home.path().join("t"));
+        let tracer = tracer(home.path(), true);
+        std::fs::write(home.path().join("config.toml"), "[features]\ntelemetry = true\ntelemetry_export = true\n").unwrap();
+        let busy = home.path().join("busy");
+        let folder = busy.join("works-here");
+        std::fs::create_dir_all(&folder).unwrap();
+        let turn = |n: usize| {
+            let id = format!("u{n}");
+            tracer.received("t1", Some(IPC)).works_at(Some(&folder), None).started(&id);
+            let settled = looks(&tracer, &id) == [true];
+            tracer.ended(&id, || json!(["completed", null]));
+            (settled, stored(home.path(), n)[n - 1].get("exportable").is_some())
+        };
+        assert_eq!(turn(1), (true, true), "nothing else is in the way");
+        crate::quiet_folder::beside_a_busy_program(&busy, || {
+            // A look between two of the other program's changes settles, and that turn may leave.
+            let unsettled = (2..200).map(turn).find(|(settled, _)| !settled);
+            assert_eq!(unsettled, Some((false, false)));
+        });
     }
 
     /// #6560: whatever other programs do in the temporary folder, and without a pause.
@@ -583,6 +601,9 @@ mod tests {
     /// #1703. Each test here has a home folder of its own (`test_home.rs`), with no user-level file.
     #[test]
     fn a_user_level_air_gap_that_came_and_went_in_a_turn_keeps_the_turn_local() {
+        if !crate::launcher_test_home::in_quiet_child(&crate::quiet_folder::quiet_base()) {
+            return;
+        }
         crate::airgapped::note_launch_level(ragon_airgapped::Level::Off);
         let home = tempfile::tempdir().unwrap();
         let _writer = Store::start(&home.path().join("t"));
@@ -597,6 +618,7 @@ mod tests {
         for (n, air_gapped) in [(1, false), (2, true), (3, false)] {
             let id = format!("u{n}");
             tracer.received("t1", Some(IPC)).works_at(Some(&folder), None).works_at(Some(&folder), None).started(&id);
+            assert_eq!(looks(&tracer, &id), [true, true], "turn {n}");
             std::thread::sleep(Duration::from_millis(20));
             if air_gapped {
                 std::fs::write(&policy, "ragon_airgapped = \"on\"\n").unwrap();
