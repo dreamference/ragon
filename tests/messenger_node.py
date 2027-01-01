@@ -931,14 +931,17 @@ def accounts_service(tmp_path, checks=None):
     accounts = WatchedAccounts(store, signer, log=lambda _l: None)
     accounts.checks = [] if checks is None else checks
     service = AccountsService.server(accounts, port=0)
-    thread = Thread(target=service.serve_forever)
-    thread.start()
     try:
         bridge = store.ensure_service_account("node-1")["username"]
-        yield service.server_address[1], store.mint_key(bridge, "node"), store
+        key = store.mint_key(bridge, "node")
+        thread = Thread(target=service.serve_forever)
+        thread.start()
+        try:
+            yield service.server_address[1], key, store
+        finally:
+            service.shutdown()
+            thread.join()
     finally:
-        service.shutdown()
-        thread.join()
         service.server_close()
 
 
