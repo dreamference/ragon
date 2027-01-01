@@ -720,6 +720,7 @@ def test_the_same_engine_step_tags_a_version(tmp_path, version):
         tmp_path,
         "skopeo",
         'case "$1" in\n'
+        "  login) cat > /dev/null;;\n"  # Unread, the token's printf dies of SIGPIPE now and then.
         '  copy) echo "$7" >> copied;;\n'
         f'  inspect) case "$*" in *ragon-serve-hip:*) echo {hip};; *) echo {plain};; esac;;\n'
         "  manifest-digest) cat;;\nesac\n",
