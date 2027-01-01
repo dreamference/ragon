@@ -828,6 +828,27 @@ def test_a_model_start_during_a_gate_restart_keeps_its_build_and_seats(monkeypat
     assert json.loads(served.read_text()) == started
 
 
+def _gate_race_docker(running, restart_at_run, release_restart):
+    def docker(command, **_kwargs):
+        status = 0
+        if command[:2] == ["docker", "rm"]:
+            status = 0 if running.pop(command[-1], None) is not None else 1
+        elif command[:2] == ["docker", "run"]:
+            container = command[command.index("--name") + 1]
+            if "restart-image" in command:
+                restart_at_run.set()
+                assert release_restart.wait(10)
+                image = "restart-image"
+            else:
+                image = "start-image"
+                assert image in command
+            assert container not in running
+            running[container] = image
+        return subprocess.CompletedProcess(command, status, "", "")
+
+    return docker
+
+
 def test_model_start_and_gate_restart_share_the_replacement_lock(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -849,25 +870,10 @@ def test_model_start_and_gate_restart_share_the_replacement_lock(monkeypatch):
         with holding(path, **kwargs):
             yield
 
-    def docker(command, **_kwargs):
-        status = 0
-        if command[:2] == ["docker", "rm"]:
-            status = 0 if running.pop(command[-1], None) is not None else 1
-        elif command[:2] == ["docker", "run"]:
-            container = command[command.index("--name") + 1]
-            if "restart-image" in command:
-                restart_at_run.set()
-                assert release_restart.wait(10)
-                image = "restart-image"
-            else:
-                image = "start-image"
-                assert image in command
-            assert container not in running
-            running[container] = image
-        return subprocess.CompletedProcess(command, status, "", "")
-
     monkeypatch.setattr(FileLock, "holding", observe_lock)
-    monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(
+        subprocess, "run", _gate_race_docker(running, restart_at_run, release_restart)
+    )
     monkeypatch.setattr(ModelGate, "probe", classmethod(lambda cls, *a, **kw: {"gate": "ragon"}))
     for sidecar in ("start_accounts", "start_web", "start_app_server", "follow_nodes"):
         monkeypatch.setattr(ModelGate, sidecar, lambda *args: None)
