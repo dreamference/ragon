@@ -23,12 +23,14 @@ PROBE = ROOT / "tests" / "company_site_probe.py"
 REQUIRED = os.environ.get("RAGON_REQUIRE_NETNS") == "1"
 CANNOT_BUILD = 75
 
+XFAIL = pytest.mark.xfail(strict=True, reason="bug #5515: a lost or late program goes unseen")
+
 pytestmark = pytest.mark.skipif(sys.platform != "linux" and not REQUIRED, reason="Linux namespaces")
 
 
-def in_site(*command: str) -> subprocess.CompletedProcess[str]:
+def in_site(*command: str, site: Path = SITE) -> subprocess.CompletedProcess[str]:
     done = subprocess.run(
-        [sys.executable, str(SITE), "run", "--", *command],
+        [sys.executable, str(site), "run", "--", *command],
         capture_output=True,
         text=True,
         timeout=120,
@@ -177,6 +179,79 @@ def test_the_site_fails_at_once_when_one_of_its_own_programs_ends(part: str, pro
     assert done.returncode == 1, done.stderr
     assert f"company_site: {program} ended while the command ran" in done.stderr
     assert "went on" not in done.stdout
+
+
+def site_with(change: str, folder: Path) -> Path:
+    """The site's own program with one thing changed in it, here and in the sandbox."""
+    program = folder / "changed_site.py"
+    program.write_text(
+        "import os, signal, sys\nfrom pathlib import Path\nfrom scripts import company_site\n"
+        f"company_site.__file__ = __file__\n{change}\n"
+        "sys.exit(company_site.main(sys.argv[1:]))\n"
+    )
+    return program
+
+
+# When two children have ended, os.wait may collect either one. Linux takes the oldest, which is never
+# the command; this one takes the newest, which always is.
+NEWEST_FIRST = """
+def newest_first():
+    children = Path("/proc/thread-self/children").read_text().split()
+    return os.waitpid(int(children[-1]), 0)
+os.wait = newest_first
+"""
+
+
+@XFAIL
+def test_the_site_fails_when_the_command_and_a_program_have_both_ended(tmp_path: Path) -> None:
+    # The command ends with 0, and only after the log's program is a zombie.
+    command = (
+        "lost=$(ip netns pids router) && kill $lost && "
+        "until grep -q '^State:.Z' /proc/$lost/status; do sleep 0.05; done && echo both ended"
+    )
+    done = in_site("sh", "-c", command, site=site_with(NEWEST_FIRST, tmp_path))
+
+    assert "both ended" in done.stdout, done.stderr
+    assert done.returncode == 1, done.stderr
+    assert "company_site: log-drops ended while the command ran" in done.stderr
+
+
+ENDS_ONCE_READY = """
+start = company_site.start
+def start_and_end(part, program, *args):
+    process = start(part, program, *args)
+    if args == ("log-drops",):
+        process.send_signal(signal.SIGKILL)
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+    return process
+company_site.start = start_and_end
+"""
+
+
+@XFAIL
+def test_the_command_does_not_start_when_a_program_has_ended_by_then(tmp_path: Path) -> None:
+    done = in_site("sh", "-c", "echo started", site=site_with(ENDS_ONCE_READY, tmp_path))
+
+    assert done.returncode == 1, done.stderr
+    assert "company_site: log-drops ended before the command started" in done.stderr
+    assert "started" not in done.stdout
+
+
+@XFAIL
+@pytest.mark.parametrize("written", ["", "rea"], ids=["silent", "half-a-line"])
+def test_a_program_that_is_not_ready_in_time_fails_the_site(tmp_path: Path, written: str) -> None:
+    # It is ready after all, much later than the limit: a site without a limit goes on then.
+    late = tmp_path / "late.py"
+    late.write_text(
+        f"import time\nprint({written!r}, end='', flush=True)\ntime.sleep(20)\n"
+        f"print({'ready'.removeprefix(written)!r}, flush=True)\ntime.sleep(60)\n"
+    )
+    change = f"company_site.READY_SECONDS = 5\ncompany_site.PROXY_PROGRAM = Path({str(late)!r})"
+    done = in_site("sh", "-c", "echo started", site=site_with(change, tmp_path))
+
+    assert done.returncode == 1, done.stderr
+    assert "company_site: outside /run/site did not start" in done.stderr
+    assert "started" not in done.stdout
 
 
 def test_the_exit_code_of_the_command_is_passed_on() -> None:
