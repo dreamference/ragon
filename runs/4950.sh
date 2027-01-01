@@ -48,4 +48,9 @@ java=${JAVA_HOME:+$JAVA_HOME/bin/}java
 "$java" -version 2>&1 | grep -q 'version "21[."]' || { echo "a JDK 21 is needed (JAVA_HOME)" >&2; finish FAIL; }
 cd "$repo/ide/jetbrains" || finish FAIL
 ./gradlew --no-daemon :core:test :plugin:test || finish FAIL
+case $platform in
+mingw* | msys* | cygwin*) ;;
+*) echo "note: owed on Windows: the same run, where the child is a real .cmd (#4055, #4278, #4335)" ;;
+esac
+echo "note: owed in a real IDE: '$0 ide DIR' (#1208, #4602); this headless run does not stand for it"
 finish PASS
