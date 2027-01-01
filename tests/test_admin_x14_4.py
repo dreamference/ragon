@@ -708,7 +708,7 @@ def _write_during_a_refused_import(
             other.join(timeout=1)
 
     real_apply = getattr(AdminClusterIndexActions, f"_apply_{section}").__func__
-    real_replace = AdminClusterIndexActions._replace_bytes
+    real_put_back = AdminClusterIndexActions._put_file_back
 
     def applies(cls, payload, target=None):
         real_apply(cls, payload, target)
@@ -720,14 +720,14 @@ def _write_during_a_refused_import(
             start()
         raise OSError("the disk went away")
 
-    def replaces(path, data):
+    def puts_back(path, data, kept):
         if moment == "before-the-put-back":
             start()
-        real_replace(path, data)
+        real_put_back(path, data, kept)
 
     monkeypatch.setattr(AdminClusterIndexActions, f"_apply_{section}", classmethod(applies))
     monkeypatch.setattr(AdminClusterIndexActions, "_apply_accounts", classmethod(refuses))
-    monkeypatch.setattr(AdminClusterIndexActions, "_replace_bytes", staticmethod(replaces))
+    monkeypatch.setattr(AdminClusterIndexActions, "_put_file_back", puts_back)
     assert _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})["ok"] is False
     assert other.ident is not None
     other.join(timeout=30)
