@@ -11,4 +11,5 @@ install_js 2>&1 | tee "$RUN_EVIDENCE/ui-deps.log"
 selection='renders_three_local_explore_screens_and_prefills_chat_with_zero_network|opens all three Explore screens from the drawer of a narrow window'
 npm test -- src/ExploreView.test.tsx -t "$selection" --reporter=json --outputFile="$RUN_EVIDENCE/explore.json"
 expect_vitest_passes "$RUN_EVIDENCE/explore.json" 2 "$selection" || exit 1
+npm test -- src/ide/absent.test.ts -t 'the stand-in has every name the panel'
 finish_run

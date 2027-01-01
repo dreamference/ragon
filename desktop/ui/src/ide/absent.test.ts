@@ -42,6 +42,6 @@ test("the stand-in has every name the panel's own modules take from a module it 
     }
   }
   expect(files.length).toBeGreaterThan(50);
-  expect(taken).toEqual(expect.arrayContaining(["adminOnlyInBrowser", "TerminalView", "DOCS_URL"]));
+  expect(taken).toEqual(expect.arrayContaining(["adminOnlyInBrowser", "TerminalView", "DOCS_URL", "ExploreView"]));
   expect(missing).toEqual([]);
 });
