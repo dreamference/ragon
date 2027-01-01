@@ -4375,6 +4375,152 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// Tracker #4977: a second request reads the stores while the first start writes its row. It is
+    /// told of a job only when that job has its row, whether the row can be written or not.
+    #[test]
+    fn jobs_4977_a_duplicate_start_is_told_of_no_job_before_its_row() {
+        let node = "11111111-1111-4111-8111-111111111111";
+        let key = "ab".repeat(32);
+        let start = json!({ "op": "job.start", "node": node, "action": "diag.bundle", "inputs": { "node": node },
+            "requestKey": key, "admin": { "id": "u1", "username": "sample" } });
+        let receipt = json!({ "op": "job.receipt", "node": node, "action": "diag.bundle", "requestKey": key });
+        let mut wrong = Vec::new();
+        for full in [true, false] {
+            let home = temp_home("duplicate");
+            let (second, read) = (std::cell::RefCell::new(None), std::cell::RefCell::new(Value::Null));
+            let first = job_start_with(&home, &start, |path, value| {
+                if path.ends_with("index.json") {
+                    *read.borrow_mut() = run_one(&home, &receipt);
+                    let (root, request) = (home.clone(), start.clone());
+                    let (tell, told) = std::sync::mpsc::channel();
+                    let thread = std::thread::spawn(move || {
+                        let answer = run_one(&root, &request);
+                        let _ = tell.send(());
+                        answer
+                    });
+                    // One that does not wait for this start has its answer by now.
+                    let _ = told.recv_timeout(std::time::Duration::from_secs(2));
+                    *second.borrow_mut() = Some(thread);
+                    if full {
+                        return Err(std::io::Error::other("the disk is full"));
+                    }
+                }
+                atomic_write_json(path, value)
+            });
+            let second = second.into_inner().unwrap().join().unwrap();
+            assert_eq!(first["ok"], !full, "{first}");
+            assert_eq!(second["ok"], true, "{second}");
+            let read = read.into_inner();
+            if read["ok"] != true || !read["job"].is_null() {
+                wrong.push(format!("the receipt named a job without a row: {read}"));
+            }
+            let index = load_index(&home);
+            let job = second["job"].as_str().unwrap();
+            if index.len() != 1 || index[0]["id"] != job || !jobs_dir(&home).join(format!("{job}.json")).exists() {
+                wrong.push(format!("the second start was told of {job}, the index has {index:?}"));
+            }
+            if !full && first["job"] != second["job"] {
+                wrong.push(format!("one request started two jobs: {first} {second}"));
+            }
+            let _ = std::fs::remove_dir_all(&home);
+        }
+        assert!(wrong.is_empty(), "bug #4977:\n{}", wrong.join("\n"));
+    }
+
+    /// Tracker #4977: a start whose process ends between its two stores ran no job. Its receipt names
+    /// none, and the same request starts it.
+    #[test]
+    fn jobs_4977_a_start_cut_off_before_its_row_is_started_by_the_same_request() {
+        let node = "11111111-1111-4111-8111-111111111111";
+        let key = "ab".repeat(32);
+        let start = json!({ "op": "job.start", "node": node, "action": "diag.bundle", "inputs": { "node": node },
+            "requestKey": key, "admin": { "id": "u1", "username": "sample" } });
+        let receipt = json!({ "op": "job.receipt", "node": node, "action": "diag.bundle", "requestKey": key });
+        let home = temp_home("cut-off");
+        let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            job_start_with(&home, &start, |path, value| {
+                assert!(!path.ends_with("index.json"), "the process ends here");
+                atomic_write_json(path, value)
+            })
+        }));
+        assert!(cut.is_err());
+        let bound = receipts_to_change(&home).unwrap()[&key]["job"].as_str().unwrap().to_string();
+        assert!(jobs_dir(&home).join(format!("{bound}.json")).exists());
+
+        let mut wrong = Vec::new();
+        for op in ["job.receipt", "job.reserve"] {
+            let mut request = receipt.clone();
+            request["op"] = json!(op);
+            let answer = run_one(&home, &request);
+            if answer["ok"] != true || !answer["job"].is_null() {
+                wrong.push(format!("{op} named a job that never ran: {answer}"));
+            }
+        }
+        // Whether it ran cannot be told from an index that cannot be read.
+        std::fs::write(index_path(&home), "{").unwrap();
+        for request in [&start, &receipt] {
+            let answer = run_one(&home, request);
+            if answer["refused"] != "ownership" {
+                wrong.push(format!("{} with an unreadable index: {answer}", request["op"]));
+            }
+        }
+        std::fs::remove_file(index_path(&home)).unwrap();
+
+        let again = run_one(&home, &start);
+        assert_eq!(again["ok"], true, "{again}");
+        let index = load_index(&home);
+        if index.len() != 1 || index[0]["id"] != again["job"] {
+            wrong.push(format!("the same request was told of {}, the index has {index:?}", again["job"]));
+        }
+        if again["job"] != bound && jobs_dir(&home).join(format!("{bound}.json")).exists() {
+            wrong.push(format!("the record of {bound} stays behind"));
+        }
+        assert_eq!(run_one(&home, &start)["job"], again["job"]);
+        assert_eq!(run_one(&home, &receipt)["job"], again["job"]);
+        assert!(wrong.is_empty(), "bug #4977:\n{}", wrong.join("\n"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Tracker #4977: without a row, a member's job is still named, since that is how the primary gets its
+    /// row back (`job.repair` in runtime.rs), and so is a job of this node that ran.
+    #[test]
+    fn jobs_4977_a_receipt_still_names_a_job_that_ran_without_its_row() {
+        let (local, member) = ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222");
+        let (job, key) = ("0123456789abcdef", "ab".repeat(32));
+        for (node, state, pid) in [(member, None, false), (local, Some("done"), false), (local, Some("running"), true)] {
+            let home = temp_home("no-row");
+            let bound = json!({ &key: { "node": node, "action": "diag.bundle", "job": job } });
+            atomic_write_json(&receipts_path(&home), &bound).unwrap();
+            if let Some(state) = state {
+                let record = json!({ "id": job, "node": node, "action": "diag.bundle", "state": state });
+                atomic_write_json(&jobs_dir(&home).join(format!("{job}.json")), &record).unwrap();
+            }
+            if pid {
+                std::fs::write(jobs_dir(&home).join(format!("{job}.pid")), "1").unwrap();
+            }
+            for op in ["job.receipt", "job.reserve"] {
+                let answer = run_one(&home, &json!({ "op": op, "node": node, "action": "diag.bundle", "requestKey": key }));
+                assert_eq!(answer["job"], job, "{op} {node} {state:?}: {answer}");
+            }
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    /// Tracker #4977: a job looked up in an index that cannot be read is not answered as one that does not exist.
+    #[test]
+    fn jobs_4977_a_status_from_an_unreadable_index_is_refused() {
+        let home = temp_home("status-unreadable");
+        let status = json!({ "op": "job.status", "job": "0123456789abcdef" });
+        assert_eq!(run_one(&home, &status)["refused"], "no_job");
+        std::fs::create_dir_all(jobs_dir(&home)).unwrap();
+        std::fs::write(index_path(&home), "{").unwrap();
+        let answer = run_one(&home, &status);
+        assert_eq!(answer["refused"], "ownership", "bug #4977: {answer}");
+        assert_eq!(answer["summary"], BUSY_UNREADABLE_MSG);
+        assert_eq!(std::fs::read_to_string(index_path(&home)).unwrap(), "{");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// Tracker #6151.
     #[test]
     fn jobs_6151_writers_at_once_lose_no_row_no_end_and_no_receipt() {
