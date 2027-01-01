@@ -7,6 +7,7 @@ from typing import Final
 SGLANG: Final[str] = "sglang"
 SNAPSHOT_LIMIT: Final[int] = 1 << 20
 SNAPSHOT_TIMEOUT: Final[float] = 5.0
+STATUS_TIMEOUT: Final[float] = 0.25
 STATUS_PATH: Final[str] = "/v1/models"
 COUNTERS_PATH: Final[str] = "/ragon/benchmark-counters"
 REQUEST_TOTALS: Final = (

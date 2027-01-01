@@ -272,8 +272,8 @@ class ModelGateReport:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             succeeded = gate.benchmark_succeeded(tasks[1], tap)
         finally:
-            await gate.close_connection(tasks, (engine,))
             gate.benchmark_finish(succeeded)
+            await gate.close_connection(tasks, (engine,))
 
     async def for_this_model(self, body: bytes) -> bytes:
         """The request with the name of the model that this node serves."""

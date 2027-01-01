@@ -31,11 +31,17 @@ class ModelGateUnframed:
         self.left = 0 if self.chunked else int(length) if length.isdigit() else None
         self.line = bytearray()  # a chunk's size, as far as it came
         self.over = False
+        self.trailers_done = False
 
     @property
     def short(self) -> bool:
         """Whether more of the body was to come."""
-        return not self.over if self.chunked else bool(self.left)
+        return not self.trailers_done if self.chunked else bool(self.left)
+
+    @property
+    def complete(self) -> bool:
+        """Whether the framing establishes that the answer is whole before EOF."""
+        return (self.chunked or self.left is not None) and not self.short
 
     def feed(self, data: bytes) -> bytes:
         """The part of the body that is in a piece of the answer.
@@ -51,7 +57,7 @@ class ModelGateUnframed:
             return part
         parts = bytearray()
         at = 0
-        while at < len(data) and not self.over:
+        while at < len(data) and not self.trailers_done:
             if self.left:
                 part = data[at : at + self.left]
                 parts += part
@@ -72,6 +78,8 @@ class ModelGateUnframed:
         """Reads the size line that is whole now; the empty line after a chunk is passed over."""
         line = bytes(self.line).strip()
         self.line.clear()
-        if line:
+        if self.over:
+            self.trailers_done = not line
+        elif line:
             self.left = int(line.split(b";", 1)[0], 16)
             self.over = self.left == 0

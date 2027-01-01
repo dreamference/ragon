@@ -602,12 +602,21 @@ class ModelGateClaudeRoute:
         call.session = self.session(call.headers, record)
         chat = await self.chat(call, record, version)
         again = functools.partial(self.with_results, call, record, version, chat)
-        if chat["stream"]:
-            await self.stream(call, chat, again)
-            return None
-        if call.web.tools:
-            return await self.searched(call, chat, again)
-        return Claude.message(await self.generate(call, chat), chat, call.model, call.thinking)
+        succeeded = False
+        self.gate.benchmark_start()
+        try:
+            answer = None
+            if chat["stream"]:
+                await self.stream(call, chat, again)
+            elif call.web.tools:
+                answer = await self.searched(call, chat, again)
+            else:
+                generated = await self.generate(call, chat)
+                answer = Claude.message(generated, chat, call.model, call.thinking)
+            succeeded = not call.failed
+            return answer
+        finally:
+            self.gate.benchmark_finish(succeeded)
 
     @classmethod
     def session(cls, headers: list[tuple[bytes, bytes]], record: dict[str, Any]) -> str:

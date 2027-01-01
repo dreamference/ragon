@@ -1078,6 +1078,12 @@ class ModelGateService:
             if tap is not None:
                 tap["left"] = True  # not the engine: its answer is charged up to here
             raise
+        if (
+            tap is not None
+            and (framing := tap.get("benchmark_framing")) is not None
+            and framing.complete
+        ):
+            tap["benchmark_delivered"] = True
 
     @classmethod
     def unframed(cls, head: bytes) -> Any:  # noqa: ANN401 - a `ModelGateUnframed`
@@ -1817,7 +1823,7 @@ class ModelGateService:
         self.benchmark_totals = dict.fromkeys(gate_metrics.REQUEST_TOTALS, 0)
         self.benchmark_active = 0
         self.benchmark_quiet_at: float | None = None
-        self.benchmark_engine_generation: str | None = None
+        self.benchmark_engine_sample: tuple[str | None, tuple[int | None, ...]] | None = None
 
     @staticmethod
     def successful_status(status: int) -> bool:
@@ -1840,13 +1846,10 @@ class ModelGateService:
     def benchmark_succeeded(cls, task: asyncio.Task[None], tap: dict[str, Any]) -> bool:
         """Whether the response copy completed with a successful HTTP status."""
         framing = tap.get("benchmark_framing")
-        return (
-            task.done()
-            and not task.cancelled()
-            and task.exception() is None
-            and cls.successful_status(tap.get("status", 0))
-            and framing is not None
-            and not framing.short
+        if not cls.successful_status(tap.get("status", 0)) or framing is None:
+            return False
+        return bool(tap.get("benchmark_delivered")) or (
+            task.done() and not task.cancelled() and task.exception() is None and not framing.short
         )
 
     async def benchmark_response(
@@ -1893,17 +1896,22 @@ class ModelGateService:
                 METRICS_PATH,
                 None,
                 limit=gate_metrics.SNAPSHOT_LIMIT,
-                timeout=gate_metrics.SNAPSHOT_TIMEOUT,
+                timeout=gate_metrics.STATUS_TIMEOUT,
             )
             if status == HTTP_OK_FLOOR:
                 body = read
         metrics = gate_metrics.ModelGateMetrics(body)
         gauges = metrics.gauges()
-        generation = metrics.generation()
+        tokens = tuple(
+            metrics.total(f"{family}:{kind}_tokens_total")
+            for family in gate_metrics.GAUGES
+            for kind in ("prompt", "generation")
+        )
+        sample = metrics.generation(), tokens
         now = time.monotonic()
-        if generation != self.benchmark_engine_generation:
+        if sample != self.benchmark_engine_sample:
             self.benchmark_quiet_at = None
-            self.benchmark_engine_generation = generation
+            self.benchmark_engine_sample = sample
         running, queued = gauges["running_requests"], gauges["queued_requests"]
         idle = None
         if self.benchmark_active or running or queued:
