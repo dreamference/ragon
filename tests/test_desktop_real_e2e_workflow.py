@@ -249,13 +249,6 @@ def test_no_real_node_case_is_parked_so_the_real_node_run_skips_nothing():
     assert len(re.findall(r"^\s*test\(", spec, re.M)) == 3
 
 
-def test_no_real_node_case_is_parked_so_the_real_node_run_skips_nothing():
-    spec = (E2E / "real-node.e2e.ts").read_text(encoding="utf-8")
-    # A parked case names itself; the file's own opt-in guards pass a condition instead.
-    assert not re.findall(r"""^\s*test\.(?:fixme|skip)\(\s*["'`].*$""", spec, re.M)
-    assert len(re.findall(r"^\s*test\(", spec, re.M)) == 3
-
-
 @pytest.mark.skipif(sys.platform != "linux", reason="the scratch HOME isolates Linux only")
 def test_the_real_node_gate_is_reached_over_https_as_a_node_with_accounts_is(tmp_path):
     # The shipped launcher signs in to a node with accounts over HTTPS only.

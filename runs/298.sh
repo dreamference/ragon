@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=40 needs=none platform=linux scope=shared kit=none tools=git,cargo,npm,rsync,python3.11,xvfb-run
+# est_minutes=40 needs=none platform=linux scope=shared tools=git,cargo,npm,rsync,python3.11,xvfb-run
 # covers: The one-time password sign-in and Admin mode against a real node, with no case skipped.
 # The launcher under test is the kit's ragon; it must be built from this head.
 set -euo pipefail
@@ -8,6 +8,8 @@ start_run 298 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || 
 require_linux || exit 1
 require_kit || exit 1
 ragon=$(linux_launcher) || exit 1
+# The distro Xvfb calls this absolute path even when Xvfb was unpacked into the fixture.
+[[ -x /usr/bin/xkbcomp ]] || block_run 'Xvfb needs /usr/bin/xkbcomp'
 prepare_run_python || exit 1
 copy_source --exclude=./codex --exclude=./.git --exclude=./.venv .
 cd "$fixture/source"
