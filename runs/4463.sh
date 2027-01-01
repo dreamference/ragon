@@ -27,7 +27,7 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/home"
 # "1 passed" is checked too: a run that collected nothing or skipped the test proves nothing.
 if (cd "$root" && HOME="$work/home" PYTHONPATH="$root" "$python" -B -m pytest -q \
-    -p no:cacheprovider --basetemp "$work/nodes" tests/test_forge_three_nodes.py) \
+    -p no:cacheprovider --basetemp "$work/nodes" "tests/test_forge_three_nodes.py::test_the_backup_of_the_first_node_is_restored_on_the_node_that_holds_it") \
     >"$work/log" 2>&1 && grep -q '^1 passed' "$work/log"; then
     result=PASS
     status=0
