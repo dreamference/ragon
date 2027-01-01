@@ -697,6 +697,17 @@ async fn handle_mock_model_conn(
         }
 
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        // The exact words, then the turn fails: what is on the page is no answer. `invalid_prompt` is never retried.
+        if current.contains("ERRORED_ASK_6895") {
+            let failed = sse_frame(&json!({
+                "type": "response.failed",
+                "response": { "id": "resp-ask-63", "error": { "code": "invalid_prompt", "message": "the model failed after its text" } }
+            }));
+            let _ = stream.write_all(&http_chunk(&failed)).await;
+            let _ = stream.write_all(b"0\r\n\r\n").await;
+            let _ = stream.flush().await;
+            return;
+        }
         let full_text = deltas.concat();
         let finish_events = format!(
             "{}{}",
@@ -1127,7 +1138,11 @@ async fn browser_ask_chat_streams_stops_and_survives_reopen_on_an_installed_buil
         "63 streamed answer survives switching to a new question and reopening the thread",
         "63 streamed answer survives browser reload and server restart reopen",
         "6895 resumed Ask keeps its thread and sends its history to the model",
+        "6895 a stopped turn is not a completed answer",
         "6895 a refusal and a stale success do not answer the current Ask turn",
+        "6895 a failed turn that shows the exact words is not an answer",
+        "6895 a completed turn with an error is not an answer",
+        "6895 the answer waits accept only their own question's exact answer",
         "6895 Work fork and parent keep separate histories",
     ] {
         assert!(
