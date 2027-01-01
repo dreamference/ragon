@@ -205,9 +205,6 @@ def test_an_update_of_a_secondary_names_the_command_for_what_it_cannot_stop(
 
 
 @pytest.mark.parametrize("fault", ["admin-fails", "serve-stuck", "no-admin"])
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6967: a failed stop is called done"
-)
 def test_a_matrix_stop_that_failed_is_not_called_done_and_the_next_update_tries_again(
     tmp_path: Path, update: Callable[..., str], fault: str
 ) -> None:
@@ -233,9 +230,6 @@ def test_a_matrix_stop_that_failed_is_not_called_done_and_the_next_update_tries_
 
 
 @pytest.mark.parametrize("left", ["container", "served", TLS])
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6967: only the socket is looked at"
-)
 def test_what_is_left_of_a_homeserver_is_stopped_when_its_proxy_socket_is_off_already(
     tmp_path: Path, update: Callable[..., str], left: str
 ) -> None:
@@ -251,9 +245,6 @@ def test_what_is_left_of_a_homeserver_is_stopped_when_its_proxy_socket_is_off_al
         assert MATRIX_STOPPED in text
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6967: an unknown state is called stopped"
-)
 def test_a_homeserver_that_docker_says_nothing_of_is_not_called_stopped(
     tmp_path: Path, update: Callable[..., str]
 ) -> None:
@@ -279,9 +270,6 @@ def test_a_secondary_that_never_had_matrix_is_asked_and_told_nothing_of_it(
     assert "matrix stop" not in node.asked_admin()
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6967: two updates both stop them"
-)
 def test_two_updates_at_once_stop_the_bridges_once_and_say_it_once(
     tmp_path: Path, update: Callable[..., str]
 ) -> None:
@@ -295,9 +283,6 @@ def test_two_updates_at_once_stop_the_bridges_once_and_say_it_once(
         assert text.count("The Matrix bridge was stopped") == 1
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6967: the home is no root of the secrets"
-)
 def test_a_telegram_bridge_with_its_token_in_the_homes_secrets_is_named(
     tmp_path: Path, update: Callable[..., str]
 ) -> None:
