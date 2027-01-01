@@ -1,36 +1,31 @@
 #!/usr/bin/env bash
 # est_minutes=1 needs=none platform=mac scope=platform-specific kit=none
-# covers: the installer reads node_pairing_v2 with the python3 a Mac node has on the system's PATH, which has no
-# tomllib, against a temporary home. Changes nothing on the Mac.
+# covers: the installer reads node_pairing_v2 with the ragon it installed, so which python3 a Mac has, or none,
+# does not matter. Against a temporary home and a stand-in for that ragon. Changes nothing on the Mac.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 4875 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
 reader=$(sed -n '/^mac_pairing_enabled() {$/,/^}$/p' "$RUN_REPO/install.sh")
 [[ -n $reader ]] || exit 1
-config=$fixture/home/.config/dreamference/config.toml
-mkdir -p "$(dirname "$config")"
+mkdir -p "$fixture/mac/bin" "$fixture/no-python"
+printf '#!/bin/sh\nexit 127\n' > "$fixture/no-python/python3"
+chmod 755 "$fixture/no-python/python3"
 checked=0
-check() { # NAME EXPECTED CONFIG
+check() { # NAME EXPECTED ANSWER EXIT-CODE
     local read=off
-    printf "$3" > "$config" || return 1
-    if HOME="$fixture/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin bash -c "$reader
+    printf '#!/bin/sh\n[ "$1 $2" = "node features" ] || exit 9\necho '"'%s'"'\nexit %s\n' "$3" "$4" > "$fixture/mac/bin/ragon"
+    chmod 755 "$fixture/mac/bin/ragon"
+    # The python3 on this PATH does not run.
+    if HOME="$fixture" MAC_PREFIX="$fixture/mac" PATH="$fixture/no-python:/usr/bin:/bin" /bin/bash -c "$reader
 mac_pairing_enabled"; then read=on; fi
     printf '%s: read as %s\n' "$1" "$read"
     [[ $read == "$2" ]] || { printf 'expected %s\n' "$2" >&2; return 1; }
     checked=$((checked + 1))
 }
-PATH=/usr/bin:/bin:/usr/sbin:/sbin python3 -c 'import sys; print("python3", sys.version.split()[0])'
-check 'on' on '[features]\nnode_pairing_v2 = true\n' || exit 1
-check 'off' off '[features]\nnode_pairing_v2 = false\n' || exit 1
-check 'after a string that ends in a quote' on \
-    'note = """ends with a quote""""\n[features]\nnode_pairing_v2 = true\n[other]\nlabel = "other"\n' || exit 1
-check 'opted out after a string that ends in a quote' off \
-    'note = """ends with a quote""""\n[features]\nnode_pairing_v2 = false\n[other]\nlabel = "other"\n' || exit 1
-check 'opt-out only inside a string' on 'x = """\n[features]\nnode_pairing_v2 = false\n"""\n' || exit 1
-check 'broken further down' off '[features]\nnode_pairing_v2 = true\n[broken\n' || exit 1
-# Only the reader for a Python without tomllib says off here; tomllib knows this spelling. So a Mac whose
-# python3 has tomllib fails this run instead of passing it with the other reader.
-check 'another spelling, no tomllib' off 'features.node_pairing_v2 = true\n' || exit 1
-[[ $checked == 7 ]] || exit 1
+check 'on' on '{"node_pairing_v2": true}' 0 || exit 1
+check 'off' off '{"node_pairing_v2": false}' 0 || exit 1
+check 'on, then an error' off '{"node_pairing_v2": true}' 1 || exit 1
+check 'a release that does not know the command' off 'Usage: ragon node' 2 || exit 1
+[[ $checked == 4 ]] || exit 1
 finish_run

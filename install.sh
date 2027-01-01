@@ -453,109 +453,13 @@ mac_remote_login_state() {
     '
 }
 
+# The switch for pairing by request, as the ragon that was just installed reads it: this script has no
+# reader of config.toml of its own. Any answer but a clear yes is off, also none at all.
 mac_pairing_enabled() {
-    local config="$HOME/.config/dreamference/config.toml" path
-    # On unless the user turned it off. What is there and cannot be read or parsed may hold the
-    # opt-out, so it is off. No file is on only where the nearest thing on the way to it is a
-    # folder that may be searched, as Ragon judges it.
-    path="$config"
-    while [ ! -e "$path" ] && [ ! -L "$path" ]; do path="$(dirname "$path")"; done
-    if [ "$path" != "$config" ]; then
-        [ -d "$path" ] && [ -x "$path" ]
-        return
-    fi
-    [ -f "$config" ] || return 1
-    # Python 3.11+ reads the file as Ragon does. Apple's older Python has no TOML reader: there the
-    # lines are read one by one, and one that is not understood makes the switch off. Every other
-    # spelling of the switch is off too. Test-NodeSshConsentEnabled in install.ps1 reads the same way.
-    python3 -I - "$config" 2>/dev/null <<'PYTHON'
-import re
-import sys
-
-try:
-    import tomllib
-except ImportError:
-    tomllib = None
-with open(sys.argv[1], encoding="utf-8-sig", newline="") as config:
-    text = config.read().replace("\r\n", "\n")
-if tomllib:
-    features = tomllib.loads(text).get("features", {})  # a malformed file exits 1
-    sys.exit(0 if isinstance(features, dict) and features.get("node_pairing_v2", True) is True else 1)
-
-def off_unless(understood):
-    if not understood:
-        sys.exit(1)
-
-# Strings and comments go first. A string becomes \x01 and \x03, and the text of a plain one stays
-# between them as it may be a name; one that can only be a value becomes \x02. A quote that is left
-# belongs to a string that never ends.
-off_unless(not re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text))
-escape = r"\\(?:[btnfr\x22\\]|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})"
-long_strings = (
-    rf"\x22{{3}}(?:{escape}|\\[ \t]*\n|\x22(?!\x22\x22)|[^\x22\\])*\x22{{3,5}}",
-    r"\x27{3}(?:\x27(?!\x27\x27)|[^\x27])*\x27{3,5}",
-)
-strings = (rf"\x22(?!\x22\x22)(?:{escape}|[^\x22\\\n])*\x22", r"\x27(?!\x27\x27)[^\x27\n]*\x27")
-def mark(found):
-    whole = found[0]
-    if whole[0] == "#":
-        return ""
-    if whole[:3] in ("\x22" * 3, "\x27" * 3) or "\\" in whole:
-        return "\x02"
-    return "\x01" + (whole[1:-1] if re.fullmatch("[0-9A-Za-z_-]+", whole[1:-1]) else "") + "\x03"
-
-text = re.sub("|".join((*long_strings, *strings, r"#[^\n]*")), mark, text)
-off_unless(not re.search(r"[\x22\x27]", text))
-
-name = r"(?:[0-9A-Za-z_-]+|\x01[0-9A-Za-z_-]*\x03)"
-key = rf"{name}(?:[ \t]*\.[ \t]*{name})*"
-value = (
-    r"(?:\x01[0-9A-Za-z_-]*\x03|\x02|true|false|[+-]?(?:inf|nan)|0[xob][0-9A-Fa-f_]+"
-    r"|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})?)?"
-    r"|[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?|[+-]?(?:0|[1-9][0-9_]*)(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9]+)?)"
-)
-pair = rf"{key}[ \t]*=[ \t]*{value}"
-group = re.compile(
-    rf"\[[ \t]*(?:{value}(?:[ \t]*,[ \t]*{value})*[ \t]*(?:,[ \t]*)?)?\]"
-    rf"|\{{[ \t]*(?:{pair}(?:[ \t]*,[ \t]*{pair})*[ \t]*)?\}}"
-)
-table = ""
-seen = set()
-def once(path):
-    if "\x01\x03" not in path:  # a name that was not kept is not compared
-        path = re.sub(r"[\x01\x03 \t]", "", path)
-        off_unless(path not in seen)
-        seen.add(path)
-
-lines = iter(text.split("\n"))
-for line in lines:
-    line = line.strip(" \t")
-    if not line:
-        continue
-    header = re.fullmatch(rf"(\[\[?)[ \t]*({key})[ \t]*(\]\]?)", line)
-    if header:
-        off_unless(len(header[1]) == len(header[3]) and "node_pairing_v2" not in line)
-        table = re.sub(r"[\x01\x03 \t]", "", header[2])
-        if len(header[1]) == 1:
-            once(header[2])
-        else:  # one more table of a list: its names start again
-            off_unless(table != "features" and table not in seen)
-            seen = {path for path in seen if not path.startswith(table + ".")}
-        continue
-    while line.count("[") > line.count("]"):  # a list goes on until its last bracket
-        line += " " + next(lines)  # a list that never ends raises: exit 1
-    left, _, right = line.partition("=")
-    left, right = left.strip(" \t"), right.strip(" \t")
-    plain = re.sub(r"[\x01\x03 \t]", "", left)
-    off_unless(re.fullmatch(key, left) and (table or plain.split(".")[0] != "features"))
-    if "node_pairing_v2" in line:
-        off_unless(table == "features" and plain == "node_pairing_v2" and right == "true")
-    once(f"{table}.{left}" if table else left)
-    folded = None
-    while folded != right:
-        folded, right = right, group.sub("\x02", right)
-    off_unless(re.fullmatch(value, right))
-PYTHON
+    local features
+    features="$("$MAC_PREFIX/bin/ragon" node features 2>/dev/null < /dev/null)" || return 1
+    case "$features" in *'"node_pairing_v2": true'*) return 0 ;; esac
+    return 1
 }
 
 mac_consent() (
@@ -634,7 +538,7 @@ mac_pairing_open() {
 
 mac_offer_remote_login() {
     [ "$HOST_SETUP" = 1 ] || return 0
-    [ "$INSTALL_KIND" = join ] || mac_pairing_open || return 0
+    if [ "$INSTALL_KIND" = join ]; then mac_pairing_enabled || return 0; else mac_pairing_open || return 0; fi
     [ "$(mac_remote_login_state)" = off ] || return 0
     if mac_consent \
         "macOS Remote Login (SSH) lets accounts allowed by macOS sign in over the network." \
@@ -2889,12 +2793,16 @@ fi
 # -- the Mac node ------------------------------------------------------------------------------
 
 # "Add to my cluster" on a Mac (FRONTDOOR R2), as on Linux: the list of primaries, the request and the
-# wait for the admin, on the terminal and never in the install log. The answer stands for the pairing
-# switch, so no setting is written. 0: a node of that primary now. 4: none was found, and this is a
+# wait for the admin, on the terminal and never in the install log. With the pairing switch off nothing is
+# asked, as on Linux. 0: a node of that primary now. 4: none was found, and this is a
 # first machine instead, which needs no Remote Login: the request looks for a primary before it looks
 # for the SSH server. Anything else: the answer is kept, and the next run goes on with it.
 mac_join_cluster() {
     local request=0 again="ragon node request --switched-on"
+    if ! mac_pairing_enabled; then
+        step todo "not paired yet: node pairing is off in $NODE_CONFIG/config.toml, or Ragon cannot read that file; set \`node_pairing_v2 = true\` under [features], then run \`ragon node request\`"
+        return 0
+    fi
     if ( : < /dev/tty ) 2>/dev/null; then
         say ""
         "$MAC_PREFIX/bin/ragon" node request --join --switched-on < /dev/tty > /dev/tty 2>&1 || request=$?

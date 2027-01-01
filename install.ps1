@@ -45,8 +45,8 @@ the release when the folder does not (a node's engine zip carries it).
 
 Windows node installs use native components, without WSL.
 
-Unless the user's .config\dreamference\config.toml sets [features] node_pairing_v2 = false
-(and always after "Add to my cluster"), an interactive node install offers to configure and start an already installed, initialized
+Unless the user's .config\dreamference\config.toml sets [features] node_pairing_v2 = false,
+an interactive node install offers to configure and start an already installed, initialized
 Windows OpenSSH Server. Run -Role node -UndoSsh from an elevated local console to undo
 that choice. -NoSshd skips the offer.
 
@@ -420,98 +420,11 @@ function Remove-NodeSshdInstalledText([string]$Text, [string]$Installed, [bool]$
     return $Text
 }
 
-# Pairing is on unless the user turned it off. What is there and cannot be read or parsed may hold
-# the opt-out, so it is off. No file is on only where the nearest thing on the way to it is a folder
-# that can be read, as Ragon judges it. The standalone installer has no TOML reader: the lines are
-# read one by one, and one that is not understood makes the switch off, as does every spelling of
-# the switch but the literal `true` in the [features] table. mac_pairing_enabled in install.sh reads
-# the same way.
-function Test-NodeSshConsentEnabled([string]$Config) {
-    $Path = $Config
-    while ($true) {
-        # GetAttributes sees a link itself, so one that leads to nothing is there.
-        try { [void][IO.File]::GetAttributes($Path); break }
-        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $Path = [IO.Path]::GetDirectoryName($Path) }
-        catch { return $false }
-        if (-not $Path) { return $false }
-    }
-    if (-not $Path.Equals($Config)) {
-        try { [void][IO.Directory]::GetFileSystemEntries($Path); return $true } catch { return $false }
-    }
-    try { $Text = (New-Object Text.UTF8Encoding($false, $true)).GetString([IO.File]::ReadAllBytes($Config)) }
+# The switch for pairing by request, as this release's own ragon.exe reads it: this script has no reader
+# of config.toml of its own. Any answer but a clear yes is off, also none at all.
+function Test-NodeSshConsentEnabled([string]$Ragon) {
+    try { return (Invoke-NodeNative $Ragon @("node", "features")) -eq 0 -and "$script:NodeNativeOutput".Contains('"node_pairing_v2": true') }
     catch { return $false }
-    $Text = $Text.TrimStart([char]0xFEFF).Replace("`r`n", "`n")
-    if ($Text -match '[\x00-\x08\x0b-\x1f\x7f]') { return $false }
-
-    # Strings and comments go first. A string becomes \x01 and \x03, and the text of a plain one
-    # stays between them as it may be a name; one that can only be a value becomes \x02. A quote that
-    # is left belongs to a string that never ends. Text with a mark is compared with Equals: -ceq
-    # does not see the marks.
-    $Escape = '\\(?:[btnfr\x22\\]|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})'
-    $Strings = @(
-        "\x22{3}(?:$Escape|\\[ \t]*\n|\x22(?!\x22\x22)|[^\x22\\])*\x22{3,5}",
-        '\x27{3}(?:\x27(?!\x27\x27)|[^\x27])*\x27{3,5}',
-        "\x22(?!\x22\x22)(?:$Escape|[^\x22\\\n])*\x22", '\x27(?!\x27\x27)[^\x27\n]*\x27', '#[^\n]*') -join "|"
-    $Text = [regex]::Replace($Text, $Strings, {
-        param($Match)
-        $Whole = $Match.Value
-        if ($Whole[0] -eq "#") { return "" }
-        if ($Whole -cmatch '^(?:\x22{3}|\x27{3})' -or $Whole.Contains("\")) { return "$([char]2)" }
-        $Inner = $Whole.Substring(1, $Whole.Length - 2)
-        if ($Inner -cmatch '^[0-9A-Za-z_-]+\z') { return "$([char]1)$Inner$([char]3)" }
-        return "$([char]1)$([char]3)"
-    })
-    if ($Text -match '[\x22\x27]') { return $false }
-
-    $Name = '(?:[0-9A-Za-z_-]+|\x01[0-9A-Za-z_-]*\x03)'
-    $Key = "$Name(?:[ \t]*\.[ \t]*$Name)*"
-    $Value = '(?:\x01[0-9A-Za-z_-]*\x03|\x02|true|false|[+-]?(?:inf|nan)|0[xob][0-9A-Fa-f_]+' +
-        '|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})?)?' +
-        '|[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?|[+-]?(?:0|[1-9][0-9_]*)(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9]+)?)'
-    $Pair = "$Key[ \t]*=[ \t]*$Value"
-    $Group = "\[[ \t]*(?:$Value(?:[ \t]*,[ \t]*$Value)*[ \t]*(?:,[ \t]*)?)?\]" +
-        "|\{[ \t]*(?:$Pair(?:[ \t]*,[ \t]*$Pair)*[ \t]*)?\}"
-    $Table = ""
-    $Seen = New-Object 'Collections.Generic.HashSet[string]'
-    $Lines = $Text.Split("`n")
-    for ($Index = 0; $Index -lt $Lines.Count; $Index++) {
-        $Line = $Lines[$Index].Trim(" `t".ToCharArray())
-        if (-not $Line) { continue }
-        if ($Line -cmatch "^(\[\[?)[ \t]*($Key)[ \t]*(\]\]?)\z") {
-            $Raw = $Matches[2]
-            if ($Matches[1].Length -ne $Matches[3].Length -or $Line.Contains("node_pairing_v2")) { return $false }
-            $Table = $Raw -creplace '[\x01\x03 \t]', ''
-            if ($Matches[1].Length -eq 2) {
-                # One more table of a list: its names start again.
-                if ($Table -ceq "features" -or $Seen.Contains($Table)) { return $false }
-                foreach ($Old in @($Seen)) { if ($Old.StartsWith("$Table.", [StringComparison]::Ordinal)) { [void]$Seen.Remove($Old) } }
-                continue
-            }
-        } else {
-            # A list goes on until its last bracket.
-            while ($Line.Split("[").Count -gt $Line.Split("]").Count) {
-                $Index++
-                if ($Index -ge $Lines.Count) { return $false }
-                $Line += " " + $Lines[$Index]
-            }
-            if ($Line -cnotmatch "^($Key)[ \t]*=[ \t]*(.*?)[ \t]*\z") { return $false }
-            $Left = $Matches[1]
-            $Right = $Matches[2]
-            $Plain = $Left -creplace '[\x01\x03 \t]', ''
-            if (-not $Table -and $Plain.Split(".")[0] -ceq "features") { return $false }
-            if ($Line.Contains("node_pairing_v2") -and
-                -not ($Table -ceq "features" -and $Plain -ceq "node_pairing_v2" -and $Right.Equals("true"))) { return $false }
-            do {
-                $Before = $Right
-                $Right = [regex]::Replace($Right, $Group, "$([char]2)")
-            } while (-not $Right.Equals($Before))
-            if ($Right -cnotmatch "^$Value\z") { return $false }
-            $Raw = if ($Table) { "$Table.$Left" } else { $Left }
-        }
-        # A name that was not kept is not compared.
-        if ($Raw -cnotmatch '\x01\x03' -and -not $Seen.Add(($Raw -creplace '[\x01\x03 \t]', ''))) { return $false }
-    }
-    return $true
 }
 
 # The consent record is separate from the update record, in the administrator-owned install
@@ -568,7 +481,7 @@ function Remove-NodeSshConsent([string]$Record, $Control, [string]$Sshd) {
     }
 }
 
-function Get-NodeSshConsent([bool]$Enabled, [string]$Config, [string]$Sshd, $Control) {
+function Get-NodeSshConsent([bool]$Enabled, [string]$Config, [string]$Sshd, $Control, [string]$Ragon) {
     if (-not $Enabled -or -not $Config -or -not (& $Control.CanAsk)) { return }
     $Prior = & $Control.Read
     if (-not $Prior -or -not (Test-Path -LiteralPath $Config -PathType Leaf) -or -not $Sshd -or -not (Test-Path -LiteralPath $Sshd -PathType Leaf)) {
@@ -587,6 +500,8 @@ function Get-NodeSshConsent([bool]$Enabled, [string]$Config, [string]$Sshd, $Con
     try { $Answer = & $Control.Ask "Allow this SSH change? Type yes to allow [default: no]" }
     catch { return }
     if ($Answer -ne "yes") { return }
+    # Read again: the person may have turned it off while the question stood there.
+    if (-not (& $Control.Enabled $Ragon)) { return }
     return $Prior
 }
 
@@ -633,6 +548,8 @@ function Invoke-NodePairingRequest([bool]$Enabled, [string]$Record, [string]$Rag
     if (-not $Enabled -or -not (Test-Path -LiteralPath $Record) -or -not (& $Control.CanAsk)) { return }
     # An update of a PC that follows a primary asks nothing: it stays paired.
     if (& $Control.Paired) { return }
+    # Read again: the person may have turned it off while the install ran.
+    if (-not (& $Control.Enabled $Ragon)) { return }
     $ByHand = "To ask a primary to pair with this PC: runas /user:$NodeJobAccount `"cmd /k ragon node request --switched-on`""
     if (-not $Secret) { & $Control.Tell $ByHand; return }
     try { $Answer = & $Control.Ask "Ask an existing primary to pair with this PC now? Type yes to ask [default: no]" }
@@ -710,9 +627,15 @@ function Invoke-NodeWindow([string]$Program, [string]$Words, $Login) {
 # "Add to my cluster", at the end of the install. First the look for a primary (ragon-rs/src/
 # node_request.rs), as the person here: with none on the network it offers a first machine instead,
 # which needs neither SSH nor the job account. Then the request itself, which lists the primaries and
-# waits for the admin, as the job account the primary logs in to. Returns what the machine is in the
-# end; $Joining stays until it is paired or a first machine.
+# waits for the admin, as the job account the primary logs in to. With the pairing switch off nothing is
+# asked. Returns what the machine is in the end; $Joining stays until it is paired or a first machine.
 function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Control, [string]$Joining) {
+    if (-not (& $Control.Enabled $Ragon)) {
+        $Again = if (Test-Path -LiteralPath $Record) { "run this install again at this PC" }
+                 else { "remove the node with install.ps1 -Role node -Uninstall (weights and data are kept) and run this install again at this PC" }
+        & $Control.Tell "Not paired yet: node pairing is off in $env:USERPROFILE\.config\dreamference\config.toml, or Ragon cannot read that file. To go on, set node_pairing_v2 = true under [features] there, then $Again."
+        return "join"
+    }
     $Look = $null
     if (& $Control.CanAsk) {
         try { $Look = & $Control.Look $Ragon "node request --join --switched-on" }
@@ -1190,7 +1113,9 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
     if ($Paths.SshConsent -and (Test-Path -LiteralPath $Paths.SshConsent)) {
         throw "Undo the previous SSH consent from an elevated local console with -Role node -UndoSsh before reinstalling."
     }
-    $SshPrior = Get-NodeSshConsent $PairingV2 $SshdConfig $Tools.Sshd $Hooks.SshControl
+    # The node's own ragon.exe is not placed yet, so the client's is asked.
+    $Client = $ClientBinaries | Where-Object { (Split-Path -Leaf $_) -eq "ragon.exe" } | Select-Object -First 1
+    $SshPrior = Get-NodeSshConsent $PairingV2 $SshdConfig $Tools.Sshd $Hooks.SshControl $Client
     $NewState = -not (Test-Path $Paths.State)
     $NewLink = [bool]$Paths.LinkRoot -and -not (Test-Path $Paths.LinkRoot)
     $Taken = @()
@@ -2469,6 +2394,7 @@ try {
                 AskSecret = { param($Question) (New-Object Net.NetworkCredential "", (Read-Host $Question -AsSecureString)).Password }
                 Tell = { param($Text) Say $Text }
                 Look = { param($Program, $Words) Invoke-NodeLook $Program $Words }
+                Enabled = { param($Program) Test-NodeSshConsentEnabled $Program }
                 # The first login makes the account's profile, where its pairing key is kept. The window
                 # waits for a key at the end, so the result can be read.
                 RunAs = {
@@ -3073,8 +2999,8 @@ if ($Role -eq "node") {
     try {
         $Binaries = @($Ready | ForEach-Object { Join-Path $InstallDir "$_.exe" })
         if ($EngineArgs.Count -eq 0) { $EngineArgs = Get-DefaultEngineArgs $NodePaths.Models $Port }
-        # "Add to my cluster" stands for the switch: the SSH setup is offered, and no setting is written.
-        $PairingV2 = $NodeKind -eq "join" -or (Test-NodeSshConsentEnabled (Join-Path $env:USERPROFILE ".config\dreamference\config.toml"))
+        # Also after "Add to my cluster": that answer does not stand for the switch.
+        $PairingV2 = Test-NodeSshConsentEnabled (Join-Path $InstallDir "ragon.exe")
         $NodeExpect.PluginMirror = $PluginMirrorInstalled
         $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso $NodeWeb $PairingV2
     } finally {
