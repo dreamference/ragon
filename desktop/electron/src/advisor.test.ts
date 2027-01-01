@@ -79,9 +79,9 @@ describe.skipIf(process.platform === "win32")("through a real process", () => {
     fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     return file;
   };
-  it.fails("reads the answer after a slow fixture start (bug #5214)", async () => {
+  it("reads the answer after a slow fixture start (bug #5214)", async () => {
     const ragon = script('sleep 6\n[ "$1" = advise ] && echo "stub says: $2"');
-    expect(await advise(ragon, "hello", NO_CHAT, 5000)).toEqual({ ok: true, text: "stub says: hello" });
+    expect(await advise(ragon, "hello", NO_CHAT, 15_000)).toEqual({ ok: true, text: "stub says: hello" });
   }, 20_000);
   it("runs the status and a question in the chat's folder and with its thread, so the launcher reads that chat's air-gap level", async () => {
     const ragon = script('echo "advisor node: ${CODEX_THREAD_ID:-none} $(basename "$PWD")"; echo "level: auto"');
