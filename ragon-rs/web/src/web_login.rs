@@ -341,6 +341,14 @@ pub fn retry_after(raw: &[u8]) -> Option<String> {
     head.lines().filter_map(|line| line.split_once(':')).find(|(name, _)| name.trim().eq_ignore_ascii_case("retry-after")).map(|(_, value)| value.trim().to_string()).filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// Whether `raw` is an answer with every byte of the length that it names itself.
+fn is_whole(raw: &[u8]) -> bool {
+    let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") else { return false };
+    let head = String::from_utf8_lossy(&raw[..end]);
+    let length = head.lines().filter_map(|line| line.split_once(':')).find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"));
+    length.and_then(|(_, value)| value.trim().parse::<usize>().ok()).is_some_and(|length| raw.len() - (end + 4) >= length)
+}
+
 /// One request to the service; the answer as it came.
 async fn exchange(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<(&str, &str)>) -> Result<Vec<u8>, String> {
     if addr == ACCOUNTS_OFF {
@@ -366,8 +374,11 @@ async fn exchange(addr: &str, method: &str, path: &str, headers: &[(&str, &str)]
         stream.write_all(head.as_bytes()).await?;
         stream.write_all(payload.as_bytes()).await?;
         let mut raw = Vec::new();
-        (&mut stream).take(MAX_ANSWER_BYTES).read_to_end(&mut raw).await?;
-        Ok::<_, std::io::Error>(raw)
+        match (&mut stream).take(MAX_ANSWER_BYTES).read_to_end(&mut raw).await {
+            // The close may come as a reset. An answer that is there to its end stays an answer.
+            Err(error) if !is_whole(&raw) => Err(error),
+            _ => Ok(raw),
+        }
     };
     match tokio::time::timeout(ANSWER_TIMEOUT, sent).await {
         Ok(Ok(raw)) => Ok(raw),
