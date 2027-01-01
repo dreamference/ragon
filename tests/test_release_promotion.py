@@ -876,7 +876,15 @@ def test_stable_publishers_hold_one_lock():
 @pytest.mark.parametrize("promotion_first", [False, True])
 def test_second_stable_publisher_cannot_move_latest_back(tmp_path, promotion_first):
     """Run both real publish steps against the same release channel."""
-    (tmp_path / "source").symlink_to(ROOT, target_is_directory=True)
+    release_steps = jobs("release.yml")["release"]["steps"]
+    checkout = next(
+        step["with"] for step in release_steps if step.get("with", {}).get("path") == "source"
+    )
+    for name in checkout["sparse-checkout"].splitlines():
+        if (ROOT / name).is_file():
+            path = tmp_path / "source" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(ROOT / name)
     (tmp_path / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
     (tmp_path / "artifacts").mkdir()
     latest = tmp_path / "latest"
