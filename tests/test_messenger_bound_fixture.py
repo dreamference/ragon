@@ -14,7 +14,7 @@ CASES = """
 import sqlite3
 
 import pytest
-from test_messenger_bound_round_trip import AccountsService, AccountsStore, accounts
+from messenger_node import AccountsService, AccountsStore, accounts_service
 
 made = []
 server = AccountsService.server
@@ -32,6 +32,12 @@ def in_memory_accounts_database(monkeypatch):
         return connect(database, *args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", open_database)
+
+
+@pytest.fixture
+def accounts(tmp_path):
+    with accounts_service(tmp_path) as service:
+        yield service
 
 
 @pytest.fixture
