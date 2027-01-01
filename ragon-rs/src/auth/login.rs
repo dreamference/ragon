@@ -480,7 +480,7 @@ mod tests {
 
     /// Bug #5595: a Mac without a primary keeps no accounts, so `ragon login --create` there says
     /// so instead of blaming a primary that does not answer.
-    #[tokio::test]
+    #[test]
     async fn a_mac_without_a_primary_says_that_it_keeps_no_accounts() {
         SYSTEM.set(Some("macos"));
         let _mac = RunsOn;
@@ -538,7 +538,7 @@ mod tests {
 
     /// Bug #5595: a local gate that answers and cannot prove who it is, and one the person named, are
     /// told as they are, not as a Mac that keeps no accounts.
-    #[tokio::test]
+    #[test]
     async fn a_mac_without_a_primary_keeps_the_error_of_a_gate_that_answers() {
         SYSTEM.set(Some("macos"));
         let _mac = RunsOn;
