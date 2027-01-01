@@ -886,22 +886,26 @@ def test_a_release_asset_that_stops_arriving_times_out(tmp_path: Path) -> None:
 
 
 def installer_ending(tmp_path: Path, role: str, app_result: str) -> subprocess.CompletedProcess:
-    """install.ps1's own last statements, from the line after the node's installation to the end,
-    with Say and Fail as the installer has them and what the desktop app's step left behind."""
+    """Run install.ps1's own last statements, from the line after the node's installation to the end.
+
+    Say and Fail are the installer's own; `app_result` is what the desktop app's step left behind.
+    """
     pwsh = shutil.which("pwsh") or shutil.which("powershell")
     if pwsh is None:
         pytest.skip("PowerShell is required to exercise the installer's ending")
     text = script()
     said = text.rindex('if ($AppResult -eq "ok") {')
     start = text.rindex("\n}\n\n", 0, said) + len("\n}\n")
-    helpers = [line for line in text.splitlines() if line.startswith(("function Say(", "function Fail("))]
+    helpers = [
+        line for line in text.splitlines() if line.startswith(("function Say(", "function Fail("))
+    ]
     harness = tmp_path / "ending.ps1"
     harness.write_text(
         '$ErrorActionPreference = "Stop"\n'
         + "\n".join(helpers)
         + f'\n$Tag = "v9.9.9"\n$InstallDir = "bin"\n$Role = "{role}"\n$AppResult = "{app_result}"\n'
         # The node's last step: it asks the machine about itself, and may restart it.
-        + '$NodeHooks = @{ SshControl = @{ CanAsk = { $false } } }\n$HostSetup = $false\n$NodeTools = @{}\n'
+        + "$NodeHooks = @{ SshControl = @{ CanAsk = { $false } } }\n$HostSetup = $false\n$NodeTools = @{}\n"
         + 'function Invoke-NodeSetup { Write-Host "node setup ran"; return 0 }\n'
         + text[start:],
         encoding="utf-8",
@@ -928,7 +932,9 @@ def test_a_desktop_app_that_was_not_installed_fails_the_install(tmp_path: Path, 
 
 
 @pytest.mark.parametrize("app_result", ["", "ok", "deferred"])
-def test_a_desktop_app_that_is_installed_deferred_or_absent_is_no_failure(tmp_path: Path, app_result: str) -> None:
+def test_a_desktop_app_that_is_installed_deferred_or_absent_is_no_failure(
+    tmp_path: Path, app_result: str
+) -> None:
     result = installer_ending(tmp_path, "client", app_result)
 
     assert result.returncode == 0, result.stdout + result.stderr
