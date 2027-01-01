@@ -2227,3 +2227,68 @@ fn import_ignores_only_exact_trashed_automation_id() {
     assert_eq!(parsed["imported"], json!(["daily-check", "monthly", "weekly"]));
     assert_eq!(parsed["status"], "PAUSED");
 }
+
+/// Ends the program when the test ends, passed or not.
+struct Stopped(std::process::Child);
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+#[ignore = "bug #6110"]
+fn run_admits_manual_run_against_standalone_serve_without_ragon_web() {
+    use std::time::{Duration, Instant};
+
+    fn wait_for(what: &str, ready: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while !ready() {
+            assert!(Instant::now() < deadline, "{what}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    let h = Harness::new();
+    let project = h._tmp.path().join("gone");
+    std::fs::create_dir(&project).unwrap();
+    let added = h.run(&[
+        "add", "--id", "local-job", "--name", "Local job", "--rrule", "FREQ=YEARLY", "--cwd",
+        project.to_str().unwrap(), "--prompt", "fixture only",
+    ]);
+    assert_eq!(added.exit_code, 0, "{}", added.stderr);
+    // The scheduler records the run as skipped at once: no model server and no runner are needed.
+    std::fs::remove_dir(&project).unwrap();
+    let requests = h.env.codex_home.join("ragon-automations/.requests");
+    let waiting = || std::fs::read_dir(&requests).map_or(0, Iterator::count);
+
+    // Nothing listens on port 1. Without a scheduler the run is refused and nothing stays behind.
+    let run = || fixture_cli(&h).env("RAGON_WEB_PORT", "1").args(["run", "local-job", "--json"]).output().unwrap();
+    assert_eq!(run().status.code(), Some(1));
+    assert_eq!(waiting(), 0);
+
+    let said = h._tmp.path().join("serve.log");
+    let _serve = Stopped(
+        fixture_cli(&h)
+            .arg("serve")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&said).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    wait_for("the scheduler did not tick", || h.store().scheduler_state_path().exists());
+
+    let asked = run();
+    assert!(asked.status.success(), "{}", String::from_utf8_lossy(&asked.stderr));
+    let receipt: Value = serde_json::from_slice(&asked.stdout).unwrap();
+    assert_eq!(receipt["accepted"], true);
+    let run_id = receipt["run_id"].as_str().unwrap();
+
+    wait_for("the scheduler did not take the run", || h.store().load_run("local-job", run_id).is_ok());
+    wait_for("the request stays behind", || waiting() == 0);
+    assert_eq!(h.store().list_runs(Some("local-job"), None).unwrap().len(), 1);
+    let said = std::fs::read_to_string(said).unwrap();
+    assert!(said.contains(run_id), "the scheduler did not say that it took the run: {said}");
+}
