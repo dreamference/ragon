@@ -121,7 +121,6 @@ def test_a_gif_is_refused_in_every_place_and_route(gate):
     assert gate.engine.counted == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #2168: text is read as an image")
 def test_the_recorded_engine_treats_a_text_prompt_as_text(gate):
     gate.engine.server.reads_pictures = True
     url = "data:image/gif;base64," + base64.b64encode(GIFS["sound"]).decode()
@@ -144,6 +143,9 @@ def test_the_openai_routes_pass_on_the_engines_refusal_of_a_gif(gate, path):
         asked = {"messages": [user({"type": "image_url", "image_url": {"url": url}})]}
     status, _, body = gate.call("POST", path, {"model": MODEL, **asked})
     assert (status, body["error"]["message"]) == (400, GIF_REFUSED)
+    seen_path, _, upstream = gate.engine.seen[-1]
+    assert seen_path == path
+    assert {key: upstream[key] for key in asked} == asked
 
 
 def test_a_gif_under_another_name_is_refused_by_the_engine(gate):

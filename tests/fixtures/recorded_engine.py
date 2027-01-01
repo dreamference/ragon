@@ -7,7 +7,6 @@ and SGLang send. Every request it got is kept in `seen` as (path, headers, body)
 
 import base64
 import json
-import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -149,8 +148,30 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
     @staticmethod
     def pictures_are_read(body):
         """Whether each picture's first bytes, whatever it is called, are a kind the engine reads."""
-        data = re.findall(r'"data:image/[^"]*;base64,([^"]*)"', json.dumps(body))
-        return all(base64.b64decode(one).startswith(READ_PICTURES) for one in data)
+        if not isinstance(body, dict):
+            return True
+        for key, image_type in (("messages", "image_url"), ("input", "input_image")):
+            for url in RecordedEngineHandler.picture_urls(body.get(key), image_type):
+                if not isinstance(url, str) or not url.startswith("data:image/"):
+                    continue
+                _, separator, data = url.partition(";base64,")
+                if separator and not base64.b64decode(data).startswith(READ_PICTURES):
+                    return False
+        return True
+
+    @staticmethod
+    def picture_urls(turns, image_type):
+        if not isinstance(turns, list):
+            return
+        for turn in turns:
+            parts = turn.get("content") if isinstance(turn, dict) else None
+            if not isinstance(parts, list):
+                continue
+            for part in parts:
+                if not isinstance(part, dict) or part.get("type") != image_type:
+                    continue
+                url = part.get("image_url")
+                yield url.get("url") if image_type == "image_url" and isinstance(url, dict) else url
 
     def answer_response(self, body):
         """A Responses answer: `server.responses(body)` gives its output items."""
