@@ -200,6 +200,108 @@ mod tests {
     use super::*;
     use crate::cli::is_bridge_command;
 
+    struct TlsFixture(tokio::net::TcpListener, tokio_rustls::TlsAcceptor);
+
+    impl axum::serve::Listener for TlsFixture {
+        type Io = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+        type Addr = std::net::SocketAddr;
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            let (socket, addr) = self.0.accept().await.unwrap();
+            (self.1.accept(socket).await.unwrap(), addr)
+        }
+
+        fn local_addr(&self) -> std::io::Result<Self::Addr> {
+            self.0.local_addr()
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "bug #6948"]
+    async fn managed_matrix_redeems_with_the_node_service_key() {
+        use axum::{Json, http::HeaderMap, routing::{post, put}};
+        use serde_json::{Value, json};
+
+        const BOT: &str = "@bot:matrix.test";
+        const HUMAN: &str = "@member:matrix.test";
+        const ROOM: &str = "!private:matrix.test";
+
+        let sandbox = tempfile::tempdir().unwrap();
+        let node = sandbox.path().join("node");
+        let data = node.join("bridge-matrix");
+        let secrets = node.join("secrets");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir(&secrets).unwrap();
+        crate::store::write_private(&secrets.join("service-key"), "fixture-service").unwrap();
+
+        let gate = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        crate::bindings::write_primary(&data, &format!("http://{}", gate.local_addr().unwrap()), "node", None).unwrap();
+        let accounts = Router::new().route("/ragon/v1/bindings/redeem", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+            if headers.get("authorization").and_then(|value| value.to_str().ok()) != Some("Bearer fixture-service")
+                || body != json!({"code": "ABC234", "chat_kind": "matrix", "chat_identity": HUMAN})
+            {
+                return (StatusCode::UNAUTHORIZED, Json(json!({})));
+            }
+            (StatusCode::OK, Json(json!({"username": "member", "key": "fixture-binding"})))
+        }));
+        tokio::spawn(async move { axum::serve(gate, accounts).await.unwrap() });
+
+        let cert = rcgen::generate_simple_self_signed(vec!["matrix.test".into()]).unwrap();
+        let ca_file = data.join("matrix-ca.pem");
+        std::fs::write(&ca_file, cert.cert.pem()).unwrap();
+        let tls = rustls::ServerConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions().unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], cert.signing_key.serialize_der().try_into().unwrap()).unwrap();
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (notice, mut notices) = mpsc::unbounded_channel();
+        let homeserver = Router::new()
+            .route("/_matrix/client/v3/account/whoami", get(|| async { Json(json!({"user_id": BOT})) }))
+            .route("/_matrix/client/v3/createRoom", post(|| async { Json(json!({"room_id": ROOM})) }))
+            .route("/_matrix/client/v3/sync", get(|axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                match query.get("since").map(String::as_str) {
+                    None => Json(json!({"next_batch": "ready"})),
+                    Some("ready") => Json(json!({"next_batch": "sent", "rooms": {"join": {
+                        ROOM: {"timeline": {"events": [{"type": "m.room.message", "sender": HUMAN,
+                            "content": {"msgtype": "m.text", "body": "/pair ABC234"}}]}}
+                    }}})),
+                    Some(_) => std::future::pending().await,
+                }
+            }))
+            .route("/_matrix/client/v3/rooms/{room}/joined_members", get(|| async { Json(json!({"joined": {BOT: {}, HUMAN: {}}})) }))
+            .route("/_matrix/client/v3/rooms/{room}/state", get(|| async { Json(json!([
+                {"type": "m.room.member", "state_key": BOT, "content": {"membership": "join"}},
+                {"type": "m.room.member", "state_key": HUMAN, "content": {"membership": "join"}},
+                {"type": "m.room.join_rules", "content": {"join_rule": "invite"}},
+                {"type": "m.room.history_visibility", "content": {"history_visibility": "joined"}}
+            ])) }))
+            .route("/_matrix/client/v3/rooms/{room}/send/{kind}/{txn}", put(move |Json(body): Json<Value>| {
+                let _ = notice.send(body);
+                async { Json(json!({"event_id": "$notice"})) }
+            }));
+        let listener = TlsFixture(listener, tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(tls)));
+        tokio::spawn(async move { axum::serve(listener, homeserver).await.unwrap() });
+
+        let config_path = MatrixConfig::path(&data);
+        crate::store::write_private(&config_path, &json!({
+            "homeserver": "https://matrix.test", "server_name": "matrix.test", "user_id": BOT,
+            "access_token": "fixture-bot", "allowed": [HUMAN], "ca_file": ca_file,
+        }).to_string()).unwrap();
+        let config = MatrixConfig::load(&data).unwrap();
+        let (heartbeat, _) = tokio::sync::watch::channel(None);
+        let sidecar = MatrixSidecar::managed(data.clone(), Ipv4Addr::LOCALHOST.into(), port, heartbeat);
+        let (inbound, _messages) = mpsc::unbounded_channel();
+        let (_outbound, outgoing) = mpsc::unbounded_channel();
+        let health = sidecar.start(&config, inbound, outgoing, true, false).await.unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), notices.recv()).await.unwrap().unwrap();
+        health.sync.abort();
+
+        assert_eq!(reply["body"], "Paired to member on node. Send a message to start.");
+        let bindings = crate::bindings::Bindings::load(&data);
+        assert!(bindings.get("matrix", HUMAN).is_some_and(|binding| binding.chat == "matrix:!private:matrix.test"));
+    }
+
     #[test]
     fn sidecar_requires_a_usable_overlay_address_and_port() {
         let mut args = vec![
