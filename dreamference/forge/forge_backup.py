@@ -1418,8 +1418,8 @@ class ForgeBackup:
                 undone = f"data.undone-{time.time_ns()}"
                 cls._write_journal({SWAP_UNDO: undone, "aside": aside.name if aside else None})
             swap = cls._read_journal()
-            undone = data.with_name(swap[SWAP_UNDO])
-            cls._finish_rollback(data, undone, aside, swap.get(SWAP_SETTINGS, {}))
+            undo = data.with_name(swap[SWAP_UNDO])
+            cls._finish_rollback(data, undo, aside, swap.get(SWAP_SETTINGS, {}))
 
     @classmethod
     def _finish_rollback(
