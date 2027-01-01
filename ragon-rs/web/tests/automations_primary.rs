@@ -543,7 +543,6 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
 }
 
 #[tokio::test]
-#[ignore = "bug #7261: stopping the owner releases the offline port"]
 async fn offline_uncached_owner_preserves_local_index() {
     let scratch = scratch("offline-cold-index");
     let primary_home = scratch.0.join("home");
@@ -558,16 +557,21 @@ async fn offline_uncached_owner_preserves_local_index() {
     let owner = spawn_https_owner(&scratch.0, "node-member", "node-primary").await;
     let (_device_id, hop_token) =
         auth::add_device_of(&owner.server.config.state_dir, "primary-hop", auth::DeviceKind::Node).unwrap();
+    // A bound socket without a listener reserves the port while refusing connections.
+    let offline_socket = tokio::net::TcpSocket::new_v4().unwrap();
+    offline_socket
+        .bind((std::net::Ipv4Addr::LOCALHOST, 0).into())
+        .unwrap();
+    let offline_addr = offline_socket.local_addr().unwrap();
     let pairing = OwnerPairing {
         owner: "node-member".into(),
         node_id: Some(MEMBER_NODE_ID.into()),
-        url: format!("https://localhost:{}", owner.port),
+        url: format!("https://{offline_addr}"),
         device_cookie: format!("ragon_device={hop_token}"),
         ca_pem: Some(owner.ca_pem.clone()),
         account_id: None,
         require_node_pairing: Some(true),
     };
-    let offline_addr = (std::net::Ipv4Addr::LOCALHOST, owner.port).into();
     owner.stop().await;
     let contender = tokio::net::TcpSocket::new_v4().unwrap();
     let bind_error = contender
