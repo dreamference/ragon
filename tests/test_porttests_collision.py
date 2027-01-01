@@ -7,8 +7,6 @@ from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
-import pytest
-
 from tests import test_front_door, test_model_gate
 from tests.test_front_door import cluster, links  # noqa: F401 - shared pytest fixtures
 from tests.test_group_endpoint_forward import authority, nodes, primary  # noqa: F401
@@ -55,6 +53,7 @@ def test_refusal_survives_a_competing_bind(tmp_path, monkeypatch):
         assert len(occupied) == 1
 
 
+@test_front_door.pytestmark
 def test_response_survives_a_delayed_read(cluster, monkeypatch):  # noqa: F811 - shared fixture
     """Delay each read past the old deadline while keeping the real HTTP exchange."""
     head = test_front_door.Browser.head
@@ -67,9 +66,6 @@ def test_response_survives_a_delayed_read(cluster, monkeypatch):  # noqa: F811 -
     test_front_door.test_a_repetition_whose_node_fails_gets_the_nodes_answer(cluster, monkeypatch)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6630: delayed-read test lacks the fixture platform mark"
-)
 def test_delayed_read_respects_the_certificate_fixture_platform():
     marks = getattr(test_response_survives_a_delayed_read, "pytestmark", ())
     assert test_front_door.pytestmark.mark in marks
