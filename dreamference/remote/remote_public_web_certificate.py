@@ -54,6 +54,7 @@ from dreamference.remote.remote_public_web_store import PublicWebStore
 
 AIRGAPPED_OFF: Final[str] = "off"
 ERROR_LIMIT: Final[int] = 200
+CAA_FIELDS: Final[tuple[str, ...]] = ("caa_ok", "caa_fault", "caa_unread", "caa_notice")
 RENEW_COMMAND: Final[str] = "ragon-admin web public renew"
 
 
@@ -119,20 +120,22 @@ class PublicWebCertificate:
         require(name, client.register(), self.read_caa(name))
         return client
 
-    def check_caa(self, name: str, *, staging: bool = False) -> None:
-        """Raises unless every name server holds exactly the two CAA records; the result is kept."""
-        fault: list[str] | None = None
-        unread: str | None = None
+    def check_caa(self, name: str, *, staging: bool = False) -> AcmeClient:
+        """Raises unless every name server holds exactly the two CAA records; the result is kept.
+
+        Returns:
+            AcmeClient: The client whose account they let in, for the `obtain` that follows.
+        """
         try:
-            self._permitted_client(name, staging=staging)
+            client = self._permitted_client(name, staging=staging)
         except PublicWebCaaError as error:
-            fault = [error.fault, *error.records]
+            self._record_caa(name, [error.fault, *error.records], None, staging=staging)
             raise
         except (AcmeError, PublicRouteError, OSError, ValueError) as error:
-            unread = str(error)[:ERROR_LIMIT]
+            self._record_caa(name, None, str(error)[:ERROR_LIMIT], staging=staging)
             raise
-        finally:
-            self._record_caa(name, fault, unread, staging=staging)
+        self._record_caa(name, None, None, staging=staging)
+        return client
 
     def look_at_caa(self, name: str, *, staging: bool = False) -> None:
         """`check_caa` for `status`: what it finds is in the record, so nothing is raised."""
@@ -151,37 +154,50 @@ class PublicWebCertificate:
         try:
             if self.store.serving(name, staging=staging) is None:
                 return
-            record: dict[str, Any] = dict(self.store.state(name, staging=staging) or {})
-            record["caa_unread"] = unread
-            if unread is None:
-                known = fault is not None and self._caa_fault(record) is not None
-                record["caa_fault"] = fault
-                record["caa_notice"] = record.get("caa_notice") if known else None
-                if fault is None:
+            with self.store.state_lock():
+                record: dict[str, Any] = dict(self.store.state(name, staging=staging) or {})
+                record["caa_unread"] = unread
+                if unread is None:
+                    known = fault is not None and self._caa_fault(record) is not None
+                    record["caa_fault"] = fault
+                    record["caa_notice"] = record.get("caa_notice") if known else None
+                if unread is None and fault is None:
                     record["caa_ok"] = int(self.clock())
-            self.store.save_state(name, record, staging=staging)
+                self.store.save_state(name, record, staging=staging)
         except (PublicRouteError, OSError):
             return  # as in `_record_failure`: the caller still says what it found
 
-    def obtain(self, name: str, *, staging: bool = False) -> IssuedCertificate:
-        """Gets a certificate for `name` and installs it, replacing the kept one only on success."""
-        client = self._permitted_client(name, staging=staging)
+    def obtain(
+        self, name: str, *, staging: bool = False, client: AcmeClient | None = None
+    ) -> IssuedCertificate:
+        """Gets a certificate for `name` and installs it, replacing the kept one only on success.
+
+        `client` is what `check_caa` returned just before; without one the CAA records are looked at.
+        """
+        self._refuse_when_airgapped()
+        client = client or self.check_caa(name, staging=staging)
         issued = client.obtain(name, self.store)
+        replaces = self.store.serving(name, staging=staging) is not None
         self.store.install(name, issued.key_pem, issued.chain_pem, staging=staging)
         now = int(self.clock())
-        self.store.save_state(
-            name,
-            {
-                "not_before": issued.not_before,
-                "not_after": issued.not_after,
-                "issued_at": now,
-                "renewal_failed": False,
-                "last_error": None,
-                "last_notice": None,
-                "caa_ok": now,
-            },
-            staging=staging,
-        )
+        with self.store.state_lock():
+            # A look at the CAA records while the authority worked may have found them wrong.
+            record = (
+                (self.store.state(name, staging=staging) or {}) if replaces else {"caa_ok": now}
+            )
+            self.store.save_state(
+                name,
+                {
+                    **{field: record.get(field) for field in CAA_FIELDS},
+                    "not_before": issued.not_before,
+                    "not_after": issued.not_after,
+                    "issued_at": now,
+                    "renewal_failed": False,
+                    "last_error": None,
+                    "last_notice": None,
+                },
+                staging=staging,
+            )
         return issued
 
     def due(self, name: str, *, staging: bool = False) -> bool:
@@ -206,16 +222,13 @@ class PublicWebCertificate:
         except PublicRouteError:
             return "kept" if kept else "refused"
         try:
-            self.check_caa(name, staging=staging)
+            client = self.check_caa(name, staging=staging)
+            if kept:
+                return "kept"
+            self.obtain(name, staging=staging, client=client)
         except (AcmeError, PublicRouteError, OSError, ValueError) as error:
-            if not kept:
-                self._record_failure(name, window, now, str(error), staging=staging)
-                return "failed"
-        if kept:
-            return "kept"
-        try:
-            self.obtain(name, staging=staging)
-        except (AcmeError, PublicRouteError, OSError, ValueError) as error:
+            if kept:
+                return "kept"
             self._record_failure(name, window, now, str(error), staging=staging)
             return "failed"
         return "renewed"
@@ -224,16 +237,15 @@ class PublicWebCertificate:
         self, name: str, window: CertificateWindow | None, now: int, error: str, *, staging: bool
     ) -> None:
         try:
-            record: dict[str, Any] = dict(self.store.state(name, staging=staging) or {})
-        except (PublicRouteError, OSError):
-            return
-        record["renewal_failed"] = True
-        record["last_error"] = error[:ERROR_LIMIT]
-        if window is not None:
-            record["not_before"], record["not_after"] = window.not_before, window.not_after
-        record.setdefault("issued_at", now)
-        try:
-            self.store.save_state(name, record, staging=staging)
+            with self.store.state_lock():
+                record: dict[str, Any] = dict(self.store.state(name, staging=staging) or {})
+                record["renewal_failed"] = True
+                record["last_error"] = error[:ERROR_LIMIT]
+                if window is not None:
+                    record["not_before"] = window.not_before
+                    record["not_after"] = window.not_after
+                record.setdefault("issued_at", now)
+                self.store.save_state(name, record, staging=staging)
         except (PublicRouteError, OSError):
             return  # a store that refuses writes cannot keep the record; the caller still says "failed"
 
@@ -310,6 +322,7 @@ class PublicWebCertificate:
 
     def notice_sent(self, name: str, *, staging: bool = False, caa: bool = False) -> None:
         """Records that today's notice went out (so the next is a day later)."""
-        record: dict[str, Any] = dict(self.store.state(name, staging=staging) or {})
-        record["caa_notice" if caa else "last_notice"] = int(self.clock())
-        self.store.save_state(name, record, staging=staging)
+        with self.store.state_lock():
+            record: dict[str, Any] = dict(self.store.state(name, staging=staging) or {})
+            record["caa_notice" if caa else "last_notice"] = int(self.clock())
+            self.store.save_state(name, record, staging=staging)

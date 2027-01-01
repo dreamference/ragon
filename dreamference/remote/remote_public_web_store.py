@@ -41,6 +41,7 @@ NAMES_LOCK: Final[str] = "names.lock"
 # The per-account internet bar (PW-6), read by the node's sign-in for every request
 # (`ragon-rs/web/src/public_front.rs` DENIED): no file bars nobody, an unreadable one bars everyone.
 DENIED: Final[str] = "denied.json"
+STATE_LOCK: Final[str] = "state.lock"
 DENIED_LOCK: Final[str] = "denied.lock"
 # Requests to lift a lockout, one empty file per account (`public_signin::UNLOCKS`).
 UNLOCKS: Final[str] = "unlock"
@@ -345,6 +346,12 @@ class PublicWebStore:
     def names_lock(self) -> Iterator[None]:
         """Holds the names record's lock (across processes) for one read-modify-write of it."""
         with self._lock(self.root / NAMES_LOCK):
+            yield
+
+    @contextmanager
+    def state_lock(self) -> Iterator[None]:
+        """Holds the state records' lock (across processes) for one read-modify-write of one."""
+        with self._lock(self.root / STATE_LOCK):
             yield
 
     @contextmanager

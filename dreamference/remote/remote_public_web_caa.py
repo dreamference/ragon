@@ -5,6 +5,7 @@ wildcards. Without them whoever answers for the name on port 80, the relay box t
 certificate for it. The control plane asks the same of its own name (`remote_public_certificate`).
 """
 
+import re
 from typing import Final, NamedTuple
 
 from dreamference.remote.remote_public_web_caa_error import PublicWebCaaError
@@ -14,6 +15,11 @@ ISSUE: Final[str] = "issue"
 ISSUE_WILD: Final[str] = "issuewild"
 # Not a CAA tag: what a name server answers for a name that is a CNAME.
 ALIAS: Final[str] = "CNAME"
+# The value of an issue or issuewild record (RFC 8659, section 4.2); only space and tab are spaces.
+SPACES: Final[str] = " \t"
+WORD: Final[str] = r"[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*"
+ISSUER: Final[re.Pattern[str]] = re.compile(rf"(?:{WORD}(?:\.{WORD})*)?")
+PARAMETER: Final[re.Pattern[str]] = re.compile(rf"({WORD})[ \t]*=[ \t]*([!-:<-~]*)")
 
 
 class CaaRecord(NamedTuple):
@@ -24,10 +30,17 @@ class CaaRecord(NamedTuple):
     value: str
 
     def meaning(self) -> tuple[int, str, str, tuple[str, ...]]:
-        """What the record says: DNS hosts change its spaces and the order of its parameters."""
-        issuer, *parameters = (part.strip() for part in self.value.split(";"))
-        pairs = ("=".join(side.strip() for side in part.split("=", 1)) for part in parameters)
-        return self.flags, self.tag.lower(), issuer.lower(), tuple(sorted(filter(None, pairs)))
+        """What the record says: DNS hosts change its spaces and the order of its parameters.
+
+        A value outside the syntax means only itself, so it never equals a right one.
+        """
+        issuer, _, rest = (part.strip(SPACES) for part in self.value.partition(";"))
+        parts = [part.strip(SPACES) for part in rest.split(";")] if rest else []
+        pairs = [pair for part in parts if (pair := PARAMETER.fullmatch(part))]
+        if not ISSUER.fullmatch(issuer) or len(pairs) != len(parts):
+            return self.flags, self.tag.lower(), self.value, ("malformed",)
+        meant = tuple(sorted("=".join(pair.groups()) for pair in pairs))
+        return self.flags, self.tag.lower(), issuer.lower(), meant
 
 
 def wanted(account_url: str) -> list[CaaRecord]:

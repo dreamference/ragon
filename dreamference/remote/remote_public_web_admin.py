@@ -17,7 +17,7 @@ from typing import Any, Final
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
 from dreamference.remote.remote_public_web_launchd import SLEEP_NOTE, PublicWebLaunchd
-from dreamference.remote.remote_public_web_notice import PublicWebNotice
+from dreamference.remote.remote_public_web_notice import PublicWebNotice, deliver
 from dreamference.remote.remote_public_web_settings import PublicWebSettings
 from dreamference.remote.remote_public_web_store import PublicWebStore
 from dreamference.remote.remote_public_web_switch import PublicWebSwitch
@@ -368,16 +368,7 @@ class PublicWebAdmin:
         return all(stored)
 
     def _store_notice(self, name: str, staging: bool, text: str, caa: bool) -> bool:
-        if not self.notice.send(text):
-            subject = "CAA" if caa else "expiry"
-            print(
-                f"The {subject} notice could not be stored in the node monitor's outbox; "
-                "retried next run."
-            )
-            return False
-        try:
-            self.certificate.notice_sent(name, staging=staging, caa=caa)
-        except (PublicRouteError, OSError):
-            print("The notice went out but could not be recorded; it may repeat on the next run.")
-            return False
-        return True
+        failure = deliver(self.notice, self.certificate, (name, staging), text, caa=caa)
+        if failure is not None:
+            print(failure)
+        return failure is None

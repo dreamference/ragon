@@ -6,11 +6,13 @@ route and the web server come before the certificate. Any failure after the firs
 again (`PublicWebSwitch.close`).
 """
 
+import contextlib
 import sqlite3
 import sys
 from typing import Final
 
 from dreamference.node.node_settings import ROLE_SECONDARY, NodeSettings
+from dreamference.remote.remote_public_acme import AcmeClient
 from dreamference.remote.remote_public_acme_error import AcmeError
 from dreamference.remote.remote_public_record import RemotePublicRecord
 from dreamference.remote.remote_public_route_error import PublicRouteError
@@ -19,6 +21,7 @@ from dreamference.remote.remote_public_web_accounts import PublicWebAccounts
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
 from dreamference.remote.remote_public_web_first_notice import PublicWebFirstNotice
 from dreamference.remote.remote_public_web_launchd import SLEEP_NOTE, PublicWebLaunchd
+from dreamference.remote.remote_public_web_notice import PublicWebNotice, deliver
 from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 from dreamference.remote.remote_public_web_timer import PublicWebTimer
 from dreamference.remote.remote_record_error import RemoteRecordError
@@ -42,6 +45,7 @@ class PublicWebEnable:
         accounts: PublicWebAccounts | None = None,
         first_notice: PublicWebFirstNotice | None = None,
         timer: type[PublicWebTimer] = PublicWebTimer,
+        notice: PublicWebNotice | None = None,
     ) -> None:
         """Takes the node's real files, units and the real authority when none are given."""
         self.switch = switch or PublicWebSwitch()
@@ -50,6 +54,7 @@ class PublicWebEnable:
         self.accounts = accounts or PublicWebAccounts(self.store)
         self.first_notice = first_notice or PublicWebFirstNotice()
         self.timer = timer
+        self.notice = notice or PublicWebNotice()
 
     def _refusal(self, name: str | None) -> str | None:
         """Why this node may not open the page; None when it may."""
@@ -90,17 +95,15 @@ class PublicWebEnable:
         if reason is not None or route is None:
             print(f"The public page is not enabled: {reason}")
             return EXIT_FAILED
-        caa_refusal = self._caa_refusal(route.public_name, staging=staging)
-        if caa_refusal is not None:
-            print(f"The public page is not enabled: {caa_refusal}")
-            if self.switch.settings.recorded_on():
-                print("The page that is on stays on.")
-            return EXIT_FAILED
+        try:
+            client = self.certificate.check_caa(route.public_name, staging=staging)
+        except FAILURES as error:
+            return self._refused_by_caa(error)
         if self.switch.settings.recorded_on() and not self.switch.close():
             print("The public page is not enabled: the page that was on could not be closed first.")
             return EXIT_FAILED
         try:
-            failure = self._open(route.public_name, route.box, staging=staging)
+            failure = self._open(route.public_name, route.box, client, staging=staging)
         except BaseException:  # also an interrupted wait: never leave the page half open
             self.switch.close()
             raise
@@ -115,20 +118,32 @@ class PublicWebEnable:
             print("Its certificate is from the staging service: every browser warns about it.")
         return EXIT_OK
 
-    def _caa_refusal(self, name: str, *, staging: bool) -> str | None:
-        """Why the name's CAA records do not let this node alone have its certificate."""
-        try:
-            self.certificate.check_caa(name, staging=staging)
-        except FAILURES as error:
-            return str(error) or type(error).__name__
-        return None
+    def _refused_by_caa(self, error: Exception) -> int:
+        """Says why the name's CAA records stop `enable`, and sends the notice of a page that is on."""
+        print(f"The public page is not enabled: {str(error) or type(error).__name__}")
+        if self.switch.settings.recorded_on():
+            print("The page that is on stays on.")
+            with contextlib.suppress(PublicRouteError, OSError):  # the timer's run sends it then
+                self._send_caa_notice()
+        return EXIT_FAILED
 
-    def _open(self, name: str, box: str, *, staging: bool) -> str | None:
+    def _send_caa_notice(self) -> None:
+        current = self.switch.settings.read()
+        if current is None:
+            return
+        report = self.certificate.report(current[0], staging=current[1])
+        if report is None or not report.caa_notice:
+            return
+        failure = deliver(self.notice, self.certificate, current, report.caa_notice, caa=True)
+        if failure is not None:
+            print(failure)
+
+    def _open(self, name: str, box: str, client: AcmeClient, *, staging: bool) -> str | None:
         """Every step; the sentence of the first failure, or None."""
         try:
             with self.store.issuing(name):
                 return self._start(name, box, staging=staging) or self._certify(
-                    name, staging=staging
+                    name, client, staging=staging
                 )
         except FAILURES as error:
             return str(error) or type(error).__name__
@@ -145,10 +160,10 @@ class PublicWebEnable:
             return "the web server does not answer on the page's port 80 (see its log)."
         return None
 
-    def _certify(self, name: str, *, staging: bool) -> str | None:
+    def _certify(self, name: str, client: AcmeClient, *, staging: bool) -> str | None:
         """The certificate, the web server that presents it, and its renewal."""
         if self.certificate.due(name, staging=staging):
-            self.certificate.obtain(name, staging=staging)
+            self.certificate.obtain(name, staging=staging, client=client)
         pem = self.store.serving(name, staging=staging)
         with self.store.names_lock():
             names = self.store.names()

@@ -679,7 +679,6 @@ def test_status_looks_at_the_caa_records_itself(rig: Rig, capsys) -> None:
     assert len(sent) == 1 and "missing or different" in sent[0]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: a malformed value counts as the right one")
 @pytest.mark.parametrize(
     ("issue", "wild"),
     [
@@ -698,7 +697,6 @@ def test_a_malformed_caa_value_is_not_the_right_one(rig: Rig, issue: str, wild: 
     assert orders(rig) == 0
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: an unsound answer moves the good time")
 @pytest.mark.parametrize("answer", UNSOUND.values(), ids=UNSOUND.keys())
 def test_an_unsound_answer_does_not_move_the_good_time(rig: Rig, answer) -> None:
     rig.name, rig.caa = HOST, [wanted(f"{BASE}/acct/1")]
@@ -746,7 +744,6 @@ def test_the_caa_records_are_what_stops_the_boxs_own_account(rig, tmp_path, poli
             assert len(rig.authority.issued) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: a renewal asks the name servers twice")
 def test_a_renewal_uses_the_answer_it_checked(rig: Rig) -> None:
     rig.certificate.obtain(NAME)
     rig.now += 70 * DAY_S
@@ -761,7 +758,14 @@ def test_a_renewal_uses_the_answer_it_checked(rig: Rig) -> None:
     assert rig.certificate.renew_if_due(NAME) == "renewed"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: an interrupted check counts as a good one")
+def test_a_checked_client_is_still_refused_when_airgapped(rig: Rig) -> None:
+    client = rig.certificate.check_caa(NAME)
+    rig.certificate.airgapped = lambda: "on"
+    with pytest.raises(PublicRouteError, match="airgapped is on"):
+        rig.certificate.obtain(NAME, client=client)
+    assert orders(rig) == 0
+
+
 @pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
 def test_an_interrupted_check_does_not_move_the_good_time(rig: Rig, error) -> None:
     rig.certificate.obtain(NAME)
@@ -777,7 +781,6 @@ def test_an_interrupted_check_does_not_move_the_good_time(rig: Rig, error) -> No
     assert (rig.store.state(NAME, staging=False) or {})["caa_ok"] == good
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: two writers of the record lose one's change")
 def test_a_check_beside_a_sent_notice_keeps_both(rig: Rig, monkeypatch) -> None:
     rig.certificate.obtain(NAME)
     rig.caa = [[]]
@@ -799,7 +802,6 @@ def test_a_check_beside_a_sent_notice_keeps_both(rig: Rig, monkeypatch) -> None:
     assert record["last_notice"] == int(rig.now) and record["caa_fault"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: a renewal wipes a fault found beside it")
 def test_a_fault_found_while_a_renewal_runs_is_kept(rig: Rig) -> None:
     rig.certificate.obtain(NAME)
     rig.now += 70 * DAY_S

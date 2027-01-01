@@ -28,10 +28,12 @@ CLASS_IN: Final[int] = 1
 RESPONSE: Final[int] = 0x8000
 AUTHORITATIVE: Final[int] = 0x0400
 TRUNCATED: Final[int] = 0x0200
+OPCODE: Final[int] = 0x7800
 RECURSION_DESIRED: Final[int] = 0x0100
 NO_ERROR: Final[int] = 0
 NO_SUCH_NAME: Final[int] = 3
 POINTER: Final[int] = 0xC0
+DOT: Final[bytes] = b"."
 MAX_NAME: Final[int] = 255
 MAX_SERVERS: Final[int] = 16
 MAX_ADDRESSES: Final[int] = 4
@@ -64,13 +66,21 @@ def _name(message: bytes, at: int) -> tuple[str, int]:
             limit = at
             continue
         label = message[at + 1 : at + 1 + length]
-        if length & POINTER or len(label) != length:
+        if length & POINTER or len(label) != length or DOT in label:
             raise ValueError("a label that is not one")
         labels.append(label.decode("latin-1").lower())
         if sum(map(len, labels)) + len(labels) > MAX_NAME:
             raise ValueError("a name that is too long")
         at += 1 + length
     return ".".join(labels), at + 1 if after is None else after
+
+
+def _server(answer: DnsAnswer) -> str:
+    """The name server of an NS record, whose name fills the record exactly."""
+    server, after = _name(answer.message, answer.start)
+    if after != answer.end:
+        raise ValueError("a name server's name that does not fit its record")
+    return server
 
 
 def _caa(answer: DnsAnswer) -> CaaRecord:
@@ -134,7 +144,7 @@ class PublicWebDns:
             domain = ".".join(labels[first:])
             answers = self._ask(resolvers, domain, TYPE_NS, authoritative=False)
             servers = {
-                _name(answer.message, answer.start)[0]
+                _server(answer)
                 for answer in answers
                 if answer.owner == domain and answer.kind == TYPE_NS
             }
@@ -190,27 +200,35 @@ class PublicWebDns:
     def _answers(
         message: bytes, ident: int, question: tuple[str, int], *, authoritative: bool
     ) -> list[DnsAnswer]:
-        got, flags, questions, count = struct.unpack_from(">4H", message)
+        got, flags, questions, count, *others = struct.unpack_from(">6H", message)
         code = flags & 0x000F
         name, at = _name(message, 12)
         kind, family = struct.unpack_from(">2H", message, at)
         if (got, questions, name, kind, family) != (ident, 1, *question, CLASS_IN):
             raise ValueError("an answer to another question")
-        if not flags & RESPONSE or flags & TRUNCATED or code not in (NO_ERROR, NO_SUCH_NAME):
+        if (
+            not flags & RESPONSE
+            or flags & (OPCODE | TRUNCATED)
+            or code not in (NO_ERROR, NO_SUCH_NAME)
+        ):
             raise ValueError(f"the name server refused the question (code {code})")
         if authoritative and not flags & AUTHORITATIVE:
             raise ValueError("the name server does not answer for this domain")
         at += 4
         answers = []
-        for _ in range(count):
+        for index in range(count + sum(others)):
             owner, at = _name(message, at)
             kind, family, _ttl, size = struct.unpack_from(">2HIH", message, at)
             at += 10
             if at + size > len(message):
                 raise ValueError("a record that is cut off")
-            if family == CLASS_IN:
+            if index < count and family == CLASS_IN:
                 answers.append(DnsAnswer(owner, kind, message, at, at + size))
             at += size
+        if at != len(message):
+            raise ValueError("bytes after the last record")
+        if code == NO_SUCH_NAME and any(answer.kind != TYPE_CNAME for answer in answers):
+            raise ValueError("records of a name that does not exist")
         return answers
 
 

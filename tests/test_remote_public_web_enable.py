@@ -121,7 +121,7 @@ class Page(Node):
             def due(self, name, *, staging=False):
                 return self.due_now
 
-            def obtain(self, name, *, staging=False):
+            def obtain(self, name, *, staging=False, client=None):
                 page.log.append("obtain")
                 assert PublicWebTunnel.enabled() and page.settings.read() == (name, staging)
                 assert (page.store.pending_folder() / name).is_file()
@@ -335,7 +335,6 @@ def test_enable_refuses_a_name_without_the_nodes_caa_record(page: Page, capsys, 
         assert page.untouched()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: enable refuses without the notice")
 def test_a_refused_enable_of_a_page_that_is_on_sends_the_notice_once(page: Page, capsys) -> None:
     sent: list[str] = []
     stored = [False, True]
@@ -359,13 +358,14 @@ def test_a_refused_enable_of_a_page_that_is_on_sends_the_notice_once(page: Page,
     assert page.settings.read() == (NAME, True)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: enable asks the name servers twice")
 def test_enable_uses_the_answer_it_checked(page: Page) -> None:
     """The name servers answer once; the page that was on is not closed over the second question."""
     assert page.enable() == 0
     later = time.time() + 70 * 86400
     challenges = page.store.challenge_folder()
-    authority = StandInAuthority(lambda name, token: (challenges / token).read_text(), lambda: later)
+    authority = StandInAuthority(
+        lambda name, token: (challenges / token).read_text(), lambda: later
+    )
     page.certificate = PublicWebCertificate(
         page.store,
         authority,

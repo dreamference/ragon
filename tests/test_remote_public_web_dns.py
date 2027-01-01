@@ -191,7 +191,6 @@ UNSOUND = {
 }
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: an unsound answer counts as the records")
 @pytest.mark.parametrize("answer", UNSOUND.values(), ids=UNSOUND.keys())
 def test_an_unsound_answer_with_the_right_records_is_refused(answer) -> None:
     with serving(answer) as dns, pytest.raises(PublicRouteError, match="cannot be read"):
