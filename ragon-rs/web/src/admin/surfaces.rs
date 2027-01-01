@@ -1246,7 +1246,8 @@ async fn account_bearer_surface(
                     None => rest_adapters::entry_from_map(&format!("session-{i}"), &Map::new()),
                 })
                 .collect();
-            let total = rows.len();
+            // The accounts service gives sign-ins integer IDs and bindings "binding-…" IDs.
+            let total = raw_list.iter().filter(|item| item["id"].is_i64()).count();
             let Some(mut paged) =
                 discovery::paginate(&head.uri, &actor, head.uri.path(), rows, now)
             else {

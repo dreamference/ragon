@@ -4875,7 +4875,6 @@ async fn the_v1_sign_out_ends_this_session_s_ask_conversation() {
 }
 
 #[tokio::test]
-#[ignore = "bug #7053: the sessions summary counts chat bindings as sign-ins"]
 async fn rest_session_summary_counts_only_sign_ins_and_keeps_chat_bindings() {
     let env = env("rest-mixed-sessions", true, &[]).await;
     let path = "v1/account/sessions?pageSize=1";
