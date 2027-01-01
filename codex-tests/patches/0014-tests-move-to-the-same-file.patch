@@ -54,6 +54,8 @@ new file mode 100644
 +    hides_identity: bool,
 +    /// Writes to a path that ends so write half of the content and fail.
 +    fails_to_write: Option<&'static str>,
++    /// Writing the temporary mode-preserving copy also fails halfway.
++    fails_to_write_move_draft: bool,
 +    /// Nothing can be copied.
 +    refuses_copies: bool,
 +    /// A copy kept beside a file cannot be put back.
@@ -111,9 +113,10 @@ new file mode 100644
 +        sandbox: Option<&'a FileSystemSandboxContext>,
 +    ) -> ExecutorFileSystemFuture<'a, ()> {
 +        Box::pin(async move {
-+            let fails = self
-+                .fails_to_write
-+                .is_some_and(|name| path.to_string().ends_with(name));
++            let uri = path.to_string();
++            let fails = self.fails_to_write.is_some_and(|name| uri.ends_with(name))
++                || self.fails_to_write_move_draft
++                    && uri.rsplit('/').next().is_some_and(|name| name.starts_with(".ragon-"));
 +            let written = if fails {
 +                contents.len() / 2
 +            } else {
@@ -909,13 +912,13 @@ new file mode 100644
 +    }
 +}
 +
-+/// Green before the repair as well.
++/// A partial write of the mode-preserving draft and of the fallback both leave the source.
 +#[tokio::test]
-+#[ignore = "bug #7220"]
 +async fn a_move_whose_write_fails_half_way_keeps_the_source() {
 +    let dir = folder(&[("note.txt", RED)]);
 +    let failing = TestFileSystem {
 +        fails_to_write: Some("/other.txt"),
++        fails_to_write_move_draft: true,
 +        ..Default::default()
 +    };
 +
