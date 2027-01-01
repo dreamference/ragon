@@ -1481,12 +1481,19 @@ class AccountsThreadMove:
     def _create_like(cls, source: Path, target: Path) -> None:
         """A new database with the source's schema and its applied migrations, and no other rows."""
         target.parent.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
-        temporary = target.with_name(target.name + ".tmp")  # a cut leaves no half made database
-        for suffix in ("", "-journal"):
-            Path(str(temporary) + suffix).unlink(missing_ok=True)
+        # A folder of this call's own: a cut leaves no half made database under the real name.
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.") as folder:
+            temporary = Path(folder) / target.name
+            cls._copy_schema(source, temporary)
+            temporary.chmod(PRIVATE_FILE)
+            cls._sync(temporary)
+            temporary.replace(target)
+
+    @classmethod
+    def _copy_schema(cls, source: Path, target: Path) -> None:
         with (
             contextlib.closing(cls._open(source, read_only=True)) as src,
-            contextlib.closing(sqlite3.connect(temporary)) as db,
+            contextlib.closing(sqlite3.connect(target)) as db,
             db,
         ):
             query = "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type='table' DESC"
@@ -1499,9 +1506,6 @@ class AccountsThreadMove:
                 db.executemany(
                     f"INSERT INTO {MIGRATIONS_TABLE} VALUES ({marks})", cursor.fetchall()
                 )
-        temporary.chmod(PRIVATE_FILE)
-        cls._sync(temporary)
-        temporary.replace(target)
 
     @classmethod
     def _same_schema(cls, src: sqlite3.Connection, dst: sqlite3.Connection, name: str) -> None:

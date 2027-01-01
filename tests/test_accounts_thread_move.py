@@ -1533,9 +1533,6 @@ def test_a_move_cut_off_at_any_write_can_be_undone_or_run_again(tmp_path, wal):
     assert seen == {False, True}
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6753: a new database deletes files named like its stage"
-)
 @pytest.mark.parametrize("error", [_Cut, sqlite3.OperationalError])
 def test_a_first_move_keeps_files_named_like_its_new_database(tmp_path, error):
     home, root = _home(tmp_path), tmp_path / "root"
