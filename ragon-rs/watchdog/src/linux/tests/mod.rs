@@ -223,11 +223,15 @@ impl Docker {
 
 fn started_by(command: &str) -> String {
     let program = command.split_whitespace().next().unwrap();
-    format!(concat!(
-        "ExecStart={{ path={} ; argv[]={command} ; ignore_errors=no ; pid=1 }}\n",
-        "User=\nGroup=\nDynamicUser=no\nPrivateUsers=no\nRootDirectory=\nRootImage=\n",
-        "BindPaths=\nBindReadOnlyPaths=\nTemporaryFileSystem=\nMountImages=\nExtensionImages=\nExtensionDirectories=\n"
-    ), program, command = command)
+    format!(
+        concat!(
+            "ExecStart={{ path={} ; argv[]={command} ; ignore_errors=no ; pid=1 }}\n",
+            "User=\nGroup=\nDynamicUser=no\nPrivateUsers=no\nRootDirectory=\nRootImage=\n",
+            "BindPaths=\nBindReadOnlyPaths=\nTemporaryFileSystem=\nMountImages=\nExtensionImages=\nExtensionDirectories=\n"
+        ),
+        program,
+        command = command
+    )
 }
 
 #[test]
@@ -334,7 +338,10 @@ fn docker_store_requires_the_expected_service_executable() {
     assert!(docker.quiet());
     for command in [
         started_by("/usr/bin/docker-service-wrapper"),
-        started_by(DOCKERD).replace("path=/usr/bin/dockerd", "path=/usr/bin/docker-service-wrapper"),
+        started_by(DOCKERD).replace(
+            "path=/usr/bin/dockerd",
+            "path=/usr/bin/docker-service-wrapper",
+        ),
     ] {
         assert!(!docker.quiet_as(Some((0, command))));
     }
@@ -353,7 +360,10 @@ fn docker_store_requires_the_host_service_context() {
         ("RootDirectory=\n", "RootDirectory=/service-root\n"),
         ("RootImage=\n", "RootImage=/service.img\n"),
         ("BindPaths=\n", "BindPaths=/service-data:/var/lib/docker\n"),
-        ("TemporaryFileSystem=\n", "TemporaryFileSystem=/var/lib/docker\n"),
+        (
+            "TemporaryFileSystem=\n",
+            "TemporaryFileSystem=/var/lib/docker\n",
+        ),
         ("RootDirectory=\n", ""),
     ] {
         let shown = standard.replace(default, custom);

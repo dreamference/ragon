@@ -341,7 +341,20 @@ fn no_container_starts_itself(found: [bool; 2], root: &Path, run: &mut Ask<'_>) 
     if !state.is_some_and(|(code, text)| code == 0 && text.trim() == "active") {
         return false;
     }
-    let show = [SYSTEMCTL, "show", "-p", "ExecStart", DOCKER_SERVICE].map(str::to_owned);
+    const DOCKER_PROPERTIES: &str = concat!(
+        "ExecStart,User,Group,DynamicUser,PrivateUsers,RootDirectory,RootImage,",
+        "BindPaths,BindReadOnlyPaths,TemporaryFileSystem,MountImages,ExtensionImages,ExtensionDirectories"
+    );
+    let show = [
+        SYSTEMCTL,
+        "show",
+        "--all",
+        "-p",
+        DOCKER_PROPERTIES,
+        "--",
+        DOCKER_SERVICE,
+    ]
+    .map(str::to_owned);
     let Some((0, shown)) = run(&show) else {
         return false;
     };
@@ -352,10 +365,41 @@ fn no_container_starts_itself(found: [bool; 2], root: &Path, run: &mut Ask<'_>) 
 /// command or settings could name another one in a way that is not known here.
 fn docker_folder(shown: &str, root: &Path) -> Option<PathBuf> {
     let shown = properties(shown);
-    // A second command leaves a second line.
-    let command = shown.get("ExecStart").filter(|text| !text.contains('\n'))?;
-    let (line, _) = command.split_once("argv[]=")?.1.split_once(" ;")?;
-    let mut words = line.split_whitespace().skip(1);
+    let property = |name| shown.get(name).map(String::as_str);
+    // The host's files only prove what a root daemon in the host filesystem sees.
+    if !matches!(property("User"), Some("" | "root"))
+        || !matches!(property("Group"), Some("" | "root"))
+        || property("DynamicUser") != Some("no")
+        || property("PrivateUsers") != Some("no")
+        || !matches!(property("RootDirectory"), Some("" | "/"))
+        || [
+            "RootImage",
+            "BindPaths",
+            "BindReadOnlyPaths",
+            "TemporaryFileSystem",
+            "MountImages",
+            "ExtensionImages",
+            "ExtensionDirectories",
+        ]
+        .into_iter()
+        .any(|name| property(name) != Some(""))
+    {
+        return None;
+    }
+    let command = property("ExecStart")?
+        .strip_prefix("{ path=")?
+        .strip_suffix(" }")?;
+    if command.contains(['\n', '}']) {
+        return None;
+    }
+    let (program, invocation) = command.split_once(" ; argv[]=")?;
+    if !matches!(program, "/usr/bin/dockerd" | "/usr/sbin/dockerd") {
+        return None;
+    }
+    let mut words = invocation.split_once(" ;")?.0.split_whitespace();
+    if words.next() != Some(program) {
+        return None;
+    }
     while let Some(word) = words.next() {
         match word {
             "-H" | "--host" | "--containerd" => _ = words.next()?,
