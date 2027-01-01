@@ -2100,7 +2100,7 @@ fn place_plugin_mirror(staged: Option<StagedPluginMirror>) {
 
 /// Installs the staged desktop app, if any, records its release, and removes the work folder.
 fn finish_app(staged: Option<(PathBuf, PathBuf, AppRecord)>, work: &Path, tag: &str) -> anyhow::Result<()> {
-    finish_app_with(staged, work, tag, root())
+    finish_app_with(staged, work, tag, root(), app_is_running)
 }
 
 /// [`finish_app`] with root's user id when the update has root's rights.
@@ -2109,6 +2109,7 @@ fn finish_app_with(
     work: &Path,
     tag: &str,
     root: Option<u32>,
+    _app_running: fn() -> bool,
 ) -> anyhow::Result<()> {
     let Some((staged, record_file, record)) = staged else {
         let _ = std::fs::remove_dir_all(work);
@@ -3498,6 +3499,36 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_to_string(app.join("marker")).unwrap(), "installed");
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #5744: Windows Setup can run after Desktop opens during the download"]
+    fn a_late_open_desktop_defers_windows_setup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for (running, probe) in [(false, (|| false) as fn() -> bool), (true, (|| true) as fn() -> bool)] {
+            let dir = tempfile::tempdir().unwrap();
+            let work = dir.path().join("work");
+            std::fs::create_dir(&work).unwrap();
+            let setup = work.join("Ragon-Setup-2.0.0-x64.exe");
+            std::fs::write(&setup, "#!/bin/sh\ntest \"$1\" = /S && touch \"$(dirname \"$0\")/../setup-ran\"\n").unwrap();
+            std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let record_file = dir.path().join(APP_RECORD);
+            let app = dir.path().join("app");
+            let record = AppRecord { path: app.clone(), version: "v1.0.0".into() };
+            std::fs::write(&record_file, format_app_record(&record)).unwrap();
+
+            finish_app_with(Some((setup, record_file.clone(), record)), &work, "v2.0.0", None, probe)
+                .expect("deferred Setup is a successful update");
+            assert!(!work.exists());
+            assert_eq!(dir.path().join("setup-ran").exists(), !running, "Setup must never run with Desktop open");
+            let version = if running { "v1.0.0" } else { "v2.0.0" };
+            assert_eq!(std::fs::read_to_string(record_file).unwrap(), format_app_record(&AppRecord {
+                path: app,
+                version: version.into(),
+            }));
+        }
+    }
+
     /// Tracker #5155 (#4763): each way that restores nothing and keeps the record prints one line that
     /// says what to do. The lines are read from a second run of this test.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3615,7 +3646,7 @@ pub(crate) mod tests {
             let (file, record) = installed_app_with(&bin, None).unwrap();
             Some((setup.clone(), file, record))
         };
-        let finish = |staged| finish_app_with(staged, &folder.join("work"), "v0.9.12", Some(me));
+        let finish = |staged| finish_app_with(staged, &folder.join("work"), "v0.9.12", Some(me), || false);
         let written = || parse_app_record(&std::fs::read_to_string(&file).unwrap()).unwrap().version;
         let ready = staged("/usr/bin/false");
         mode(&file, 0o666);
