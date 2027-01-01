@@ -1,6 +1,8 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { BUNDLE_NAME, bundleName, bundleServer, entryPath, fetchingCommand, installBundle, listBundles, readArchive, readBundle, removeBundle, settingValues, substitute, ENTRY_LIMIT } from "./mcpb";
@@ -266,7 +268,7 @@ describe("installBundle, listBundles, removeBundle", () => {
     expect((await listBundles(codexHome)).map((entry) => entry.name)).toEqual(["notes-search"]);
     expect(fs.readdirSync(root)).toEqual(["notes-search"]);
   });
-  it("an install and a removal put a stranded bundle back first", async () => {
+  it("#6791 an install and a removal put a stranded bundle back first", async () => {
     const options = { expected: "notes-search", values: { root: "/n" }, replace: false, platform: "linux" as const };
     await installBundle(bundle(good()), codexHome, places, options);
     const root = path.join(codexHome, "mcpb");
@@ -278,7 +280,7 @@ describe("installBundle, listBundles, removeBundle", () => {
     expect(await listBundles(codexHome)).toEqual([]);
     expect(fs.readdirSync(root)).toEqual([]);
   });
-  it("a listing during a replacement leaves the folder it moved aside", async () => {
+  it("#6791 a listing during a replacement leaves the folder it moved aside", async () => {
     const options = { expected: "notes-search", values: { root: "/n" }, replace: false, platform: "linux" as const };
     await installBundle(bundle(good()), codexHome, places, options);
     const root = path.join(codexHome, "mcpb");
@@ -290,5 +292,143 @@ describe("installBundle, listBundles, removeBundle", () => {
     await expect(installBundle(bundle(good()), codexHome, places, { ...options, replace: true, saveConfig })).rejects.toThrow(/not saved/);
     expect(fs.existsSync(path.join(root, "notes-search", "left.txt"))).toBe(true);
     expect(fs.readdirSync(root)).toEqual(["notes-search"]);
+  });
+});
+
+// Another process of the same store (two `ragon-app` with different data folders and one CODEX_HOME):
+// it replaces the bundle and stops with the old folder moved aside and the new one not yet in place.
+const SECOND_PROCESS = `
+import fs from "node:fs/promises";
+const [, module, file, codexHome, places] = process.argv;
+const { installBundle } = await import(module);
+const rename = fs.rename;
+fs.rename = async (from, to) => {
+  if (String(from).endsWith(".partial")) {
+    process.stdout.write("paused\\n");
+    await new Promise((resolve) => process.stdin.once("data", resolve));
+  }
+  return rename(from, to);
+};
+await installBundle(file, codexHome, JSON.parse(places), { expected: "notes-search", values: { root: "/n" }, replace: true, platform: "linux" });
+process.exit(0);
+`;
+
+describe("two processes on one bundle store", () => {
+  const options = { expected: "notes-search", values: { root: "/n" }, replace: false, platform: "linux" as const };
+  let root: string;
+  let stop: (() => Promise<unknown>) | null = null;
+  beforeEach(async () => {
+    root = path.join(codexHome, "mcpb");
+    await installBundle(bundle(good()), codexHome, places, options);
+  });
+  afterEach(async () => {
+    await stop?.();
+    stop = null;
+  });
+
+  async function pausedReplacement() {
+    const file = bundle([...good(), { name: "new.txt", data: "new" }], undefined, "new.mcpb");
+    const child = spawn(process.execPath, ["--input-type=module", "-e", SECOND_PROCESS, pathToFileURL(path.join(import.meta.dirname, "mcpb.ts")).href, file, codexHome, JSON.stringify(places)], { stdio: ["pipe", "pipe", "pipe"] });
+    let errors = "";
+    child.stderr.on("data", (data) => (errors += String(data)));
+    child.stdin.on("error", () => null);
+    const ended = new Promise<number | null>((resolve) => child.once("close", resolve));
+    stop = () => {
+      child.kill("SIGKILL");
+      return ended;
+    };
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.once("data", () => resolve());
+      child.once("close", () => reject(new Error(`the second process ended early: ${errors}`)));
+    });
+    return {
+      resume: async () => {
+        child.stdin.write("go\n");
+        const code = await ended;
+        if (code !== 0) throw new Error(`the second process failed: ${errors}`);
+      },
+      kill: stop,
+    };
+  }
+  const leftovers = () => fs.readdirSync(root).filter((name) => name.startsWith(".")).map((name) => name.split(".").pop()).sort();
+
+  it.fails("#6791 a listing leaves the folders another process is installing with", async () => {
+    const second = await pausedReplacement();
+    await listBundles(codexHome);
+    expect(leftovers()).toEqual(["old", "partial"]);
+    await second.resume();
+    expect(fs.readFileSync(path.join(root, "notes-search", "new.txt"), "utf8")).toBe("new");
+    expect(fs.readdirSync(root)).toEqual(["notes-search"]);
+  }, 30_000);
+  it.fails("#6791 a removal and an install are refused while another process is installing", async () => {
+    const second = await pausedReplacement();
+    await expect(removeBundle(codexHome, "notes-search", 100)).rejects.toThrow(/try again/);
+    await expect(installBundle(bundle(good()), codexHome, places, { ...options, replace: true, waitMs: 100 })).rejects.toThrow(/try again/);
+    expect(leftovers()).toEqual(["old", "partial"]);
+    await second.resume();
+    expect((await listBundles(codexHome)).map((entry) => entry.name)).toEqual(["notes-search"]);
+  }, 30_000);
+  it.fails("#6791 a removal waits for another process's install to finish", async () => {
+    const second = await pausedReplacement();
+    const removed = removeBundle(codexHome, "notes-search", 20_000);
+    // Long enough for a removal that does not wait to take the folders away.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await second.resume();
+    await removed;
+    expect(fs.readdirSync(root)).toEqual([]);
+  }, 30_000);
+  it("#6791 a process killed while installing holds nothing back", async () => {
+    const second = await pausedReplacement();
+    await second.kill();
+    expect(leftovers()).toEqual(["old", "partial"]);
+    expect((await listBundles(codexHome)).map((entry) => entry.name)).toEqual(["notes-search"]);
+    expect(fs.readdirSync(root)).toEqual(["notes-search"]);
+    expect(fs.existsSync(path.join(root, "notes-search", "new.txt"))).toBe(false);
+  }, 30_000);
+});
+
+describe("a leftover that cannot be cleared", () => {
+  const options = { expected: "notes-search", values: { root: "/n" }, replace: false, platform: "linux" as const };
+  const old = ".notes-search.0b8f6a52-4c1d-4e7a-9a3b-2f6d1c0e9b47.old";
+  let root: string;
+  beforeEach(async () => {
+    root = path.join(codexHome, "mcpb");
+    await installBundle(bundle(good()), codexHome, places, options);
+  });
+
+  // Windows has no folder mode that refuses a change inside it.
+  it.skipIf(process.platform === "win32").fails("#6791 a removal and an install fail when the stranded bundle cannot be put back", async () => {
+    fs.renameSync(path.join(root, "notes-search"), path.join(root, old));
+    fs.chmodSync(root, 0o555);
+    try {
+      await expect(removeBundle(codexHome, "notes-search")).rejects.toThrow(/an earlier install of notes-search left/);
+      await expect(installBundle(bundle(good()), codexHome, places, options)).rejects.toThrow(/an earlier install of notes-search left/);
+      expect(await listBundles(codexHome)).toEqual([]);
+    } finally {
+      fs.chmodSync(root, 0o755);
+    }
+    await removeBundle(codexHome, "notes-search");
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+  it.skipIf(process.platform === "win32").fails("#6791 a removal fails and keeps the bundle when its older folder cannot be removed", async () => {
+    const stuck = path.join(root, old, "stuck");
+    fs.mkdirSync(stuck, { recursive: true });
+    fs.writeFileSync(path.join(stuck, "file"), "x");
+    fs.chmodSync(stuck, 0o555);
+    try {
+      await expect(removeBundle(codexHome, "notes-search")).rejects.toThrow(/an earlier install of notes-search left/);
+      expect((await listBundles(codexHome)).map((entry) => entry.name)).toEqual(["notes-search"]);
+    } finally {
+      fs.chmodSync(stuck, 0o755);
+    }
+    await removeBundle(codexHome, "notes-search");
+    expect(await listBundles(codexHome)).toEqual([]);
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+  it("#6791 a listing and a removal make nothing in a home without bundles", async () => {
+    const empty = path.join(scratch, "empty");
+    expect(await listBundles(empty)).toEqual([]);
+    await removeBundle(empty, "notes-search");
+    expect(fs.existsSync(empty)).toBe(false);
   });
 });
