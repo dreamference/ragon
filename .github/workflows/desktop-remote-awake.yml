@@ -29,7 +29,7 @@ jobs:
           node-version: "22"
       - name: Install Electron and compile the keep-awake modules
         run: |
-          npm ci
+          npm ci --ignore-scripts
           node node_modules/electron/install.js
           node node_modules/typescript/bin/tsc --ignoreConfig --module Node20 --target ES2022 \
             --esModuleInterop --resolveJsonModule --skipLibCheck --rootDir ../.. --outDir .native-awake \

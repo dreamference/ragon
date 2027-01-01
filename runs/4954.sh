@@ -12,7 +12,7 @@ home=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$home"' EXIT
 
 step() { echo "== $1"; shift; "$@" || { echo "FAILED: $*"; result=FAIL; }; }
-packages() { [ -d "$1/node_modules" ] || (cd "$1" && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund); }
+packages() { [ -d "$1/node_modules" ] || (cd "$1" && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund); }
 in_ui() { (cd "$root/desktop/ui" && "$@"); }
 in_electron() { (cd "$root/desktop/electron" && "$@"); }
 preview() {

@@ -194,7 +194,7 @@ jobs:
       - name: Work window frontend
         working-directory: desktop/ui
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run typecheck
           # Packaged without ragon (BUNDLED=false) there is no launcher to test against.
           if [[ "$BUNDLED" == "true" ]]; then
@@ -206,7 +206,7 @@ jobs:
       - name: Build the app
         working-directory: desktop/electron
         run: |
-          npm ci
+          npm ci --ignore-scripts
           # Electron 42's package has no install step: the binary is fetched the first time anything
           # requires `electron`, and vitest's parallel workers raced each other to fetch it. Once,
           # here, with one retry, before any test; a no-op when it is already there.
