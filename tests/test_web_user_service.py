@@ -20,6 +20,7 @@ import tempfile
 import time
 import urllib.request
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Thread
 
@@ -27,6 +28,9 @@ import pytest
 from test_e2e_node_pair import LOOPBACK, NODE_ID, pair_node
 from test_e2e_node_pair import tools as tools
 from test_e2e_node_pair import world as world
+from test_night_shift import night_release_binary as night_release_binary
+from test_night_shift import night_release_model as night_release_model
+from test_night_shift import night_release_repo as night_release_repo
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
@@ -311,3 +315,88 @@ def test_a_night_task_runs_on_the_paired_primary_and_its_branch_comes_back(priva
     assert run(["git", "show", f"{sent['branch']}:primary.txt"]) == "worked-on-primary"
     assert run(["git", "rev-parse", f"{sent['branch']}^"]) == base
     assert run(["git", "rev-parse", "HEAD"]) == base
+
+
+@pytest.mark.skipif(
+    os.environ.get("RAGON_E2E_NIGHT") != "1", reason="requires a Night Shift-capable Linux runner"
+)
+def test_the_enabled_night_runs_through_the_release_web_scheduler(
+    private_systemd, night_release_binary, night_release_model, night_release_repo, claim
+):
+    repo, base, _ = night_release_repo
+    model_host, _ = night_release_model
+    home = Path(private_systemd["HOME"])
+    codex_home = home / ".ragon"
+    env = {
+        **private_systemd,
+        "CODEX_HOME": str(codex_home),
+        "DREAMFERENCE_VLLM_HOST": model_host,
+        "DREAMFERENCE_RAGON_DOCS": "0",
+    }
+    installed = Path(CodexBrandedBuilder.executable_path(home))
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    installed.symlink_to(night_release_binary)
+    admin = Path(sys.executable).with_name("ragon-admin")
+    admin_link = home / ".local/bin/ragon-admin"
+    admin_link.parent.mkdir(parents=True, exist_ok=True)
+    admin_link.symlink_to(admin)
+    config = home / ".config/dreamference/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        f'vllm_host = "{model_host}"\n'
+        '[night]\nbest_of = 1\nidle_minutes = 0\nnodes = "none"\nindex = false\nrefine = false\n',
+        encoding="utf-8",
+    )
+
+    def run(*args):
+        result = subprocess.run(
+            args, env=env, cwd=repo, capture_output=True, text=True, timeout=60, check=False
+        )
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        return result.stdout
+
+    run(
+        night_release_binary,
+        "night",
+        "add",
+        "--test",
+        "test -s sandbox-namespace.txt",
+        "Record the sandbox namespace",
+    )
+    port = claim()
+    web = run(night_release_binary, "web", "start", "--port", str(port))
+    assert f"http://{LOOPBACK}:{port}/" in web, web
+    try:
+        start = (datetime.now(UTC) + timedelta(seconds=90)).replace(second=0, microsecond=0)
+        end = start + timedelta(minutes=5)
+        window = f"{start:%H:%M}-{end:%H:%M}"
+        assert f"Night Shift enabled: {window}" in run(admin, "night", "enable", "--window", window)
+        (task_path,) = (codex_home / "night/tasks").glob("*.json")
+        runs = codex_home / "ragon-automations/night-shift/runs"
+
+        def completed_window():
+            records = [json.loads(path.read_text(encoding="utf-8")) for path in runs.glob("*.json")]
+            return any(
+                not record.get("night_task_id") and record["state"] in {"done", "failed", "skipped"}
+                for record in records
+            )
+
+        _until("the real web scheduler settles the night window", completed_window, seconds=150)
+        task = json.loads(task_path.read_text(encoding="utf-8"))
+        logs = [
+            log.read_text(encoding="utf-8", errors="replace")[-2000:]
+            for log in (codex_home / "night/logs").glob("*.jsonl")
+        ]
+        assert task["status"] == "done", (task, logs)
+        (record,) = (
+            record
+            for path in runs.glob("*.json")
+            if not (record := json.loads(path.read_text(encoding="utf-8"))).get("night_task_id")
+        )
+        assert record["state"] == "done", record
+        started = next(item["at"] for item in task["history"] if item["status"] == "running")
+        assert start <= datetime.fromisoformat(started) < end
+        assert run("git", "show", f"{task['branch']}:sandbox-namespace.txt").startswith("mnt:[")
+        assert run("git", "rev-parse", "HEAD").strip() == base
+    finally:
+        run(night_release_binary, "web", "stop")
