@@ -327,6 +327,13 @@
 /tests/test_messenger_live_verdicts.py           @dreamference/quality
 /tests/test_release_build_telegram_gate.py       @dreamference/quality
 /scripts/messenger_release_gate.py               @dreamference/quality
+/tests/messenger_people.py                       @dreamference/quality
+/tests/messenger_discord.py                      @dreamference/quality
+/tests/messenger_signal_phone.py                 @dreamference/quality
+/tests/test_messenger_approvals.py               @dreamference/quality
+/tests/test_messenger_stop.py                    @dreamference/quality
+/tests/test_messenger_topics_and_groups.py       @dreamference/quality
+/tests/test_release_build_messenger_people_gate.py @dreamference/quality
 /scripts/desk_eval.py                           @dreamference/quality
 /scripts/browser_eval.py                        @dreamference/quality
 /tests/test_desk_eval.py                        @dreamference/quality
@@ -3791,3 +3798,7 @@
 /runs/5585.sh @dreamference/agent
 /runs/4511.sh @dreamference/desktop
 /runs/4511.ps1 @dreamference/desktop
+/runs/6863.sh                                    @dreamference/messengers
+/runs/6865.sh                                    @dreamference/messengers
+/runs/6866.sh                                    @dreamference/messengers
+/runs/6940.sh                                    @dreamference/messengers
