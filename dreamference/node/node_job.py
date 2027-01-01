@@ -824,7 +824,9 @@ class NodeJob:
             return f"Job files remain on the node in {tree}"
         if result.returncode == 0:
             return None
-        registered = SafeGit.run(["worktree", "list", "--porcelain", "-z"], git_dir=repo, text=False)
+        registered = SafeGit.run(
+            ["worktree", "list", "--porcelain", "-z"], git_dir=repo, text=False
+        )
         if registered.returncode:
             return f"Could not verify removal of the Git worktree entry for {tree}"
         target = tree.parent.resolve() / tree.name
@@ -940,18 +942,19 @@ class NodeJob:
         def unreadable(error: OSError) -> None:
             raise error
 
+        git_entry, windows = ".git", "nt"
         empty = set()
         for root, dirs, files in os.walk(tree, onerror=unreadable, followlinks=False):
             if not dirs and not files:
                 empty.add(os.path.relpath(root, tree))
-            if ".git" in dirs:
-                dirs.remove(".git")
-            if os.name == "nt":
+            if git_entry in dirs:
+                dirs.remove(git_entry)
+            if os.name == windows:
                 dirs[:] = [
                     name
                     for name in dirs
                     if not (
-                        os.lstat(os.path.join(root, name)).st_file_attributes
+                        Path(root, name).lstat().st_file_attributes
                         & stat.FILE_ATTRIBUTE_REPARSE_POINT
                     )
                 ]
