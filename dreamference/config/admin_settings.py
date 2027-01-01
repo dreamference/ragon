@@ -10,6 +10,7 @@ from typing import Any, Final
 
 from dreamference.config.admin_setting_field import Field
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
+from dreamference.config.dreamference_config import DEFAULT_SPECULATIVE_TOKENS
 
 ENGLISH: Final[dict[str, str]] = {
     "noSection": "This section has no settings yet.",
@@ -30,7 +31,8 @@ SECTIONS: Final[dict[str, tuple[Field, ...]]] = {
             "int:0..16",
             None,
             "Zero disables drafting. A positive depth applies to an explicit vLLM drafter. "
-            "Otherwise the launch recipe sets the depth.",
+            f"Blank gives an explicit vLLM drafter a depth of {DEFAULT_SPECULATIVE_TOKENS}. "
+            "Without an explicit vLLM drafter, the launch recipe sets the depth.",
             True,
         ),
         Field(
