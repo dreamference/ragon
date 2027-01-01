@@ -267,7 +267,10 @@ def test_unrepresentable_legacy_key_marks_key_inventory_unavailable(
     assert "node.user.keys" not in AdminAccounts(primary_env.home).lists()
 
 
-def test_damaged_groups_hide_only_the_group_picker(primary_env: PrimaryAccountsEnv) -> None:
+@pytest.mark.parametrize("damage", ["{", "[" * 2000 + "]" * 2000], ids=["syntax", "nesting"])
+def test_damaged_groups_hide_only_the_group_picker(
+    primary_env: PrimaryAccountsEnv, damage: str
+) -> None:
     """Independent account picks and device stop still work with damaged groups."""
     store = primary_env.open_store()
     try:
@@ -281,7 +284,7 @@ def test_damaged_groups_hide_only_the_group_picker(primary_env: PrimaryAccountsE
     try:
         expected = accounts.lists()
         assert expected.pop("node.group.list") == ["research"]
-        accounts.groups_path.write_text("{", encoding="utf-8")
+        accounts.groups_path.write_text(damage, encoding="utf-8")
         assert accounts.lists() == expected
     finally:
         AdminRunner._admin.reset(actor)
@@ -305,15 +308,16 @@ def _account_rows(env: PrimaryAccountsEnv) -> list[str]:
 
 
 @pytest.mark.parametrize("purge_too", [False, True], ids=["remove", "purge"])
+@pytest.mark.parametrize("damage", ["{", "[" * 2000 + "]" * 2000], ids=["syntax", "nesting"])
 def test_remove_and_purge_succeed_and_say_so_with_damaged_groups(
-    primary_env: PrimaryAccountsEnv, purge_too: bool
+    primary_env: PrimaryAccountsEnv, purge_too: bool, damage: str
 ) -> None:
     """A finished remove or purge is not reported as failed over the groups file."""
     assert primary_env.run("node.group.set", {"group": "research", "members": ["ana"]})["ok"]
     if purge_too:
         assert primary_env.run("node.user.remove", {"name": "ana"}, step_up=True)["ok"]
     groups = AdminAccounts(primary_env.home).groups_path
-    groups.write_text("{", encoding="utf-8")
+    groups.write_text(damage, encoding="utf-8")
 
     action = "node.user.purge" if purge_too else "node.user.remove"
     answer = primary_env.run(action, {"name": "ana"}, step_up=True)
@@ -322,15 +326,16 @@ def test_remove_and_purge_succeed_and_say_so_with_damaged_groups(
     assert "groups.json" in answer["summary"]
     assert "later account called ana" in answer["summary"]
     # The damaged file is left for the admin; nothing is guessed from it.
-    assert groups.read_text(encoding="utf-8") == "{"
+    assert groups.read_text(encoding="utf-8") == damage
     assert _account_rows(primary_env) == ([] if purge_too else ["removed", "kept"])
 
 
 @pytest.mark.parametrize("purge_too", [False, True], ids=["remove", "purge"])
-def test_remove_and_purge_succeed_and_say_so_when_groups_cannot_be_looked_up(
-    primary_env: PrimaryAccountsEnv, monkeypatch: pytest.MonkeyPatch, purge_too: bool
+@pytest.mark.parametrize("failure", ["lookup", "replacement"])
+def test_remove_and_purge_succeed_and_say_so_when_groups_cleanup_fails(
+    primary_env: PrimaryAccountsEnv, monkeypatch: pytest.MonkeyPatch, purge_too: bool, failure: str
 ) -> None:
-    """A metadata error of the groups file does not fail a finished remove or purge."""
+    """A groups file I/O error is mentioned after a finished remove or purge."""
     assert primary_env.run("node.group.set", {"group": "research", "members": ["ana"]})["ok"]
     if purge_too:
         assert primary_env.run("node.user.remove", {"name": "ana"}, step_up=True)["ok"]
@@ -343,7 +348,17 @@ def test_remove_and_purge_succeed_and_say_so_when_groups_cannot_be_looked_up(
             raise PermissionError(13, "Permission denied", str(self))
         return real_stat(self, **options)
 
-    monkeypatch.setattr(Path, "stat", refused)
+    real_replace = Path.replace
+
+    def missing_temp(self: Path, target: str | Path) -> Path:
+        if target == groups:
+            raise FileNotFoundError(2, "No such file or directory", str(self))
+        return real_replace(self, target)
+
+    if failure == "lookup":
+        monkeypatch.setattr(Path, "stat", refused)
+    else:
+        monkeypatch.setattr(Path, "replace", missing_temp)
     action = "node.user.purge" if purge_too else "node.user.remove"
     answer = primary_env.run(action, {"name": "ana"}, step_up=True)
 
