@@ -339,16 +339,16 @@ mod tests {
     }
 
     fn forge_browse_fixture() -> (Advertisement, String) {
+        let suffix = format!("{}-{:016x}", std::process::id(), rand::random::<u64>());
         let forge = Advertisement {
-            node_id: "forgenode9".into(),
+            node_id: format!("forgenode-{suffix}"),
             forge: Some(("record".into(), 3200)),
             ..ad()
         };
-        (forge, "forge-browse-test".into())
+        (forge, format!("forge-browse-test-{suffix}"))
     }
 
     #[test]
-    #[ignore = "bug #5244: simultaneous forge browse fixtures advertise the same identity"]
     fn concurrent_forge_browse_fixtures_advertise_distinct_identities() {
         let (first, first_name) = forge_browse_fixture();
         let (second, second_name) = forge_browse_fixture();
