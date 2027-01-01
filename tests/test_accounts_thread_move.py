@@ -444,9 +444,17 @@ AccountsAdmin.run(parser.parse_args(sys.argv[3:]), store)
 """
 
 
-def _killed_move(tmp_path, unlinked, *, older_rollout=False):
+def _wal(home):
+    for path in AccountsThreadMove._databases(home):
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+
+
+def _killed_move(tmp_path, unlinked, *, older_rollout=False, wal=False):
     """A move whose process dies in the removal: rows and index lines are gone, files are not."""
     home = _home(tmp_path)
+    if wal:
+        _wal(home)
     store, move = _move_command(tmp_path, home)
     if older_rollout:
         rollout = next((home / "sessions").rglob(f"rollout-*-{THEIR_SIGNAL}.jsonl"))
@@ -1284,6 +1292,26 @@ os._exit(9)
     assert AccountsThreadMove.manifest(home) == before
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6295: a leftover of SQLite's own refuses the restore")
+@pytest.mark.parametrize("left", ["-wal", "-journal"])
+def test_a_killed_move_is_undone_past_what_sqlite_left_beside_a_database(tmp_path, left):
+    home, store, before, _, restore = _killed_move(tmp_path, 1, wal=left == "-wal")
+    path = home / "state_5.sqlite"
+    if left == "-journal":  # of a small change that never reached the database
+        change = """
+import os, sqlite3, sys
+sqlite3.connect(sys.argv[1]).execute("UPDATE threads SET title='never written'")
+os._exit(9)
+"""
+        killed = subprocess.run([sys.executable, "-c", change, str(path)], timeout=30, check=False)
+        assert killed.returncode == 9
+    else:  # a read-only look at it
+        AccountsThreadMove.manifest(home)
+    assert Path(str(path) + left).exists()
+    assert _admin(store, restore) == 0
+    assert AccountsThreadMove.manifest(home) == before
+
+
 def test_rows_only_stopped_manifest_explains_manual_recovery(tmp_path):
     home, _, _, _, _ = _killed_move(tmp_path, 1)
     manifest = tmp_path / "m1.json"
@@ -1382,9 +1410,7 @@ def _stopped_rollback(base, number, fails, *, wal):
     """A move whose check `fails`, and whose rollback ends at its `number`-th file."""
     home, root = _home(base), base / "root"
     if wal:
-        for path in AccountsThreadMove._databases(home):
-            with contextlib.closing(sqlite3.connect(path)) as db:
-                assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        _wal(home)
     AccountsThreadMove.prepare_root(home, root, "7")
     before = AccountsThreadMove.manifest(home)
     digests = AccountsThreadMove._file_digests(home)
