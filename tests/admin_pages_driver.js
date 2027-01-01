@@ -50,7 +50,7 @@ const env = process.env;
     out.buttons = (await button("Reboot").count()) + (await button("Shut down").count());
   } else if (process.argv[2] === "panes") {
     // Each pane draws its frame before the node has answered; a value of the node's tells the two apart.
-    const shown = { Backups: "Next run", Forge: "Read-only mirror", Sidecars: "Node config file Air-gapped" };
+    const shown = { Backups: "Next run", Forge: "Legacy mirror", Sidecars: "Node config file Air-gapped" };
     for (const [area, value] of Object.entries(shown)) {
       await open(area);
       const main = page.locator("main");

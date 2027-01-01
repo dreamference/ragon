@@ -16,9 +16,6 @@ def stack():
         yield made
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6964: unable to get local issuer certificate"
-)
 def test_another_account_of_the_primarys_machine_goes_on_when_the_primary_is_back(stack, claim):
     """A `ragon` started while the primary is away waits; the primary's return has to end the wait."""
     model = stack.enter_context(StandInModel())
