@@ -4275,6 +4275,29 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6670"]
+    fn a_log_read_settles_a_job_whose_program_is_gone() {
+        let home = tempfile::tempdir().unwrap();
+        let process = Running::start(false);
+        running_job(home.path(), Some(&job_process::record_of(process.0.id())));
+        let dir = jobs_dir(home.path());
+        upsert_index_entry(home.path(), &read_json_file(&dir.join(format!("{JOB}.json"))).unwrap()).unwrap();
+        std::fs::write(dir.join(format!("{JOB}.log")), "first\nlast\n").unwrap();
+        let read = || {
+            let answer = run_one(home.path(), &json!({ "op": "job.log", "owner": "n1", "job": JOB, "from": 0 }));
+            assert_eq!(answer["lines"], json!(["first", "last"]), "{answer}");
+            (answer["state"].clone(), answer["ended"].clone())
+        };
+
+        assert_eq!(read(), (json!("running"), json!(false)));
+        drop(process);
+
+        assert_eq!(read(), (json!("interrupted"), json!(true)));
+        assert_eq!(state_of(home.path()), "interrupted");
+        assert_eq!(load_index(home.path())[0]["state"], "interrupted");
+    }
+
+    #[test]
     fn a_job_whose_program_is_gone_is_listed_as_interrupted() {
         for status_first in [false, true] {
             let home = tempfile::tempdir().unwrap();
