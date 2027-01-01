@@ -911,7 +911,7 @@ mod tests {
                 collection: Collection::new("documents", dir.path().to_path_buf()),
                 conn,
                 vectors: None,
-                stamp: (0, 0),
+                stamp: (0, 0, 0),
             }],
             ..Searcher::default()
         };
