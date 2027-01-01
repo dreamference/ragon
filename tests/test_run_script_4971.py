@@ -108,3 +108,46 @@ def test_a_run_counts_the_rounds_of_its_own_run_only(tmp_path):
         )
         assert code == 0, said
         assert _last(said).startswith("RUN-RESULT issue=4971 result=PASS "), said
+
+
+def test_runs_sharing_a_work_root_prepare_their_own_export(tmp_path):
+    script = _checkout(tmp_path)
+    prepared = tmp_path / "prepared"
+    python = _program(
+        tmp_path,
+        "record-python",
+        'printf "%s\\n" "$2" >> "$PREPARED"; exit 1',
+    )
+    work = tmp_path / "work"
+    for _ in range(2):
+        code, said = _run(script, PYTHON=python, WORK_DIR=work, PREPARED=prepared)
+        assert code == 1
+        assert _last(said).startswith("RUN-RESULT issue=4971 result=FAIL ")
+    first, second = map(Path, prepared.read_text().splitlines())
+    assert first.parent == second.parent == work
+    assert first != second
+
+
+def test_windows_rounds_do_not_require_the_unix_reset_fixture(tmp_path):
+    script = _checkout(tmp_path)
+    names = tmp_path / "filters"
+    _program(tmp_path, "uname", "echo MINGW64_NT")
+    python = _program(
+        tmp_path,
+        "proof-python",
+        'if [ "$1" = - ]; then mkdir -p "$2/source/codex-rs"; : > "$2/cargo-env"; fi',
+    )
+    _program(tmp_path, "cargo", 'printf "%s\\n" "$@" >> "$FILTERS"')
+    code, _ = _run(
+        script,
+        PATH=f"{tmp_path}:{os.environ['PATH']}",
+        PYTHON=python,
+        FILTERS=names,
+        ROUNDS=1,
+        LOAD=0,
+        LIMIT_S=10,
+    )
+    assert code == 1  # The stand-ins deliberately emit no passing receipts.
+    filters = names.read_text()
+    assert "an_expired_sign_in_handed_over_by_a_browser_is_renewed_for_a_cloud_task" in filters
+    assert "an_answer_that_came_whole_counts_though_the_close_is_a_reset" not in filters
