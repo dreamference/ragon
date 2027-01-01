@@ -12,11 +12,10 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1944,6 +1943,7 @@ def test_a_check_that_was_cut_off_or_overruled_shows_nothing(
         assert bool(_text(events)) is shown and ("unknown" in events[-1]) is not shown, (text, end)
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #7070: rounded deadline")
 def test_the_panel_hears_from_every_call_and_one_limit_covers_all(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1955,11 +1955,15 @@ def test_the_panel_hears_from_every_call_and_one_limit_covers_all(
     assert [event["type"] for event in events] == ["wait"] * 5 + ["delta", "done"]
 
     given: list[float] = []
+    # At this uptime, adding and subtracting a 0.1 s deadline rounds up.
+    clock = 2.0**17
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: clock))
 
     class Slow(FakeModel):
         def complete(self, system: str, user: str, tokens: int, seconds: float = 25.0) -> str:
+            nonlocal clock
             given.append(seconds)
-            time.sleep(0.06)
+            clock += 0.06
             return super().complete(system, user, tokens, seconds)
 
     monkeypatch.setattr(service, "ANSWER_SECONDS", 0.1)
