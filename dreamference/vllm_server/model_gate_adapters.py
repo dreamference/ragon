@@ -629,6 +629,8 @@ class ModelGateAdapters:
         payload: dict[str, object] | None,
         *,
         before_send: Callable[[], None] | None = None,
+        limit: int | None = None,
+        timeout: float = ENGINE_TIMEOUT_S,
     ) -> tuple[int, bytes]:
         """One request of the gate's own to the engine, with the engine's key.
 
@@ -637,6 +639,8 @@ class ModelGateAdapters:
             path: The path.
             payload: A JSON body, or None.
             before_send: Checks whether the request can still be sent after connecting.
+            limit: Maximum response bytes, including headers.
+            timeout: Deadline for the connection and response.
 
         Returns:
             tuple[int, bytes]: The status (0 when the engine did not answer) and the body.
@@ -653,22 +657,48 @@ class ModelGateAdapters:
         key = self.key()
         if key:
             lines.append(f"Authorization: Bearer {key}")
+        return await self.exchange(
+            self.upstream,
+            ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + data,
+            limit=limit,
+            timeout=timeout,
+            before_send=before_send,
+        )
+
+    @classmethod
+    async def exchange(
+        cls,
+        address: tuple[str, int],
+        request: bytes,
+        *,
+        limit: int | None,
+        timeout: float,
+        before_send: Callable[[], None] | None = None,
+    ) -> tuple[int, bytes]:
+        """Send one HTTP/1 request, with a total deadline and optional response cap."""
         writer = None
         try:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(*self.upstream), ENGINE_TIMEOUT_S
-            )
-            if before_send is not None:
-                before_send()
-            writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + data)
-            await writer.drain()
-            answer = await asyncio.wait_for(reader.read(), ENGINE_TIMEOUT_S)
+            async with asyncio.timeout(timeout):
+                reader, writer = await asyncio.open_connection(*address)
+                if before_send is not None:
+                    before_send()
+                writer.write(request)
+                await writer.drain()
+                if limit is None:
+                    answer = await reader.read()
+                else:
+                    try:
+                        answer = await reader.readexactly(limit + 1)
+                    except asyncio.IncompleteReadError as ended:
+                        answer = ended.partial
+                    else:
+                        return 0, b""
         except (TimeoutError, OSError):
             return 0, b""
         finally:
             if writer is not None:
                 writer.close()
-        return self.parse_response(answer)
+        return cls.parse_response(answer)
 
     @classmethod
     def parse_response(cls, answer: bytes) -> tuple[int, bytes]:

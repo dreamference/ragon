@@ -199,6 +199,11 @@ class ModelGateReport:
                 await self.run_model(reader, writer, head, self.gate.framing(request[2]))
                 return
             async with asyncio.timeout(REQUEST_S):
+                if request is not None and request[1].partition("?")[0].rstrip("/") == (
+                    "/ragon/benchmark-counters"
+                ):
+                    await self.gate.respond_empty(writer, (403, "Forbidden"))
+                    return
                 if request is None or request[:2] != ("GET", REPORT_PATH):
                     error = {"error": {"message": "Not found.", "code": "not_found"}}
                     await self.gate.respond(writer, HTTP_NOT_FOUND, "Not Found", error)
@@ -247,22 +252,29 @@ class ModelGateReport:
             return
         body = await self.for_this_model(body)
         key = gate.adapters.key() if gate.adapters.listing() is not None else None
+        gate.benchmark_start()
+        engine = None
+        tasks = []
+        succeeded = False
+        tap = {"benchmark": True}
         try:
-            async with asyncio.timeout(REQUEST_S):
-                answer, engine = await asyncio.open_connection(*gate.upstream)
-        except (TimeoutError, OSError):
-            await gate.respond_bad_gateway(writer, POST)
-            return
-        engine.write(gate.rewrite_head(head, key, len(body)) + body)
-        # A primary that leaves closes its connection. So the engine stops too: its client left.
-        tasks = [
-            asyncio.ensure_future(gate.watch_client(reader)),
-            asyncio.ensure_future(gate.pipe_response(answer, writer)),
-        ]
-        try:
+            try:
+                async with asyncio.timeout(REQUEST_S):
+                    answer, engine = await asyncio.open_connection(*gate.upstream)
+            except (TimeoutError, OSError):
+                await gate.respond_bad_gateway(writer, POST)
+                return
+            engine.write(gate.rewrite_head(head, key, len(body)) + body)
+            # A primary that leaves closes its connection, which stops the engine too.
+            tasks = [
+                asyncio.ensure_future(gate.watch_client(reader)),
+                asyncio.ensure_future(gate.pipe_response(answer, writer, tap=tap)),
+            ]
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            succeeded = gate.benchmark_succeeded(tasks[1], tap)
         finally:
             await gate.close_connection(tasks, (engine,))
+            gate.benchmark_finish(succeeded)
 
     async def for_this_model(self, body: bytes) -> bytes:
         """The request with the name of the model that this node serves."""

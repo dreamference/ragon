@@ -65,6 +65,10 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     gate_adapters = importlib.import_module("model_gate_adapters")
 GateAdapters = gate_adapters.ModelGateAdapters
+try:
+    gate_metrics = importlib.import_module("dreamference.vllm_server.model_gate_metrics")
+except ImportError:
+    gate_metrics = importlib.import_module("model_gate_metrics")
 # The loop guard's rules (what `ragon` asks in a request's client_metadata), copied the same way.
 try:
     gate_guard = importlib.import_module("dreamference.vllm_server.model_gate_guard")
@@ -495,6 +499,11 @@ class ModelGateService:
         self.cluster_dir: Path | None = None  # this node's cluster certificate (`--cluster-tls`)
         self.nodes: Any = None  # the way to the cluster's nodes (`model_gate_nodes.py`)
         self.adapters = GateAdapters(state_dir, upstream)
+        self.benchmark_generation = uuid.uuid4().hex
+        self.benchmark_totals = dict.fromkeys(gate_metrics.REQUEST_TOTALS, 0)
+        self.benchmark_active = 0
+        self.benchmark_quiet_at: float | None = None
+        self.benchmark_engine_generation: str | None = None
         self.tls_context = GateTls.server_context(tls_dir) if tls_dir else None
         self.ca_pem: bytes | None = None
         if self.tls_context is not None and tls_dir:
@@ -1089,8 +1098,14 @@ class ModelGateService:
         """
         if tap is None:
             return
+        if (framing := tap.get("benchmark_framing")) is not None:
+            try:
+                framing.feed(data)
+            except ValueError:
+                tap["benchmark_framing"] = None
         if tap.get("meter") is None:
-            cls.feed_usage(tap, data)
+            if "carry" in tap:
+                cls.feed_usage(tap, data)
         elif (body := tap.get("wire")) is not None:
             try:
                 data = body.feed(data)
@@ -1127,6 +1142,8 @@ class ModelGateService:
                 note(code)
             if tap is not None:
                 tap["status"] = code
+                if tap.get("benchmark"):
+                    tap["benchmark_framing"] = cls.unframed(head)
                 if tap.get("along"):
                     tap["wire"] = cls.unframed(head)
             sink.write(GateCompat.head_with(cls.rewrite_head(head), extra or []))
@@ -1796,6 +1813,99 @@ class ModelGateService:
         except (TimeoutError, OSError):
             return None
 
+    def benchmark_start(self) -> None:
+        """Record admission and keep the idle gauge at zero until completion."""
+        self.benchmark_active += 1
+        self.benchmark_totals["requests_started_total"] += 1
+
+    def benchmark_finish(self, succeeded: bool) -> None:
+        """Record exactly one terminal outcome and the last time the engine had work."""
+        outcome = "requests_succeeded_total" if succeeded else "requests_failed_total"
+        self.benchmark_totals[outcome] += 1
+        self.benchmark_active -= 1
+        self.benchmark_quiet_at = time.monotonic()
+
+    @staticmethod
+    def benchmark_succeeded(task: asyncio.Task[None], tap: dict[str, Any]) -> bool:
+        """Whether the response copy completed with a successful HTTP status."""
+        framing = tap.get("benchmark_framing")
+        return (
+            task.done()
+            and not task.cancelled()
+            and task.exception() is None
+            and 200 <= tap.get("status", 0) < 300
+            and framing is not None
+            and not framing.short
+        )
+
+    async def benchmark_response(
+        self, writer: asyncio.StreamWriter, request: tuple[str, str, list[tuple[bytes, bytes]]]
+    ) -> bool:
+        """Serve the counter route only for an unforwarded loopback socket."""
+        method, target, headers = request
+        if target.partition("?")[0].rstrip("/") != gate_metrics.COUNTERS_PATH:
+            return False
+        peer = writer.get_extra_info("peername")
+        own = writer.get_extra_info("sockname")
+        forwarded = any(
+            name in (b"forwarded", b"x-real-ip", RELAY_HEADER, ORIGIN)
+            or name.startswith(b"x-forwarded-")
+            for name, _ in headers
+        )
+        if not (
+            peer
+            and own
+            and self.is_loopback(str(peer[0]))
+            and self.is_loopback(str(own[0]))
+            and not forwarded
+        ):
+            await self.respond_empty(writer, (FORBIDDEN, "Forbidden"))
+        elif method not in READ_METHODS:
+            await self.respond_empty(writer, (METHOD_NOT_ALLOWED, "Method Not Allowed"))
+        else:
+            await self.respond(
+                writer,
+                HTTP_OK_FLOOR,
+                "OK",
+                {"process_generation": self.benchmark_generation, **self.benchmark_totals},
+                [("Cache-Control", "no-store")],
+                head_only=method == METHOD_HEAD,
+            )
+        return True
+
+    async def benchmark_node_status(self) -> dict[str, int | None]:
+        """Read only the four status fields from this node and its loopback engine."""
+        body = b""
+        if self.is_loopback(self.upstream[0]):
+            status, read = await self.adapters.engine_call(
+                METHOD_GET,
+                METRICS_PATH,
+                None,
+                limit=gate_metrics.SNAPSHOT_LIMIT,
+                timeout=gate_metrics.SNAPSHOT_TIMEOUT,
+            )
+            if status == HTTP_OK_FLOOR:
+                body = read
+        metrics = gate_metrics.ModelGateMetrics(body)
+        gauges = metrics.gauges()
+        generation = metrics.generation()
+        now = time.monotonic()
+        if generation != self.benchmark_engine_generation:
+            self.benchmark_quiet_at = None
+            self.benchmark_engine_generation = generation
+        running, queued = gauges["running_requests"], gauges["queued_requests"]
+        idle = None
+        if self.benchmark_active or running or queued:
+            self.benchmark_quiet_at = now
+            idle = 0
+        elif running == queued == 0:
+            if self.benchmark_quiet_at is None:
+                self.benchmark_quiet_at = now
+            idle = int(now - self.benchmark_quiet_at)
+        else:
+            self.benchmark_quiet_at = None
+        return {**gauges, "idle_seconds": idle}
+
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Serves one connection: one request, decided, then refused or streamed through."""
         upstream_writer: asyncio.StreamWriter | None = None
@@ -1803,6 +1913,8 @@ class ModelGateService:
         tap: dict[str, Any] | None = None
         trace: Any = None  # the request's spans, while telemetry is on
         seat = contextlib.ExitStack()  # of a request that goes past the cluster's door
+        counted = False
+        succeeded = False
         try:
             peer = writer.get_extra_info("peername")
             peer_address = str(peer[0]) if peer else ""
@@ -1819,7 +1931,8 @@ class ModelGateService:
             state = self.state(self.state_dir)
             context = (peer_address, state, head)
             if (
-                await self.refuse_unpaired(reader, writer, request, peer_address)
+                await self.benchmark_response(writer, request)
+                or await self.refuse_unpaired(reader, writer, request, peer_address)
                 or await self.refuse_other_machine(reader, writer, request, (peer_address, head))
                 or await self.answer_here(reader, writer, request, context)
                 or await self.answer_claude(reader, writer, request, context)
@@ -1836,6 +1949,9 @@ class ModelGateService:
             if admitted is None or engine_head is None:
                 return
             user, _, forward = admitted
+            if method == POST and path in METERED_PATHS:
+                self.benchmark_start()
+                counted = True
             opened = await self.open_engine(seat, method, path)
             if opened is None:
                 self.note(trace, "unreachable")
@@ -1845,6 +1961,9 @@ class ModelGateService:
             upstream_writer.write(engine_head + (forward[1] or b""))
             await upstream_writer.drain()
             tap = self.answer_tap(*request)
+            benchmark_tap = tap if tap is not None else {}
+            if counted:
+                benchmark_tap["benchmark"] = True
             if tap is not None and user not in ("", NO_USER):
                 tap["user"] = user
             tasks = [
@@ -1858,7 +1977,7 @@ class ModelGateService:
                         self.openai_reader(upstream_reader),
                         writer,
                         forward[2],
-                        tap,
+                        benchmark_tap if counted else tap,
                         self.answer_headers(method, path, headers),
                         trace.answered if trace else None,
                     )
@@ -1867,6 +1986,8 @@ class ModelGateService:
             # The answer is over when the engine closes (it was asked to) or the client leaves,
             # which also tells the engine to stop generating.
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if counted:
+                succeeded = self.benchmark_succeeded(tasks[1], benchmark_tap)
             self.note(trace, "copied", tasks[1])
         except (
             ConnectionError,
@@ -1880,6 +2001,8 @@ class ModelGateService:
             left = bool(tasks) and not tasks[1].done()
             await self.close_connection(tasks, (upstream_writer, writer))
             seat.close()
+            if counted:
+                self.benchmark_finish(succeeded)
             await self.finish_direct_answer(tap, left=left or bool(tap and tap.get("left")))
             self.note(trace, "finish")
 
@@ -4414,6 +4537,8 @@ class ModelGateService:
         if not isinstance(record, dict):
             record = {}
         catalog = GateCompat.models(record, route if detail else target)
+        if not detail:
+            catalog["ragon_node_status"] = await self.benchmark_node_status()
         if detail:
             entry = next(
                 (

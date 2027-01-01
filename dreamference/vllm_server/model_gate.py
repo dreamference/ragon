@@ -622,6 +622,7 @@ class ModelGate:
         shutil.copyfile(SERVICE_SOURCE, GATE_DIR / SERVICE_COPY)
         for source in (
             ADAPTERS_SOURCE,
+            Path(__file__).with_name("model_gate_metrics.py"),
             GUARD_SOURCE,
             TLS_SOURCE,
             LISTENER_SOURCE,

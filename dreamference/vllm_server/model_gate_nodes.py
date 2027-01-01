@@ -425,9 +425,17 @@ class ModelGateNodes:
         tap["routed"] = True  # that line is the account's count: `end_tap` writes none
         client = self.tapped(writer, self.gate.answer_headers(method, path, headers), tap)
         gone = asyncio.ensure_future(self.gate.watch_client(reader))
+        self.gate.benchmark_start()
+        succeeded = False
         try:
-            return await self.front.run(asked, client, gone, tap)
+            result = await self.front.run(asked, client, gone, tap)
+            succeeded = (
+                result.outcome == self.module("forward_result").FINISHED
+                and 200 <= result.status < 300
+            )
+            return result
         finally:
+            self.gate.benchmark_finish(succeeded)
             tap["status"], left = client.status or None, gone.done()
             gone.cancel()
             await asyncio.gather(gone, return_exceptions=True)

@@ -341,7 +341,10 @@ class ModelGateClaudeRoute:
                 Claude.model_info(key, entry, pdf, images, budgets)
                 for key, entry in entries.items()
             ]
-            return Claude.model_page(rows, query)
+            page = Claude.model_page(rows, query)
+            if call.method == "GET":
+                page["ragon_node_status"] = await self.gate.benchmark_node_status()
+            return page
         target = Claude.served_model(name, {key: key for key in entries})
         if target not in entries:
             raise ClaudeError(claude.NOT_FOUND, f"model: {name}")
