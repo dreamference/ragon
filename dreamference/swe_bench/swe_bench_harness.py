@@ -19,6 +19,7 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -195,15 +196,14 @@ class SweBenchHarness:
         """
         path = cls.snapshot_path(dataset)
         meta_path = path.with_suffix(".meta.json")
-        if path.exists() and meta_path.exists() and not force:
-            meta = json.loads(meta_path.read_text())
-            pinned = swe_bench_settings.SweBenchSettings.revision(dataset)
-            if not pinned or meta.get("revision") == pinned:
+        pinned = swe_bench_settings.SweBenchSettings.revision(dataset)
+        if path.exists() and not force:
+            meta = cls.dataset_meta(dataset)
+            if meta and (not pinned or meta.get("revision") == pinned):
                 return meta
-            # A snapshot of another revision than the pin: fetched again, never used as it is.
+            # Damaged metadata or a snapshot of another revision warrants a fresh download.
         path.parent.mkdir(parents=True, exist_ok=True)
         environment = dict(os.environ, HF_HOME=str(path.parent / "hf"))
-        pinned = swe_bench_settings.SweBenchSettings.revision(dataset)
         result = cls.execute(
             [
                 cls.tool("python"),
@@ -220,10 +220,13 @@ class SweBenchHarness:
             return None
         meta = json.loads(lines[0])
         meta["dataset"] = swe_bench_settings.SweBenchSettings.dataset_id(dataset)
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text("\n".join(lines[1:]) + "\n")
-        Path(staging).replace(path)
-        meta_path.write_text(json.dumps(meta, indent=2) + "\n")
+        with tempfile.TemporaryDirectory(prefix=".dataset-", dir=path.parent) as directory:
+            snapshot = Path(directory) / path.name
+            metadata = Path(directory) / meta_path.name
+            snapshot.write_text("\n".join(lines[1:]) + "\n", encoding="utf-8")
+            metadata.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+            snapshot.replace(path)
+            metadata.replace(meta_path)
         return meta
 
     @classmethod
@@ -237,9 +240,12 @@ class SweBenchHarness:
             Dict[str, Any]: The snapshot's `{"revision", "rows", "dataset"}`; empty if absent.
         """
         try:
-            return json.loads(cls.snapshot_path(dataset).with_suffix(".meta.json").read_text())
+            meta = json.loads(
+                cls.snapshot_path(dataset).with_suffix(".meta.json").read_text(encoding="utf-8")
+            )
         except (OSError, ValueError):
             return {}
+        return meta if isinstance(meta, dict) else {}
 
     @classmethod
     def rows(cls, dataset: str) -> list[dict[str, Any]]:

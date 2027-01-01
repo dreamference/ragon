@@ -131,7 +131,6 @@ def test_a_failed_memory_update_is_retried_until_it_succeeds(monkeypatch):
     assert updates == [["update", "--memory", "8g", "--memory-swap", "8g", "sweb.eval.a.run1"]] * 2
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6897: corrupt metadata aborts dataset setup")
 def test_download_repairs_corrupt_cached_metadata(monkeypatch):
     snapshot = SweBenchHarness.snapshot_path("lite")
     snapshot.parent.mkdir(parents=True, exist_ok=True)
@@ -150,7 +149,6 @@ def test_download_repairs_corrupt_cached_metadata(monkeypatch):
     assert SweBenchHarness.rows("lite") == [{"instance_id": "new"}]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6897: failed metadata writes truncate the cache")
 def test_download_keeps_cached_metadata_if_its_replacement_write_fails(monkeypatch):
     snapshot = SweBenchHarness.snapshot_path("lite")
     snapshot.parent.mkdir(parents=True, exist_ok=True)
