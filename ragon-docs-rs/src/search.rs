@@ -500,7 +500,8 @@ struct Candidate {
 fn candidate(conn: &Connection, id: i64) -> Result<Option<Candidate>> {
     let mut stmt = conn.prepare_cached(
         "SELECT c.doc_id, c.ord, c.loc, c.page_first, c.line_first, c.line_last, c.text, d.path, c.heading
-         FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE c.id = ?",
+         FROM chunks c JOIN documents d ON d.id = c.doc_id
+         WHERE c.id = ? AND d.status IN ('ok', 'refreshing')",
     )?;
     Ok(stmt
         .query_row([id], |r| {
