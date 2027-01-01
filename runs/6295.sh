@@ -7,7 +7,8 @@ start_run 6295 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 require_linux
 prepare_run_python
 cd "$RUN_REPO"
-run_pytest 75 \
+run_pytest 80 \
+    tests/test_accounts_thread_move.py::test_a_refused_restore_keeps_a_later_edit_that_is_still_in_the_wal \
     tests/test_accounts_thread_move.py::test_a_restore_keeps_a_linked_file_and_what_was_written_through_it \
     tests/test_accounts_thread_move.py::test_a_move_with_a_linked_file_is_refused_before_anything_is_written \
     tests/test_accounts_thread_move.py::test_a_restore_cut_off_at_any_write_can_be_run_again \

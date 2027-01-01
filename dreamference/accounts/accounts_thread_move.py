@@ -65,13 +65,8 @@ ROOT_CONTENT: Final[str] = "rootContent"
 # What a refused restore says of a home or root, after its path.
 USED: Final[str] = "was used since the move; nothing was restored"
 DATABASE_FACTS: Final[tuple[str, ...]] = ("user_version", "application_id")
-STORED_FACTS: Final[tuple[str, ...]] = (
-    *DATABASE_FACTS,
-    "auto_vacuum",
-    "encoding",
-    "page_size",
-    "default_cache_size",
-)
+# A database's header without what a deleted row changes: its counters, its size and free pages.
+HEADER_FACTS: Final[tuple[slice, ...]] = (slice(0, 24), slice(40, 92))
 ALREADY: Final[str] = "already"
 # A stopped removal whose leftovers are all in the root: the next run finishes it.
 FINISH: Final[str] = "finish"
@@ -706,10 +701,11 @@ class AccountsThreadMove:
     @classmethod
     def _stored(cls, path: Path) -> list[Any]:
         """All that a standalone database holds, hidden row ids and settings included."""
+        with path.open("rb") as handle:
+            header = handle.read(HEADER_FACTS[-1].stop)
         with contextlib.closing(cls._open(path, read_only=True, standalone=True)) as db:
             query = "SELECT type='table', name, tbl_name, sql, type FROM sqlite_master"
             schema = db.execute(query).fetchall()
-            held = [db.execute(f"PRAGMA {name}").fetchone() for name in STORED_FACTS]
             db.text_factory = lambda value: ("text", value)  # a blob of its bytes differs
             tables: dict[str, int] = {}
             for table in (name for is_table, name, *_ in schema if is_table):
@@ -718,7 +714,7 @@ class AccountsThreadMove:
                 except sqlite3.OperationalError:  # a table without row ids
                     rows = db.execute(f'SELECT * FROM "{table}"')
                 tables[table] = cls._rows_sum(rows)
-        return [sorted(map(repr, schema)), held, tables]
+        return [*(header[part] for part in HEADER_FACTS), sorted(map(repr, schema)), tables]
 
     @classmethod
     def _rows_sum(cls, rows: Iterator[tuple[Any, ...]]) -> int:

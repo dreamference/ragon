@@ -1615,9 +1615,28 @@ def _edit_vacuum_mode(top, _thread):
         db.execute("VACUUM")
 
 
+def _edit_journal_mode(top, _thread):
+    with contextlib.closing(sqlite3.connect(top / "state_5.sqlite")) as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+
+
+def _edit_pages(top, _thread):
+    _db(top / "state_5.sqlite", "VACUUM;")
+
+
 @pytest.mark.parametrize(
     "edit",
-    [_edit_title, _edit_index, _edit_schema, _edit_type, _edit_hidden_rowid, _edit_vacuum_mode],
+    [
+        _edit_title,
+        _edit_index,
+        _edit_schema,
+        _edit_type,
+        _edit_version,
+        _edit_hidden_rowid,
+        _edit_vacuum_mode,
+        _edit_journal_mode,
+        _edit_pages,
+    ],
 )
 def test_a_second_run_is_not_undone_over_later_work(tmp_path, edit):
     threads = [THEIR_SIGNAL, THEIR_OLDER]
@@ -1629,6 +1648,35 @@ def test_a_second_run_is_not_undone_over_later_work(tmp_path, edit):
     with pytest.raises(AccountsError, match="was used since the move"):
         AccountsThreadMove.restore(record, manifest)
     assert AccountsThreadMove._restore_state(home, root) == kept
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_a_refused_restore_keeps_a_later_edit_that_is_still_in_the_wal(tmp_path, finished):
+    home, root, manifest = _home(tmp_path), tmp_path / "root", tmp_path / "move.json"
+    _wal(home)
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    if not finished:
+        record = {k: v for k, v in record.items() if k not in ("after", "afterContent")}
+        files = AccountsThreadMove._file_digests(root)
+        record["rootContent"] = {"rows": AccountsThreadMove._content(root), "files": files}
+    AccountsThreadMove.write_manifest(manifest, record)
+    change = """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("UPDATE threads SET title='later edit' WHERE id=?", sys.argv[2:])
+db.commit()
+os._exit(9)
+"""
+    path = home / "state_5.sqlite"
+    args = [sys.executable, "-c", change, str(path), OWNER_SIGNAL]
+    assert subprocess.run(args, timeout=30, check=False).returncode == 9
+    assert Path(f"{path}-wal").stat().st_size
+    with pytest.raises(AccountsError, match="was used since the move"):
+        AccountsThreadMove.restore(record, manifest)
+    assert AccountsThreadMove._row(home, OWNER_SIGNAL)["title"] == "later edit"
+    assert AccountsThreadMove._row(root, THEIR_SIGNAL)
+    assert not AccountsThreadMove._row(home, THEIR_SIGNAL)
 
 
 def _link_out(top, name, outside):
