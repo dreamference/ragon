@@ -489,7 +489,6 @@ def test_a_server_that_lists_the_model_but_cannot_answer_fails_the_check(box, br
     assert _holds(tmp) == NOTHING_LEFT
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6884: accepts an incorrect answer mentioning 391")
 @pytest.mark.parametrize("answer", ["391 is wrong, the answer is 401", "391.5", "-391"])
 def test_a_mention_of_391_is_not_the_answer(box, answer):
     env, _, tmp = box
@@ -499,7 +498,6 @@ def test_a_mention_of_391_is_not_the_answer(box, answer):
     assert _holds(tmp) == NOTHING_LEFT
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6884: no candidate-bound install receipt")
 @pytest.mark.parametrize("installed", ["0.9.13+g123456789abc", "0.9.12+g123456789abc"])
 def test_a_release_receipt_requires_the_installed_candidate(box, installed):
     env, _, tmp = box

@@ -28,4 +28,6 @@ HOME="$fixture" "$python" -m pytest --basetemp="$fixture/pytest" -q \
     tests/test_package_channels_workflow.py \
     tests/test_amd_linux_release_check.py::test_passes_and_prints_one_line \
     tests/test_amd_linux_release_check.py::test_a_server_that_lists_the_model_but_cannot_answer_fails_the_check \
+    tests/test_amd_linux_release_check.py::test_a_mention_of_391_is_not_the_answer \
+    tests/test_amd_linux_release_check.py::test_a_release_receipt_requires_the_installed_candidate \
     tests/test_amd_linux_release_check.py::test_the_right_answer_counts_however_the_model_writes_it

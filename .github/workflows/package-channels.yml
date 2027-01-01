@@ -149,13 +149,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           grep -v '^#' ragon-rs/release-signing.pub | awk 'NF {print "ragon-release " $1 " " $2}' > trusted
-          for version in $PREVIOUS $VERSION; do
-            gh release download "v$version" --repo dreamference/ragon --dir "sums-$version" \
+          version="$VERSION"
+          gh release download "v$version" --repo dreamference/ragon --dir "sums-$version" \
               --pattern SHA256SUMS --pattern SHA256SUMS.sig --pattern 'ragon-*.sha256sums'
-            ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release \
+          ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release \
               -s "sums-$version/SHA256SUMS.sig" < "sums-$version/SHA256SUMS"
-            "$(command -v python || command -v python3)" scripts/promotion_checksums.py full "sums-$version" "sums-$version/SHA256SUMS" > "sums-$version/every-file"
-          done
+          "$(command -v python || command -v python3)" scripts/promotion_checksums.py full "sums-$version" "sums-$version/SHA256SUMS" > "sums-$version/every-file"
       # The script of the same step in release.yml, so that what is installed is what is submitted.
       - name: Generate WinGet manifests from the published release
         shell: bash
@@ -262,7 +261,7 @@ jobs:
           if ($LASTEXITCODE) { throw "ragon --version ended with $LASTEXITCODE" }
           $installed
           if (" $($installed -creplace '\+g[0-9a-f]{12}$') " -notlike "* $env:VERSION *") { throw "expected $env:VERSION, got '$installed'" }
-          winget uninstall --manifest winget-manifests --silent --accept-source-agreements --disable-interactivity
+          winget uninstall --id Dreamference.Ragon --exact --silent --accept-source-agreements --disable-interactivity
           if ($LASTEXITCODE) { throw "the uninstall ended with $LASTEXITCODE" }
           # The uninstaller copies itself elsewhere and returns at once: wait for the folder to go.
           $deadline = (Get-Date).AddSeconds(120)

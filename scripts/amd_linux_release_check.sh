@@ -45,6 +45,9 @@
 #   --engine-url URL   where the managed server answers: http://127.0.0.1:PORT (default port 8000)
 #   --skip-install-smoke  run no install smoke; the output line says install=skipped. Without
 #                      this and without --install-from the check FAILs: PASS needs the install proven.
+#   --release-version V and --release-head SHA
+#                      require the installed launcher to carry the candidate's V+g<short SHA>
+#                      stamp and emit the receipt used by release.yml. Requires an install smoke.
 #   --expect FILE      expected ids file (default scripts/amd_linux_release_check.ids)
 # Environment: AMD_LINUX_SSH names the ssh command (default ssh), AMD_LINUX_LOCK_WAIT, AMD_LINUX_FS a root prefix for /dev
 # and /sys and AMD_LINUX_GROUPS the group list, so the tests can stand in for the box.
@@ -57,6 +60,7 @@ repo="$(dirname "$here")"
 mode=local
 local_only=()
 lock_wait="${AMD_LINUX_LOCK_WAIT:-60}"
+release_version="" release_head=""
 install_from="" expect_model="" engine_url=http://127.0.0.1:8000 skip_install=0
 host="" workdir="" image="" testdir=/opt/ragon/build exclude="" bare="" rocm="" lock='$HOME/.ling-gpu.lock'
 expect="$here/amd_linux_release_check.ids"
@@ -72,6 +76,8 @@ while [ $# -gt 0 ]; do
     --install-from) install_from="$2"; shift ;;
     --expect-model) expect_model="$2"; shift ;;
     --engine-url) engine_url="$2"; shift ;;
+    --release-version) release_version="${2:-}"; shift ;;
+    --release-head) release_head="${2:-}"; shift ;;
     --skip-install-smoke) skip_install=1 ;;
     --bare) bare="$2"; shift ;;
     --rocm) rocm="$2"; shift ;;
@@ -83,6 +89,14 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+if [[ -n "$release_version$release_head" ]] && {
+    ! [[ "$release_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.]+)?$ &&
+         "$release_head" =~ ^[0-9a-f]{40}$ && "$skip_install" == 0 &&
+         -n "$install_from" && -n "$expect_model" ]];
+}; then
+  echo "AMD_LINUX_RELEASE_CHECK FAIL a release receipt needs a version, full head, and install smoke"
+  exit 2
+fi
 if [ "$mode" = remote ]; then
   for v in workdir bare rocm expect_ids install_from; do
     case "${!v:-}" in "~"|"~/"*) printf -v "$v" %s "$HOME${!v#\~}" ;; esac
@@ -107,7 +121,7 @@ if [ "$mode" = local ]; then
   ssh_cmd="${AMD_LINUX_SSH:-ssh}"
   q() { printf '%q ' "$@"; }
   args="$(q --remote ${local_only[@]+"${local_only[@]}"} --workdir "$workdir" --image "$image" --test-dir "$testdir" --ctest-exclude "$exclude" \
-    --bare "$bare" --rocm "$rocm" --install-from "$install_from" --expect-model "$expect_model" --engine-url "$engine_url" $([ "$skip_install" = 1 ] && echo --skip-install-smoke) --gpu-lock "$lock" --lock-wait "$lock_wait" --expect-ids "$ids")"
+    --bare "$bare" --rocm "$rocm" --install-from "$install_from" --expect-model "$expect_model" --engine-url "$engine_url" --release-version "$release_version" --release-head "$release_head" $([ "$skip_install" = 1 ] && echo --skip-install-smoke) --gpu-lock "$lock" --lock-wait "$lock_wait" --expect-ids "$ids")"
   # The script itself is the remote program: no file is copied to the box.
   $ssh_cmd "$host" "bash -s -- $args" < "$self"
   exit $?
@@ -290,7 +304,12 @@ else
   # groups, services and packages stay as they are; the quick checks below read them.
   if ! ( mkdir "$iso" && export HOME="$iso" \
       && bash "$install_from/install.sh" --role node --from "$install_from" --no-app --no-advertise --no-host-setup --no-model \
-      && { [ -x "$admin" ] || { echo "the RC install left no $admin"; exit 1; }; } ) < /dev/null > "$log/install" 2>&1; then
+      && { [ -x "$admin" ] || { echo "the RC install left no $admin"; exit 1; }; } \
+      && { if [[ -n "$release_head" ]]; then
+        installed="$("$iso/.local/bin/ragon" --version)" &&
+          [[ "${installed##* }" == "$release_version+g${release_head:0:12}" ]] ||
+          { echo "the RC install did not carry the requested version and head"; exit 1; }
+      fi; } ) < /dev/null > "$log/install" 2>&1; then
     res_install="FAIL(the RC did not install)"
   elif busy="$(box_holds_line)"; [ -n "$busy" ]; then
     # Minutes have passed since the first look; `server start` would replace what came up since.
@@ -303,7 +322,7 @@ else
         && python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in [m.get("id") for m in json.load(open(sys.argv[2])).get("data", [])] else 1)' "$expect_model" "$log/models" \
         && python3 -c 'import json,sys; json.dump({"model": sys.argv[1], "messages": [{"role": "user", "content": "What is 17 times 23? Answer with the number only."}], "max_tokens": 32, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False}}, open(sys.argv[2], "w"))' "$expect_model" "$log/question" \
         && curl -fsS --noproxy '*' --max-time 120 -H 'Content-Type: application/json' -d "@$log/question" "http://127.0.0.1:$port/v1/chat/completions" > "$log/answer" 2>> "$log/install" \
-        && python3 -c 'import json,re,sys; said=json.load(open(sys.argv[1]))["choices"][0]["message"]["content"]; sys.exit(0 if "391" in re.findall("[0-9]+", said or "") else f"asked for 17 times 23, the model said {said!r}, not 391")' "$log/answer" 2>> "$log/install" )
+        && python3 -c 'import json,re,sys; said=json.load(open(sys.argv[1]))["choices"][0]["message"]["content"]; answer=(said or "").strip().replace("**", ""); sys.exit(0 if re.fullmatch(r"(?:17\s*[*×x]\s*23\s*=\s*)?391\.?", answer) else f"asked for 17 times 23, the model said {said!r}, not 391")' "$log/answer" 2>> "$log/install" )
     inst_rc=$?
     if [ $inst_rc -eq 0 ]; then res_install="ok($expect_model)"; else res_install="FAIL(rc $inst_rc)"; fi
   fi
@@ -334,5 +353,8 @@ if [ "$verdict" = FAIL ]; then
   for f in pull ctest smoke install; do [ -s "$log/$f" ] && tail -n 5 "$log/$f" >&2; done
   [ -s "$log/smoke.err" ] && tail -n 3 "$log/smoke.err" >&2
   exit 1
+fi
+if [[ -n "$release_head" ]]; then
+  printf 'AMD_LINUX_RELEASE_RECEIPT PASS version=%s head=%s install=ok\n' "$release_version" "$release_head"
 fi
 exit 0

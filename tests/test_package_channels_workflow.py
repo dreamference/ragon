@@ -52,28 +52,34 @@ def test_a_published_stable_release_is_installed_from_its_channels() -> None:
     release = yaml.safe_load((WORKFLOWS / "release.yml").read_text(encoding="utf-8"))["jobs"]
     call = release["package-channels"]
     assert call["uses"] == "./.github/workflows/package-channels.yml"
-    assert call["needs"] == ["release"]
+    assert call["needs"] == ["previous-package-release"]
+    lookup = release["previous-package-release"]
+    assert lookup["needs"] == ["release", "promote"]
     assert call["permissions"] == {"contents": "read"} and "secrets" not in call
     for condition in (
         "needs.release.result == 'success'",
+        "needs.promote.result == 'success'",
         "!inputs.draft",
         "!inputs.prerelease",
         "!contains(inputs.version, '-')",
     ):
-        assert condition in call["if"], condition
+        assert condition in lookup["if"], condition
     assert call["with"] == {
         "version": "${{ inputs.version }}",
-        "previous": "${{ needs.release.outputs.previous }}",
+        "previous": "${{ needs.previous-package-release.outputs.previous }}",
     }
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6884: release does not require the AMD receipt")
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a step of an Ubuntu job")
 @pytest.mark.parametrize("case", ["valid", "missing", "old-head", "old-version", "skipped"])
 def test_the_release_requires_this_candidates_amd_install(case: str) -> None:
     jobs = yaml.safe_load((WORKFLOWS / "release.yml").read_text(encoding="utf-8"))["jobs"]
     (gate,) = [s for s in jobs["validate"]["steps"] if s.get("name") == "Require AMD install proof"]
-    assert "if" not in gate
+    assert gate["if"] == "${{ !inputs.draft }}"
+    assert (
+        jobs["build"]["with"]["display_version"]
+        == "${{ needs.validate.outputs.candidate_display }}"
+    )
     assert "validate" in jobs["release"]["needs"]
     head = "a" * 40
     version = "0.9.13"
@@ -112,15 +118,13 @@ def test_the_release_names_the_stable_release_before_it(
     tmp_path: Path, published: str, previous: str
 ) -> None:
     release = yaml.safe_load((WORKFLOWS / "release.yml").read_text(encoding="utf-8"))
-    job = release["jobs"]["release"]
+    job = release["jobs"]["previous-package-release"]
     assert job["outputs"] == {"previous": "${{ steps.previous.outputs.version }}"}
-    names = [s.get("id") or s.get("name") for s in job["steps"]]
-    assert names.index("previous") < names.index("Publish GitHub release")
     (script,) = [s["run"] for s in job["steps"] if s.get("id") == "previous"]
     gh = tmp_path / "gh"
     gh.write_text(
         "#!/bin/bash\n"
-        '[[ "$*" == *"--exclude-drafts --exclude-pre-releases"* ]] || exit 1\n'
+        '[[ "$*" == "api --paginate repos/x/y/releases?per_page=100 --jq "* ]] || exit 1\n'
         f"for tag in {published}; do echo $tag; done\n",
         encoding="utf-8",
     )
@@ -150,7 +154,9 @@ def test_winget_installs_runs_and_removes_what_the_release_submits() -> None:
         "The manifests use the verified checksums",
         "Install, run and remove with WinGet",
     ]
-    assert step("winget", "Fetch and verify") == step("homebrew", "Fetch and verify")
+    fetch = step("winget", "Fetch and verify")
+    assert 'version="$VERSION"' in fetch and "PREVIOUS" not in fetch
+    assert "ssh-keygen -Y verify" in fetch
     release = yaml.safe_load((WORKFLOWS / "release.yml").read_text(encoding="utf-8"))
     (published,) = [s for s in release["jobs"]["winget"]["steps"] if s.get("name") == names[2]]
     assert steps[2]["run"] == published["run"]
@@ -163,7 +169,7 @@ def test_winget_installs_runs_and_removes_what_the_release_submits() -> None:
             "winget install --manifest winget-manifests",
             "resources\\ragon.exe') --version",
             'throw "expected $env:VERSION',
-            "winget uninstall --manifest winget-manifests",
+            "winget uninstall --id Dreamference.Ragon --exact",
             "throw 'Ragon is still there after the uninstall'",
         )
     ]
