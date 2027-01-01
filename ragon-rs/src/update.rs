@@ -4059,6 +4059,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6944: Windows update omits instructions for a running web server"]
+    async fn windows_update_names_the_web_restart_commands() {
+        let lines = web_update_messages("windows", || panic!("unexpected web restart")).await;
+        assert!(lines.iter().any(|line| {
+            line.contains("ragon web stop") && line.contains("ragon web start")
+        }), "{lines:?}");
+    }
+
+    #[test]
     fn a_signed_release_ties_the_target_sums_to_the_signature() {
         let key = SigningKey::from_bytes(&[3; 32]);
         let trusted = [key.verifying_key().to_bytes()];

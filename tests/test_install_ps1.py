@@ -945,6 +945,15 @@ def test_a_desktop_app_that_is_installed_deferred_or_absent_is_no_failure(
     assert "Done. Ragon v9.9.9 is in bin." in result.stdout
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6944: Windows client install omits web restart instructions")
+def test_windows_client_install_names_the_web_restart_commands(tmp_path: Path) -> None:
+    result = installer_ending(tmp_path, "client", "")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ragon web stop" in result.stdout
+    assert "ragon web start" in result.stdout
+
+
 def app_setup_check(tmp_path: Path, log: str = "") -> subprocess.CompletedProcess[str]:
     """Assert-SetupRan of tests/windows/signed-release.ps1 after install.ps1's own lines that start the app's Setup.
 

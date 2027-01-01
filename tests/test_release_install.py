@@ -1423,6 +1423,19 @@ def test_a_mac_gets_the_automations_runner_and_no_linux_sibling(tmp_path, releas
     assert not (tmp_path / ".local/bin/ragon-automation-run-one").exists()
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6944: Mac client install omits web restart instructions")
+def test_mac_client_install_names_the_web_restart_commands(tmp_path, release_server):
+    server = release_server(mac_release())
+    result = run_install(
+        tmp_path, server, "--role", "client", "--no-app", uname_s="Darwin", uname_m="arm64"
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ragon web stop" in result.stdout
+    assert "ragon web start" in result.stdout
+    assert "ai.dreamference.ragon-automations" in result.stdout
+
+
 def test_running_it_again_replaces_the_app_in_place(tmp_path, release_server):
     stale = tmp_path / "Applications/Ragon.app/Contents"
     stale.mkdir(parents=True)
