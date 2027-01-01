@@ -558,6 +558,7 @@ def test_a_second_run_waits_so_the_last_result_is_the_last_runs(tmp_path, monkey
 def test_a_reader_never_sees_half_a_report_or_none(tmp_path, monkeypatch):
     first = report.Run(started=1.0)
     report.write(first, tmp_path)
+    report.write_receipt(first, tmp_path)
     before = (tmp_path / "receipt.json").read_text()
     (tmp_path / "reader").hardlink_to(tmp_path / "receipt.json")
     seen = []
@@ -568,7 +569,10 @@ def test_a_reader_never_sees_half_a_report_or_none(tmp_path, monkeypatch):
         link(self, target, *args)
 
     monkeypatch.setattr(Path, "symlink_to", watched)
-    report.write(report.Run(started=90.0), tmp_path)
+    second = report.Run(started=90.0)
+    report.write(second, tmp_path)
+    report.write_receipt(second, tmp_path)
+    assert (tmp_path / "receipt.json").read_text() != before
     assert (tmp_path / "reader").read_text() == before, "the receipt was rewritten in place"
     assert seen and all(seen)
     assert json.loads((tmp_path / "latest.json").read_text())["started"] == "1970-01-01T00:01:30Z"
@@ -713,6 +717,7 @@ def test_signal_pins_the_reply_device_to_the_validated_daemon(monkeypatch, live,
         note = {"method": "receive", "params": {"envelope": envelope}}
         rpc.process = SimpleNamespace(stdout=[json.dumps(note)])
         rpc._read()
+        return None
 
     rpc.request = request
     rpc.wait = lambda predicate, timeout: predicate()
