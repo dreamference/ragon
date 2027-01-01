@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -26,6 +27,25 @@ PEER = "22222222-2222-4222-8222-222222222222"
 THIRD = "33333333-3333-4333-8333-333333333333"
 NIGHT_SHIFT = "⚠️  Night Shift migration did not complete: ragon-admin night migrate exited with 1."
 NOTICE = "⚠️  ragon-admin node upgrade exited with exit status: 1"
+CHAT, SIGNAL = "ragon-chat.service", "ragon-signal.service"
+REFRESH = "ragon signal setup --refresh"
+# Like systemd: a unit without a file cannot be restarted. In a process of its own, as no test may
+# change a unit from this one.
+SYSTEMCTL = """#!/bin/sh
+for unit; do :; done
+case "$*" in
+  "is-enabled --quiet "*) [ -e "$HOME/system/$unit" ]; exit;;
+  "--user restart "*) [ -e "$HOME/.config/systemd/user/$unit" ] && echo "$unit" >> "$HOME/restarted" && exit 0
+    echo "Failed to restart $unit: Unit $unit not found." >&2; exit 5;;
+esac
+exit 1
+"""
+RESTART_BRIDGES = """
+import json
+from dreamference.admin.runner import AdminRunner
+call = {"action": "update.restart", "inputs": {"which": "bridges"}}
+print(json.dumps(AdminRunner.run(call, platform="linux", airgapped=False)))
+"""
 
 
 @pytest.fixture
@@ -425,3 +445,51 @@ def test_update_run_answers_with_every_warning(
     assert answer["summary"].endswith(ended)
     for warning in (NIGHT_SHIFT, NOTICE):
         assert answer["summary"].count(warning) == 1, answer["summary"]
+
+
+def _restart_bridges(home: Path, *units: str) -> tuple[dict[str, Any], list[str]]:
+    """Admin's restart of the bridges on a node with `units`: its answer, and what was restarted."""
+    for unit in units:
+        folder = home / ("system" if unit == SIGNAL else ".config/systemd/user")
+        folder.mkdir(parents=True)
+        (folder / unit).touch()
+    tools = home / "tools"
+    tools.mkdir()
+    (tools / "systemctl").write_text(SYSTEMCTL, encoding="utf-8")
+    (tools / "systemctl").chmod(0o755)
+    done = subprocess.run(
+        [sys.executable, "-P", "-c", RESTART_BRIDGES],
+        env={
+            **os.environ,
+            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+            "PYTHONPATH": str(Path(__file__).parents[1]),
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    log = home / "restarted"
+    restarted = log.read_text(encoding="utf-8").split() if log.exists() else []
+    return json.loads(done.stdout.splitlines()[-1]), restarted
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the bridges are systemd units")
+@pytest.mark.xfail(strict=True, reason="bug #6966: the restart names ragon-chat.service only")
+@pytest.mark.parametrize("units", [(), (SIGNAL,), (CHAT, SIGNAL)], ids=["none", "signal", "both"])
+def test_restarting_the_bridges_follows_what_the_node_has(
+    units: tuple[str, ...], home: Path
+) -> None:
+    answer, restarted = _restart_bridges(home, *units)
+    assert answer["ok"] is True, answer
+    assert restarted == [unit for unit in units if unit == CHAT] == answer["fields"]["units"]
+    assert answer["fields"]["changed"] is bool(restarted)
+    assert (REFRESH in answer["summary"]) is (SIGNAL in units), answer["summary"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the bridges are systemd units")
+def test_restarting_the_bridges_without_signal_does_not_name_it(home: Path) -> None:
+    answer, restarted = _restart_bridges(home, CHAT)
+    assert restarted == [CHAT]
+    assert answer["summary"] == f"Restarted bridges ({CHAT})."
