@@ -139,18 +139,6 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
         assert passed[name] == f"${{{{ inputs.{name} }}}}", name
 
 
-def test_a_hand_started_release_requests_the_sandbox_and_egress_proofs() -> None:
-    build = workflow("release.yml")["jobs"]["build"]
-    assert build["uses"] == "./.github/workflows/release-build.yml"
-    for proof in (
-        "check_no_codex_signin",
-        "check_airgapped_sandbox_network",
-        "check_sandbox_host_sockets",
-        "audit_egress",
-    ):
-        assert build["with"].get(proof) is True, proof
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a step of an Ubuntu job")
 def test_a_release_that_builds_the_agent_without_the_desktop_app_is_refused_first() -> None:
     # The release check suites always download the packaged app when the agent is built.

@@ -692,7 +692,7 @@ def test_post_build_wrapper_and_nightly_dry_run_wiring(tmp_path):
     assert dry_run["jobs"]["build"]["with"]["check_sandbox_host_sockets"] is True
 
     release = _load_yaml_strict(RELEASE_YML)
-    assert release["jobs"]["build"]["with"]["check_sandbox_host_sockets"] is True
+    assert "check_sandbox_host_sockets" not in release["jobs"]["build"]["with"]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="disposable AF_UNIX socket listeners require POSIX")

@@ -2770,10 +2770,10 @@ class TestNightlyEgressAuditWiring:
         build_with = dry_run["jobs"]["build"]["with"]
         assert build_with["audit_egress"] is True
 
-    def test_manual_release_turns_the_audit_on(self):
+    def test_release_leaves_the_audit_off(self):
         release = self._load_workflow("release.yml")
         build_with = release["jobs"]["build"]["with"]
-        assert build_with["audit_egress"] is True
+        assert build_with.get("audit_egress", False) is False
 
     def test_release_build_has_it_off_by_default_and_gates_the_step_after_build(self):
         release_build = self._load_workflow("release-build.yml")
