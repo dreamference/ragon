@@ -415,6 +415,7 @@ def _load_desk_eval() -> ModuleType:
     if spec is None or spec.loader is None:
         raise ImportError("scripts/desk_eval.py is not loadable")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclasses look their own module up while loading
     spec.loader.exec_module(module)
     return module
 
