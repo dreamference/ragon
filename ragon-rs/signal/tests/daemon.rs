@@ -1759,3 +1759,77 @@ async fn help_replies_with_the_command_list_and_names_desk_only_with_desk_work_o
         daemon.abort();
     }
 }
+
+/// A `ragon web` that answers the air-gap question once, then takes each further one and says
+/// nothing; `holds` gets a message for each of those. Everything else is 404.
+#[cfg(unix)]
+async fn web_holding_the_air_gap_question(holds: tokio::sync::mpsc::UnboundedSender<()>) -> u16 {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut told, mut held) = (false, Vec::new());
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = vec![0u8; 4096];
+            let read = stream.read(&mut request).await.unwrap_or(0);
+            let (status, body) = match request[..read].starts_with(b"GET /api/airgapped ") {
+                true if told => {
+                    held.push(stream);
+                    let _ = holds.send(());
+                    continue;
+                }
+                true => {
+                    told = true;
+                    ("200 OK", r#"{"level":"off"}"#)
+                }
+                false => ("404 Not Found", "{}"),
+            };
+            let reply = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = stream.write_all(reply.as_bytes()).await;
+        }
+    });
+    port
+}
+
+/// A running bridge whose `ragon web` stops answering the air-gap question gives the question up, asks
+/// again, keeps its status file current and ends when it is told to stop. The program itself: the
+/// signal goes to the whole process. Five of them, a second apart: the status is written by the clock's
+/// seconds, and the question must not take those seconds away whatever second the bridge started in.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "bug #7017"]
+async fn a_bridge_goes_on_and_stops_while_its_web_holds_the_air_gap_question() {
+    let bridges = (0..5u64).map(|n| async move {
+        tokio::time::sleep(Duration::from_secs(n)).await;
+        let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-held-level-{n}-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let (state, runtime) = (dir.0.join("state"), dir.0.join("run"));
+        std::fs::create_dir_all(&state).unwrap();
+        let (holds, mut holding) = tokio::sync::mpsc::unbounded_channel();
+        let port = web_holding_the_air_gap_question(holds).await;
+        linked_config(port, &dir.0.join("signal-cli.log"), &[]).save(&state).unwrap();
+        ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+        let mut bridge = tokio::process::Command::new(env!("CARGO_BIN_EXE_ragon-signal"))
+            .arg("serve").arg("--state").arg(&state).arg("--runtime").arg(&runtime)
+            .env("HOME", &dir.0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(30), holding.recv()).await.expect("the running bridge never asked for the air-gap level");
+        let held = now_ms();
+        let status = || std::fs::read_to_string(runtime.join("status.json")).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).unwrap_or_default();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while status()["updatedMs"].as_u64().unwrap_or(0) < held + 6_000 {
+            assert!(tokio::time::Instant::now() < deadline, "bridge {n} no longer writes its status; the question was held at {held}: {}", status());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::timeout(Duration::from_secs(20), holding.recv()).await.expect("the bridge does not ask again");
+        // SAFETY: the process is this test's own child and has not been waited for.
+        unsafe { libc::kill(bridge.id().unwrap() as i32, libc::SIGTERM) };
+        let ended = tokio::time::timeout(Duration::from_secs(20), bridge.wait()).await.expect("the bridge goes on after it was told to stop").unwrap();
+        assert!(ended.success(), "{ended}");
+        assert_eq!(status()["running"], false, "{}", status());
+    });
+    futures::future::join_all(bridges).await;
+}

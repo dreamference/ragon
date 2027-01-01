@@ -2227,6 +2227,65 @@ mod tests {
         }
     }
 
+    /// Each read the daemon's loop waits for ends by itself when `ragon web` takes the connection and
+    /// says nothing, and a thread whose level was not told is not taken for `off`.
+    #[tokio::test]
+    #[ignore = "bug #7017"]
+    async fn the_loops_questions_to_a_web_that_never_answers_are_given_up() {
+        use tokio::io::AsyncReadExt;
+        let dir = exclusive_dir();
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = vec![0u8; 4096];
+                let read = stream.read(&mut request).await.unwrap_or(0);
+                let line = String::from_utf8_lossy(&request[..read]).split_whitespace().nth(1).unwrap_or_default().to_string();
+                seen.lock().unwrap().push(line);
+                held.push(stream);
+            }
+        });
+        let mut daemon = fake_daemon(&dir, port);
+        state::save_binding(&daemon.state_dir, &state::AccountBinding {
+            username: "alice".to_string(),
+            key: "sk-ragon-test".to_string(),
+            identity: daemon.config.account.clone(),
+        })
+        .unwrap();
+
+        let wait = Duration::from_secs(8);
+        let thread = tokio::time::timeout(wait, agent::thread_airgap(port, "ragon_device=test", "th-1")).await;
+        let given_up = [
+            ("the thread's air-gap level", thread.is_ok()),
+            ("the air-gap level", tokio::time::timeout(wait, daemon.poll_airgap()).await.is_ok()),
+            ("the chat settings", tokio::time::timeout(wait, daemon.poll_settings()).await.is_ok()),
+            ("the night reports", tokio::time::timeout(wait, daemon.push_reports()).await.is_ok()),
+            ("the automation reports", tokio::time::timeout(wait, daemon.push_automation_reports()).await.is_ok()),
+            ("the sync notices", tokio::time::timeout(wait, daemon.push_sync_notices()).await.is_ok()),
+            ("the node pairing requests", tokio::time::timeout(wait, daemon.push_node_pairs()).await.is_ok()),
+        ];
+        daemon.signal.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                "/api/airgapped?thread=th-1",
+                "/api/airgapped",
+                "/api/chat/settings",
+                "/api/night/reports?after=",
+                "/api/automations/reports?after=0",
+                "/api/sync/notices?after=0",
+                PAIRING_MESSENGER_PATH,
+            ]
+        );
+        let stuck: Vec<&str> = given_up.iter().filter(|(_, ended)| !ended).map(|(what, _)| *what).collect();
+        assert!(stuck.is_empty(), "the bridge waits for good for: {stuck:?}");
+        assert!(thread.unwrap().is_err(), "a level that was not told is not `off`");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn node_pairing_uses_the_dedicated_bridges_aci_and_reprompts_on_failure() {
