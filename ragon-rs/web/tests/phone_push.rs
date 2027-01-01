@@ -387,6 +387,18 @@ impl Node {
         assert_eq!(self.pushed().await, json!({ "v": 1, "host": "h1", "thread": "t1", "kind": "turn", "turn": "turn-of-t1" }));
     }
 
+    /// Ends the connection to h1.
+    fn loses_h1(&self) {
+        self.world.host.seen.lock().unwrap().clear();
+        self.world.host.says.send(Value::Null).unwrap();
+    }
+
+    async fn listens_to_h1_again(&self) {
+        tokio::time::timeout(Duration::from_secs(8), self.world.host.heard("thread/read", Some("running")))
+            .await
+            .expect("the linked host should be listening again while the lookup is held");
+    }
+
     fn switch(&self, value: &str) {
         std::fs::write(self.server.config.codex_home.join("config.toml"), format!("[features]\nremote_sessions = {value}\n")).unwrap();
     }
@@ -670,6 +682,37 @@ async fn a_listener_that_ends_during_a_slow_host_lookup_is_replaced_soon() {
         .expect("the linked host should be listening again while the lookup is held");
     node.tells_a_turn_after(0).await;
     release.send(()).expect("the original lookup should still be held");
+}
+
+/// The connection ends during the quick looks, just before a look that is then slow.
+#[tokio::test]
+#[ignore = "bug #7201"]
+async fn a_listener_that_ends_before_a_slow_host_lookup_is_replaced_soon() {
+    let node = Node::listening().await;
+    let before = node.world.asked_hosts.load(Ordering::SeqCst);
+    until("a look", || node.world.asked_hosts.load(Ordering::SeqCst) > before).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (release, held) = oneshot::channel();
+    *node.world.held_hosts.lock().unwrap() = Some(held);
+    node.loses_h1();
+    node.listens_to_h1_again().await;
+    release.send(()).expect("the lookup should still be held");
+}
+
+/// The connection ends between two regular looks, and a browser that subscribes brings on a slow one.
+#[tokio::test]
+#[ignore = "bug #7201"]
+async fn a_listener_that_ends_before_a_browser_subscribes_is_replaced_soon() {
+    let node = Node::settled().await;
+    let (release, held) = oneshot::channel();
+    *node.world.held_hosts.lock().unwrap() = Some(held);
+    node.loses_h1();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before = node.world.asked_hosts.load(Ordering::SeqCst);
+    assert_eq!(node.call("POST", "", Some(node.subscription("https://fcm.googleapis.com/fcm/send/1"))).await.0, StatusCode::OK);
+    until("the look", || node.world.asked_hosts.load(Ordering::SeqCst) > before).await;
+    node.listens_to_h1_again().await;
+    release.send(()).expect("the lookup should still be held");
 }
 
 /// Switched off until the listener has stopped, and on again while the accounts service, asked for the
