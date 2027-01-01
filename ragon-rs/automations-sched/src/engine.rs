@@ -563,12 +563,16 @@ impl Scheduler {
                 times.retain(|time| *time > last);
             }
         }
-        // A manual run can leave a stale queue entry if the process exits after saving its record but before
-        // saving the updated queue; so can any run while the queue cannot be written.
+        // A run can leave a stale queue entry if the process exits after saving its record but before
+        // saving the updated queue, or while the queue cannot be written. An entry is known by its run id:
+        // a run now at the same instant has another. One saved without an id is matched by its time; one
+        // of a single project is matched in `admit_queue`.
         queue.retain(|pending| {
             pending.ending.is_some()
-                || !(pending.run_id.as_deref().is_some_and(|run_id| matches!(self.recorded(&pending.automation_id, run_id), Ok(true)))
-                    || (pending.project_index.is_none() && ran.contains(&(pending.automation_id.clone(), pending.scheduled_ms))))
+                || match pending.run_id.as_deref() {
+                    Some(run_id) => !matches!(self.recorded(&pending.automation_id, run_id), Ok(true)),
+                    None => pending.project_index.is_some() || !ran.contains(&(pending.automation_id.clone(), pending.scheduled_ms)),
+                }
         });
         // An entry of a release that named a due run only when it started: an unread record may be its own.
         for pending in queue.iter_mut().filter(|pending| pending.run_id.is_none() && pending.ending.is_none()) {
