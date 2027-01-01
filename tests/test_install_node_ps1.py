@@ -571,6 +571,29 @@ def test_the_uninstall_ends_the_node_folder_s_programs_before_it_removes_anythin
 
 
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+@pytest.mark.xfail(strict=True, reason="bug #4865: the process fixture assumes its link resolves")
+def test_the_process_fixture_reports_an_unavailable_install_link() -> None:
+    pwsh = _find_pwsh()
+    assert pwsh is not None
+    harness = Path(__file__).parent / "windows" / "install-node.tests.ps1"
+    command = [
+        pwsh,
+        "-NoProfile",
+        "-File",
+        str(harness),
+        "-ProcessesOnly",
+        "-UnavailableProcessLink",
+    ]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    if done.returncode and not (
+        "process 10 " in done.stderr and "the real place of " in done.stderr
+    ):
+        pytest.fail(done.stdout + done.stderr)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "SKIP node process checks: the fixture link cannot expose ragon.exe" in done.stdout
+
+
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
 def test_node_uninstall_stops_its_public_web_service_before_removing_tree() -> None:
     """Remove only the node-owned service, before removing its distribution."""
     pwsh = _find_pwsh()

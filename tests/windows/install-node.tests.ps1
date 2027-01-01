@@ -7,7 +7,7 @@
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
 param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [switch]$PublicServiceOnly, [int]$Regression,
-      [switch]$FreshSidecarsOnly, [switch]$LateSshOnly)
+      [switch]$FreshSidecarsOnly, [switch]$LateSshOnly, [switch]$UnavailableProcessLink)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -102,7 +102,12 @@ function Test-NodeProcesses {
         New-Item -ItemType Directory -Path $Bin, $State, (Split-Path -Parent $Paths.LinkBin) -Force | Out-Null
         # The junction on the machine's PATH; a link where there are no junctions.
         $Kind = if ([Environment]::OSVersion.Platform -eq "Win32NT") { "Junction" } else { "SymbolicLink" }
-        New-Item -ItemType $Kind -Path $Paths.LinkBin -Value $Bin | Out-Null
+        $LinkTarget = $Bin
+        if ($UnavailableProcessLink) {
+            # Reproduce a link that can be created but cannot expose ragon.exe.
+            $LinkTarget = (New-Item -ItemType Directory -Path (Join-Path $Temp "empty")).FullName
+        }
+        New-Item -ItemType $Kind -Path $Paths.LinkBin -Value $LinkTarget | Out-Null
         $Exe = Join-Path $Bin "ragon.exe"
         $Linked = Join-Path $Paths.LinkBin "ragon.exe"
         # Every program that runs is a file, and a way to the node's folder whose links do not end for the installer.
