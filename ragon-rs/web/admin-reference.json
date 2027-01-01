@@ -16153,6 +16153,18 @@
    "action": "server.remove"
   },
   {
+   "path": "server migrate-secondary-bridges",
+   "help": "Stop the phone bridges left on at a secondary (run by `node provision`)",
+   "options": [
+    {
+     "name": "--signal-stopped",
+     "dest": "signal_stopped",
+     "help": "Only say where Signal runs now, for these units that were just disabled"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "server guard",
    "help": "Report a lost memory guard and how to check the container identity",
    "options": [],
