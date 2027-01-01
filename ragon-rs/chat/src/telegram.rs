@@ -871,12 +871,13 @@ impl Poller {
     pub async fn handle(&mut self, update: &Value) {
         // Whatever else arrives from a chat (a `/stop`, a next question) goes after its album. A part
         // of another album does not cut one, nor does a message of another topic.
-        if update.pointer("/message/media_group_id").is_none() {
-            let other = update.get("message").or_else(|| update.pointer("/callback_query/message"));
-            let from = other.and_then(|message| message.pointer("/chat/id")).and_then(Value::as_i64);
-            let topic = other.and_then(topic_of_message);
+        if update.pointer("/message/media_group_id").is_none()
+            && let Some(other) = update.get("message").or_else(|| update.pointer("/callback_query/message"))
+            && let Some(from) = other.pointer("/chat/id").and_then(Value::as_i64)
+        {
+            let topic = topic_of_message(other);
             // The main chat may be any topic's: the hub's key sends it to the one last used.
-            self.send_albums(|album| from.is_none_or(|chat| chat == album.chat_id) && (topic.is_none() || album.topic.is_none() || topic == album.topic));
+            self.send_albums(|album| from == album.chat_id && (topic.is_none() || album.topic.is_none() || topic == album.topic));
         }
         let paired = paired_users(&self.dir, self.accounts);
         if let Some(message) = update.get("message") {
@@ -1017,7 +1018,9 @@ impl Poller {
             // A private chat's id is its user's id.
             if paired.contains(&chat_id) {
                 let topic = stopped.get("message_thread_id").and_then(Value::as_i64);
-                let _ = self.hub.send(Inbound::Stop { chat: topic_key(chat_id, topic) });
+                let chat = topic_key(chat_id, topic);
+                self.send_albums(|album| album.key == chat);
+                let _ = self.hub.send(Inbound::Stop { chat });
             }
         }
     }

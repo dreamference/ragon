@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=10 needs=none platform=linux scope=shared kit=none tools=cargo
-# covers: The photos of a Telegram album reach the hub as one question with its caption, also when albums interleave, sit in two topics or a poll fails between them.
+# covers: Telegram albums reach the hub intact across interleaved albums, topics, failed polls and native stops.
 set -euo pipefail
 export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 export RUN_ISSUE="${RUN_ISSUE:-6568}"
@@ -13,6 +13,7 @@ copy_source ragon-rs
 # The crate builds beside its neighbours, without the folder's workspace file.
 rm -- "$fixture/source/ragon-rs/Cargo.toml"
 for name in \
+    native_stops_only_flush_albums_on_their_own_route \
     a_captioned_album_is_one_question \
     interleaved_albums_of_one_chat_stay_whole \
     an_album_is_not_mixed_with_or_cut_by_another_topic \
