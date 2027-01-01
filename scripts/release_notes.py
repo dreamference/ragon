@@ -94,12 +94,14 @@ HOSTED_MODEL: Final[re.Pattern] = re.compile(
 )
 BENCHMARK_EDITION: Final[re.Pattern] = re.compile(
     r"SWE-bench[ -](?:Verified|Pro|Lite|Multimodal|Multilingual)|SimpleQA[ -]Verified|GPQA[ -]Diamond"
-    r"|Terminal-Bench[ -]v?\d|ARC-AGI-\d|AIME[ -]20\d\d|LiveCodeBench[ -]v\d|MMLU-Pro",
+    r"|Terminal-Bench[ -]v?\d+(?:\.\d+)*|ARC-AGI-\d|AIME[ -]20\d\d|LiveCodeBench[ -]v\d|MMLU-Pro",
     re.I,
 )
 WEB_LINK: Final[re.Pattern] = re.compile(r"https?://[^\s)>\"]+")
 # A Markdown link, not an image: its text and its target. A reference link's definition: its name and its target.
-LINK: Final[re.Pattern] = re.compile(r"(?<!!)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*<?([^\s)>]*)[^)]*\)")
+LINK: Final[re.Pattern] = re.compile(
+    r"(?<!!)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*<?([^\s)>]*)[^)]*\)"
+)
 REFERENCE: Final[re.Pattern] = re.compile(r"(?<!!)\[([^\[\]]+)\](?:\[([^\[\]]*)\])?(?![\[(:])")
 DEFINITION: Final[re.Pattern] = re.compile(r"^ {0,3}\[([^\[\]]+)\]:[ \t]*<?([^\s>]+)", re.M)
 CELL_BORDER: Final[re.Pattern] = re.compile(r"(?<!\\)\|")
@@ -339,17 +341,20 @@ def _has_source(line: str, header: str, language: str) -> bool:
     In a table the link stands in the source column or in the figure's own cell; in running text, in the
     figure's sentence or in one that starts with the source word right after it.
     """
-    titles = {SOURCE_COLUMNS["en"].lower(), SOURCE_COLUMNS.get(language, "").lower()}
+    titles = {SOURCE_COLUMNS["en"].lower(), SOURCE_COLUMNS.get(language, "Source").lower()}
     if header:
         names = [_words(LINK.sub(r"\1", name)).lower() for name in CELL_BORDER.split(header)]
         for column, cell in enumerate(CELL_BORDER.split(line)):
             if column < len(names) and names[column] in titles and WEB_LINK.search(cell):
                 return True
-            if _shows_hosted_result(f"|{cell}|", line + header) and _links_to_source(cell):
+            figure = BENCHMARK_EDITION.sub("", cell)
+            if _shows_hosted_result(f"|{figure}|", line + header) and _links_to_source(cell):
                 return True
         return False
-    words = "|".join(re.escape(title) for title in titles if title)
-    sentences = re.split(rf"(?:(?<=[.!?؟।۔])\s+|(?<=[。！？])\s*)(?!(?i:[\[*_]*(?:{words})\b))", line)
+    words = "|".join(re.escape(title) for title in titles)
+    sentences = re.split(
+        rf"(?:(?<=[.!?؟।۔])\s+|(?<=[。！？])\s*)(?!(?i:[\[*_]*(?:{words})\b))", line
+    )
     shown = [sentence for sentence in sentences if _shows_hosted_result(sentence, "")]
     return all(_links_to_source(sentence) for sentence in shown or [line])
 
