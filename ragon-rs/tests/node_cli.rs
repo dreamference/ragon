@@ -37,3 +37,38 @@ fn node_help_lists_request_only_when_enabled() {
         assert_eq!(stdout.contains("ragon node request"), enabled, "{stdout}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #5323: node pair discards the SSH connection error"]
+fn node_pair_reports_ssh_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let key = ragon_launcher::node_pairing::key_path(home.path());
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "fixture private key").unwrap();
+    std::fs::write(
+        key.with_extension("pub"),
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n",
+    )
+    .unwrap();
+    let ssh = home.path().join("ssh");
+    std::fs::write(
+        &ssh,
+        "#!/bin/sh\nprintf '%s\\n' 'debug output' 'ssh: Could not resolve hostname fixture.invalid' >&2\nexit 255\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let out = node_command(home.path())
+        .env("RAGON_NODE_CLI_TEST_ARGS", "pair fixture@fixture.invalid")
+        .env("PATH", home.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("Could not resolve hostname"), "{stderr}");
+    assert!(!stderr.contains("did not report a node id"), "{stderr}");
+    assert!(!stderr.contains("debug output"), "{stderr}");
+}
