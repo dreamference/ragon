@@ -70,7 +70,7 @@ def test_trial_staging_has_job_level_read_only_permissions() -> None:
     jobs = workflow["jobs"]
     assert jobs["stage"]["if"] == "${{ !inputs.trial }}"
     assert jobs["stage"]["permissions"]["contents"] == "write"
-    assert jobs["stage-trial"]["if"] == "inputs.trial"
+    assert jobs["stage-trial"]["if"].startswith("inputs.trial && ")
     for name, job in jobs.items():
         if name != "stage":
             assert "write" not in job.get("permissions", workflow["permissions"]).values()
