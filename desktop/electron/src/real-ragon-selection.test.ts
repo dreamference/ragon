@@ -25,7 +25,7 @@ afterEach(() => {
   fs.rmSync(bin, { recursive: true, force: true });
 });
 
-it.fails("rejects a PATH launcher with no checkout build stamp (bug #5158)", () => {
+it("rejects a PATH launcher with no checkout build stamp (bug #5158)", () => {
   expect(realRagon()).toBeNull();
 });
 

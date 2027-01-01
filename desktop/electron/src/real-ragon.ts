@@ -1,5 +1,5 @@
 // The real `ragon` launcher for tests that must not use a stand-in: `RAGON_REAL_BIN`, optionally
-// `RAGON_BIN` for suites that use the bundled release launcher, then the `ragon` on PATH.
+// `RAGON_BIN` for suites that use the bundled release launcher, then a `ragon` on PATH built from this checkout.
 // Where none exists the test is skipped, except where `RAGON_REQUIRE_REAL=1`
 // is set: there a missing launcher FAILS the run. The Linux desktop job of release-build.yml sets it
 // for airgapped.real.test.ts alone (it guarantees a launcher: RAGON_REAL_BIN plus `test -x`);
@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { readProgram } from "../../shared/leader";
+import { findRagon } from "../../ui/src/admin/liveRagon";
 
 const INITIAL_HOME = os.homedir();
 
@@ -21,23 +22,15 @@ export const requireRealDocs = (): boolean => process.env.RAGON_REAL_DOCS === "1
 /** The real launcher's path, or null when there is none and the run does not require one. */
 export function realRagon({ allowRagonBin = false } = {}): string | null {
   const named = process.env.RAGON_REAL_BIN?.trim() || (allowRagonBin ? process.env.RAGON_BIN?.trim() : undefined);
-  let found: string | null = null;
-  if (named && fs.existsSync(named)) found = named;
-  else if (!named) {
-    const names = process.platform === "win32" ? ["ragon.exe", "ragon.cmd"] : ["ragon"];
-    for (const dir of (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
-      const hit = names.map((name) => path.join(dir, name)).find((file) => fs.existsSync(file));
-      if (hit) {
-        found = hit;
-        break;
-      }
-    }
-  }
+  const found = named
+    ? fs.existsSync(named) ? named : null
+    : findRagon({ ...process.env, RAGON_BIN: undefined, RAGON_RELEASE_GATE: undefined });
+  const sources = allowRagonBin ? "RAGON_REAL_BIN, RAGON_BIN, or a checkout build on PATH" : "RAGON_REAL_BIN or a checkout build on PATH";
   if (!found && (requireReal() || requireRealDocs())) {
-    const sources = allowRagonBin ? "RAGON_REAL_BIN, RAGON_BIN, or PATH" : "RAGON_REAL_BIN or PATH";
     const why = requireReal() ? "RAGON_REQUIRE_REAL=1" : "RAGON_REAL_DOCS=1";
     throw new Error(`${why} but no real ragon was found (${sources})`);
   }
+  if (!found) console.info(`Real launcher tests skipped: no launcher from ${sources}`);
   return found;
 }
 
