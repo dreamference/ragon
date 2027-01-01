@@ -200,9 +200,9 @@ const steps = {
   const front = env.FRONT_RULES
     ? [`--host-resolver-rules=${env.FRONT_RULES}`, `--ignore-certificate-errors-spki-list=${env.FRONT_KEY}`]
     : [];
-  // The headless shell denies notifications even when the context grants them.
+  // Notification tests need full Chromium to honor a real permission grant.
   context = await chromium.launchPersistentContext(profile, {
-    channel: "chromium",
+    channel: env.CHROMIUM_CHANNEL || undefined,
     args: front,
     viewport: { width: 390, height: 844 },
   });

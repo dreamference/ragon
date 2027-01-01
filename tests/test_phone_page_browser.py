@@ -296,13 +296,19 @@ def phone(
     stack: dict[str, Any],  # noqa: F811
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> Iterator[Browser]:
     """A phone signed in at a node with one session; the page's switch is as the node leaves it."""
     session(tmp_path / "home", tmp_path / "project", monkeypatch)
-    with browser(stack["base"]) as opened:
+    channel = getattr(request, "param", "")
+    with browser(stack["base"], CHROMIUM_CHANNEL=channel) as opened:
         opened("open")
-        assert opened("go", to="/phone") in (401, 404)  # nothing before the sign-in
-        opened("go", to="/")
+        if channel:
+            opened("go", to="/")
+            assert opened("ask", method="GET", to="/phone") in (401, 404)
+        else:
+            assert opened("go", to="/phone") in (401, 404)
+            opened("go", to="/")
         assert opened("signIn", user="alice", password=PASSWORD) == 200
         yield opened
 
@@ -606,6 +612,7 @@ def test_a_reset_account_can_open_its_session_from_a_phone(
         opened.attach()
 
 
+@pytest.mark.parametrize("phone", ["chromium"], indirect=True)
 @pytest.mark.parametrize("provider", ["available", "offline"])
 def test_notify_registers_the_real_phone_worker(
     phone: Browser,
@@ -627,6 +634,7 @@ def test_notify_registers_the_real_phone_worker(
     assert phone("post", "notify", at="#notify", to="/api/phone/push", method="DELETE") == 200
 
 
+@pytest.mark.parametrize("phone", ["chromium"], indirect=True)
 @pytest.mark.xfail(
     strict=True,
     raises=ExpiredNotificationStillEnabledError,
@@ -727,7 +735,7 @@ def test_a_remembered_phone_subscription_registers_again_after_web_restarts(
 ) -> None:
     base, home, _, restart = restartable_node
     enable_notifications(home)
-    with browser(base) as opened:
+    with browser(base, CHROMIUM_CHANNEL="chromium") as opened:
         opened("open", pushFixture="available")
         opened("go", to="/")
         assert opened("signIn", user="alice", password=PASSWORD) == 200
