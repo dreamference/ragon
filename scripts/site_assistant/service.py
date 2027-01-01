@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import argparse
 import copy
+import http.client
 import json
 import mimetypes
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -123,6 +125,55 @@ def affirmed(reply: str, number: int) -> bool:
     return reply.strip(" \n") in {form.format(number) for form in YES}
 
 
+def time_left(until: float) -> float:
+    """Return the seconds to a moment of the monotonic clock; raise TimeoutError when it is past."""
+    left = until - time.monotonic()
+    if left <= 0:
+        raise TimeoutError
+    return left
+
+
+class TimedSocket(socket.socket):
+    """A connection that ends at one moment; a plain timeout starts again with every piece that comes."""
+
+    until = 0.0
+
+    def recv_into(self, *args: Any) -> int:
+        """Read what is there, or wait for it until the moment."""
+        self.settimeout(time_left(self.until))
+        return super().recv_into(*args)
+
+    def sendall(self, *args: Any) -> None:
+        """Send everything before the moment."""
+        self.settimeout(time_left(self.until))
+        super().sendall(*args)
+
+
+class TimedConnection(http.client.HTTPConnection):
+    """An HTTP connection on a ``TimedSocket``."""
+
+    def __init__(self, host: str, until: float, **options: Any) -> None:
+        super().__init__(host, **options)
+        self.until = until
+
+    def connect(self) -> None:
+        """Connect before the moment, and keep to it from then on."""
+        self.timeout = time_left(self.until)
+        super().connect()
+        self.sock = TimedSocket(fileno=self.sock.detach())
+        self.sock.until = self.until
+
+
+class TimedHandler(urllib.request.HTTPHandler):
+    """Opens HTTP addresses so that the headers and the body are all read before one moment."""
+
+    until = 0.0
+
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        """Open one request."""
+        return self.do_open(TimedConnection, req, until=self.until)
+
+
 class ModelServer:
     """The OpenAI-compatible model server and the speech-to-text server, both on loopback."""
 
@@ -146,22 +197,22 @@ class ModelServer:
         self._health = (time.monotonic(), alive)
         return alive
 
-    def served(self, seconds: float) -> str:
-        """Return the first model the server lists, read within the given seconds.
+    def read_json(self, request: str | urllib.request.Request, until: float) -> Any:
+        """Return the JSON a request is answered with, all of it read before a moment of the monotonic clock."""
+        handler = TimedHandler()
+        handler.until = until
+        with urllib.request.build_opener(handler).open(request, timeout=time_left(until)) as response:
+            return json.load(response)
+
+    def served(self, until: float) -> str:
+        """Return the first model the server lists, read before a moment of the monotonic clock.
 
         Raises:
             ValueError: It lists none, or wants a key; the operator reads which on stderr.
         """
-        until, data, name = time.monotonic() + seconds, b"", None
-        why = "lists no model"
+        name, why = None, "lists no model"
         try:
-            with urllib.request.urlopen(f"{self.url}/models", timeout=seconds) as response:
-                # The timeout is for one read; a list that comes in pieces can take many.
-                while piece := response.read1():
-                    data += piece
-                    if time.monotonic() > until:
-                        raise TimeoutError
-            name = json.loads(data)["data"][0]["id"]
+            name = self.read_json(f"{self.url}/models", until)["data"][0]["id"]
         except urllib.error.HTTPError as error:
             if error.code not in (401, 403):
                 raise
@@ -184,7 +235,7 @@ class ModelServer:
         """
         until = time.monotonic() + seconds
         if not self.model:
-            self.model = self.served(seconds)
+            self.model = self.served(until)
         body = {
             "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -197,8 +248,7 @@ class ModelServer:
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(request, timeout=max(0.01, until - time.monotonic())) as response:
-            choice = json.load(response)["choices"][0]
+        choice = self.read_json(request, until)["choices"][0]
         if choice.get("finish_reason") != "stop":
             return ""
         return str(choice["message"].get("content") or "")
