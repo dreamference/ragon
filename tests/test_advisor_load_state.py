@@ -22,15 +22,15 @@ def test_the_front_says_loading_then_loaded(tmp_path: Path, monkeypatch) -> None
     states: list[str] = []
     load = property(lambda _: states[-1], lambda _, state: states.append(state))
     monkeypatch.setattr(StageGenerator, "load", load, raising=False)
-    generator = StageGenerator(
-        [sys.executable, "-c", STAGE], tmp_path, decode=lambda *_: "x"
+    generator = StageGenerator([sys.executable, "-c", STAGE], tmp_path, decode=lambda *_: "x")
+    generator._command = (
+        lambda *_: [  # type: ignore[method-assign]
+            sys.executable,
+            "-c",
+            STAGE + "\nimport pathlib\nif '--out' in sys.argv: "
+            "pathlib.Path(sys.argv[-1]).write_text('{\"ids\": [1]}\\n')",
+        ]
     )
-    generator._command = lambda *_: [  # type: ignore[method-assign]
-        sys.executable,
-        "-c",
-        STAGE + "\nimport pathlib\nif '--out' in sys.argv: "
-        "pathlib.Path(sys.argv[-1]).write_text('{\"ids\": [1]}\\n')",
-    ]
     assert generator.complete([], 8) == "x"
     assert states == ["idle", "loading", "loaded", "idle"]
 
