@@ -1978,6 +1978,43 @@ impl Cli {
     }
 }
 
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "bug #6815: a failed publisher leaves index --wait with exit status zero"]
+fn index_wait_exits_unsuccessfully_when_the_graph_publisher_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let cli = Cli::new().expect("requires bwrap and a private systemd user manager");
+    cli.write("module.py", "def area(r): return r * r\n");
+    git_repo(&cli.repo);
+    let tools = cli.dir.path().join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    let publisher = tools.join("codebase-memory-mcp");
+    std::fs::write(
+        &publisher,
+        r#"#!/bin/sh
+printf '%s\n' '{"status":"persist_failed"}'
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&publisher, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let result = cli
+        .command_with(&["index", "--wait"], &[("RAGON_CODE_TOOLS_DIR", tools)])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&result.stdout);
+    let err = String::from_utf8_lossy(&result.stderr);
+    let log = cli.log();
+    assert!(log.contains("persist_failed"), "{out}{err}{log}");
+    assert!(
+        out.contains("codebase-memory: failed: exit 1"),
+        "{out}{err}"
+    );
+    assert_eq!(result.status.code(), Some(1), "{out}{err}");
+}
+
 /// The whole-repository graph is built by the real codebase-memory, and answers come from the store
 /// it wrote (tracker #3436). C has no exact indexer here, so nothing else can answer.
 #[test]
