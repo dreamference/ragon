@@ -375,8 +375,12 @@ export function fetchingCommand(command: string): string | null {
 /** The folder bundles are unpacked into. */
 export const bundlesFolder = (codexHome: string) => path.join(codexHome, "mcpb");
 
+/** Whether something is there; a place that cannot be looked at is an error, not an absence. */
 async function exists(place: string): Promise<boolean> {
-  return fs.lstat(place).then(() => true, () => false);
+  return fs.lstat(place).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  });
 }
 
 /** Reads a bundle and says what it is: the manifest, the command, the settings, signed or not. */
@@ -535,7 +539,7 @@ async function sweepLeftovers(root: string, needed?: string): Promise<void> {
       if (match[2] === "old" && !(await exists(dir))) await fs.rename(left, dir);
       else await fs.rm(left, { recursive: true, force: true });
     } catch (error) {
-      if (match[2] === "old" && match[1] === needed) throw new Error(`an earlier install of ${needed} left ${left}, which cannot be cleared: ${error}`, { cause: error });
+      if (match[2] === "old" && needed && lockKey(match[1]!) === lockKey(needed)) throw new Error(`an earlier install of ${needed} left ${left}, which cannot be cleared: ${error}`, { cause: error });
     }
   }
 }
@@ -638,23 +642,27 @@ export async function unpack(file: string, archive: Archive, into: string): Prom
   }
 }
 
-/** Removes an installed bundle's folder; nothing when it is not there. */
-export async function removeBundle(codexHome: string, name: string, waitMs = STORE_WAIT_MS): Promise<void> {
+/**
+ * Removes an installed bundle's folder; nothing when it is not there. `removeConfig` takes its server
+ * out of the configuration, under the same lock as an install's `saveConfig`: the two always agree on
+ * which came last. It runs once the folder can go, and also when the folder is gone already.
+ */
+export async function removeBundle(codexHome: string, name: string, waitMs = STORE_WAIT_MS, removeConfig?: () => Promise<void>): Promise<void> {
   if (!BUNDLE_NAME.test(name)) throw new Error(`not a bundle name: ${name}`);
   const root = bundlesFolder(codexHome);
-  if (!(await exists(root))) return;
+  if (!(await exists(root)) && !removeConfig) return;
   const store = await storeLock(codexHome, waitMs);
   try {
     // First, or a folder left aside would later bring the removed bundle back.
-    await sweepLeftovers(root, name);
+    if (await exists(root)) await sweepLeftovers(root, name);
     const dir = path.join(root, name);
     const stats = await fs.lstat(dir).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
       throw error;
     });
-    if (!stats) return;
-    if (!stats.isDirectory()) throw new Error(`${dir} is not a bundle's folder`);
-    await fs.rm(dir, { recursive: true, force: true });
+    if (stats && !stats.isDirectory()) throw new Error(`${dir} is not a bundle's folder`);
+    await removeConfig?.();
+    if (stats) await fs.rm(dir, { recursive: true, force: true });
   } finally {
     store.close();
   }

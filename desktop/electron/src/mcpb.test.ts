@@ -378,7 +378,7 @@ describe("two processes on one bundle store", () => {
     await removed;
     expect(fs.readdirSync(root)).toEqual([]);
   }, 30_000);
-  it.fails("#6791 a removal that waited for another process's install takes out the server it wrote too", async () => {
+  it("#6791 a removal that waited for another process's install takes out the server it wrote too", async () => {
     const config = path.join(codexHome, "server.txt");
     const second = await pausedReplacement();
     const removed = removeBundle(codexHome, "notes-search", 20_000, async () => fs.rmSync(config));
@@ -443,7 +443,7 @@ describe("a leftover that cannot be cleared", () => {
     expect(await listBundles(codexHome)).toEqual([]);
     expect(fs.readdirSync(root)).toEqual([]);
   });
-  it.skipIf(process.platform === "win32").fails("#6791 a removal fails when the bundles cannot be looked at", async () => {
+  it.skipIf(process.platform === "win32")("#6791 a removal fails when the bundles cannot be looked at", async () => {
     fs.chmodSync(codexHome, 0o000);
     try {
       await expect(removeBundle(codexHome, "notes-search")).rejects.toThrow(/EACCES/);
@@ -452,7 +452,7 @@ describe("a leftover that cannot be cleared", () => {
     }
     expect((await listBundles(codexHome)).map((entry) => entry.name)).toEqual(["notes-search"]);
   });
-  it.skipIf(process.platform === "win32").fails("#6791 a removal fails when an older folder of the same name in other capitals cannot be removed", async () => {
+  it.skipIf(process.platform === "win32")("#6791 a removal fails when an older folder of the same name in other capitals cannot be removed", async () => {
     // A store that ignores case, as on macOS and Windows: both names are one folder.
     if (!fs.existsSync(path.join(root, "Notes-Search"))) fs.symlinkSync("notes-search", path.join(root, "Notes-Search"));
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -471,7 +471,7 @@ describe("a leftover that cannot be cleared", () => {
       Object.defineProperty(process, "platform", platform);
     }
   });
-  it.fails("#6791 a removal keeps the folder when the server cannot be taken out, and takes the server out when the folder is gone", async () => {
+  it("#6791 a removal keeps the folder when the server cannot be taken out, and takes the server out when the folder is gone", async () => {
     await expect(removeBundle(codexHome, "notes-search", 100, async () => { throw new Error("config.toml was not saved"); })).rejects.toThrow(/not saved/);
     expect((await listBundles(codexHome)).map((entry) => entry.name)).toEqual(["notes-search"]);
     fs.rmSync(root, { recursive: true });

@@ -1645,7 +1645,20 @@ export function createMessageHandler({
         if (!home) throw new Error("ragon's home folder is unknown: HOME is not set");
         const places = { home: app.getPath("home"), desktop: knownFolder("desktop"), documents: knownFolder("documents"), downloads: knownFolder("downloads") };
         if (message.type === "mcpb/list") return mcpb.listBundles(home);
-        if (message.type === "mcpb/remove") return mcpb.removeBundle(home, String(message.name)).then(() => null);
+        const writeServer = async (name: string, value: mcpb.BundleServer | null) => {
+          const reply = await server.request("config/batchWrite", {
+            edits: [{ keyPath: `mcp_servers.${name}`, value, mergeStrategy: "replace" }],
+            filePath: null, expectedVersion: null, reloadUserConfig: true,
+          }) as { result?: unknown; error?: { message?: string } };
+          if (reply.error || reply.result === undefined) {
+            throw new Error(reply.error?.message ?? "could not save the bundle's server configuration");
+          }
+        };
+        if (message.type === "mcpb/remove") {
+          const name = String(message.name);
+          await mcpb.removeBundle(home, name, undefined, () => writeServer(name, null));
+          return null;
+        }
         if (message.type === "mcpb/pick") {
           const chosen = await dialog.showOpenDialog(own, { title: "Install an MCP bundle", properties: ["openFile"], filters: [{ name: "MCP bundles", extensions: ["mcpb"] }] });
           const file = chosen.canceled ? null : chosen.filePaths[0] ?? null;
@@ -1661,15 +1674,7 @@ export function createMessageHandler({
         const values = typeof message.values === "object" && message.values !== null && !Array.isArray(message.values) ? message.values : {};
         // Checked on the command installBundle fills in from the file as it reads it then, not on an earlier read.
         const fetching = (command: string) => offline(null, `this bundle's command, ${command},`);
-        const saveConfig = async ({ name, server: bundleServer }: { name: string; server: mcpb.BundleServer }) => {
-          const reply = await server.request("config/batchWrite", {
-            edits: [{ keyPath: `mcp_servers.${name}`, value: bundleServer, mergeStrategy: "replace" }],
-            filePath: null, expectedVersion: null, reloadUserConfig: true,
-          }) as { result?: unknown; error?: { message?: string } };
-          if (reply.error || reply.result === undefined) {
-            throw new Error(reply.error?.message ?? "could not save the bundle's server configuration");
-          }
-        };
+        const saveConfig = (installed: { name: string; server: mcpb.BundleServer }) => writeServer(installed.name, installed.server);
         const installed = await mcpb.installBundle(picked.file, home, places, {
           expected: picked.name, values, replace: message.replace === true, fetching, saveConfig,
         });

@@ -421,7 +421,7 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
                 <button className="link-button" onClick={() => void act("config/mcpServer/reload", {})}>Read the servers again</button>
               </div>
             )}
-            {mcpBundles.available() ? <McpBundles client={client} config={config} airgapped={props.airgapped} notice={notice} onChanged={() => { setChanged(true); load(); void loadServers(); }} /> : null}
+            {mcpBundles.available() ? <McpBundles config={config} airgapped={props.airgapped} notice={notice} onChanged={() => { setChanged(true); load(); void loadServers(); }} /> : null}
           </>
         ) : null}
         {props.tab === "apps" ? (

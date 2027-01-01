@@ -1,18 +1,17 @@
 // MCP bundles installed from a file, in Skills and tools › MCP servers (specs/DREAMFERENCE_RAGON_DESKTOP.md
 // §16 B45). Install from a file opens a file dialog in the main process, which reads the bundle's
 // manifest; it is shown first (name, author, the command it runs, the settings it asks for, whether a
-// signature is attached), and only Install unpacks it (main process, `mcpb/install`) and adds its server
-// to config.toml through `config/batchWrite`. Remove takes the server out of config.toml and deletes
-// the bundle's folder. The desktop app only: a browser on `ragon web` has no main process to unpack into.
+// signature is attached), and only Install unpacks it and adds its server to config.toml
+// (`mcpb/install`). Remove takes the server out of config.toml and deletes the bundle's folder
+// (`mcpb/remove`). The main process does both, under one lock. The desktop app only: a browser on `ragon web` has no main process to unpack into.
 
 import { useCallback, useEffect, useState } from "react";
 
 import { mcpBundles, type BundleSummary, type InstalledBundle } from "./bridge";
-import { bundleRemoval, commandLine, configuredServer, formValues, initialForm, missingSettings, sizeText, type BundleForm } from "./mcpbundleform";
-import type { RpcClient } from "./rpc";
+import { commandLine, configuredServer, formValues, initialForm, missingSettings, sizeText, type BundleForm } from "./mcpbundleform";
 
-export function McpBundles(props: { client: RpcClient; config: unknown; airgapped?: boolean; notice: (error: unknown) => void; onChanged: () => void }) {
-  const { client, notice, onChanged } = props;
+export function McpBundles(props: { config: unknown; airgapped?: boolean; notice: (error: unknown) => void; onChanged: () => void }) {
+  const { notice, onChanged } = props;
   const [installed, setInstalled] = useState<InstalledBundle[] | null>(null);
   const [picked, setPicked] = useState<{ token: string; file: string; summary: BundleSummary } | null>(null);
   const [form, setForm] = useState<BundleForm>({});
@@ -57,7 +56,6 @@ export function McpBundles(props: { client: RpcClient; config: unknown; airgappe
   const remove = async (bundle: InstalledBundle) => {
     if (!window.confirm(`Remove ${bundle.displayName}? Its server leaves config.toml and its folder is deleted:\n\n${bundle.dir}`)) return;
     try {
-      await client.request("config/batchWrite", bundleRemoval(bundle.name));
       await mcpBundles.remove(bundle.name);
       refresh();
       onChanged();

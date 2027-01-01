@@ -73,12 +73,11 @@ describe("McpBundles", () => {
     await mount();
     expect(host.textContent).toContain("by Example Co");
     await click("Remove");
-    expect(request).toHaveBeenCalledWith("config/batchWrite", expect.anything());
     expect(remove).toHaveBeenCalledWith("demo");
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
-  it.fails("#6791 leaves config.toml to the main process, which holds the bundles, when a removal is refused", async () => {
+  it("#6791 leaves config.toml to the main process, which holds the bundles, when a removal is refused", async () => {
     vi.spyOn(bridge.mcpBundles, "list").mockResolvedValue([installedBundle]);
     vi.spyOn(bridge.mcpBundles, "remove").mockRejectedValue(new Error("another MCP bundle is being installed"));
     vi.stubGlobal("confirm", vi.fn(() => true));

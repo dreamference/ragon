@@ -1293,7 +1293,12 @@ const cases = {
   },
   "mcpb/remove": async (f) => {
     await seedInstalledBundle(f);
+    const save = vi.spyOn(f.server, "request").mockResolvedValueOnce({ result: {} });
     return [{ name: bundleName }, value(null, () => {
+      expect(save).toHaveBeenLastCalledWith("config/batchWrite", {
+        edits: [{ keyPath: `mcp_servers.${bundleName}`, value: null, mergeStrategy: "replace" }],
+        filePath: null, expectedVersion: null, reloadUserConfig: true,
+      });
       expect(fs.existsSync(path.join(f.agent, "mcpb", bundleName))).toBe(false);
     })];
   },
@@ -2166,7 +2171,7 @@ it("applies a turn's file undo for the window that holds its composer", async ()
   expect(commands).toHaveBeenLastCalledWith(write, f.home);
 });
 
-it.fails("#6791 a Remove that waits for a replacement takes out the server the replacement wrote, with its folder", async () => {
+it("#6791 a Remove that waits for a replacement takes out the server the replacement wrote, with its folder", async () => {
   const f = fixture();
   await seedInstalledBundle(f);
   const token = await pickBundle(f);
