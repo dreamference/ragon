@@ -275,6 +275,10 @@ const REASONS: &[(&str, &str)] = &[
     ("ragon web is not reachable", "ragon web is not reachable"),
     ("ragon web closed the connection", "ragon web closed the connection"),
     ("the agent's server stopped", "the agent's server stopped"),
+    ("signal-cli exited", "signal-cli stopped"),
+    ("signal-cli did not answer", "signal-cli did not answer in time"),
+    ("could not write to signal-cli", "signal-cli took no request"),
+    ("Untrusted identity", "Signal does not trust the other side's identity key"),
 ];
 
 /// Why another program refused something, for this program's log: a sentence written here, never the

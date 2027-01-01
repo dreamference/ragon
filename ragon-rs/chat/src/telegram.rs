@@ -84,8 +84,7 @@ impl ApiError {
             || lower.contains("message_thread_invalid")
     }
 
-    /// For the log: what kind of refusal it is, then Telegram's own words as `log_reason` leaves them.
-    /// About a message it could not read it quotes the message, so there the kind is all.
+    /// For the log: what kind of refusal it is. Telegram's own words may quote the message or name the chat.
     fn for_log(&self) -> String {
         let kind = if self.retry_after.is_some() {
             "rate limit"
@@ -94,11 +93,11 @@ impl ApiError {
         } else if self.is_topic_gone() {
             "topic gone"
         } else if self.description.contains("can't parse") {
-            return "[unreadable format]".to_string();
+            "unreadable format"
         } else {
             "refused"
         };
-        format!("[{kind}] {}", ragon_log::log_reason(&self.description))
+        format!("[{kind}]")
     }
 }
 

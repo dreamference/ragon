@@ -1072,7 +1072,7 @@ impl Daemon {
                 let starting = self.agent.as_ref().and_then(|a| a.starting);
                 if starting == Some(call) {
                     if let Some(error) = error {
-                        self.note_error(format!("ragon web could not reach the agent's server: {error}"));
+                        self.note_error(format!("ragon web could not reach the agent's server: {}", ragon_log::log_reason(&error)));
                         self.disconnect().await;
                         return;
                     }
@@ -1090,7 +1090,7 @@ impl Daemon {
                     self.carry_out(actions).await;
                 } else if let Some(error) = error {
                     // A message the policy refused: say so in the journal; the conversation goes on.
-                    self.note_error(format!("ragon web refused a message: {error}"));
+                    self.note_error(format!("ragon web refused a message: {}", ragon_log::log_reason(&error)));
                 }
             }
             Incoming::Message(message) => {
@@ -1242,7 +1242,7 @@ impl Daemon {
             Ok((thread, answer)) => self.say_in_group(&group, Some(&thread), answer.trim(), tag).await,
             Err(agent::NoAnswer::Sealed) => {}
             Err(agent::NoAnswer::Failed(error)) => {
-                self.note_error(format!("a question in a Signal group got no answer: {error}"));
+                self.note_error(format!("a question in a Signal group got no answer: {}", ragon_log::log_reason(&error)));
                 self.say_in_group(&group, None, "I could not answer that.", tag).await;
             }
         }
@@ -1278,7 +1278,7 @@ impl Daemon {
                 true
             }
             Err(err) => {
-                self.note_error(format!("could not send to a Signal group: {err}"));
+                self.note_error(format!("could not send to a Signal group: {}", ragon_log::log_reason(&err)));
                 false
             }
         }
@@ -1403,7 +1403,7 @@ impl Daemon {
                 if let Some(aci) = self.owner()
                     && let Err(err) = self.signal.call("updateContact", json!({ "recipient": aci, "expiration": DISAPPEARING_S })).await
                 {
-                    self.note_error(format!("could not set disappearing messages: {err}"));
+                    self.note_error(format!("could not set disappearing messages: {}", ragon_log::log_reason(&err)));
                 }
                 self.send_text(&Styled::plain("Paired. Ask me anything; /help lists what else I understand.")).await;
                 self.save_conversation();
@@ -1454,13 +1454,13 @@ impl Daemon {
         if let Some(line) = replaces.filter(|line| self.config.delivery == Delivery::Edit && attachments.is_empty() && !line.broken && line.edits <= STATUS_EDITS) {
             match self.signal.call("send", rpc::as_edit(params.clone(), line.timestamp)).await {
                 Ok(result) => return rpc::sent_timestamp(&result).or(Some(line.timestamp)),
-                Err(err) => self.note_error(format!("could not replace the status line, sending the message instead: {err}")),
+                Err(err) => self.note_error(format!("could not replace the status line, sending the message instead: {}", ragon_log::log_reason(&err))),
             }
         }
         match self.signal.call("send", params).await {
             Ok(result) => Some(rpc::sent_timestamp(&result).unwrap_or_else(now_ms)),
             Err(err) => {
-                self.note_error(format!("could not send to Signal: {err}"));
+                self.note_error(format!("could not send to Signal: {}", ragon_log::log_reason(&err)));
                 None
             }
         }
@@ -1505,7 +1505,7 @@ impl Daemon {
         line.edits += 1;
         let timestamp = line.timestamp;
         if let Err(err) = self.signal.call("send", rpc::as_edit(params, timestamp)).await {
-            self.note_error(format!("could not edit the answer's message; the answer will come whole: {err}"));
+            self.note_error(format!("could not edit the answer's message; the answer will come whole: {}", ragon_log::log_reason(&err)));
             if let Some(line) = self.status.as_mut() {
                 line.broken = true;
             }
@@ -1889,7 +1889,7 @@ impl Daemon {
             let bytes = match fetched {
                 Ok(bytes) => bytes,
                 Err(err) => {
-                    self.note_error(format!("an attachment could not be read ({}): {err}", attachment.id));
+                    self.note_error(format!("an attachment could not be read: {}", ragon_log::log_reason(&err)));
                     uploads.push(uploaded);
                     continue;
                 }
@@ -1906,7 +1906,7 @@ impl Daemon {
                     uploaded.text = saved.text;
                     uploaded.path = Some(saved.path);
                 }
-                Err(err) => self.note_error(format!("could not save {name} in the thread's folder: {err}")),
+                Err(err) => self.note_error(format!("could not save an attachment in the thread's folder: {}", ragon_log::log_reason(&err))),
             }
             uploads.push(uploaded);
         }
@@ -2021,7 +2021,7 @@ impl Daemon {
             Ok(()) => self.status_unwritten.store(false, std::sync::atomic::Ordering::Relaxed),
             Err(err) => {
                 if !self.status_unwritten.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    eprintln!("ragon-signal: could not write its status, so `ragon signal status` shows an old one: {}", ragon_log::log_reason(&err.to_string()));
+                    eprintln!("ragon-signal: could not write its status, so `ragon signal status` shows an old one: {}", err.kind());
                 }
             }
         }

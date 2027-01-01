@@ -818,7 +818,13 @@ fn run_status(args: &[String], host: &Host) -> i32 {
     };
     let status: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     let yes = |key: &str| status.get(key).and_then(serde_json::Value::as_bool).unwrap_or(false);
-    println!("Ragon over Signal{label}: {}", if active && yes("running") { "running" } else { "stopped" });
+    let state = match (active && yes("running"), status_age(&status, serve::now_ms())) {
+        (false, _) => "stopped".to_string(),
+        (true, Some(age)) if age < STATUS_FRESH_MS => "running".to_string(),
+        (true, Some(age)) => format!("old status: the bridge wrote it {} min {} s ago and may not answer now", age / 60_000, age / 1000 % 60),
+        (true, None) => "old status: it does not say when the bridge wrote it".to_string(),
+    };
+    println!("Ragon over Signal{label}: {state}");
     println!("  mode:              {}", status.get("mode").and_then(|v| v.as_str()).unwrap_or("?"));
     if let Some(user) = status.get("user").and_then(|v| v.as_str()) {
         println!("  answers with:      {user}'s ragon web");
@@ -861,11 +867,20 @@ pub fn stopped_text(unlinked: bool) -> &'static str {
     }
 }
 
+/// How long a status file counts as what the bridge does now: it writes one every few seconds.
+const STATUS_FRESH_MS: u64 = 30_000;
+
+/// How long ago the bridge wrote `status`, when it says so.
+fn status_age(status: &serde_json::Value, now_ms: u64) -> Option<u64> {
+    status.get("updatedMs").and_then(serde_json::Value::as_u64).map(|written| now_ms.saturating_sub(written))
+}
+
 /// One instance's line in `status` with several (§18.3): its name, mode, the user it serves,
 /// whether it runs, and its last owner message. The status file holds no account id and no text.
 pub fn status_line(instance: &Instance, status: Option<&serde_json::Value>, active: bool, unlinked: bool, now_ms: u64) -> String {
     let text = |key: &str| status.and_then(|s| s.get(key)).and_then(|v| v.as_str()).map(str::to_string);
     let running = active && status.and_then(|s| s.get("running")).and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let fresh = status.and_then(|s| status_age(s, now_ms)).is_some_and(|age| age < STATUS_FRESH_MS);
     let last = status
         .and_then(|s| s.get("lastOwnerMessageMs"))
         .and_then(serde_json::Value::as_u64)
@@ -876,7 +891,7 @@ pub fn status_line(instance: &Instance, status: Option<&serde_json::Value>, acti
         instance.name(),
         text("mode").unwrap_or_else(|| "?".to_string()),
         text("user").unwrap_or_else(|| "-".to_string()),
-        if running { "running" } else if active { "starting" } else if unlinked { "needs link" } else { "not running" },
+        if running && fresh { "running" } else if running { "old status" } else if active { "starting" } else if unlinked { "needs link" } else { "not running" },
     )
 }
 
