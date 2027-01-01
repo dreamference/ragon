@@ -3159,6 +3159,67 @@ mod tests {
         }
     }
 
+    fn answer_request(b: &mut Bridge, translator: &mut crate::agent::Translator, reply: Value, now: u64) -> Vec<Action> {
+        let messages = translator.read(&reply);
+        let [crate::agent::Translated::Event(event)] = messages.as_slice() else { panic!("expected one event") };
+        b.on_agent(event.clone(), now)
+    }
+
+    fn expect_interrupt(translator: &mut crate::agent::Translator, id: u64, actions: Vec<Action>) {
+        let interrupt = actions.into_iter().find(|action| matches!(action, Action::Interrupt { .. })).unwrap();
+        let Action::Interrupt { thread, turn } = interrupt else { unreachable!() };
+        translator.expect(&serde_json::json!(id), crate::agent::Pending::Interrupt { thread, turn });
+    }
+
+    fn two_interrupts_of_one_turn() -> (Bridge, crate::agent::Translator) {
+        let mut b = connected();
+        b.stream = true;
+        b.on_message(msg("question", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".into() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+        b.on_agent(AgentEvent::Delta { thread: "t1".into(), text: "partial answer".into() }, 0);
+        let mut translator = crate::agent::Translator::default();
+        expect_interrupt(&mut translator, 1, b.on_airgap(true, 1));
+        b.on_airgap(false, 2);
+        expect_interrupt(&mut translator, 2, b.on_message(msg("/stop", 2), 3));
+        (b, translator)
+    }
+
+    #[test]
+    fn only_the_owners_interrupt_reply_answers_the_stop() {
+        let (mut b, mut translator) = two_interrupts_of_one_turn();
+        let first = answer_request(&mut b, &mut translator, serde_json::json!({"id": 1, "result": {}}), 4);
+        assert!(notices(&first).is_empty(), "{first:?}");
+        let second = answer_request(&mut b, &mut translator, serde_json::json!({"id": 2, "result": {}}), 5);
+        assert_eq!(notices(&second), ["Stopped."]);
+    }
+
+    #[test]
+    fn interrupt_refusals_do_not_resume_a_withheld_stream() {
+        let (mut b, mut translator) = two_interrupts_of_one_turn();
+        let first = answer_request(&mut b, &mut translator, serde_json::json!({"id": 1, "error": {"message": "first refusal"}}), 4);
+        let tick = b.on_tick(10_000);
+        assert!(tick.is_empty(), "{tick:?}");
+        assert!(notices(&first).is_empty(), "{first:?}");
+
+        let second = answer_request(&mut b, &mut translator, serde_json::json!({"id": 2, "error": {"message": "second refusal"}}), 10_001);
+        assert_eq!(notices(&second), ["Could not stop it: second refusal"]);
+        let tick = b.on_tick(20_000);
+        assert!(tick.is_empty(), "{tick:?}");
+    }
+
+    #[test]
+    fn an_interrupted_start_error_is_reported_as_a_failure() {
+        let mut b = connected();
+        b.on_message(msg("question", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".into() }, 0);
+        b.on_message(msg("/stop", 2), 1);
+        let mut translator = crate::agent::Translator::default();
+        translator.expect(&serde_json::json!(1), crate::agent::Pending::StartTurn { thread: "t1".into() });
+        let done = answer_request(&mut b, &mut translator, serde_json::json!({"id": 1, "error": {"message": "interrupted"}}), 2);
+        assert_eq!(notices(&done), ["The answer failed: interrupted"]);
+    }
+
     #[test]
     fn a_question_opening_its_thread_when_the_connection_drops_is_asked_again() {
         let mut b = connected();
