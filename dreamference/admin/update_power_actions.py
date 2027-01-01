@@ -744,7 +744,8 @@ class AdminUpdatePowerActions:
             {
                 "ok": ok,
                 "state": "ok" if ok else "failed",
-                "detail": "" if ok else summary,
+                # An update can succeed and still leave something behind, such as the desktop app.
+                "detail": summary if not ok or WARNING_SIGN in summary else "",
                 "previousVersion": prev_ver,
                 "version": new_ver,
                 "at": int(time.time()),
