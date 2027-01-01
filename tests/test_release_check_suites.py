@@ -654,8 +654,8 @@ def test_the_workflow_checks_the_machine_first_and_everything_before_the_first_s
         "The candidate's node on this machine",
         "Every switch and tool, before the first suite",
         "Env-gated suites, switched on",
-        "Ask in the candidate's web page on the real engine",
         "Check packaged Admin entry on the disposable primaries",
+        "Ask in the candidate's web page on the real engine",
         "Stop the candidate's node",
     ]
     assert [n for n in names if n in order] == order

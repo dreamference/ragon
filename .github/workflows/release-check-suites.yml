@@ -168,11 +168,6 @@ jobs:
         env:
           PYTHONPATH: ${{ runner.temp }}/terminal-deps
         run: python3 scripts/release_check_suites.py
-      # Ask in the candidate's own web page and in its Admin, in a browser, answered by a real ragon-engine.
-      # The machine brings RAGON_ASK_ENGINE_PORT and RAGON_ASK_CONF_ARGS (the script's header). The stub of
-      # `start` is no engine: a machine without one fails here, and so does the release.
-      - name: Ask in the candidate's web page on the real engine
-        run: python3 scripts/release_check_suites.py --only web-candidate
       # Each case gets its own fresh primary in its own network namespace (accounts on; `local`: accounts off).
       # restart and cli must pass. company and local are known not to pass in 0.9.11 and ship so: there, and only
       # there, the one failure each is known for (exit 10: read from the test's report) is reported by name and
@@ -197,6 +192,12 @@ jobs:
             esac
           done
           exit "$failed"
+      # Ask in the candidate's own web page and in its Admin, in a browser, answered by a real ragon-engine.
+      # The machine brings RAGON_ASK_ENGINE_PORT and RAGON_ASK_CONF_ARGS (the script's header). The stub of
+      # `start` is no engine: a machine without one fails here, and so does the release;
+      # it comes last, so that such a machine still runs and reports everything above.
+      - name: Ask in the candidate's web page on the real engine
+        run: python3 scripts/release_check_suites.py --only web-candidate
       - name: Stop the candidate's node
         if: always()
         run: bash .github/scripts/release_check_machine.sh stop
