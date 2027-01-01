@@ -100,6 +100,31 @@ def test_the_ps_state_table_is_the_rust_one() -> None:
     assert ps_rows == rust_rows
 
 
+@pytest.mark.xfail(strict=True, reason="bug #2949: desktop locality text misstates Windows node-id access")
+@pytest.mark.parametrize(
+    ("path", "end", "expected"),
+    [
+        (
+            "docs/dev/desktop.md",
+            "The output is one JSON line",
+            "Windows accounts need read access to",
+        ),
+        (
+            "ragon-rs/src/auth/commands.rs",
+            "fn public_node_id()",
+            "only accounts permitted by the node-id ACL can read it via [`own_node_id`]",
+        ),
+    ],
+    ids=["desktop-docs", "launcher-comment"],
+)
+def test_windows_locality_text_describes_restricted_node_id_access(
+    path: str, end: str, expected: str
+) -> None:
+    """The Windows installer strips inherited access to node-id (#2949)."""
+    before, _, _ = (ROOT / path).read_text(encoding="utf-8").partition(end)
+    assert expected in before.split("\n")[-1 if path.endswith(".md") else -2]
+
+
 def test_the_record_install_ps1_writes_is_what_ragon_update_reads() -> None:
     writer = INSTALL[INSTALL.index("function Save-NodeRecord") :]
     writer = writer[: writer.index("\n}\n")]
