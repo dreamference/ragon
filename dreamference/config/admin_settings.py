@@ -12,6 +12,7 @@ from dreamference.config.admin_setting_field import Field
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 from dreamference.config.dreamference_config import DEFAULT_SPECULATIVE_TOKENS
 
+SPECULATIVE_TOKENS_KEY: Final[str] = "num_speculative_tokens"
 ENGLISH: Final[dict[str, str]] = {
     "noSection": "This section has no settings yet.",
     "unknownSection": "That section does not exist.",
@@ -27,7 +28,7 @@ SECTIONS: Final[dict[str, tuple[Field, ...]]] = {
     "server": (
         Field(
             "numSpeculativeTokens",
-            "num_speculative_tokens",
+            SPECULATIVE_TOKENS_KEY,
             "int:0..16",
             None,
             "Zero disables drafting. A positive depth applies to an explicit vLLM drafter. "
@@ -167,7 +168,7 @@ class AdminSettings:
         for key in field.table.split(".") if field.table else ():
             source = source.get(key, {}) if isinstance(source, dict) else {}
         stored = source.get(field.key, field.default) if isinstance(source, dict) else field.default
-        if field.key == "num_speculative_tokens" and stored is not None:
+        if field.key == SPECULATIVE_TOKENS_KEY and stored is not None:
             # Shown as the launch config reads it: text, a Boolean or a fraction becomes a whole number.
             try:
                 return int(stored)
