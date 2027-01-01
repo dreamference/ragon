@@ -439,7 +439,11 @@ class SweBenchCommand:
             + HOOK_SETS["issue-v1"]
             + ". Independent of --task-rules, which only asks",
         )
-        run.add_argument("--until", default=None, help="HH:MM after which no new instance starts")
+        run.add_argument(
+            "--until",
+            default=None,
+            help="HH:MM or an ISO 8601 date and time with a UTC offset to stop starting instances",
+        )
         run.add_argument(
             "--idle-minutes",
             type=float,

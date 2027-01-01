@@ -773,7 +773,11 @@ class SweBenchRunner:
         if refusal:
             _say(f"❌ Run {store.name}: {refusal}")
             return 1
-        end = cls.until_time(until)
+        try:
+            end = cls.until_time(until)
+        except ValueError:
+            _say("❌ --until takes HH:MM or an ISO 8601 date and time with a UTC offset.")
+            return 1
         # What a new run records; a resumed run keeps what its manifest says.
         requested: dict[str, Any] = {
             "code_index": code_index,
@@ -2016,13 +2020,18 @@ class SweBenchRunner:
         """The moment `--until` names.
 
         Args:
-            until: `HH:MM`, or None.
+            until: `HH:MM`, an ISO 8601 date and time with an offset, or None.
 
         Returns:
-            Optional[datetime]: The next such time, or None.
+            datetime | None: The next clock time, the exact date and time, or None.
         """
         if not until:
             return None
+        if "-" in until:
+            deadline = datetime.fromisoformat(until)
+            if deadline.tzinfo is None:
+                raise ValueError("the --until date requires a UTC offset")
+            return deadline.astimezone()
         hour, minute = (int(part) for part in until.split(":"))
         now = datetime.now().astimezone()
         candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
