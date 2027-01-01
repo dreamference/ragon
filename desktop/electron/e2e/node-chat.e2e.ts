@@ -22,12 +22,13 @@ import { completedAskAnswer } from "../../../scripts/qa/completed_ask_turn.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import readline from "node:readline";
 import { mode } from "./apps";
-import { confirmPrimary } from "./debug-port";
+import { answerFirstPrimary, closeDriven, confirmPrimary, expectSignedInAs, stopApp, welcomed, type DrivenApp } from "./debug-port";
 import { homeEnv } from "./node-bin";
+import { packagedExe, startApp } from "./real-app-session";
 
 const node = process.env.RAGON_E2E_NODE ?? "";
-test.skip(!node, "a real node only (set RAGON_E2E_NODE)");
 
 const VECTORS = path.join(__dirname, "..", "..", "..", "ragon-rs", "web", "vectors", "outgoing.json");
 
@@ -79,6 +80,7 @@ function freshRefusals(): Case[] {
 }
 
 test("G14: the packaged app asks the node a question and refuses ragon web's refused cases", async () => {
+  test.skip(!node, "a real node only (set RAGON_E2E_NODE)");
   test.setTimeout(420_000);
   const refusals = freshRefusals();
   expect(refusals.length).toBeGreaterThanOrEqual(10);
@@ -136,5 +138,88 @@ test("G14: the packaged app asks the node a question and refuses ragon web's ref
       clearTimeout(timer);
     }
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test.describe("candidate model", () => {
+  test.skip(process.env.RAGON_E2E_CANDIDATE_MODEL !== "1", "requires the candidate package and a resident engine");
+
+  for (const signedIn of [false, true]) {
+    test(`the packaged app completes Ask ${signedIn ? "signed in" : "without accounts"}`, async () => {
+      test.setTimeout(360_000);
+      const python = process.env.RAGON_E2E_ACCOUNTS_PYTHON;
+      const port = process.env.RAGON_E2E_ENGINE_PORT;
+      if (!python || !port || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) {
+        throw new Error("set RAGON_E2E_ACCOUNTS_PYTHON and RAGON_E2E_ENGINE_PORT for the candidate model proof");
+      }
+      const upstream = await fetch(`http://127.0.0.1:${port}/v1/models`, { signal: AbortSignal.timeout(10_000) });
+      expect(upstream.ok, "the resident engine answers /v1/models").toBe(true);
+      const catalogue = await upstream.json() as { data: { owned_by?: string }[] };
+      expect(catalogue.data.map((model) => model.owned_by)).toContain("ragon-engine");
+
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-candidate-node-"));
+      let service: ChildProcess | undefined;
+      let app: DrivenApp | null = null;
+      const creds = path.join(home, "creds");
+      try {
+        if (signedIn) {
+          fs.mkdirSync(creds, { mode: 0o700 });
+          const config = path.join(home, ".config", "dreamference");
+          fs.mkdirSync(config, { recursive: true });
+          fs.writeFileSync(path.join(config, "config.toml"), "[node]\nauth_enforce = true\n");
+        }
+        service = spawn(python, [path.join(__dirname, "real-accounts-gate.py"), port, ...(signedIn ? [creds] : [])], {
+          env: { ...process.env, ...homeEnv(home), DREAMFERENCE_ACCOUNTS_ENABLED: signedIn ? "1" : "0" },
+          stdio: ["ignore", "pipe", "inherit"],
+        });
+        const lines = readline.createInterface({ input: service.stdout! });
+        const url = await new Promise<string>((resolve, reject) => {
+          service!.once("error", reject);
+          service!.once("exit", (code) => reject(new Error(`the candidate gate exited (${code})`)));
+          lines.once("line", (line) => {
+            lines.close();
+            if (!/^GATE https:\/\/127\.0\.0\.1:\d+$/.test(line)) {
+              reject(new Error("the candidate gate did not announce a loopback URL"));
+              return;
+            }
+            resolve(line.slice(5));
+          });
+        });
+        app = await startApp(url, (clientHome) => {
+          welcomed(clientHome);
+          if (!signedIn) confirmPrimary(packagedExe(), url, clientHome);
+        });
+        const { page } = app;
+        const form = page.locator(".account-gate");
+        if (signedIn) {
+          const user = fs.readFileSync(path.join(creds, "user-user"), "utf8").trim();
+          const password = fs.readFileSync(path.join(creds, "user-pass"), "utf8").trim();
+          await answerFirstPrimary(page);
+          await form.locator("#account-username").fill(user);
+          await form.locator("#account-password").fill(password);
+          await form.locator("button[type=submit]").click();
+          await expectSignedInAs(page, user);
+        }
+
+        await expect(page.getByRole("button", { name: "Mode", exact: true })).toBeVisible({ timeout: 60_000 });
+        await expect(form).toHaveCount(0);
+        await mode(page, "Ask");
+        const composer = page.getByRole("textbox", { name: "Message", exact: true });
+        await composer.fill("Reply with exactly this uppercase word and no punctuation: PONG");
+        await composer.press("Enter");
+        const answer = page.locator(".item.agent");
+        await expect(answer).toHaveText("PONG", { timeout: 240_000 });
+        await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0, { timeout: 60_000 });
+        await expect(answer).toHaveText("PONG");
+        await expect(page.locator(".turn-error")).toHaveCount(0);
+      } finally {
+        try {
+          await closeDriven(app);
+        } finally {
+          if (service?.pid) await stopApp(service);
+          fs.rmSync(home, { recursive: true, force: true });
+        }
+      }
+    });
   }
 });

@@ -16,7 +16,7 @@ import { mode } from "./apps";
 import { activePortFiles, launchInHome, stopApp } from "./debug-port";
 import { homeEnv } from "./node-bin";
 import { appEnv, packagedExe, packagedRagon } from "./real-app-session";
-import { startStub, type Stub } from "./real-stub";
+import { startStub, userTexts, type Stub } from "./real-stub";
 
 test.skip(process.env.RAGON_REAL_E2E !== "1", "the packaged-app specs only (RAGON_REAL_E2E=1, after `npm run package`)");
 
@@ -118,6 +118,55 @@ test("both versions of an edited message reopen with their own history after a r
     await shows(page, ["alpha question", "beta question", "gamma question"]);
     await versions.getByRole("button", { name: "Next version" }).click();
     await shows(page, ["alpha question", "beta reworded"]);
+    await close();
+  } finally {
+    await closeAll();
+    await stub.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a fork from the first of two turns and its parent continue separately after restart", async () => {
+  test.fail(true, "tracker #6896: the packaged fork proof starts with a broken cutoff");
+  test.setTimeout(300_000);
+  const stub = await startStub((body) => `heard: ${asked(body).trim().split("\n").at(-1)}`);
+  const home = newHome();
+  const first = "fork test: common question";
+  const second = "fork test: parent question";
+  const forkNext = "fork test: continue the fork";
+  const parentNext = "fork test: continue the parent";
+  const historyFor = (prompt: string) => {
+    const request = stub.requests.find((body) => asked(body).trim().endsWith(prompt));
+    expect(request, `missing model request for ${prompt}`).toBeDefined();
+    return userTexts(request!).flatMap((text) => text.split("\n").filter((line) => line.startsWith("fork test: ")));
+  };
+  try {
+    let { page, close } = await open(home, stub);
+    await send(page, first, 1);
+    await send(page, second, 2);
+    const selected = () => page.locator(".thread-row.selected[data-thread-id]");
+    await expect(selected()).toHaveCount(1);
+    const parentId = await selected().getAttribute("data-thread-id");
+    const firstTurn = page.locator(".turn").first();
+    await firstTurn.hover();
+    await firstTurn.getByRole("button", { name: "Fork from here" }).click();
+    await shows(page, [first]);
+    await expect(selected()).toHaveCount(1);
+    await expect(selected()).not.toHaveAttribute("data-thread-id", parentId!);
+    const forkId = await selected().getAttribute("data-thread-id");
+    await close();
+
+    ({ page, close } = await open(home, stub));
+    const reopen = (id: string) => page.locator(`.thread-row[data-thread-id="${id}"] .thread`).click({ timeout: 60_000 });
+    await reopen(forkId!);
+    await shows(page, [first]);
+    await send(page, forkNext, 2);
+    expect(historyFor(forkNext)).toEqual([first, forkNext]);
+
+    await reopen(parentId!);
+    await shows(page, [first, second]);
+    await send(page, parentNext, 3);
+    expect(historyFor(parentNext)).toEqual([first, second, parentNext]);
     await close();
   } finally {
     await closeAll();
