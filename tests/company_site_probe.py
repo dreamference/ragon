@@ -15,6 +15,7 @@ from scripts import company_site as site
 
 ADDRESS = {name: address for name, (_, address) in site.PARTS.items()}
 SSH = 22
+MDNS = ("224.0.0.251", 5353)
 WAIT = 1.5
 
 
@@ -92,7 +93,35 @@ def subnets() -> dict[str, Any]:
     }
 
 
-CHECKS = {"subnets": subnets}
+def listen() -> None:
+    """Print what arrives on the mDNS group and port within WAIT of the last datagram."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as link:
+        link.bind(("", MDNS[1]))
+        group = socket.inet_aton(MDNS[0]) + bytes(4)
+        link.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, group)
+        link.settimeout(WAIT)
+        print("ready", flush=True)
+        while True:
+            try:
+                print(link.recv(100).decode(), flush=True)
+            except TimeoutError:
+                return
+
+
+def say(address: str, text: str) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as link:
+        link.sendto(text.encode(), (address, MDNS[1]))
+
+
+def multicast() -> dict[str, Any]:
+    listener = start("staff-2", "listen")
+    for address, text in ((MDNS[0], "to the group"), (ADDRESS["staff-2"], "to the computer")):
+        subprocess.run(inside("staff-1", "say", address, text), check=True)
+    heard, _ = listener.communicate(timeout=30)
+    return {"address": ADDRESS, "heard": heard.splitlines(), "drops": drops(3)}
+
+
+CHECKS = {"subnets": subnets, "multicast": multicast}
 
 if __name__ == "__main__":
     match sys.argv[1:]:
@@ -100,5 +129,9 @@ if __name__ == "__main__":
             serve(int(port))
         case ["connect", address, port]:
             connect(address, int(port))
+        case ["listen"]:
+            listen()
+        case ["say", address, text]:
+            say(address, text)
         case [name]:
             print(json.dumps(CHECKS[name]()))

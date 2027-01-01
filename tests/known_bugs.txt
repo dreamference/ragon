@@ -32,3 +32,4 @@
 6901 tests/test_night_shift_migrate.py::test_a_scheduled_night_records_why_it_could_not_start
 5515 tests/test_company_site.py::test_subnets_are_routed_and_the_firewall_logs_what_it_drops
 5515 tests/test_company_site.py::test_the_exit_code_of_the_command_is_passed_on
+5515 tests/test_company_site.py::test_multicast_does_not_pass_between_two_computers_of_one_subnet

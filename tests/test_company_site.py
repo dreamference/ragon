@@ -75,5 +75,20 @@ def test_subnets_are_routed_and_the_firewall_logs_what_it_drops() -> None:
     assert sorted(tcp, key=str) == sorted(expected, key=str)
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5515: multicast passes between the site's parts")
+def test_multicast_does_not_pass_between_two_computers_of_one_subnet() -> None:
+    seen = probe("multicast")
+
+    # The second datagram is the control: the same listener hears what is sent to it alone.
+    assert seen["heard"] == ["to the computer"]
+    assert {
+        "rule": "multicast",
+        "from": seen["address"]["staff-1"],
+        "to": "224.0.0.251",
+        "protocol": "udp",
+        "port": 5353,
+    } in seen["drops"]
+
+
 def test_the_exit_code_of_the_command_is_passed_on() -> None:
     assert in_site("sh", "-c", "exit 7").returncode == 7
