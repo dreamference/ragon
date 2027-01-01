@@ -4310,8 +4310,9 @@ fn worker_io_failure_is_retried_without_a_file_change() {
     let env = env(&host, &home, exe());
     index::run(&env, &docs, None, false).unwrap();
     let db = ragon_docs::config::db_path("documents");
-    let conn = ragon_docs::store::open_ro(&db).unwrap().unwrap();
-    let id: i64 = conn
+    // A connection for each look: a read holds the index, and the runs between must write it.
+    let open = || ragon_docs::store::open_ro(&db).unwrap().unwrap();
+    let id: i64 = open()
         .query_row("SELECT id FROM documents WHERE path='note.md'", [], |r| {
             r.get(0)
         })
@@ -4336,7 +4337,7 @@ fn worker_io_failure_is_retried_without_a_file_change() {
     )
     .unwrap();
     let row = || {
-        conn.query_row("SELECT status,(SELECT count(*) FROM chunks WHERE doc_id=d.id) FROM documents d WHERE id=?", [id], |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?))).unwrap()
+        open().query_row("SELECT status,(SELECT count(*) FROM chunks WHERE doc_id=d.id) FROM documents d WHERE id=?", [id], |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?))).unwrap()
     };
     assert_eq!(row(), ("unreadable".into(), 0));
     index::run(&env, &docs, None, false).unwrap();
@@ -4354,10 +4355,11 @@ fn copy_becomes_searchable_when_its_original_changes() {
     std::fs::copy(folder.join("note.md"), folder.join("note (1).md")).unwrap();
     let run = || index::run(&env, &docs, None, false).unwrap();
     run();
-    let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
-        .unwrap()
-        .unwrap();
     let status = || {
+        // Opened for each look: a read holds the index, and the run between must write it.
+        let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
+            .unwrap()
+            .unwrap();
         conn.query_row(
             "SELECT status FROM documents WHERE path='note (1).md'",
             [],
@@ -4411,8 +4413,9 @@ fn over_cap_scan_only_removes_deleted_documents() {
     let mut env = env(&host, &home, exe());
     index::run(&env, &docs, None, false).unwrap();
     let db = ragon_docs::config::db_path("documents");
-    let conn = ragon_docs::store::open_ro(&db).unwrap().unwrap();
     let counts = || {
+        // Opened for each look: a read holds the index, and the run between must write it.
+        let conn = ragon_docs::store::open_ro(&db).unwrap().unwrap();
         conn.query_row(
             "SELECT (SELECT count(*) FROM documents), (SELECT count(*) FROM chunks)",
             [],
