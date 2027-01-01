@@ -9,6 +9,7 @@ import gzip
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -1022,7 +1023,18 @@ def test_a_backup_round_trips_a_repository_with_a_commit(tmp_path, monkeypatch):
 @pytest.mark.parametrize("with_snapshot", [True, False])
 @pytest.mark.parametrize(
     "fault",
-    ["no repositories", "no database", "cut short", "no app.ini", "another commit", "a ref more"],
+    [
+        "no repositories",
+        "no database",
+        "cut short",
+        "no app.ini",
+        "another commit",
+        "a ref more",
+        "no objects",
+        "no refs folder",
+        "an empty object folder",
+        "a pack without its data",
+    ],
 )
 def test_backup_keeps_the_previous_set_when_the_dump_would_not_restore(
     tmp_path, monkeypatch, capsys, fault, with_snapshot
@@ -1048,8 +1060,30 @@ def test_backup_keeps_the_previous_set_when_the_dump_would_not_restore(
             with tarfile.open(target, "w:gz") as archive:
                 archive.add(repos_root, arcname="repos")
                 _add_member(archive, "forgejo-db.sql", FORGE_SQL)
+        elif fault in left_out:
+            with tarfile.open(target, "w:gz") as archive:
+                archive.add(
+                    repos_root,
+                    arcname="repos",
+                    filter=lambda member: (
+                        None if re.search(left_out[fault], member.name) else member
+                    ),
+                )
+                _add_member(archive, "forgejo-db.sql", FORGE_SQL)
+                _add_member(archive, "custom/conf/app.ini", b"[security]\nSECRET_KEY = kept\n")
         return done
 
+    # The refs are packed for these, so git still lists every one of them.
+    left_out = {
+        "no objects": r"demo\.git/objects(/|$)",
+        "no refs folder": r"demo\.git/refs(/|$)",
+        "an empty object folder": r"demo\.git/objects/.",
+        "a pack without its data": r"demo\.git/objects/pack/.*\.pack$",
+    }
+    if fault in left_out:
+        demo = ["git", "-C", str(repos_root / "owner" / "demo.git")]
+        subprocess.run([*demo, "pack-refs", "--all"], check=True)
+        subprocess.run([*demo, "repack", "-a", "-d", "-q"], check=True)
     if fault in {"another commit", "a ref more"}:
         # The live refs agree before and after the dump, and the dump still holds others.
         stale = tmp_path / "stale"
@@ -1071,6 +1105,10 @@ def test_backup_keeps_the_previous_set_when_the_dump_would_not_restore(
         "no app.ini": "the dump holds no app.ini",
         "another commit": "owner/demo: refs/heads/main",
         "a ref more": "owner/demo: refs/heads/gone (extra)",
+        "no objects": "the dump holds no objects folder for owner/demo",
+        "no refs folder": "the dump holds no refs folder for owner/demo",
+        "an empty object folder": "the dump lacks the object of owner/demo: refs/heads/main",
+        "a pack without its data": "the dump lacks the object of owner/demo: refs/heads/main",
     }
     assert said[fault] in capsys.readouterr().out
     assert ForgeBackup.check(previous) == 0
@@ -1109,6 +1147,40 @@ def test_a_backup_takes_every_dump_a_restore_takes(tmp_path, monkeypatch, ini):
         "owner/demo": 2,
         "owner/empty": 0,
         "owner/long": 1,
+    }
+    assert ForgeBackup.check(folder) == 0
+
+
+def test_a_backup_takes_packed_and_borrowed_objects(tmp_path, monkeypatch):
+    """Objects in packs, of both formats, and a repository that borrows another one's."""
+    repos_root, _ = _build_repositories(tmp_path)
+    owner = repos_root / "owner"
+    subprocess.run(
+        ["git", "init", "-q", "--bare", "--object-format=sha256", str(owner / "long.git")],
+        check=True,
+    )
+    _commit_to(owner / "long.git", "refs/heads/main", tree="--empty")
+    for name in ("demo", "long"):
+        folder = owner / f"{name}.git"
+        subprocess.run(["git", "-C", str(folder), "repack", "-a", "-d", "-q"], check=True)
+        assert list((folder / "objects" / "pack").glob("*.pack"))
+        # A later commit stays a file of its own beside the pack.
+        _commit_to(folder, "refs/heads/loose")
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", "--shared", str(owner / "demo.git"), str(owner / "b.git")],
+        check=True,
+    )
+    NodeIdentity.ensure()
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
+
+    folder = ForgeBackup.take()
+
+    assert folder is not None
+    refs = json.loads((folder / "manifest.json").read_text())["refs"]
+    assert {name: len(found) for name, found in refs.items()} == {
+        "owner/b": 2,
+        "owner/demo": 2,
+        "owner/long": 2,
     }
     assert ForgeBackup.check(folder) == 0
 

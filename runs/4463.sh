@@ -28,7 +28,7 @@ status=1
 work=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/home"
-# Require all 25 cases: the three nodes, and every backup, restore and move that must be refused.
+# Require all 34 cases: the three nodes, and every backup, restore and move that must be refused.
 if (cd "$root" && HOME="$work/home" PYTHONPATH="$root" "$python" -B -m pytest -q \
     -p no:cacheprovider --basetemp "$work/nodes" tests/test_forge_three_nodes.py \
     tests/test_forge_backup.py::test_restore_refuses_database_repositories_missing_from_the_dump \
@@ -36,10 +36,11 @@ if (cd "$root" && HOME="$work/home" PYTHONPATH="$root" "$python" -B -m pytest -q
     tests/test_forge_backup.py::test_a_repository_still_being_migrated_blocks_neither_backup_nor_restore \
     tests/test_forge_backup.py::test_backup_keeps_the_previous_set_when_the_dump_would_not_restore \
     tests/test_forge_backup.py::test_a_backup_takes_every_dump_a_restore_takes \
+    tests/test_forge_backup.py::test_a_backup_takes_packed_and_borrowed_objects \
     tests/test_forge_backup.py::test_a_refused_backup_in_the_second_of_the_last_one_leaves_that_one \
     tests/test_forge_move.py::test_a_hand_over_whose_set_is_refused_ships_nothing_and_unfreezes \
     tests/test_forge_move.py::test_a_move_whose_set_is_refused_sends_nothing_and_unfreezes) \
-    >"$work/log" 2>&1 && grep -q '^25 passed' "$work/log"; then
+    >"$work/log" 2>&1 && grep -q '^34 passed' "$work/log"; then
     result=PASS
     status=0
 fi

@@ -250,6 +250,18 @@ def stub_dump(monkeypatch, refs):
         "forgejo-db.sql": sql,
         "app.ini": b"APP_NAME = forge\n",
         **{f"repos/{name}.git/HEAD": b"ref: refs/heads/main\n" for name in names},
+        # Each ref is a file, and so is its object, as in a repository that was never packed.
+        **{
+            f"repos/{name}.git/{path}": b"x"
+            for one in refs
+            if one
+            for name, found in one.items()
+            for path in (
+                "objects/info/packs",
+                "refs/heads/.keep",
+                *(f"objects/{sha[:2]}/{sha[2:]}" for sha in found.values()),
+            )
+        },
     }
 
     def dump(cls, arguments, timeout=0):
