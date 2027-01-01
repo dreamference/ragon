@@ -26,7 +26,12 @@ const say = <T>(window: string, message: SendQueueMessage) => hub.sends.handle(w
 const put = (window: string, id: string, more: Partial<QueuedMessage> = {}) => say<SendTurn>(window, { type: "send-queue/put",
   message: { id, chat: CHAT, account: "a", incognito: false, message: true, words: id, files: [], about: null, ...more } }).then((turn) => { turns.push(id); return turn; });
 const settle = (window: string, id: string, error?: string | null) => say<Settled>(window, { type: "send-queue/settle", id, ...(error === undefined ? {} : { error }) });
-const take = async (window: string) => (await say<ReturnedMessage[]>(window, { type: "send-queue/take" })).map(({ id, error }) => [id, error]);
+/** As a page does it: it takes them, asks which it may put back, and says when it has. */
+const take = async (window: string) => {
+  const back = await say<ReturnedMessage[]>(window, { type: "send-queue/take" });
+  for (const done of [false, true]) if (back.length) expect(await restore(window, back, done)).toEqual(back.map(({ id }) => id));
+  return back.map(({ id, error }) => [id, error]);
+};
 const told = (window: string) => hub.state(window).returned === true;
 const request = (id: string, method = "turn/start", threadId = CHAT) => ({ id: 7, method, params: { threadId, input: [], clientUserMessageId: id } });
 /** Sends it, and answers the id the server sees. */
@@ -266,6 +271,16 @@ it("gives a message again when its page is loaded again while it puts it back, a
   const back = await say<ReturnedMessage[]>("1", { type: "send-queue/take" });
   expect(await restore("1", late, true)).toEqual([]);
   expect(await restore("1", back)).toEqual(["A"]);
+});
+
+it("gives a message again to the page that was refused it, when the composer is back there (#7013)", async () => {
+  const late = await offered["the answer to its own message"]();
+  takeOver();
+  expect(await restore("1", late)).toEqual([]);
+  hub.show("1", CHAT, true);
+  expect([told("1"), hub.sends.busy]).toEqual([true, true]);
+  expect(await take("1")).toEqual([["A", "refused"]]);
+  expect(hub.sends.busy).toBe(false);
 });
 
 it("lets a page put a message back once, and no other window while it does (#7013)", async () => {
