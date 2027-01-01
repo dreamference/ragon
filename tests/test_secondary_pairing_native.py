@@ -288,6 +288,56 @@ def test_a_used_request_whose_key_is_gone_is_closed_and_the_next_run_pairs(pair)
     assert pair.follows() == pair.id and not pair.record().exists()
 
 
+def _service_key(pair):
+    """The service key this node holds, once its primary's store knows it as this node's."""
+    path = pair.home / ".config/dreamference/service-key"
+    assert path.stat().st_mode & 0o077 == 0
+    key = path.read_text().strip()
+    holder = pair.service.store.verify_key(key)
+    assert holder is not None and holder["username"] == AccountsStore.service_name(NODE)
+    return key
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6457: it asks for no key")
+def test_a_node_whose_account_was_reserved_gets_its_service_key(pair):
+    """#6457: and one that follows its primary already, without a key, gets it the same way."""
+    store = pair.service.store
+    store.ensure_service_account(NODE)
+    command = pair.requested()
+    pair.approve()
+    code, text = _end(command)
+    assert code == 0 and "without a service key" not in text, text
+    first = _service_key(pair)
+    # As paired by an earlier release, which brought none; the admin removes that pairing first.
+    with store.db:
+        store.db.execute("DELETE FROM keys WHERE key_name = 'node'")
+    (pair.home / ".config/dreamference/service-key").unlink()
+    NodePairing.record_path(NODE).unlink()
+    assert pair.follows() == pair.id
+    command = pair.requested()
+    pair.approve()
+    code, text = _end(command)
+    assert code == 0 and MEMBER in text, text
+    assert _service_key(pair) != first and pair.follows() == pair.id
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6457: it asks for no key")
+def test_a_service_key_that_could_not_be_written_comes_with_the_next_run(pair):
+    """#6457: the primary gives it once."""
+    place = pair.home / ".config/dreamference/service-key"
+    (place / "x").mkdir(parents=True)
+    command = pair.requested()
+    pair.approve()
+    code, text = _end(command)
+    assert code == 1 and "service key could not be stored here" in text and MEMBER not in text, text
+    (place / "x").rmdir()
+    place.rmdir()
+    code, text = _end(pair.command(), "")
+    assert code == 0 and MEMBER in text, text
+    _service_key(pair)
+    assert not pair.record().exists()
+
+
 def test_an_expired_request_changes_nothing(pair):
     command = pair.requested()
     pair.clock[0] += PENDING_TTL_S + 1

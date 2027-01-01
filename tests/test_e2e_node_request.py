@@ -488,3 +488,25 @@ def test_a_used_request_whose_key_was_removed_says_how_to_pair_again(world, memb
     code, text = command.end()
     assert code == 0 and MEMBER in text, text
     _assert_one_member(world)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6457: a failed write loses the key")
+def test_a_service_key_that_could_not_be_written_comes_with_the_next_run(world, monkeypatch):
+    monkeypatch.setattr(AccountsMigrate, "advertise", classmethod(lambda cls: None))
+    store = world.service.store
+    AccountsMigrate.migrate(store, world.node["primary"], [NODE_ID])
+    key = world.home / ".config/dreamference/service-key"
+    key.mkdir()  # No file can take its place.
+
+    command = _request(world)
+    command.code()
+    world.approve()
+    code, text = command.end()
+    assert code == 1 and MEMBER not in text, text
+    assert "could not be stored here" in text and "An admin can make a new one" not in text, text
+    assert world.left_over() == ["pairing-completion.json", "pairing-request.json"]
+    key.rmdir()
+    code, text = Command(world).end()
+    assert code == 0 and MEMBER in text, text
+    _assert_one_member(world)
+    assert store.verify_key(key.read_text().strip())["username"] == store.service_name(NODE_ID)

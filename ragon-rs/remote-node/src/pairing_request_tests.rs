@@ -174,13 +174,15 @@ type Answer = Result<(u16, String), Fault>;
 /// A primary that gives these answers in turn, and presses Ctrl-C before the ones that say so.
 #[derive(Default)]
 struct Table {
+    /// Runs as the answer to `/complete` arrives.
+    at_complete: Option<Box<dyn Fn()>>,
     answers: RefCell<VecDeque<(&'static str, Answer)>>,
     calls: RefCell<Vec<(String, Value)>>,
 }
 
 impl Table {
     fn new(answers: Vec<(&'static str, Answer)>) -> Table {
-        Table { answers: RefCell::new(answers.into()), calls: RefCell::default() }
+        Table { at_complete: None, answers: RefCell::new(answers.into()), calls: RefCell::default() }
     }
 
     fn sent(&self, path: &str) -> Vec<Value> {
@@ -193,6 +195,9 @@ impl Wire for Table {
         self.calls.borrow_mut().push((format!("{method} {path}"), fields.clone()));
         let (expected, answer) = self.answers.borrow_mut().pop_front().unwrap_or_else(|| panic!("no answer for {method} {path}"));
         assert!(format!("{method} {path}").ends_with(expected), "{method} {path} is not {expected}");
+        if let Some(change) = self.at_complete.as_ref().filter(|_| path.ends_with("/complete")) {
+            change();
+        }
         answer.map(|(status, body)| (status, json::parse(&body).unwrap()))
     }
 }
@@ -586,6 +591,158 @@ fn a_forgotten_request_makes_no_member_without_the_primarys_key() {
         } else {
             assert!(code == Some(0) && said.contains("now a member"), "{said}");
         }
+    }
+}
+
+const SERVICE: &str = "sk-ragon-abc_DEF-123";
+
+fn service_key(machine: &Machine) -> PathBuf {
+    machine.home.join(".config/dreamference/service-key")
+}
+
+/// The machine's record, as its file holds it with these fields more.
+fn recorded(machine: &Machine, fields: &str) -> Record {
+    machine.record().save(&machine.home).unwrap();
+    let path = Record::path(&machine.home);
+    let Value::Object(mut whole) = json::parse(&std::fs::read_to_string(&path).unwrap()).unwrap() else { panic!("no object") };
+    let Value::Object(more) = json::parse(fields).unwrap() else { panic!("no object") };
+    whole.retain(|(name, _)| more.iter().all(|(other, _)| other != name));
+    whole.extend(more);
+    private_file::write(&path, Value::Object(whole).to_json().as_bytes()).unwrap();
+    machine.saved().unwrap()
+}
+
+fn kept_key(machine: &Machine) -> bool {
+    std::fs::read_to_string(Record::path(&machine.home)).is_ok_and(|text| text.contains(SERVICE))
+}
+
+fn with_service_key() -> Answer {
+    ok(200, format!(r#"{{"status":"completed","id":"{REQUEST}","service_key":"{SERVICE}"}}"#))
+}
+
+fn approval(complete: Answer) -> Vec<(&'static str, Answer)> {
+    vec![("/prepare", ok(200, prepared("approved", &primary_key(PRIMARY, NODE)))), ("/complete", complete)]
+}
+
+fn finished(machine: &Machine, table: &Table, record: Record) -> (i32, String) {
+    part(machine, "", false, |mut flow| flow.finish(table, record, false))
+}
+
+/// Tracker #6457.
+#[test]
+#[ignore = "bug #6457"]
+fn the_approval_brings_this_nodes_service_key() {
+    for former in [None, Some("sk-ragon-former")] {
+        let machine = Machine::new();
+        machine.record().save(&machine.home).unwrap();
+        if let Some(key) = former {
+            private_file::write(&service_key(&machine), key.as_bytes()).unwrap();
+        }
+        let table = Table::new(approval(with_service_key()));
+        let (code, said) = finished(&machine, &table, machine.record());
+        assert!(code == 0 && !said.contains("without a service key"), "{said}");
+        assert_eq!(text(&table.sent("/complete")[0], "service_key"), "wanted");
+        assert!(table.sent("/prepare")[0].get("service_key").is_none());
+        assert_eq!(std::fs::read_to_string(service_key(&machine)).unwrap(), format!("{SERVICE}\n"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(service_key(&machine)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(machine.saved(), None);
+    }
+    // A primary that gives none, or something else: the pairing stands, and the admin's command is named.
+    for given in ["", r#","service_key":"sk-ragon-a\nb""#] {
+        let machine = Machine::new();
+        let answer = ok(200, format!(r#"{{"status":"completed","id":"{REQUEST}"{given}}}"#));
+        let (code, said) = finished(&machine, &Table::new(approval(answer)), machine.record());
+        assert!(code == 0 && said.contains("`ragon-admin node user key ragon-node-11111111 --name node`"), "{said}");
+        assert!(!service_key(&machine).exists());
+    }
+}
+
+/// Tracker #6457: the primary gives the key once.
+#[test]
+#[ignore = "bug #6457"]
+fn a_service_key_that_could_not_be_written_is_installed_by_the_next_run() {
+    let machine = Machine::new();
+    machine.record().save(&machine.home).unwrap();
+    std::fs::create_dir_all(service_key(&machine).join("x")).unwrap();
+    let (code, said) = finished(&machine, &Table::new(approval(with_service_key())), machine.record());
+    assert!(code == 1 && said.contains("service key could not be stored here") && !said.contains("now a member"), "{said}");
+    assert!(primary_pin::path(&machine.home).exists() && kept_key(&machine));
+    std::fs::remove_dir_all(service_key(&machine)).unwrap();
+    let again = Table::new(vec![("/prepare", ok(200, prepared("completed", &primary_key(PRIMARY, NODE))))]);
+    finished(&machine, &again, machine.saved().unwrap());
+    assert_eq!(std::fs::read_to_string(service_key(&machine)).unwrap(), format!("{SERVICE}\n"));
+    assert!(!kept_key(&machine), "it is kept in one place only");
+}
+
+/// Tracker #6457: also a pairing that is not confirmed here yet.
+#[test]
+#[ignore = "bug #6457"]
+fn a_service_key_is_used_only_once_this_node_follows_its_primary() {
+    let mut machine = Machine::new();
+    machine.full_disk = true;
+    machine.record().save(&machine.home).unwrap();
+    assert_eq!(finished(&machine, &Table::new(approval(with_service_key())), machine.record()).0, 1);
+    assert!(!service_key(&machine).exists() && kept_key(&machine));
+
+    // Another primary is chosen as the answer arrives, or before the next run.
+    let (pin, other) = (primary_pin::path(&machine.home), primary_key("other-primary", NODE));
+    let choose = move || primary_pin::keep(&pin, &other, Some(NODE), || Ok(())).unwrap();
+    choose();
+    run(&machine, "", false);
+    assert!(!service_key(&machine).exists() && !kept_key(&machine));
+
+    let machine = Machine::new();
+    machine.record().save(&machine.home).unwrap();
+    let (pin, other) = (primary_pin::path(&machine.home), primary_key("other-primary", NODE));
+    let choose = move || primary_pin::keep(&pin, &other, Some(NODE), || Ok(())).unwrap();
+    let table = Table { at_complete: Some(Box::new(choose)), ..Table::new(approval(with_service_key())) };
+    assert_eq!(finished(&machine, &table, machine.record()).0, 1);
+    assert!(!service_key(&machine).exists() && !kept_key(&machine));
+}
+
+/// Tracker #6457: a node paired before gets its key with a new approval of the same primary.
+#[test]
+#[ignore = "bug #6457"]
+fn a_node_that_follows_a_primary_may_ask_only_that_one_for_its_service_key() {
+    let own = authority();
+    let (port, asked) = gate(&own, &own.pem, PRIMARY, PRIMARY);
+    let may = |machine: &Machine| part(machine, "", false, |flow| flow.available(Some(NODE.into()), None)).0;
+    let machine = Machine::new();
+    let follow = |primary| primary_pin::keep(&primary_pin::path(&machine.home), &primary_key(primary, NODE), Some(NODE), || Ok(())).unwrap();
+    follow("other-primary");
+    assert_eq!(may(&machine), Ok(Some(NODE.into())));
+    let (code, said) = run(&machine, &format!("127.0.0.1:{port}\n"), false);
+    assert!(code == 1 && said.contains("follows another primary (other-primary)"), "{said}");
+    assert!(!asked.lock().unwrap().iter().any(|line| line.contains("pairing")), "nothing was asked for");
+    // An installer asks for no key, and a node that holds one needs none.
+    assert_eq!(run(&machine, "", true), (0, String::new()));
+    assert_eq!(part(&machine, "", false, |flow| flow.joining().run(false)).1, format!("{NOT_ALONE}\n"));
+    private_file::write(&service_key(&machine), SERVICE.as_bytes()).unwrap();
+    assert_eq!(may(&machine), Err(NOT_ALONE.into()));
+}
+
+/// Tracker #6457: such a request that expires leaves the node with its primary, and is no success.
+#[test]
+#[ignore = "bug #6457"]
+fn an_expired_request_for_a_service_key_leaves_the_node_with_its_primary() {
+    for (gone, held) in [(false, false), (true, false), (false, true)] {
+        let mut machine = Machine::new();
+        machine.gone = gone;
+        let pin = primary_pin::path(&machine.home);
+        primary_pin::keep(&pin, &primary_key(PRIMARY, NODE), Some(NODE), || Ok(())).unwrap();
+        if held {
+            private_file::write(&service_key(&machine), SERVICE.as_bytes()).unwrap();
+        }
+        let record = recorded(&machine, r#"{"followed_before":true}"#);
+        let table = Table::new(vec![("/prepare", ok(404, "{}"))]);
+        let (code, said) = part(&machine, "", false, |mut flow| flow.over(&table, record));
+        assert!(pin.exists(), "{said}");
+        assert_eq!(code.is_none(), !held, "{said}");
+        assert_eq!(said.contains("That request expired."), !held, "{said}");
     }
 }
 

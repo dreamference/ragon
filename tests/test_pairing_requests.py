@@ -1260,6 +1260,55 @@ def test_a_service_key_is_used_only_once_the_pairing_is_confirmed(
     assert pair.service.store.verify_key(key) is not None
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6457: a failed write loses the key")
+@pytest.mark.parametrize("migrated", [True, False], ids=["follows", "alone"])
+@pytest.mark.parametrize("resume", [False, True], ids=["again", "resumed"])
+def test_a_service_key_that_could_not_be_written_is_installed_by_the_next_run(
+    resume, migrated, completion_pair, monkeypatch, clock, caplog
+):
+    pair = completion_pair
+    if migrated:
+        _migrated(pair, monkeypatch)
+    _approve(pair)
+    installed = []
+    monkeypatch.setattr(PairingCompletion, "_install_certificate", installed.append)
+
+    def full_disk(_key):
+        raise OSError("no space left on device")
+
+    with _node_home(monkeypatch, pair.secondary_home):
+        with monkeypatch.context() as failing:
+            failing.setattr(ServiceKey, "write", full_disk)
+            assert not _complete_on_the_secondary(pair, failing), "the key is not in use"
+        assert len(installed) == 1, "only this answer brings the certificate"
+        assert ServiceKey.read() is None and _kept_keys() == ["pairing-completion.json"]
+        assert NodeSettings.pinned_primary() == pair.primary_id
+        assert "An admin can make a new one" not in caplog.text, "the key is still here"
+        clock[0] += GRANT_TTL_S + 1
+        assert _complete_on_the_secondary(pair, monkeypatch, resume=resume)
+        key = ServiceKey.read()
+        assert key is not None and _kept_keys() == ["service-key"]
+    assert pair.service.store.verify_key(key) is not None
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6457: a failed write loses the key")
+def test_a_service_key_that_could_not_be_staged_is_still_installed(completion_pair, monkeypatch):
+    pair, save = completion_pair, PairingCompletion._save_attempt
+    _migrated(pair, monkeypatch)
+    _approve(pair)
+
+    def no_staging(path, attempt):
+        if "service_key" in attempt:
+            raise OSError("no space left on device")
+        save(path, attempt)
+
+    monkeypatch.setattr(PairingCompletion, "_save_attempt", staticmethod(no_staging))
+    with _node_home(monkeypatch, pair.secondary_home):
+        assert _complete_on_the_secondary(pair, monkeypatch)
+        key = ServiceKey.read()
+    assert key is not None and pair.service.store.verify_key(key) is not None
+
+
 def _mint_and_revoke_elsewhere(store, name):
     """Another program mints this account's key and takes it back; False when the store is taken."""
     with closing(sqlite3.connect(store.path, timeout=0)) as other:
@@ -1293,21 +1342,49 @@ def test_a_first_service_key_is_looked_up_and_made_in_one_step(completion_pair, 
     assert store.first_node_key(node) is None
 
 
-def test_a_node_that_registers_gets_no_key_beside_an_earlier_one(completion_pair, monkeypatch):
+def _reserve_elsewhere(store, node, *, keyed):
+    """Another program makes this node's account; False when the store is taken."""
+    name = AccountsStore.service_name(node)
+    with closing(sqlite3.connect(store.path, timeout=0)) as other:
+        try:
+            with other:
+                other.execute(
+                    "INSERT INTO users (user_id, username, username_lower, password_hash, role,"
+                    " service, must_change, created) VALUES ('elsewhere', ?, ?, '', 'user', 1, 0, 1)",
+                    (name, name),
+                )
+        except sqlite3.OperationalError as error:
+            assert "locked" in str(error)
+            return False
+    return not keyed or _mint_and_revoke_elsewhere(store, name)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6457: the account and its key are two steps")
+@pytest.mark.parametrize("keyed", [False, True], ids=["reserved", "keyed-and-revoked"])
+def test_a_node_that_registers_gets_no_key_beside_an_earlier_one(completion_pair, keyed):
     store = completion_pair.service.store
     node = "88888888-8888-4888-8888-888888888888"
-    ensure, got_in = store.ensure_service_account, []
+    looked, got_in = [], []
 
-    def ensure_late(node_id):
-        account = ensure(node_id)
-        if not got_in:
-            got_in.append(_mint_and_revoke_elsewhere(store, account["username"]))
-        return account
+    def after_the_look(statement):
+        if looked and not got_in:
+            got_in.append(_reserve_elsewhere(store, node, keyed=keyed))
+        if "FROM users" in statement:
+            looked.append(statement)
 
-    monkeypatch.setattr(store, "ensure_service_account", ensure_late)
-    status, answer = _request(completion_pair.service, NODES_PATH, {"node_id": node})
-    assert status == 201 and got_in == [True]
-    assert "key" not in answer
+    store.db.set_trace_callback(after_the_look)
+    try:
+        status, answer = _request(completion_pair.service, NODES_PATH, {"node_id": node})
+    finally:
+        store.db.set_trace_callback(None)
+    (earlier,) = got_in
+    assert status in (200, 201)
+    assert ("key" in answer) is not earlier, "the account was there first, or this request made it"
+    assert answer["created"] is not earlier
+    if not earlier:
+        assert store.verify_key(answer["key"])["username"] == store.service_name(node)
+    again = _request(completion_pair.service, NODES_PATH, {"node_id": node})
+    assert again[0] == 200 and "key" not in again[1]
 
 
 def test_a_migrated_secondary_paired_the_old_way_gets_its_key_once_its_old_pairing_is_removed(
