@@ -496,7 +496,6 @@ def _refusing_lego(monkeypatch, dns_name, first=ARI_REFUSAL, second=None):
             "Could not validate ARI 'replaces' field :: requester account did not request the "
             "certificate being replaced by this order",
             id="live",
-            marks=pytest.mark.xfail(strict=True, reason="bug #5708: live ARI refusal is missed"),
         ),
     ],
 )

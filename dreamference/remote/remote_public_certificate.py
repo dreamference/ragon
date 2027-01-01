@@ -82,9 +82,12 @@ SECRET_WORD: Final[str] = "token"
 LEGO_NAME: Final[str] = "lego"
 # The CA's 403 when the hint lego sends with a renewal (ARI `replaces`) names a certificate that
 # another ACME account got; only this refusal is ordered once more without the hint.
-ARI_NOT_OURS: Final[str] = (
+ARI_NOT_OURS: Final[tuple[str, ...]] = (
     "Could not validate ARI replaces field: requester account did not request the certificate "
-    "being replaced by this order"
+    "being replaced by this order",
+    "acme: error: 403 :: urn:ietf:params:acme:error:unauthorized :: "
+    "Could not validate ARI 'replaces' field :: requester account did not request the certificate "
+    "being replaced by this order",
 )
 NOT_AFTER: Final[str] = "notAfter"
 ISSUER_FIELDS: Final[tuple[str, str]] = ("organizationName", "commonName")
@@ -501,7 +504,9 @@ class RemotePublicCertificate:
         result = cls._run(cls.lego_argv(binary, command, staging, account_id), env=cls.lego_env())
         certificate = cls.files(dns_name, staging)[0]
         unchanged = False
-        if result.returncode != 0 and ARI_NOT_OURS in f"{result.stderr}{result.stdout}":
+        if result.returncode != 0 and any(
+            refusal in f"{result.stderr}{result.stdout}" for refusal in ARI_NOT_OURS
+        ):
             LOG.warning(
                 "⚠️  The CA refused the renewal hint (another ACME account got the certificate in "
                 "use): ordering once more without the hint."
