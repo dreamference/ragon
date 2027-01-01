@@ -73,7 +73,10 @@ def command(*args, data=None, check=True, timeout=30):
 
 def docker(*args, **kwargs):
     """Call the selected host's local Docker daemon."""
-    return command(*DOCKER, *args, **kwargs)
+    check = kwargs.pop("check", True)
+    result = command(*DOCKER, *args, check=False, **kwargs)
+    require(not check or result.returncode == 0, f"docker {args[0]} exited {result.returncode}")
+    return result
 
 
 def eventually(label, probe, seconds=75):
@@ -270,14 +273,16 @@ class Fixture:
             f"FROM {SERVER_IMAGE}\nLABEL local.token-proof={self.name}\n"
             "RUN apt-get update && apt-get install -y --no-install-recommends "
             "qemu-user libfaketime && rm -rf /var/lib/apt/lists/*\n"
-            "COPY --chmod=0555 clock.sh /clock.sh\n"
+            "COPY clock.sh /clock.sh\n"
         )
-        (context / "clock.sh").write_text(
+        clock = context / "clock.sh"
+        clock.write_text(
             "#!/bin/sh\n"
             "export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1\n"
             "export FAKETIME=+25h FAKETIME_DONT_FAKE_MONOTONIC=1\n"
             'exec /usr/bin/qemu-x86_64 /go/bin/netbird-server "$@"\n'
         )
+        clock.chmod(0o555)
         id_file = self.path / "clock-id"
         # BuildKit writes the immutable ID to its receipt. A unique tag keeps the image
         # addressable on daemons using the containerd image store.
