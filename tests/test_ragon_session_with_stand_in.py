@@ -395,9 +395,7 @@ def test_a_worktree_sessions_edit_reaches_the_checkout_only_with_apply(ragon, mo
         saved = (codex_home / "config.toml").read_text(encoding="utf-8")
         trust = f'\n[projects."{project}"]\ntrust_level = "trusted"\n'
         assert trust in saved, saved
-        with started_session(
-            ragon, model, root=root, config=saved.replace(trust, "\n")
-        ) as session:
+        with started_session(ragon, model, root=root, config=saved.replace(trust, "\n")) as session:
             session.submit(f"{RUN} pwd; echo second >> notes.txt")
             session.wait_for(lambda: len(model.tool_outputs()) == 1, "result of the edit")
             session.pause(3)

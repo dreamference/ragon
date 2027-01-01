@@ -44,7 +44,6 @@ def _spec(
     return path
 
 
-
 def test_0913_notes_explain_runner_removal_and_manual_client_setup(notes):
     rendered = notes.render(Path(ROOT, "specs", "DREAMFERENCE_RELEASE_0.9.13.md"))
     assert any(

@@ -142,7 +142,9 @@ def _assert_row_rendered(
             marker = strings["fc.measured" if cell["kind"] == "M" else "fc.estimated"]
             assert marker in tr_text, f"{code}: missing {field} kind marker"
             if field == "conversations" and "default_without_paging" in cell:
-                default_label = f"{cell['default_without_paging']}</span> {strings['fc.by_default']}"
+                default_label = (
+                    f"{cell['default_without_paging']}</span> {strings['fc.by_default']}"
+                )
                 assert default_label in tr_text
                 assert strings["fc.with_paging"] in tr_text
         else:

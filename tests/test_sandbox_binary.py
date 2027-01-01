@@ -1,5 +1,6 @@
-"""What the sandbox of the built `ragon` refuses: real commands under `ragon sandbox`, and the
-patches of a `ragon exec` turn whose model is scripted.
+"""What the sandbox of the built `ragon` refuses, in real commands and scripted patches.
+
+The commands run under `ragon sandbox`; the patches come from a `ragon exec` turn whose model is scripted.
 
 The binary under test is `RAGON_BIN`, else the installed one, with a throwaway HOME and CODEX_HOME.
 The folders live under /var/tmp, because the workspace-write sandbox lets commands write to /tmp.
@@ -171,7 +172,9 @@ def test_a_patch_whose_write_fails_leaves_the_file_as_it_was(box):
         file_limit=limit,
     )
     assert "Failed to write file" in told, told
-    assert first.read_bytes() == b"new\n", told  # the control: the patch did run, up to the full file
+    assert first.read_bytes() == b"new\n", (
+        told
+    )  # the control: the patch did run, up to the full file
     after = full.read_bytes()
     assert after == before, f"{len(before)} bytes before, {len(after)} after: {told}"
 
