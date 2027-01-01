@@ -186,7 +186,7 @@ def test_only_the_apple_silicon_client_is_routed_to_the_mac() -> None:
 def test_intel_mac_desktop_install_guide_names_feature_limits() -> None:
     guide = (ROOT / "docs" / "apps" / "desktop" / "install.md").read_text(encoding="utf-8")
     mac_section = guide.split("## On a Mac (preview)", 1)[1].split("\n## ", 1)[0]
-    assert "Remote control and Desk work are unavailable on Intel Macs." in mac_section
+    assert "Remote control and Desk work are not supported on Intel Macs." in mac_section
 
 
 def test_the_release_workflows_pass_the_choice_through() -> None:
