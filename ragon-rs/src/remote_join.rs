@@ -2257,16 +2257,26 @@ fn refuse_another_network(state: &Management, bundle: &Bundle, primary: bool) ->
     }
 }
 
-/// Ends a client's old connection and sees that it ended: `netbird up` on one that is still connected
-/// says "Already connected", ignores the key and exits 0.
-fn disconnect(netbird: &str, before: &Management, within: Duration) -> Result<(), String> {
-    let done = Command::new(netbird).arg("down").status().map_err(|error| error.to_string())?;
+/// Ends the old connection, a client's or the primary's, and sees that it ended: `netbird up` on one
+/// that is still connected says "Already connected", ignores the key and exits 0.
+fn disconnect(netbird: &str, before: &Management, primary: bool, within: Duration) -> Result<(), String> {
+    let done = Command::new(netbird).arg("down").output().map_err(|error| error.to_string())?;
     // `netbird down` fails on a client that is not up: there the status alone counts.
-    let ended = (done.success() || *before == Management::Disconnected)
+    let ended = (done.status.success() || *before == Management::Disconnected)
         && until(netbird, within, |state| *state == Management::Disconnected) == Management::Disconnected;
-    ended.then_some(()).ok_or_else(|| {
-        "`netbird down` did not end NetBird's old connection, so the one-time key was not used and this computer is not enrolled. When `netbird status` says it is disconnected, join again with a new code".into()
-    })
+    if ended {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&done.stderr);
+    let said = if said.trim().is_empty() { String::new() } else { format!(" ({})", said.trim()) };
+    let (outcome, again) = if primary {
+        ("this node did not join its own network", "run `ragon node remote setup` again")
+    } else {
+        ("this computer is not enrolled", "join again with a new code")
+    };
+    Err(format!(
+        "`netbird down` did not end NetBird's old connection{said}, so the one-time key was not used and {outcome}. When `netbird status` says it is disconnected, {again}"
+    ))
 }
 
 /// `netbird up` with the one-time key, once the client and its service are in place. A client's join
@@ -2277,11 +2287,7 @@ fn join_overlay(netbird: &str, home: &Path, bundle: &Bundle, peer_name: Option<&
     // Only a connection to this node's own management is ended for that.
     let before = settled_management(netbird, within.min(SETTLE));
     refuse_another_network(&before, bundle, peer_name.is_some())?;
-    if peer_name.is_none() {
-        disconnect(netbird, &before, within.min(SETTLE))?;
-    } else {
-        let _ = Command::new(netbird).arg("down").status().map_err(|error| error.to_string())?;
-    }
+    disconnect(netbird, &before, peer_name.is_some(), within.min(SETTLE))?;
     let key_file = if peer_name.is_some() {
         write_primary_key(home, &bundle.setup_key)?
     } else {
@@ -3922,7 +3928,6 @@ esac
     /// Tracker #6144: `netbird up` on the connection that stayed would ignore the key and exit 0.
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6144"]
     fn the_primarys_join_stops_when_its_old_connection_does_not_end() {
         for (fault, reason) in [("stuck", "service is not up"), ("deaf", "netbird status")] {
             let root = tempfile::tempdir().unwrap();
