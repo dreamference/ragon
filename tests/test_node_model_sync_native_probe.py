@@ -191,3 +191,35 @@ def test_a_received_model_replaces_a_damaged_blob(tmp_path):
 
     assert NodeModelSync._merge(staging, hub) == (1, 0)
     assert (hub / blob).read_bytes() == b"complete weights"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6274: a damaged plain snapshot is kept")
+@pytest.mark.parametrize(
+    ("cached", "linked"),
+    [(b"short", False), (b"corrupt weights!", False), (b"short", True)],
+)
+def test_a_received_plain_snapshot_replaces_a_damaged_file(tmp_path, cached, linked):
+    revision = Path("models--org--m", "snapshots", "a" * 40)
+    snapshot = revision / "nested" / "model.safetensors"
+    staging, hub = tmp_path / "staging", tmp_path / "hub"
+    received, target = staging / snapshot, hub / snapshot
+    complete = b"complete weights"
+    received.parent.mkdir(parents=True)
+    received.write_bytes(complete)
+    target.parent.mkdir(parents=True)
+    blob = hub / revision.parts[0] / "blobs" / sha256(complete).hexdigest()
+    if linked:
+        blob.parent.mkdir()
+        blob.write_bytes(cached)
+        try:
+            target.symlink_to(Path("../../..") / "blobs" / blob.name)
+        except OSError as error:
+            pytest.skip(f"cannot create fixture symlink: {error}")
+    else:
+        target.write_bytes(cached)
+
+    assert NodeModelSync._merge(staging, hub) == (1, 0)
+    assert target.read_bytes() == complete
+    assert not target.is_symlink()
+    if linked:
+        assert blob.read_bytes() == cached
