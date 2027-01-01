@@ -47,7 +47,8 @@ def test_home_fixture_relocates_paths_under_a_symlink(tmp_path, tmp_path_factory
     monkeypatch.setattr(config, "IMPORTED_CACHE", alias / ".cache", raising=False)
     with monkeypatch.context() as nested_patch:
         conftest._isolate_home.__wrapped__(tmp_path_factory, nested_patch, [])
-        assert config.IMPORTED_CACHE == pathlib.Path.home() / ".cache"
+        moved = config.IMPORTED_CACHE
+        assert moved == pathlib.Path.home() / ".cache"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the Windows simulation runs on Linux")
