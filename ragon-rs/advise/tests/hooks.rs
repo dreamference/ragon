@@ -2619,3 +2619,31 @@ fn old_untracked_files_do_not_trigger_a_review_without_a_prompt_snapshot() {
     read_only_turn_ends(&b, written(&old));
     assert_eq!(asked(&stub), 1);
 }
+
+#[test]
+fn a_finding_on_a_shell_created_file_in_the_cut_middle_is_passed_on() {
+    let name = "middle file.txt";
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.replace("src/parser.py", name)]);
+    let mut b = session_box(&stub);
+    b.env.wait = Duration::from_secs(8);
+    git(&b.dir, &["init", "--quiet"]);
+    std::fs::write(b.dir.join(".gitignore"), "advisor/\nrollout.jsonl\n").unwrap();
+    git(&b.dir, &["add", ".gitignore"]);
+    commit(&b.dir, "initial");
+    session_starts(&b, "startup");
+
+    let status = std::process::Command::new("sh").current_dir(&b.dir)
+        .args(["-c", r#"printf 'new\n' > "$1""#, "sh", name]).status().unwrap();
+    assert!(status.success());
+    for end in ["aaa.txt", "zzz.txt"] {
+        std::fs::write(b.dir.join(end), "changed line\n".repeat(2_000)).unwrap();
+    }
+    let reply = hook(&b, Event::Stop, &turn_lines(), false);
+    let sent = packets(&stub);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].1.contains("aaa.txt") && sent[0].1.contains("characters cut"));
+    assert!(!sent[0].1.contains(name));
+    let block: Value = serde_json::from_str(&reply.expect("the clipped shell file must count")).unwrap();
+    assert_eq!(block["decision"], "block");
+    assert!(block["reason"].as_str().unwrap().contains("middle file.txt:12"));
+}
