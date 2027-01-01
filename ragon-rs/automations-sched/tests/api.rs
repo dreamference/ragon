@@ -1190,13 +1190,24 @@ fn assert_discard_refused_with_markers(run: &str, renames: &[(&str, &str)], with
     if without_head {
         std::fs::remove_file(bare.join("HEAD")).unwrap();
     }
+    let rename_marker = |from: &str, to: &str| {
+        let from = bare.join(from);
+        let to = bare.join(to);
+        // Use a distinct name so a case-insensitive lookup cannot turn the rename into a no-op.
+        let intermediate = from.with_file_name("case-test-intermediate");
+        std::fs::rename(&from, &intermediate).unwrap();
+        std::fs::rename(&intermediate, &to).unwrap();
+        assert!(std::fs::read_dir(to.parent().unwrap())
+            .unwrap()
+            .any(|entry| entry.unwrap().file_name() == to.file_name().unwrap()));
+    };
     for (name, other) in renames {
-        std::fs::rename(bare.join(name), bare.join(other)).unwrap();
+        rename_marker(name, other);
     }
 
     assert_discard_refused(&rig, run, &repo, &wt, folder);
     for (name, other) in renames.iter().rev() {
-        std::fs::rename(bare.join(other), bare.join(name)).unwrap();
+        rename_marker(other, name);
     }
     std::fs::write(bare.join("HEAD"), head).unwrap();
     assert_eq!(git_cmd(&bare, &["rev-parse", "recoverable"]), commit);
