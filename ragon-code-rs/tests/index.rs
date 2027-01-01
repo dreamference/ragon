@@ -2895,3 +2895,92 @@ fn index_runs_the_executing_indexers_only_with_exact() {
         "scip-dotnet was not run:\n{exact}{log}"
     );
 }
+
+/// Owns the sentinel and the private manager's session command for a lifecycle case.
+#[cfg(target_os = "linux")]
+struct LifecycleSession {
+    parent: std::process::Child,
+    session: std::process::Child,
+}
+
+#[cfg(target_os = "linux")]
+impl LifecycleSession {
+    fn start(cli: &Cli, extra: &[(&str, PathBuf)]) -> Self {
+        let mut parent = Command::new("sleep").arg("300").spawn().unwrap();
+        let pid = parent.id().to_string();
+        let session = cli
+            .command_with(&["session", "--parent-pid", &pid], extra)
+            .spawn();
+        let session = session.unwrap_or_else(|error| {
+            let _ = parent.kill();
+            let _ = parent.wait();
+            panic!("start fixture session: {error}");
+        });
+        Self { parent, session }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LifecycleSession {
+    fn drop(&mut self) {
+        let _ = self.parent.kill();
+        let _ = self.parent.wait();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while self.session.try_wait().is_ok_and(|status| status.is_none()) {
+            if std::time::Instant::now() >= deadline {
+                let _ = self.session.kill();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = self.session.wait();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn lifecycle_wait(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    while !done() {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    true
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[should_panic(expected = "#7231: early supervisor failure looks like progress")]
+fn index_lifecycle_telemetry_reports_supervisor_failure_before_execution() {
+    let _env = env();
+    if plan::Tools::find().codebase_memory.is_none() {
+        missing("codebase-memory");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    cli.write("geom.c", "int square(int x) { return x * x; }\n");
+    let repo = git_repo(&cli.repo);
+    std::fs::create_dir_all(repo.state_dir().join("supervisor.lock")).unwrap();
+    let codex = cli.home.join(".ragon");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::write(codex.join("config.toml"), "[features]\ntelemetry = true\n").unwrap();
+    let _session = LifecycleSession::start(&cli, &[]);
+    assert!(lifecycle_wait(12, || cli
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| line.starts_with("GET /metrics "))));
+    let building = repo.state_dir().join("code_index.building");
+    let reported = lifecycle_wait(6, || !building.exists() && cli.log().contains("failed"));
+    let log = cli.log();
+    assert!(
+        !log.contains(&cli.repo.to_string_lossy()[..]) && !log.contains("int square"),
+        "{log}"
+    );
+    assert!(
+        reported && !repo.state_dir().join("code_index.running").exists(),
+        "#7231: early supervisor failure looks like progress: {log}"
+    );
+}
