@@ -16,6 +16,12 @@ from dreamference.runner import clean_browser_installer as installer_mod
 from dreamference.vllm_server import HostSafetySetup
 
 
+@pytest.fixture(autouse=True)
+def _no_host_macos_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pin a test gets does not depend on the Mac it runs on."""
+    monkeypatch.setattr(installer_mod.platform, "mac_ver", lambda: ("", ("", "", ""), ""))
+
+
 def _build_cft_zip(
     zip_path: Path,
     *,
