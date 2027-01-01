@@ -1625,6 +1625,24 @@ fn pair_node_dir(label: &str) -> Result<Option<PathBuf>, String> {
     Ok(None)
 }
 
+/// Whether the Matrix bridge in DIR is set up: by its `matrix.json`, as the bridge itself tells. Its
+/// folder says nothing: the install makes one for every sidecar, closed to other accounts.
+///
+/// # Errors
+/// It cannot be told, or what is there is no bridge's setup.
+fn matrix_bridge_set_up(dir: &Path) -> std::io::Result<bool> {
+    match dir.join("matrix.json").metadata() {
+        Ok(file) if file.is_file() => Ok(true),
+        Ok(_) => Err(std::io::Error::other("matrix.json is not a file")),
+        // Windows says "not found" also below something that is not a folder.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => match dir.metadata() {
+            Ok(found) if !found.is_dir() => Err(std::io::Error::other("its folder is not a folder")),
+            _ => Ok(false),
+        },
+        Err(err) => Err(err),
+    }
+}
+
 /// [`run_pair`] with the user's profile ([`user_profile`]) and the Signal private-writer
 /// capability flag given, so tests choose where the user's key is and, on any platform, can
 /// exercise the refusal on a platform without a writer ([`create_secret_file`]: Unix and Windows).
@@ -1714,12 +1732,14 @@ async fn run_pair_with_primary(
                 return Ok(Outcome::done(1));
             }
         };
-        // A node where Matrix was never set up has no folder for its bridge, and gets none here.
-        let set_up = |root: &PathBuf| {
-            kind != "matrix" || !matches!(root.join(id).symlink_metadata(), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
-        };
-        if let Some(root) = node_root.filter(set_up) {
-            if let Err(why) = ragon_chat::bindings::write_primary(&root.join(id), &primary.gate, &primary.node_name(), authority) {
+        if let Some(root) = node_root {
+            let dir = root.join(id);
+            // The bot to pair with may be another machine's: a Matrix bridge nobody set up here is left alone.
+            let set_up = if kind == "matrix" { matrix_bridge_set_up(&dir) } else { Ok(true) };
+            let prepared = set_up.and_then(|yes| {
+                if yes { ragon_chat::bindings::write_primary(&dir, &primary.gate, &primary.node_name(), authority) } else { Ok(()) }
+            });
+            if let Err(why) = prepared {
                 writeln!(io.out, "Could not prepare the supervised {label} bridge ({why}). Check the node setup{} and retry.",
                     if cfg!(windows) { " from an elevated prompt" } else { "" })?;
                 return Ok(Outcome::done(1));
