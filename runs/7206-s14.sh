@@ -30,11 +30,11 @@ if [[ ! -r "${RAGON_NAMES_TEST_FAKETIME:-}" ]]; then
 fi
 
 if [[ -z "${RAGON_NAMES_TEST_BINARY:-}" ]]; then
-    if [[ -z "${CARGO_TARGET_DIR:-}" ]]; then
-        scratch=$(mktemp -d)
-        export CARGO_TARGET_DIR="$scratch"
-    fi
-    cargo build --manifest-path ragon-rs/names/Cargo.toml --bin ragon-names-service
+    scratch=$(mktemp -d)
+    # The parent launcher's manifest needs the Codex workspace.
+    cp -R ragon-rs/names ragon-rs/node-locator "$scratch/"
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/target}"
+    cargo build --manifest-path "$scratch/names/Cargo.toml" --bin ragon-names-service
     export RAGON_NAMES_TEST_BINARY="$(realpath "$CARGO_TARGET_DIR")/debug/ragon-names-service"
 fi
 if [[ -z "${PYTHON:-}" && -x .venv/bin/python ]]; then
