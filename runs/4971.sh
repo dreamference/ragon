@@ -2,7 +2,8 @@
 # Run script of #4971 (timing and hermetic tests): the package's named tests, twenty times in a row
 # beside a bounded load. est_minutes=60
 # A build host with the pinned submodule, the development Python environment, node and Cargo; no person
-# and nothing outside is asked. PYTHON names the interpreter; WORK_DIR keeps the export and the logs.
+# and nothing outside is asked. PYTHON names the interpreter; WORK_DIR keeps the export and the logs (each run's
+# rounds are in a new folder there, so no earlier run is counted).
 # ROUNDS (20) is the number of rounds, LOAD (two for each core, at most 32) the number of busy loops
 # beside them, LIMIT_S (5400) the time all the rounds may take together.
 # On Linux the netbird test passes before its fix too: only Windows shows that one red. The causes of #4351 (the
@@ -56,7 +57,7 @@ rust_names=(
 )
 
 # The checkout under test, exported into the pinned workspace.
-mkdir -p "$work/rounds"
+mkdir -p "$work" && kept=$(mktemp -d "$work/rounds.XXXXXX") || exit 1
 "$python" - "$work" <<'PY' || { echo "The workspace could not be prepared"; exit 1; }
 import shlex
 import sys
@@ -94,8 +95,24 @@ for _ in $(seq "$load"); do
     loops="$loops $!"
 done
 echo "$rounds rounds beside $load busy loops on $cores cores"
+# limited SECONDS COMMAND...: the command and what it started end at the limit. macOS has no `timeout`.
 limited() {
-    if command -v timeout > /dev/null; then timeout -k 10 "$@"; else shift; "$@"; fi
+    if timeout --version 2> /dev/null | grep -q GNU; then timeout -k 10 "$@"; return; fi
+    "$python" - "$@" <<'PY'
+import os
+import signal
+import subprocess
+import sys
+
+child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, start_new_session=True)
+try:
+    code = child.wait(float(sys.argv[1]))
+except subprocess.TimeoutExpired:
+    os.killpg(child.pid, signal.SIGKILL)
+    child.wait()
+    sys.exit(124)
+sys.exit(code if code >= 0 else 128 - code)
+PY
 }
 export -f tests
 export work
@@ -103,7 +120,7 @@ started=$SECONDS done_rounds=0 bad=0
 for round in $(seq "$rounds"); do
     left=$((limit - (SECONDS - started)))
     if ((left < 1)); then echo "The time limit of $limit s ended the rounds"; bad=1; break; fi
-    log=$work/rounds/$round
+    log=$kept/$round
     limited "$left" "$python" -m pytest -q -rA -p no:cacheprovider --basetemp "$work/pytest" \
         "${python_tests[@]}" > "$log.python" 2>&1
     python_exit=$?
@@ -118,7 +135,7 @@ done
 
 passes() { # KIND NAME: the rounds in which the test passed
     local count=0 log
-    for log in "$work"/rounds/*."$1"; do
+    for log in "$kept"/*."$1"; do
         if [ "$1" = python ]; then awk -v want="PASSED $2" 'index($0, want) == 1 {f = 1} END {exit !f}' "$log"
         else awk -v want="test $2 ... " 'index($0, want) == 1 && / ok$/ {f = 1} END {exit !f}' "$log"; fi && count=$((count + 1))
     done
