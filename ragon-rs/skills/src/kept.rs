@@ -395,6 +395,64 @@ mod recovery_tests {
         }
     }
 
+    /// Another program saves its own file just before the old one is put back.
+    #[test]
+    fn a_file_saved_just_before_the_old_one_is_put_back_stays() {
+        let (target, staging, backup) = half_replaced("kept-saved-meanwhile");
+        let error = after_failure(&target, &staging, &backup, failure(), |backup, target| {
+            std::fs::write(target, "another writer").unwrap();
+            put_back(backup, target)
+        })
+        .to_string();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "another writer", "the other file was replaced");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(&staging).unwrap(), "new");
+        for path in [&staging, &backup] {
+            assert!(error.contains(&*path.to_string_lossy()), "{error}");
+        }
+    }
+
+    /// The new text could not be written: nothing was replaced, so there is nothing to put back.
+    #[test]
+    fn a_failed_write_of_the_new_file_puts_nothing_back() {
+        let (target, staging, backup) = half_replaced("kept-write-failed");
+        // Opened for reading, so that writing to it fails.
+        let new = std::fs::File::open(&staging).unwrap();
+        let replaced = replace_with_backup(&target, &staging, &backup, new, b"new", |_, _, _| panic!("nothing to replace with"));
+        assert!(replaced.is_err());
+        assert!(!target.exists(), "a file left from another time was put in place");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "old");
+        assert!(!staging.exists(), "a half-written file stayed");
+    }
+
+    /// An earlier process with the same number ended halfway and left the user's text.
+    #[test]
+    fn a_backup_left_from_another_time_is_not_used_again() {
+        let dir = scratch("kept-left-backup");
+        let target = dir.join("mine.toml");
+        std::fs::write(&target, "old").unwrap();
+        let (probe, _) = crate::open_staging(&target, 0o600).unwrap();
+        std::fs::remove_file(&probe).unwrap();
+        let next: u64 = probe.to_str().unwrap().rsplit('.').nth(1).unwrap().parse().unwrap();
+        let left: Vec<PathBuf> =
+            (next..next + 200).map(|seq| dir.join(format!(".mine.toml.{}.{seq}.old", std::process::id()))).collect();
+        for path in &left {
+            std::fs::write(path, "left").unwrap();
+        }
+        let (staging, backup, file) = reserve(&target).unwrap();
+        // As `ReplaceFileW` does when it succeeds.
+        replace_with_backup(&target, &staging, &backup, file, b"new", |target, staging, backup| {
+            std::fs::rename(target, backup)?;
+            std::fs::rename(staging, target)
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        for path in &left {
+            assert_eq!(std::fs::read_to_string(path).ok().as_deref(), Some("left"), "{} was used", path.display());
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), left.len() + 1, "a file of this write stayed");
+    }
+
     #[test]
     fn a_replacement_that_moved_nothing_leaves_only_the_old_file() {
         let (target, staging, backup) = half_replaced("kept-nothing-moved");

@@ -200,4 +200,86 @@ mod tests {
         assert!(Settings::path(&home).is_symlink(), "the link was replaced");
         assert_eq!(Settings::from_toml(&std::fs::read_to_string(&shared).unwrap()), settings);
     }
+
+    /// #6204: text that is not UTF-8 reads as the defaults; writing them would lose what is there.
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_written_over() {
+        let home = crate::testing::scratch("settings-not-utf8");
+        let bytes = b"disabled = [\"pdf\"] # caf\xe9\n";
+        std::fs::write(Settings::path(&home), bytes).unwrap();
+        let settings = Settings { glossary: Some(true), ..Settings::default() };
+        let saved = settings.save(&home);
+        assert_eq!(std::fs::read(Settings::path(&home)).unwrap(), bytes, "the file was written over");
+        assert!(saved.is_err());
+    }
+
+    /// The same through a link: the shared file stays as it is, and the link stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_that_cannot_be_read_is_not_written_over() {
+        let dir = crate::testing::scratch("settings-linked-not-utf8");
+        let (home, shared) = (dir.join("home"), dir.join("shared.toml"));
+        std::fs::create_dir_all(&home).unwrap();
+        let bytes = b"disabled = [\"pdf\"] # caf\xe9\n";
+        std::fs::write(&shared, bytes).unwrap();
+        std::os::unix::fs::symlink(&shared, Settings::path(&home)).unwrap();
+        let changed = Settings::change(&home, |settings| {
+            settings.glossary = Some(true);
+            Ok(())
+        });
+        assert_eq!(std::fs::read(&shared).unwrap(), bytes, "the shared file was written over");
+        assert!(changed.is_err());
+        assert!(Settings::path(&home).is_symlink());
+    }
+
+    /// #6204: a link moved during a change does not carry one file's settings into the other.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_moved_during_a_change_does_not_move_the_write() {
+        let dir = crate::testing::scratch("settings-retargeted");
+        let (home, first, second) = (dir.join("home"), dir.join("first.toml"), dir.join("second.toml"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(&first, "disabled = [\"pdf\"]\n").unwrap();
+        std::fs::write(&second, "disabled = [\"other\"]\n").unwrap();
+        let link = Settings::path(&home);
+        std::os::unix::fs::symlink(&first, &link).unwrap();
+        Settings::change(&home, |settings| {
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&second, &link).unwrap();
+            settings.disabled.insert("deploy".to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "disabled = [\"other\"]\n", "the other file was written");
+        let written = Settings::from_toml(&std::fs::read_to_string(&first).unwrap());
+        assert_eq!(written.disabled, ["deploy".to_string(), "pdf".to_string()].into());
+    }
+
+    /// #6204: a change made while another one is under way waits for it, so neither is lost.
+    #[test]
+    fn two_changes_at_once_are_both_kept() {
+        let home = crate::testing::scratch("settings-two-changes");
+        std::fs::write(Settings::path(&home), "").unwrap();
+        let disable = |name: &str| {
+            Settings::change(&home, |settings| {
+                settings.disabled.insert(name.to_string());
+                Ok(())
+            })
+        };
+        std::thread::scope(|scope| {
+            let (done, second_done) = std::sync::mpsc::channel();
+            Settings::change(&home, |settings| {
+                scope.spawn(move || {
+                    disable("second").unwrap();
+                    done.send(()).unwrap();
+                });
+                // Without a lock the second change is through by now; with one it is still waiting.
+                let _ = second_done.recv_timeout(std::time::Duration::from_secs(2));
+                settings.disabled.insert("first".to_string());
+                Ok(())
+            })
+            .unwrap();
+        });
+        assert_eq!(Settings::load(&home).disabled, ["first".to_string(), "second".to_string()].into(), "one change was lost");
+    }
 }
