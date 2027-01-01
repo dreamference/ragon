@@ -121,6 +121,7 @@
 /runs/6807.ps1 @dreamference/nodes
 /runs/4947.sh @dreamference/quality
 /runs/6199.sh @dreamference/night-shift
+/runs/298.sh @dreamference/desktop
 /tests/work_composer_driver.js @dreamference/quality
 /tests/test_phone_page_browser.py @dreamference/quality
 /tests/phone_page_driver.js @dreamference/quality
