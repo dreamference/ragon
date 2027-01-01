@@ -2090,6 +2090,32 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "bug #4545: a closing tab can see an uncommitted handover"]
+    async fn a_closing_tab_does_not_interrupt_a_heartbeat_during_a_failed_handover() {
+        let (server, store) = heartbeat_server("hb-failed-handover");
+        undecided_run(&store);
+        let (mut tab, _page) = open_tab(&server);
+        let mut upstream = connect(&mut tab);
+        let turn = "u1";
+        tab.shared.running_turns.lock().unwrap().insert(HEARTBEAT_THREAD.to_owned(), turn.to_owned());
+        let mut closing = std::pin::pin!(tab.interrupt_running_turns());
+
+        assert!(!ragon_automations_sched::give_turn_to_person(
+            &server.config.codex_home, HEARTBEAT_THREAD, turn, "handover", || {
+                assert!(store.load_run("hb", "run-1").unwrap().person_turns.contains_key(turn));
+                // Drive the other tab's real close path while the claim is on disk and delivery is pending.
+                let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(std::future::Future::poll(closing.as_mut(), &mut context).is_pending());
+                false
+            },
+        ));
+        assert!(runner_gets(&store, turn), "the failed handover left the turn to the heartbeat");
+        assert!(upstream.is_empty(), "the closing tab interrupted the heartbeat during the handover");
+        closing.await;
+        assert!(upstream.try_recv().is_err(), "the closing tab interrupted the heartbeat after the handover");
+    }
+
+    #[tokio::test]
     async fn a_request_whose_page_is_gone_is_not_claimed_for_the_person() {
         // The page's side ends first, or the app-server's: the tab has not been closed yet.
         for page_gone in [true, false] {
