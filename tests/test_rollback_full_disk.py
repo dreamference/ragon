@@ -1,6 +1,7 @@
 """A change that fails on a full disk leaves the earlier files in place (tracker #6831)."""
 
 import errno
+import os
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -180,7 +181,8 @@ def test_a_node_snapshot_keeps_one_revision_for_full_disk_restore(
         fill_the_disk(full)
         assert MovePrimary.node_restore(inputs)["ok"]
     assert advertise.read_bytes() == b"before the snapshot"
-    assert advertise.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":  # NTFS keeps no POSIX mode bits (MovePrimary.mode_holds)
+        assert advertise.stat().st_mode & 0o777 == 0o600
 
 
 def test_a_sealed_move_leaves_no_copy_behind(
