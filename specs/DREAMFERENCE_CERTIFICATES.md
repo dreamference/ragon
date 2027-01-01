@@ -32,7 +32,7 @@ Two tables with the same ids. "None" and "nobody" are findings, not gaps in the 
 | C-6 | **Remote-access authority**: signs C-7 and C-8 | itself | 3650 days (`dreamference/remote/remote_certificate_authority.py:38`, `ragon-rs/remote-node/src/ca.rs:49`) | **Nobody.** `rotate` makes a new key, and every client must join again | No |
 | C-7 | **Control plane**, private form | C-6 | 825 days (`remote_certificate_authority.py:40`, `ca.rs:51`) | **Nobody after setup** (`dreamference/remote/remote_access.py:461`, `ragon-rs/src/remote_setup.rs:273`). Status warns under 30 days (`remote_access.py:965`, `ragon-rs/remote-node/src/status.rs:22`) | No |
 | C-8 | **Relay**, private form | C-6 | 825 days (as C-7) | **Nobody after setup** (made at `dreamference/remote/remote_access.py:462`; again when the relay goes back to its private form, `dreamference/remote/remote_relay_certificate.py:281`) | No |
-| C-9 | **Matrix authority**: signs C-10; the phone installs it | itself | 3650 days, inherited from C-6's class (`dreamference/chat/matrix_certificate_authority.py:30`) | **Nobody** | No |
+| C-9 | **Matrix authority**: signs C-10; the phone installs it | itself | 3650 days, inherited from C-6's class (`dreamference/chat/matrix_certificate_authority.py:30`) | **Nobody.** It is made again, **with a new key**, only when it is missing or the server's name changes (`:95`) | No |
 | C-10 | **Matrix homeserver** | C-9 | 825 days, inherited (`remote_certificate_authority.py:40`) | Linux: under 60 days, but only when the setup runs again (`dreamference/chat/matrix_homeserver.py:288`). Windows and macOS: the program expects `tls.crt` and `tls.key` (`ragon-rs/chat/src/matrix_node.rs:78`) and **no maker was found** | No: its TLS unit restarts |
 | C-11 | **Control plane, public form** | public ACME authority | read from the certificate; 90 days is common today and is never assumed | Linux: daily timer, under 30 days (`dreamference/remote/remote_public_certificate.py:482`, `dreamference/remote/remote_settings.py:76`). Windows and macOS: the code is there (`ragon-rs/remote-node/src/public_cert.rs:734`) but **no caller was found** (read, not run) | The control plane restarts; open tunnels carry on |
 | C-12 | **Relay, public form** | public ACME authority | as C-11 | The same daily timer (`remote_relay_certificate.py:294`), then copied to the relay box (`:205`) | The relay alone restarts on the box, only for a new certificate (`remote_relay_certificate.py:302`) |
@@ -73,7 +73,7 @@ Two things that are not certificates and follow the same law:
 | C-14 | Nobody | The page keeps serving the ended certificate and says so (PUBLIC_WEB PW-24); the door closes (the door's spec, PD-11) | `tests/test_remote_public_web_certificate.py:363` covers serving and the notice, `:396` the recovery | the schedule of §3.5 |
 | C-22 | Nobody | Forge cannot be opened from the internet without a browser warning, while the page's certificate is good. After the end it follows the page's rule (PD-70) | none | all of it, as a row, an order and a test of its own |
 | C-15 | Nobody | Names cannot be registered or changed | none | reload without a restart; who renews it is not named anywhere (Q-11) |
-| C-16 to C-21 | The peer of that one moment | Nothing: it cannot end in use | none | one test each that opens it at a far date |
+| C-16 to C-21 | The peer of that one moment | Nothing: it cannot end in use | none | one test each, of the form in CR-29 |
 | R-1 | Nodes: sent to them | After its end no node connects | `tests/test_cluster_certificates.py:697` covers a clock that is behind | renewal before its end (CR-30), the test |
 | T-1 | The control plane | No device can be added or removed; tunnels that are up carry on | none | §3.6 |
 
@@ -161,7 +161,7 @@ Each names its test (`CT-n`, §3.8).
 
 - **CR-24. Longest life allowed: 365 days.** The control plane we ship (NetBird 0.80.0) refuses more (`PATMaxExpireDays = 365` in its `management/server/account/pat.go`). Thirty years is not possible without changing that program. [CT-17]
 - **CR-25. Renewed at 90 days left** (the number is part of Q-4), by the daily run of CR-5, also on a node with no public name. The end is read from the control plane's answer (`expiration_date`) and written in one step with the token, not taken from the file's date. A state file from before that has no end in it: the end is then asked for, and if it cannot be, the token counts as due. The one-day token of the first set-up is the same T-1 in an early state: a set-up that stopped there is taken up again. [CT-17]
-- **CR-26. Write, check, then delete.** The new token is on disk and has been used once before the older ones are deleted. Today `renew_token` deletes them before its caller has written the new one (`remote_control_plane.py:507`), so a full disk at that moment loses the only valid token. Python and Rust do the same. Only tokens that Ragon made and has replaced are deleted. [CT-17]
+- **CR-26. Write, check, then delete.** The new token is on disk and has been used once before the older ones are deleted. On Linux today `renew_token` deletes them before its caller has written the new one (`remote_control_plane.py:544`), so a full disk at that moment loses the only valid token. On Windows and macOS the new one is written first (`ragon-rs/remote-node/src/setup.rs:282`), but it is not used once before the others go. Only tokens that Ragon made and has replaced are deleted. [CT-17]
 - **CR-27. Recovery.** If the token has ended, was deleted or came back with an old backup, the node makes a new one by itself, and no device has to join again. The node has the owner's password saved for this (`remote_control_plane.py:483`), but no code reads it. Whether the control plane's own sign-in accepts it without a browser is **not proven**; step 12a is that proof, on the control plane we ship and with a device that has already joined. If it fails, Q-5 goes back to the owner before anything is built on it; a reset that makes devices join again does not count as this requirement. [CT-17]
 
 What branch `r13/bg-ofix-rg-remote` (#4893, head 3745e55d7e, in review) already does: it renews in the daily run once the file is older than 275 days, and setup says plainly that the token has ended. What it leaves: age comes from the file's date (CR-25), deletion before writing (CR-26), no recovery (CR-27), no run without a public certificate (CR-5), and on Windows and macOS only the message.
@@ -197,7 +197,7 @@ Names are proposals; the registry (§4) holds the real ones.
 | CT-7 | `tests/test_certificate_clock_cluster.py` | Node off for 900 days: linked again by the daily run alone, and in a second run by first contact alone. Primary off for 900 days: its first connection after the start already shows the new certificate. No command, no new pairing |
 | CT-8 | `tests/test_certificate_two_at_once.py`, `ragon-rs/web/src/node_tls.rs` | The real Python and Rust writers start together: exactly one issues, both use it |
 | CT-9 | `tests/test_certificate_interrupted.py` (C-5), then one case for each other row in the step that builds it | A stop, and a disk that refuses, at each write, flush and switch. Then a restart from disk: HTTPS works, never plain HTTP, the failure is reported, and the next look succeeds once there is room. A pair that does not fit is mended |
-| CT-10 | `tests/test_certificate_wrong_clock.py` | One year behind and before the build date: the last working pair serves and the warning names the clock. One year ahead and then right again: the kept pair serves, the other is replaced. No command in either |
+| CT-10 | `tests/test_certificate_wrong_clock.py` | Three cases. One year behind but later than the build date, and earlier than the build date: the last working pair serves, the warning names the clock, and once the clock is right renewal goes on and the warning ends. One year ahead and then right again: the kept pair serves, the other is replaced. No command in any |
 | CT-11 | `tests/test_certificate_restore.py` | A backup of 900 days ago, its files with today's date: each service looks before it opens. One pair from another authority. A revocation made after the backup still holds. A public authority that cannot be reached: page, door and Forge each by their own rule |
 | CT-12 | `tests/test_certificate_old_versions.py` | The last release as client, as member, and as primary of a new client and member. Where the old client asks once is written in the test |
 | CT-13 | `ragon-rs/src/auth/pin.rs` | The stores we wrote are read back and hold the new authority, also after a stop in the middle; for a place we cannot write, the notice comes one year before the end of **that copy** |
@@ -218,7 +218,7 @@ Law 6.14 reads today:
 
 Proposed addition, for the owner to accept or not:
 
-> The list of certificates is the folder `tests/certificates/`, one file each. Code that makes a certificate and has no row there turns the suite red. A certificate that cannot end while it is in use has a row that says why, and a test that opens it at a far date. The management token of remote access follows this law; no other token does.
+> The list of certificates is the folder `tests/certificates/`, one file each. Code that makes a certificate and has no row there turns the suite red. A certificate that cannot end while it is in use has a row that says why, and a test that shows it. The management token of remote access follows this law; no other token does.
 
 **The registry.** One small file for each row of §2.1, with R-1 and T-1. Separate files let two steps land side by side. `tests/certificates/C-05.toml`:
 
@@ -324,7 +324,7 @@ Nothing here is resolved. Each has a recommendation where there is one. Where a 
 
 | | Question | Recommendation |
 |---|---|---|
-| Q-1 | Ten-year authorities that exist: A, B or C of §6? | A |
+| Q-1 | Ten-year authorities that exist: A or B of §6? C is a change of key, which the ruling excludes (#7206) | A |
 | Q-2 | The ruling names the *cluster* authority. Do the node's (C-4), remote access's (C-6) and the phone's Matrix authority (C-9) get 30 years too? | Yes, the same rule for all four |
 | Q-3 | The 30-year number reaches an existing machine only with a `sudo` step. Ask for it at the update, or leave it until the helper is updated for another reason? | Leave it |
 | Q-4 | The token cannot live longer than 365 days. "Longest life allowed" is ruled (#7206), and 365 days is that. Open: is 90 days left the right moment to renew? | Yes |
