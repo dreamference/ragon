@@ -420,6 +420,59 @@ fn seen(questions: &[Inbound]) -> Vec<(&str, &str, usize)> {
         .collect()
 }
 
+/// Native stops keep their own ordering without splitting albums on other routes.
+#[tokio::test(flavor = "multi_thread")]
+async fn native_stops_only_flush_albums_on_their_own_route() {
+    let stop = |index: usize, chat: i64, topic: i64| json!({
+        "update_id": 20 + index,
+        "stopped_message_generation": {
+            "chat": { "id": chat, "type": "private" },
+            "message_thread_id": topic,
+            "draft_id": 1
+        }
+    });
+    let answer: Answer = Arc::new(move |method, body, index| match method {
+        "getFile" => ok(json!({ "file_id": body["file_id"], "file_path": format!("photos/{}.jpg", body["file_id"].as_str().unwrap()) })),
+        "getUpdates" if index == 0 => ok(json!([
+            part_of("77", Some(5), 0, "compare these"),
+            stop(1, 222, 5),
+            stop(2, 111, 6),
+            stop(3, 333, 5),
+            part_of("77", Some(5), 4, ""),
+            stop(5, 111, 5)
+        ])),
+        "getUpdates" => {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            ok(json!([]))
+        }
+        _ => ok(json!({ "message_id": 1 })),
+    });
+    let (_stand, api) = stand_in(answer).await;
+    let dir = scratch("album-native-stop");
+    let mut bindings = ragon_chat::bindings::Bindings::load(&dir);
+    bindings.bind("telegram", "222", ragon_chat::bindings::Binding {
+        username: "second".into(),
+        key: "sk-ragon-test".into(),
+        chat: "telegram:222".into(),
+    });
+    bindings.save(&dir).unwrap();
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let running = tokio::spawn(Poller::new(api, dir, hub).run());
+    let events = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut events = Vec::new();
+        for _ in 0..4 {
+            events.push(inbound.recv().await.unwrap());
+        }
+        events
+    }).await;
+    running.abort();
+    let events = events.unwrap();
+    assert_eq!(events[0], Inbound::Stop { chat: "telegram:222/5".into() });
+    assert_eq!(events[1], Inbound::Stop { chat: "telegram:111/6".into() });
+    assert_eq!(seen(&events[2..3]), [("telegram:111/5", "compare these", 2)]);
+    assert_eq!(events[3], Inbound::Stop { chat: "telegram:111/5".into() });
+}
+
 /// One photo of the album `group` in the paired private chat, in `topic` when given.
 fn part_of(group: &str, topic: Option<i64>, n: usize, caption: &str) -> Value {
     let mut update = album_part(n, caption);
