@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # est_minutes=15 needs=none platform=linux,mac
 # The kit contains prebuilt browser test programs from the native release build.
+# Use --keychain-fixture for the two macOS smoke cases with an isolated HOME.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 5013 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
@@ -13,7 +14,7 @@ esac
 [[ -x ${RUN_CHROMIUM:-} ]] || block_run 'set RUN_CHROMIUM to a real native Chromium executable'
 smoke=$RUN_KIT/browser-proof/real_chromium_smoke
 unit=$RUN_KIT/browser-proof/ragon_browser
-[[ -x $smoke && -x $unit ]] || block_run 'stage the prebuilt browser smoke and unit test executables'
+[[ -x $smoke ]] || block_run 'stage the prebuilt browser smoke test executable'
 
 mkdir -p "$fixture/home" "$fixture/config" "$fixture/cache"
 export HOME="$fixture/home" XDG_CONFIG_HOME="$fixture/config" XDG_CACHE_HOME="$fixture/cache"
@@ -26,6 +27,15 @@ run_case() {
     printf 'PASS %s\n' "$name"
 }
 
+if [[ ${1:-} == --keychain-fixture ]]; then
+    [[ $RUN_PLATFORM == mac ]] || block_run 'the keychain fixture proof requires native macOS'
+    run_case "$smoke" real_chromium_gates_hold_over_the_devtools_pipe
+    run_case "$smoke" the_air_gap_ends_a_real_chromium_that_no_call_is_using
+    finish_run
+    exit 0
+fi
+
+[[ -x $unit ]] || block_run 'stage the prebuilt browser unit test executable'
 run_case "$smoke" a_real_chromium_starts_with_its_background_traffic_off
 run_case "$smoke" a_real_chromium_with_its_background_traffic_off_asks_for_no_host
 run_case "$smoke" the_air_gap_ends_a_real_chromium_that_no_call_is_using
