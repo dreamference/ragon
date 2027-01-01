@@ -1153,6 +1153,21 @@ pub async fn run() -> anyhow::Result<()> {
     let (install_dir, _) = resolve_launcher_exe()?;
     ensure_self_update_allowed(&install_dir)?;
     update_release().await?;
+    // Also on a release that was current already: an updater without this step left them on.
+    #[cfg(target_os = "linux")]
+    if let Some(home) = ragon_node_locator::home_dir()
+        && let Err(error) = run_blocking("the phone bridges were not looked at", move || {
+            crate::update_bridges::stop_on_secondary(
+                &home,
+                crate::node_command::admin_path().as_deref(),
+                &crate::chat::browse_primary_name,
+            );
+            Ok(())
+        })
+        .await
+    {
+        eprintln!("⚠️  {error:#}");
+    }
     // Last, when every program is the new one. Also on a release that was current already, for
     // the web servers that an updater without this step left behind.
     for line in web_update_messages(
