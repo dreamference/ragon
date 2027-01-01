@@ -22,7 +22,11 @@ from urllib.parse import urlsplit
 import pytest
 
 from dreamference.admin.runner import AdminRunner
-from dreamference.admin.update_power_actions import GITHUB_RELEASES_API
+from dreamference.admin.update_power_actions import (
+    GITHUB_RELEASES_API,
+    UPDATE_PREV_FILE,
+    AdminUpdatePowerActions,
+)
 from dreamference.night_shift import NightShiftAutomations, NightShiftRecurring
 from dreamference.night_shift.night_shift_migrate import UPDATE_MIGRATION_DONE
 from dreamference.node.node_identity import NodeIdentity
@@ -266,7 +270,19 @@ def _check_migration_and_undo(
         assert completed.read_text() == "undo\n"
 
 
-def _rollback_node(node_id: str) -> None:
+def _rollback_node(node_id: str, binary: Path) -> None:
+    actions = AdminUpdatePowerActions
+    installed = actions._installed_digests(binary)
+    refused = _run_admin("update.rollback")
+    assert refused["ok"] is False, refused
+    assert "The stored rollback backup does not match the installed programs." in (
+        refused["summary"]
+    )
+    assert actions._installed_digests(binary) == installed
+
+    # Model the completed Admin update receipt for the successful rollback case.
+    kept = actions._read_state_json(UPDATE_PREV_FILE)
+    actions._write_state_json(UPDATE_PREV_FILE, {**kept, "installedDigests": installed})
     rolled = _run_admin("update.rollback")
     assert rolled["ok"], rolled
     assert rolled["fields"]["items"][0]["id"] == node_id
@@ -319,7 +335,7 @@ def test_linux_node_update_migrates_from_the_installed_venv_and_can_roll_back(
     assert _venv_version(venv) == f"{venv} 9.9.9"
     assert subprocess.check_output([binary, "--version"], text=True).strip() != old_binary_version
     assert _digest(sibling) != old_sibling
-    _rollback_node(node_id)
+    _rollback_node(node_id, binary)
     assert subprocess.check_output([binary, "--version"], text=True).strip() == old_binary_version
     assert _digest(binary) == old_launcher
     assert _digest(sibling) == old_sibling
