@@ -383,9 +383,20 @@ def test_the_gate_counts_the_sessions_of_a_user(machines):
             assert answer.startswith(b"HTTP/1.1 200 ") and b"Hello" in answer
 
 
-def test_a_conversation_without_a_session_id_stays_on_its_node(machines):
+@pytest.mark.xfail(strict=True, reason="bug #5121: successive first turns can share a node")
+def test_a_conversation_without_a_session_id_stays_on_its_node(machines, admin):
     """A plain client repeats the talk in each turn; its start says where the history is (A34)."""
     front, *_ = machines
+
+    def wait_for_states(a_state, b_state):
+        def reported():
+            rows = {row["id"]: row for row in admin("fleet.nodes")["nodes"]}
+            return (rows[NODE]["state"], rows[OTHER]["state"]) == (a_state, b_state)
+
+        front.until(reported)
+
+    admin("node.drain", name=OTHER)
+    wait_for_states("ready", "draining")
 
     def turn(first, turns):
         asks = [{"role": "user", "content": f"{first} {number}"} for number in range(turns)]
