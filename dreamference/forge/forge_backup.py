@@ -28,7 +28,7 @@ import time
 import uuid
 import zlib
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from platform import system
 from typing import IO, Any, Final
@@ -245,7 +245,9 @@ class ForgeBackup:
         (folder / "bundles").mkdir(parents=True, exist_ok=True)
         Path(cls.local_dir()).chmod(0o700)
         shutil.move(str(produced), folder / "dump.tar.gz")
-        cls.snapshot_database(data / DATABASE_RELATIVE, folder / "forgejo.db")
+        database = folder / "forgejo.db"
+        if cls.snapshot_database(data / DATABASE_RELATIVE, database):
+            cls._require_database_repositories(database, set(refs))
         manifest = {"set": name, "node": cls.node_id(), "taken": int(time.time()), "refs": refs}
         secrets = {key: ForgeSettings.read_secret(key) for key in SECRET_FILES}
         # The push hook's denylist goes with the role, so a moved forge checks what this one did.
@@ -899,6 +901,12 @@ class ForgeBackup:
                     raise RuntimeError("the set's forgejo.db is damaged")
             else:
                 cls.rebuild_database(sql, database)
+            repositories = {
+                f"{repo.parent.name}/{repo.stem}"
+                for repo in (target / "git" / "repositories").glob("*/*.git")
+                if repo.is_dir()
+            }
+            cls._require_database_repositories(database, refs.keys() & repositories)
         finally:
             shutil.rmtree(extract, ignore_errors=True)
         return manifest
@@ -971,6 +979,29 @@ class ForgeBackup:
             return False
         finally:
             connection.close()
+
+    @staticmethod
+    def _require_database_repositories(database: Path, repositories: set[str]) -> None:
+        """Refuse a database that names repositories missing from its backup."""
+        # The snapshot is closed and self-contained. Reading it must not create WAL sidecars.
+        uri = f"{database.absolute().as_uri()}?mode=ro&immutable=1"
+        try:
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                rows = db.execute(
+                    "SELECT u.lower_name, r.lower_name FROM repository AS r "
+                    'LEFT JOIN "user" AS u ON u.id = r.owner_id'
+                )
+                missing = sorted(
+                    f"{owner}/{repo}"
+                    for owner, repo in rows
+                    if f"{owner}/{repo}" not in repositories
+                )
+        except sqlite3.Error as error:
+            raise RuntimeError(
+                f"the database repository list could not be read: {error}"
+            ) from error
+        if missing:
+            raise RuntimeError(f"the backup is missing Git data for {', '.join(missing)}")
 
     @classmethod
     def snapshot_database(cls, source: Path, target: Path) -> bool:

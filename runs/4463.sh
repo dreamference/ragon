@@ -2,6 +2,7 @@
 # est_minutes=1 needs=none platform=linux,mac,spark scope=shared kit=none
 # Proof for #4463 on three stand-in nodes: the nightly backup reaches one other node, the first
 # node goes away, nothing takes over by itself, and one command restores the forge there.
+# Also check that backups and restores refuse a database whose Git data is missing.
 # RUN_PYTHON names a Python that has pytest; without it the checkout's own .venv is used.
 set -u
 export PYTHONDONTWRITEBYTECODE=1
@@ -25,10 +26,12 @@ status=1
 work=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/home"
-# "1 passed" is checked too: a run that collected nothing or skipped the test proves nothing.
+# Require all four cases, including all three database consistency cases.
 if (cd "$root" && HOME="$work/home" PYTHONPATH="$root" "$python" -B -m pytest -q \
-    -p no:cacheprovider --basetemp "$work/nodes" tests/test_forge_three_nodes.py) \
-    >"$work/log" 2>&1 && grep -q '^1 passed' "$work/log"; then
+    -p no:cacheprovider --basetemp "$work/nodes" tests/test_forge_three_nodes.py \
+    tests/test_forge_backup.py::test_restore_refuses_database_repositories_missing_from_the_dump \
+    tests/test_forge_backup.py::test_backup_keeps_the_previous_set_when_a_repository_is_added_after_the_ref_scan) \
+    >"$work/log" 2>&1 && grep -q '^4 passed' "$work/log"; then
     result=PASS
     status=0
 fi

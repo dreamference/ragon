@@ -309,7 +309,6 @@ def test_a_set_with_a_sound_forgejo_db_restores_it_and_leaves_the_set_alone(
     restored.close()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #4463: unchecked repository list")
 @pytest.mark.parametrize("with_snapshot", [False, True])
 def test_restore_refuses_database_repositories_missing_from_the_dump(
     tmp_path,
@@ -859,14 +858,13 @@ def _fake_dump(repos_root: Path, include_repos: bool):
     return classmethod(dump)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #4463: unchecked repository list")
 def test_backup_keeps_the_previous_set_when_a_repository_is_added_after_the_ref_scan(
     tmp_path, monkeypatch, capsys
 ):
-    repositories, _ = _build_repositories(tmp_path)
+    repos_root, _ = _build_repositories(tmp_path)
     NodeIdentity.ensure()
     previous = ForgeBackup.local_dir() / "forge-20151027-063000"
-    make_set(previous, repositories)
+    make_set(previous, repos_root)
     source = _live_database()
     snapshot = ForgeBackup.snapshot_database
 
@@ -876,7 +874,7 @@ def test_backup_keeps_the_previous_set_when_a_repository_is_added_after_the_ref_
         live.close()
         return snapshot(source_path, target)
 
-    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repositories, True))
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
     monkeypatch.setattr(ForgeBackup, "snapshot_database", staticmethod(snapshot_after_create))
     ForgeSettings.update_state(role=ROLE_RECORD)
 
@@ -975,10 +973,7 @@ def test_a_backup_that_skips_the_repository_data_fails_the_round_trip(tmp_path, 
     monkeypatch.setattr(ForgeBackup, "node_id", classmethod(lambda cls: "node"))
     folder = ForgeBackup.take()
     assert folder is not None
-    manifest = ForgeBackup.unpack(folder, tmp_path / "elsewhere")
-    assert ForgeBackup.compare(manifest, tmp_path / "elsewhere" / "git" / "repositories"), (
-        "a set without its repositories passed the restore check"
-    )
+    assert ForgeBackup.check(folder) == 1, "a set without its repositories passed the restore check"
 
 
 # -- real Forgejo container backup and restore round trip -----------------------------------------

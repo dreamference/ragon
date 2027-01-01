@@ -269,11 +269,6 @@ def test_a_set_keeps_its_refs_and_private_secrets_bundles_small_repositories_and
     older, other = local / "forge-20151001-000000", local / "notes"
     older.mkdir(parents=True)
     other.mkdir()
-    monkeypatch.setattr(
-        ForgeBackup,
-        "snapshot_database",
-        classmethod(lambda cls, source, target: target.write_bytes(b"db") or True),
-    )
     monkeypatch.setattr(ForgeBackup, "node_id", classmethod(lambda cls: "node-1"))
     monkeypatch.setattr(ForgeSettings, "read_secret", classmethod(lambda cls, key: f"secret-{key}"))
     monkeypatch.setattr(ForgeAnonymity, "read_denylist", classmethod(lambda cls: ""))
