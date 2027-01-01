@@ -304,11 +304,13 @@ def test_the_e2e_job_counts_its_tests_and_starts_on_every_change_it_depends_on()
     step = _e2e_step()
     assert step["env"].get("RAGON_RELEASE_GATE") == "1"
     assert " passed" in step["run"]
+    # real_browser.rs needs the built ragon and a Chromium: the release build runs it by itself.
     written = {
         path.stem: len(
             re.findall(r"^#\[(?:tokio::)?test\b", path.read_text(encoding="utf-8"), re.MULTILINE)
         )
         for path in (ROOT / "ragon-rs" / "chat" / "tests").glob("real_*.rs")
+        if "enabled()" in path.read_text(encoding="utf-8")
     }
     assert {name: int(n) for name, n in E2E_TARGET.findall(step["run"])} == written
 
