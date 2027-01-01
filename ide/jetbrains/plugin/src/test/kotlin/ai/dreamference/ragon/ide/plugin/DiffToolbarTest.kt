@@ -113,8 +113,14 @@ class DiffToolbarTest {
             echo '{"__ragonIdeFeatures":{"jetbrains_plugin":true}}'
             read -r line
             id=$(printf '%s' "${'$'}line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+            # Reproduce #6525: on restart the replay reaches the service before initialization completes.
+            from=+1
+            if [ -s feed ]; then
+                cat feed
+                from=0
+            fi
             echo '{"id":"'"${'$'}id"'","result":{"userAgent":"stand-in"}}'
-            tail -n +1 -f feed &
+            tail -n "${'$'}from" -f feed &
             trap 'kill $!' EXIT
             cat > sent
             """.trimIndent() + "\n",
@@ -343,7 +349,12 @@ class DiffToolbarTest {
         onlyTheLastIsAccepted()
     }
 
-    @Test fun aWindowOfAnEarlierSessionAnswersNothing() = inTheIde {
+    // bug #6525: fail if the expected restart timeout goes away or a different assertion fails.
+    @org.testng.annotations.Test(
+        expectedExceptions = [AssertionError::class],
+        expectedExceptionsMessageRegExp = "waited 20 s for the new session",
+    )
+    fun aWindowOfAnEarlierSessionAnswersNothing() = inTheIde {
         server(changes("a.txt"), asks())
         val old = open().single()
         val session = approvals
