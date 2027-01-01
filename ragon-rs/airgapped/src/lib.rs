@@ -2378,6 +2378,73 @@ mod tests {
         })
     }
 
+    /// Whether `run` ends, by a return or by a panic: a run that hangs is a red line here, not a hung suite.
+    fn ends(run: impl FnOnce() + Send + 'static) -> bool {
+        let (over, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+            over.send(()).unwrap();
+        });
+        wait.recv_timeout(std::time::Duration::from_secs(10)).is_ok()
+    }
+
+    /// #5092: the test waited for ever for a program that had failed before its first folder.
+    #[test]
+    fn a_busy_program_that_cannot_work_ends_the_test() {
+        let missing = std::env::temp_dir().join(format!("ragon-open-missing-{}", std::process::id()));
+        assert!(ends(move || beside_a_busy_program(&missing, || ())));
+    }
+
+    /// #5092: a test that failed beside the other program waited for ever for its end.
+    #[test]
+    fn a_test_that_fails_beside_a_busy_program_ends() {
+        let folder = std::env::temp_dir().join(format!("ragon-open-fails-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let beside = folder.clone();
+        assert!(ends(move || beside_a_busy_program(&beside, || panic!("the test fails"))));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// #5092: the probes look once each, and no look settles while something comes and goes above it. They
+    /// run here in a temporary folder that is never at rest.
+    #[cfg(unix)]
+    #[test]
+    fn a_busy_temporary_folder_keeps_no_probe_from_its_look() {
+        let mut probes = vec![
+            "a_user_policy_file_that_came_and_went_in_between_ends_open",
+            "a_plain_policy_folder_that_moved_and_returned_ends_open",
+            "a_folder_above_the_policy_that_moved_and_returned_ends_open",
+            "a_session_level_that_came_and_went_in_between_ends_open",
+            "an_ordinary_session_is_open_and_does_not_wait_long",
+            "an_ordinary_session_is_open_where_every_file_has_a_name",
+            "a_change_beside_the_policy_folders_leaves_open",
+            "a_look_that_was_held_up_is_made_once_more",
+            "a_policy_behind_a_linked_folder_and_a_relative_link_ends_open",
+        ];
+        if cfg!(target_os = "linux") {
+            probes.extend([
+                "a_session_without_a_login_is_open",
+                "a_folder_on_a_second_disk_is_open_and_a_policy_that_came_and_went_there_ends_it",
+                "a_session_is_open_where_a_tmpfs_above_takes_no_file",
+                "a_disk_root_that_is_looked_at_during_a_change_leaves_open",
+            ]);
+        }
+        let folder = std::env::temp_dir().join(format!("ragon-open-busy-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let output = beside_a_busy_program(&folder, || {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(probes.iter().map(|probe| format!("tests::{probe}")))
+                .args(["--exact", "--test-threads=1"])
+                .env("TMPDIR", &folder)
+                .output()
+                .unwrap()
+        });
+        std::fs::remove_dir_all(&folder).unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        // A name that matches no test passes too: each of them has to have run.
+        assert!(said.contains(&format!("test result: ok. {} passed; 0 failed", probes.len())), "{said}");
+    }
+
     /// What `look` finds, made again when a folder above `home` changed meanwhile: such a look may stay
     /// unsettled (#5092). A look that fails while nothing changed there is a fault.
     fn open_beside_others(home: &Path, mut look: impl FnMut() -> Option<Open>) -> Open {
