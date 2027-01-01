@@ -371,10 +371,17 @@ esac
 exit 0
 """,
     # $HOME/firmware.json: what `get-updates --json` prints; without it, nothing to update (exit 2).
-    # $HOME/fwupd-fail: `update` fails.
+    # $HOME/firmware-query-error: `get-updates` fails; $HOME/fwupd-fail: `update` fails.
     "fwupdmgr": r"""
 echo "fwupdmgr $*" >> "$HOME/fwupd.log"
-case "$1" in get-updates) [ -f "$HOME/firmware.json" ] && cat "$HOME/firmware.json" || exit 2;; esac
+case "$1" in
+    get-updates)
+        if [ -f "$HOME/firmware-query-error" ]; then
+            cat "$HOME/firmware-query-error" >&2
+            exit 1
+        fi
+        [ -f "$HOME/firmware.json" ] && cat "$HOME/firmware.json" || exit 2;;
+esac
 case "$1" in update) [ -f "$HOME/fwupd-fail" ] && exit 1;; esac
 exit 0
 """,
@@ -2372,6 +2379,32 @@ def test_failed_apt_simulation_does_not_report_no_system_updates(tmp_path, relea
     assert "get-updates" in logged(tmp_path, "fwupd.log")
     assert "No system updates." not in output, output
     assert diagnostic in output, output
+
+
+@pytest.mark.parametrize("packages_available", [False, True])
+@pytest.mark.xfail(strict=True, reason="bug #7063: firmware query failure is ignored")
+def test_failed_firmware_query_is_reported_as_unknown(tmp_path, release_server, packages_available):
+    diagnostic = "Failed to connect to the firmware service"
+    (tmp_path / "firmware-query-error").write_text(diagnostic + "\n", encoding="utf-8")
+    if packages_available:
+        (tmp_path / "upgrades").write_text("Inst example [1] (2)\n", encoding="utf-8")
+
+    result = run_install(tmp_path, release_server(node_release()), gpu="NVIDIA GB10")
+    output = result.stdout + result.stderr
+    assert "get-updates --json" in logged(tmp_path, "fwupd.log")
+    assert "No system updates." not in output, output
+    if packages_available:
+        assert "System updates available: 1 package(s); firmware updates unknown." in output
+    assert diagnostic in result.stderr, output
+    assert result.returncode == 1, output
+
+
+def test_firmware_query_with_nothing_to_do_reports_no_system_updates(tmp_path, release_server):
+    result = run_install(tmp_path, release_server(node_release()), gpu="NVIDIA GB10")
+    output = result.stdout + result.stderr
+    assert "get-updates --json" in logged(tmp_path, "fwupd.log")
+    assert result.returncode == 0, output
+    assert "No system updates." in output, output
 
 
 def test_firmware_updates_alone_are_listed_too(tmp_path, release_server):
