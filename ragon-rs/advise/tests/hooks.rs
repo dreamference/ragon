@@ -742,6 +742,32 @@ fn a_finding_on_a_file_that_the_earlier_advice_named_is_passed_on() {
 }
 
 #[test]
+fn a_file_seen_only_in_git_diff_output_is_passed_on() {
+    let shown = "diff --git a/src/tool.py b/src/tool.py\nindex 1111111..2222222 100644\n--- a/src/tool.py\n+++ b/src/tool.py\n@@ -1 +1 @@\n-x = 1\n+x = 2";
+    for short in [true, false] {
+        let answer = json!({"verdict": "revise", "next_step": "", "findings": [{"file": "src/tool.py", "line": 1, "text": "wrong"}]});
+        let stub = Stub::start(Mode::Normal, vec![answer.to_string()]);
+        let mut b = session_box(&stub);
+        b.env.short_context = short;
+        let path = b.dir.join("rollout.jsonl");
+        let lines = [
+            user("add the flag"),
+            patch("src/cli.py"),
+            call("g", "git diff HEAD~1"),
+            output("g", 0, shown),
+            call("t", "pytest"),
+            output("t", 0, "1 passed"),
+            assistant("Done, the flag works."),
+        ];
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "stop_hook_active": false});
+        let said = run_hook(Event::Stop, &input.to_string(), &b.env, &|_, _| String::new());
+        assert!(packets(&stub)[0].1.contains("+++ b/src/tool.py"), "short={short}: the diff is in the packet");
+        assert!(said.is_some_and(|said| said.contains("src/tool.py")), "short={short}: the finding is dropped");
+    }
+}
+
+#[test]
 fn a_revise_that_asks_for_unrelated_work_is_dropped() {
     let stub = Stub::start(Mode::Normal, vec![ADVICE.replace("src/parser.py", "docs/unrelated.md")]);
     let b = session_box(&stub);

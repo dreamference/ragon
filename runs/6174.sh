@@ -9,6 +9,7 @@ exec "$(dirname "$0")/advisor-crate.sh" 6174 \
     revise_on_a_ledger_file_still_blocks \
     revise_on_a_file_in_the_clipped_diff_still_blocks \
     a_finding_on_a_file_that_the_earlier_advice_named_is_passed_on \
+    a_file_seen_only_in_git_diff_output_is_passed_on \
     a_cut_diff_names_each_file_and_no_line_of_a_file_does \
     a_revise_that_asks_for_unrelated_work_is_dropped \
     a_finding_on_a_file_named_like_a_word_of_the_packet_is_dropped \
