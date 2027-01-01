@@ -17,10 +17,11 @@ scratch=$(mktemp -d) || exit 1
 git archive HEAD ragon-rs | tar -xf - -C "$scratch" || exit 1
 rm -- "$scratch/ragon-rs/Cargo.toml" || exit 1
 out=$(cargo test --manifest-path "$scratch/ragon-rs/automations-sched/Cargo.toml" -j "${CARGO_BUILD_JOBS:-4}" \
-    --test api discard_is_refused_while_an_ignored_bare_repository_without_head_holds_a_commit -- --exact 2>&1)
+    --test api -- --include-ignored bare_repository \
+    discard_still_removes_a_worktree_whose_submodule_was_never_checked_out 2>&1)
 status=$?
 printf '%s\n' "$out"
-if [[ $status == 0 ]] && grep -q '^test result: ok\. 1 passed;' <<<"$out"; then
+if [[ $status == 0 ]] && grep -q '^test result: ok\. 6 passed;' <<<"$out"; then
     result=PASS
     exit 0
 fi

@@ -1175,6 +1175,58 @@ fn discard_is_refused_while_an_ignored_bare_repository_without_head_holds_a_comm
     );
 }
 
+/// A disk that ignores case may list a repository's own names in any case; `HEAD` is found as `Head` there.
+fn assert_discard_refused_with_markers(run: &str, renames: &[(&str, &str)], without_head: bool) {
+    let folder = "build/mirror.git";
+    let (rig, work, repo, wt) = run_with_submodule(run);
+    let bare = wt.join(folder);
+    let upstream = work.path().join("upstream");
+    git_cmd(&wt, &["clone", "-q", "--bare", "--no-hardlinks", upstream.to_str().unwrap(), folder]);
+    let commit = git_cmd(&bare, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "recoverable"]);
+    git_cmd(&bare, &["branch", "recoverable", &commit]);
+    git_cmd(&bare, &["repack", "-a", "-d", "-q"]);
+    assert_eq!(git_cmd(&wt, &["check-ignore", folder]), folder);
+    let head = std::fs::read(bare.join("HEAD")).unwrap();
+    if without_head {
+        std::fs::remove_file(bare.join("HEAD")).unwrap();
+    }
+    for (name, other) in renames {
+        std::fs::rename(bare.join(name), bare.join(other)).unwrap();
+    }
+
+    assert_discard_refused(&rig, run, &repo, &wt, folder);
+    for (name, other) in renames.iter().rev() {
+        std::fs::rename(bare.join(other), bare.join(name)).unwrap();
+    }
+    std::fs::write(bare.join("HEAD"), head).unwrap();
+    assert_eq!(git_cmd(&bare, &["rev-parse", "recoverable"]), commit);
+}
+
+#[test]
+#[ignore = "bug #5390"]
+fn discard_is_refused_while_an_ignored_bare_repository_has_its_objects_under_another_case() {
+    assert_discard_refused_with_markers("run-case-1", &[("objects", "Objects")], false);
+}
+
+#[test]
+#[ignore = "bug #5390"]
+fn discard_is_refused_while_a_bare_repository_without_head_has_its_objects_under_another_case() {
+    assert_discard_refused_with_markers("run-case-2", &[("objects", "Objects")], true);
+}
+
+#[test]
+#[ignore = "bug #5390"]
+fn discard_is_refused_while_every_name_of_a_bare_repository_has_another_case() {
+    let all = [("objects/pack", "objects/PACK"), ("objects", "OBJECTS"), ("refs", "Refs"), ("HEAD", "Head")];
+    assert_discard_refused_with_markers("run-case-3", &all, false);
+}
+
+/// Refused before the names were compared without case, and to stay so.
+#[test]
+fn discard_is_refused_while_a_bare_repository_has_only_its_head_under_another_case() {
+    assert_discard_refused_with_markers("run-case-4", &[("HEAD", "head")], false);
+}
+
 #[test]
 fn discard_is_refused_while_a_nested_repository_has_no_commit_yet() {
     let (rig, _work, repo, wt) = run_with_submodule("run-nested-4");
@@ -1247,7 +1299,14 @@ fn discard_still_removes_a_worktree_whose_submodule_was_never_checked_out() {
     std::fs::create_dir_all(wt.join("notes")).unwrap();
     std::fs::write(wt.join("notes/objects"), "objects\n").unwrap();
     std::fs::write(wt.join("notes/refs"), "refs\n").unwrap();
-    for (file, text) in [("game/objects/a.txt", "a"), ("game/refs/b.txt", "b"), ("game/HEAD", "heading")] {
+    for (file, text) in [
+        ("game/objects/a.txt", "a"),
+        ("game/refs/b.txt", "b"),
+        ("game/HEAD", "heading"),
+        ("play/Objects/a.txt", "a"),
+        ("play/Refs/b.txt", "b"),
+        ("play/Head", "heading"),
+    ] {
         let file = wt.join(file);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, text).unwrap();
