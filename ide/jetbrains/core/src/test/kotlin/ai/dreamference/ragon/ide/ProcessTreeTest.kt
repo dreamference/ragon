@@ -30,19 +30,20 @@ class ProcessTreeTest {
     }
 
     /**
-     * `changes`: how often the tree is given the time to grow right after it was listed. What it starts there is in no
-     * list yet, and once its parent has ended, nothing but this test knows that it belongs to the tree.
+     * `changes`: the looks, counted from one, right after which the tree is given the time to grow. What it starts there
+     * is in no list yet, and once its parent has ended, nothing but this test knows that it belongs to the tree.
      */
-    private fun leaves(changes: Int): List<Long> {
+    private fun leaves(vararg changes: Int, end: (ProcessHandle, () -> Unit) -> Unit = { root, listed -> endTree(root, listed = listed) }): List<Long> {
         val dir = Files.createTempDirectory("ragon-tree").toFile()
         val child = ProcessBuilder(script(dir)).start()
         val root = child.toHandle()
         val seen = LinkedHashSet<ProcessHandle>()
         try {
             assertTrue(waitFor(20) { seen.addAll(root.descendants().toList()); seen.isNotEmpty() }, "the script started nothing")
-            var left = changes
-            endTree(root) {
-                if (left-- > 0) {
+            var look = 0
+            end(root) {
+                look += 1
+                if (look in changes) {
                     val before = root.descendants().toList().toSet()
                     try {
                         child.outputStream.write("go\n".toByteArray())
@@ -63,9 +64,43 @@ class ProcessTreeTest {
         }
     }
 
-    @Test fun aTreeThatStaysAsItIsEnds() = assertEquals(emptyList(), leaves(0))
+    @Test fun aTreeThatStaysAsItIsEnds() = assertEquals(emptyList(), leaves())
 
     @Test fun whatIsStartedAfterTheTreeWasListedEndsToo() = assertEquals(emptyList(), leaves(1))
+
+    /** The system may refuse a stop or not get to it: then the tree still runs, and it is stopped again. */
+    @Test fun aStopThatDidNotTakeIsAskedForAgain() {
+        if (windows) return // There they are ended, not stopped.
+        val asked = mutableListOf<List<Long>>()
+        val left = leaves(3) { root, listed ->
+            endTree(root, { ids ->
+                asked += ids
+                asked.size > 1 && ProcessBuilder(listOf("kill", "-STOP") + ids.map { it.toString() }).start().waitFor() == 0
+            }, listed)
+        }
+        assertEquals(emptyList(), left)
+        assertTrue(asked[1].containsAll(asked[0]), "the first one was not stopped again: $asked")
+    }
+
+    /** One that can never be stopped is ended all the same, and soon. */
+    @Test fun aStopThatNeverTakesEndsTheTreeAllTheSame() {
+        val started = System.nanoTime()
+        assertEquals(emptyList(), leaves { root, listed -> endTree(root, { false }, listed) })
+        assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(20))
+    }
+
+    /** The processes that do not end share one limit: a long list takes no longer than one of them. */
+    @Test fun theWaitForManyProcessesHasOneLimit() {
+        val sleeper = if (windows) listOf("ping.exe", "-n", "600", "127.0.0.1") else listOf("sleep", "600")
+        val running = List(4) { ProcessBuilder(sleeper).redirectOutput(ProcessBuilder.Redirect.DISCARD).start() }
+        try {
+            val started = System.nanoTime()
+            awaitEnd(running.map { it.toHandle() }, started + TimeUnit.MILLISECONDS.toNanos(500))
+            assertTrue(System.nanoTime() - started < TimeUnit.MILLISECONDS.toNanos(1500))
+        } finally {
+            running.forEach { it.destroyForcibly() }
+        }
+    }
 
     /** Ends within its limit also when nothing in the tree is left to end. */
     @Test fun aTreeThatHasEndedIsNoFault() {
