@@ -10,10 +10,6 @@ import os
 import subprocess
 from pathlib import Path
 
-import pytest
-
-
-@pytest.mark.xfail(strict=True, reason="bug #6984: worktree proof must provision tokenizers")
 def test_worktree_proof_provisions_its_tokenizer(tmp_path):
     source = Path(os.environ["RUN_REPO"])
     repo = tmp_path / "source"

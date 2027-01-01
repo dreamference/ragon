@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# est_minutes=25 needs=none platform=linux,spark scope=shared kit=none tools=python3,pytest,cargo,git
+# est_minutes=25 needs=none platform=linux,spark scope=shared kit=none tools=python3.11,cargo,git
 # covers: a night, an automation discard, a chat checkout, a node job and an adapter attempt each remove their own
 # worktree only; one whose folder is elsewhere keeps its commits.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 5404 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+prepare_run_python 'tokenizers<0.24'
 (cd "$RUN_REPO" && "${RUN_PYTHON:-python3}" -m pytest -q -p no:cacheprovider --basetemp="$fixture/pytest" \
     tests/test_node.py::test_removing_a_jobs_worktree_keeps_the_git_data_of_a_moved_one \
     tests/test_adapter_train_generate.py::test_adapter_train_generate_removes_only_its_own_worktree) \
-    2>&1 | tee "$RUN_EVIDENCE/python.log"
-grep -Eq '^5 passed' "$RUN_EVIDENCE/python.log"
+    2>&1 | tee "$RUN_EVIDENCE/pytest.log"
+grep -Eq '^5 passed' "$RUN_EVIDENCE/pytest.log"
 export_codex
 check() {
     local crate=$1 target=$2 name=$3 log=$RUN_EVIDENCE/${1##*/}.log
