@@ -10315,7 +10315,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    #[ignore = "bug #6953: a slow clone outlives the fixture's worktree wait"]
     async fn an_index_save_error_removes_the_unpublished_checkout() {
         use std::io::Write;
         use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
@@ -10334,7 +10333,10 @@ mod tests {
         ));
         tokio::select! {
             result = &mut open => panic!("open finished before attempting to save: {result:?}"),
-            result = tokio::time::timeout(Duration::from_secs(10), async {
+            // The fixture's 11-second clone delay exceeds the old 10-second
+            // wait before Git can create the checkout. Use Git's local-operation
+            // budget for this observation so the delay still leaves time for Git.
+            result = tokio::time::timeout(GIT_LOCAL_TIMEOUT, async {
                 while second_worktrees(&server).is_empty() {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
