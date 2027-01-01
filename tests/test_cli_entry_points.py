@@ -314,19 +314,21 @@ def test_dreamference_cli_controller_inspect_sample_payload_keeps_every_system_p
     }
 
 
-def test_dreamference_cli_controller_inspect_resolve_model_falls_back_to_config_when_the_server_is_down():
-    # The server is unreachable: the exception path must keep the configured model and
-    # report the context as "Unknown", not crash the inspect.
+def test_main_model_inspect_sends_nothing_when_the_server_is_down(monkeypatch, capsys):
     from unittest.mock import MagicMock
 
+    import pytest
     import requests
 
     session = MagicMock()
-    session.get.side_effect = requests.exceptions.RequestException("down")
-    model, max_len = DreamferenceCLIController._inspect_resolve_model(session, "http://h", "cfg/m")
-    assert model == "cfg/m"
-    assert max_len == "Unknown"
+    session.get.side_effect = requests.exceptions.ConnectionError("down")
+    monkeypatch.setattr(requests, "Session", lambda: session)
+    with pytest.raises(SystemExit) as ended:
+        DreamferenceCLIController.run_cli(["main-model", "inspect"])
+    assert ended.value.code == 1
+    assert "does not answer" in " ".join(capsys.readouterr().out.split())
     session.get.assert_called_once()
+    session.post.assert_not_called()
 
 
 def test_dreamference_cli_controller_inspect_probe_roles_skips_a_role_whose_probe_raises():
