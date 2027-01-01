@@ -152,13 +152,18 @@ impl Decoder {
             let between = after(/*even*/ true).is_some() && !Self::indic(&rest[..whole]);
             return Some(if between { end + 1 } else { whole });
         }
+        let fresh_aligned = self.fresh && end % 2 == 0;
+        // A non-ASCII UTF-8 prefix can also be the start of an aligned UTF-16 line.
+        let looks_utf8 = !self.wide
+            && (!fresh_aligned || rest[..end].iter().any(u8::is_ascii))
+            && utf8_not_ascii(&rest[..end]);
         let may_be_wide = if end > plain {
             wide(&rest[..rest.len() & !1]).is_some()
-        } else if rest[..end].ends_with(b"\r") || (!self.wide && utf8_not_ascii(&rest[..end])) {
+        } else if rest[..end].ends_with(b"\r") || looks_utf8 {
             false
         } else if let Some(next) = rest.get(end + 1).filter(|next| odd(u16::from(**next))) {
             *next != 0
-        } else if self.wide || (self.fresh && end % 2 == 0) {
+        } else if self.wide || fresh_aligned {
             let no_ascii = !rest.contains(&0) && (rest.len() < SHORT || plain < rest.len());
             no_ascii || wide(&rest[..rest.len() & !1]).is_some()
         } else {

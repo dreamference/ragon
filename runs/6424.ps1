@@ -73,8 +73,8 @@ if not v8:
     }
     Push-Location -LiteralPath (Join-Path $fixture 'src/codex-rs')
     try {
-        Invoke-Logged 'pipe.log' cargo.exe @('test', '-p', 'codex-core', '--test', 'all', 'windows_pipe_text')
         Invoke-Logged 'decoder.log' cargo.exe @('test', '-p', 'codex-core', '--lib', 'pipe_text')
+        Invoke-Logged 'pipe.log' cargo.exe @('test', '-p', 'codex-core', '--test', 'all', 'windows_pipe_text')
         Invoke-Logged 'server.log' cargo.exe @('test', '-p', 'codex-exec-server', '--test', 'windows_pipe_text')
     } finally {
         Pop-Location
@@ -83,6 +83,8 @@ if not v8:
     Assert-CargoPass 'server.log' 'cmd_pipe_output_is_text_through_the_exec_server'
     foreach ($case in 'utf8_is_passed_on_at_once_and_never_changed', 'utf16_is_read_across_any_split',
         'a_line_feed_byte_inside_a_character_ends_no_line', 'plain_lines_beside_utf16_are_not_drawn_into_it',
+        'the_first_utf16_line_waits_across_every_byte_split',
+        'a_child_selected_oem_page_outside_the_two_candidates_is_unknown',
         'each_stream_keeps_its_order_in_any_schedule', 'a_quiet_command_is_not_kept_waiting', 'the_likelier_page_has_less_doubt',
         'the_two_pages_it_is_given_are_told_apart', 'a_system_set_to_utf8_reads_the_pages_of_its_region',
         'the_two_streams_stay_in_order') {
