@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from dreamference.hardware.gpu_platform import PLATFORM_ENV, PLATFORMS
+from dreamference.hardware.gpu_platform import PLATFORM_ENV, PLATFORM_GB10, PLATFORMS
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_MODEL_ALIAS,
     ENGINE_RAGON,
@@ -41,6 +41,13 @@ def test_the_default_recipe_and_hashes_are_the_registrys():
     assert model["release_sources"]
     for repo, source in model["release_sources"].items():
         assert source == ModelMatrixRegistry.get_release_source(repo)
+
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5384: the export drops the Spark launch override")
+def test_the_export_includes_the_spark_launch_override():
+    recipe = json.loads(RegistryExport.export_json())["model"]["engines"][ENGINE_RAGON]
+    assert recipe.get("platform_overrides", {}).get(PLATFORM_GB10) == SPARK
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
