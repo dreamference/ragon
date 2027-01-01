@@ -1433,6 +1433,36 @@ IFS= read -r -d '' request <&3
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
             assert!(error.to_string().contains("UserDataDir"), "{error}");
         }
+
+        let preflight = Scratch::new();
+        let executable = preflight.executable(r#"touch "$0-started"
+"#);
+        let contents = preflight.0.join("fixture.app/Contents");
+        fs::create_dir_all(contents.join("MacOS")).unwrap();
+        fs::write(
+            contents.join("Info.plist"),
+            concat!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+                r#"<plist version="1.0"><dict><key>CFBundleIdentifier</key>"#,
+                "<string>ai.dreamference.profile-test</string></dict></plist>",
+            ),
+        )
+        .unwrap();
+        let bundled = contents.join("MacOS/browser");
+        fs::rename(executable, &bundled).unwrap();
+        let result = crate::managed_mac::TEST_FORCED_DOMAIN.with(|forced| {
+            let previous = forced.replace(Some("ai.dreamference.profile-test"));
+            let result = CleanBrowser::launch(&bundled, &preflight.0, Mode::Headless);
+            forced.set(previous);
+            result
+        });
+        assert!(!contents.join("MacOS/browser-started").exists());
+        assert!(!preflight.0.join("browser").exists());
+        let Err(error) = result else {
+            panic!("launch accepted a forced profile");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains("UserDataDir"), "{error}");
     }
 
     /// The half of the switch that keeps a browser under the air gap is Linux only.

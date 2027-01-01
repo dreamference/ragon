@@ -94,7 +94,17 @@ fn policy_domain(executable: &Path) -> Option<String> {
     })
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static TEST_FORCED_DOMAIN: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
 fn is_forced(domain: &str) -> bool {
+    #[cfg(test)]
+    if TEST_FORCED_DOMAIN.with(|forced| forced.get() == Some(domain)) {
+        return true;
+    }
     let (Some(key), Some(domain)) = (Owned::string("UserDataDir"), Owned::string(domain)) else {
         return false;
     };
