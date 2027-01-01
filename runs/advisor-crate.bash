@@ -48,8 +48,14 @@ for name in ("libc", "reqwest", "serde_json", "sha2", "tempfile", "tokio", "toml
     print(f"{name} = {{ " + ", ".join(f"{key} = {json.dumps(value)}" for key, value in given.items()) + " }")
 PY
     mv "$fixture/Cargo.toml" "$crates/Cargo.toml" || return 1
-    (cd "$crates" && CARGO_TARGET_DIR="${ADVISOR_TARGET:-$fixture/target}" CARGO_INCREMENTAL=0 \
-        cargo test -j "${CARGO_BUILD_JOBS:-4}" -p ragon-advise --no-fail-fast -- "$@") > "$log" 2>&1
+    (cd "$crates" || exit 1
+        export CARGO_TARGET_DIR="${ADVISOR_TARGET:-$fixture/target}" CARGO_INCREMENTAL=0
+        if declare -F advisor_check >/dev/null; then
+            advisor_check "$@"
+        else
+            cargo test -j "${CARGO_BUILD_JOBS:-4}" -p ragon-advise --no-fail-fast -- "$@"
+        fi
+    ) > "$log" 2>&1
     local rc=$?
     grep -E '^(error|test .*FAILED|test result)|panicked at' "$log" | head -n 60
     [[ $rc == 0 ]] || { tail -n 15 "$log"; return 1; }
