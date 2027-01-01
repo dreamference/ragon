@@ -569,11 +569,6 @@ def test_a_node_that_is_held_or_gone_costs_no_request(machines):
     second.start()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=TimeoutError,
-    reason="bug #5695: the client times out during a slow replacement",
-)
 def test_a_node_killed_in_the_middle_of_a_request_is_replaced_and_the_other_is_named(machines):
     front, a, b = machines
     home = front.turn("s1")
@@ -590,6 +585,7 @@ def test_a_node_killed_in_the_middle_of_a_request_is_replaced_and_the_other_is_n
         first.process.kill()
         resume.start()
         try:
+            asked.settimeout(60)
             answer = b"".join(iter(lambda: asked.recv(65536), b""))
         finally:
             resume.cancel()

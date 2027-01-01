@@ -138,6 +138,9 @@ for count, item in enumerate(json.loads(line)["id"] for line in open(args["--pro
         continue
     with open(here.parent / "asked", "a") as asked:
         asked.write(item + "\\n")
+    if item == act.get("pause_at"):
+        while not Path(act["resume"]).exists():
+            time.sleep(0.05)
     time.sleep(act.get("slow", {}).get(item, act.get("each", 0)))
     try:
         os.kill(int(link.read_text()), 0)
@@ -599,23 +602,31 @@ def test_a_hung_worker_does_not_outlast_the_hold(pair: Spark) -> None:
     pair.complete()
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #5695: hold can end before links are sampled"
-)
 def test_a_lost_network(pair: Spark) -> None:
     """The link says nothing more, and nothing new gets through: both boxes end the hold by themselves."""
     silent = 10
     pair.times(hold_s=60, silent_s=silent)
     assert pair("ship")[0] == 0
-    driver = running(pair)
+    pending = ITEMS[20].split()[0]
+    resume = pair.root / "resume"
+    pair.act(each=0.05, pause_at=pending, resume=str(resume))
+    driver = pair.start("run", booked(60))
+    said = (pair.root / "said").read_text
+    until(lambda: pending in pair.asked(), 60, said)
     # Give the rig time to advance while the test thread is descheduled.
     with suppress(subprocess.TimeoutExpired):
         driver.wait(20)
+    links: list[int] = []
+
+    def both_links_are_running() -> bool:
+        links[:] = pair.processes("ssh", "hold")
+        return len(links) == 2
+
+    until(both_links_are_running, 20, said)
     (pair.root / "down").touch()
-    links = pair.processes("ssh", "hold")
-    assert len(links) == 2
     for pid in links:
         os.kill(pid, signal.SIGSTOP)
+    resume.touch()
     pair.back(silent + 20)  # before the hold's own end (60 s)
     before = set(pair.kept())
     made = {row["prompt_id"] for row in records.rows(pair.root / "spark0/quality/answers.jsonl")}
