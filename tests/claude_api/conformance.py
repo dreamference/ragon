@@ -164,7 +164,11 @@ def type_value(name: str) -> str:
 
 
 def look(values: list[Any], path: str) -> str:
-    """Whether a path of the table is in these JSON values: present, null, no or absent."""
+    """Whether a path of the table is in these JSON values: present, null, no, malformed or absent.
+
+    A capability says yes or no by a boolean alone; any other value of one is malformed.
+    """
+    found = values
     for step in re.findall(r"<[^>]+>|=.*|[^.]+", path):
         if step.startswith("="):
             said = [value if isinstance(value, str) else json.dumps(value) for value in values]
@@ -183,8 +187,21 @@ def look(values: list[Any], path: str) -> str:
         return "absent"
     if all(value is None for value in values):
         return "null"
-    refused = "capabilities" in path and all(_says_no(value) for value in values)
-    return "no" if refused else "present"
+    return _capability(found) if "capabilities" in path else "present"
+
+
+def _capability(values: list[Any]) -> str:
+    """What capabilities, or objects with others inside them, say: present, no or malformed."""
+    if not all(_is_capability(value) for value in values):
+        return "malformed"
+    return "no" if all(_says_no(value) for value in values) else "present"
+
+
+def _is_capability(value: object) -> bool:
+    """Whether a value is a boolean or null, or an object with only such values inside it."""
+    if isinstance(value, dict):
+        return all(_is_capability(inner) for inner in value.values())
+    return value is None or isinstance(value, bool)
 
 
 def _says_no(value: object) -> bool:

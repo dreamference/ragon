@@ -64,8 +64,17 @@ NO_IMAGES: Final = "no pictures by recipe, and the node refuses them as it shoul
 IMAGE: Final = '"type": "image"'
 IMAGE_REFUSED: Final = re.compile(  # CL-20, as the suite puts an error no rule expects
     r"(refused without a rule|400 invalid_request_error): "
-    r"The model this node serves on .+ does not take images\."
+    r"The model this node serves on (.+) does not take images\."
 )
+# The system and machine that a node names in that refusal, for each platform of the public table.
+NAMED: Final = {
+    "dgx-spark": "Linux aarch64",
+    "linux-amd": "Linux x86_64",
+    "linux-rtx": "Linux x86_64",
+    "windows-amd": "Windows AMD64",
+    "windows-rtx": "Windows AMD64",
+    "macos": "Darwin arm64",
+}
 # What only a failing engine, a benchmark run or a long silence brings about.
 FAILURES: Final = frozenset(
     ("403", "429", "500", "503", "504", "529", "permission_error", "rate_limit_error")
@@ -99,6 +108,7 @@ class NodeConformance(conformance.Conformance):
         self.model = MODEL
         self.takes_images = True  # by the recipe, never by the node's own word
         self.says_images: bool | None = None
+        self.named = ""  # how a refusal names the platform under test
         self.sent = 0
         self.reasons: Counter[str] = Counter()
         self.start()
@@ -118,8 +128,9 @@ class NodeConformance(conformance.Conformance):
         self.model = str(listed["data"][0]["id"])
         listed_as = conformance.look(listed["data"][:1], "capabilities.image_input.supported")
         # The model list says no also for an engine that does not say, so that one is asked too.
-        _, _, info = self.send("GET", "/model_info", None, SIGNED)
-        sees = info.get("has_image_understanding") if isinstance(info, dict) else None
+        status, _, info = self.send("GET", "/model_info", None, SIGNED)
+        said = status == http.HTTPStatus.OK and isinstance(info, dict)
+        sees = info.get("has_image_understanding") if said else None
         if isinstance(sees, bool) and listed_as == ("present" if sees else "no"):
             self.says_images = sees
         status, _, answer = self.send("POST", "/v1/messages", ASK, SIGNED)
@@ -185,7 +196,9 @@ class NodeConformance(conformance.Conformance):
             return UNSEEN
         seen = super().verdict(rule, row)
         if not self.takes_images and IMAGE in rule.block + rule.send:
-            if IMAGE_REFUSED.fullmatch(seen):
+            if refusal := IMAGE_REFUSED.fullmatch(seen):
+                if refusal[2] != self.named:
+                    return f"{seen} The platform under test is {self.named}."
                 self.reasons[NO_IMAGES] += 1
                 return UNSEEN
             if row.target == "partly" and seen != "refused":
@@ -455,6 +468,7 @@ def run(
     """Puts every row and check to the node; the report as a record."""
     begun = time.monotonic()
     suite.takes_images = recipe_of(platform, memory_gb)
+    suite.named = NAMED.get(platform or "", "")
     rules = conformance.load_rules()
     verdicts: dict[tuple[str, ...], tuple[str, str, bool]] = {}
     tally: Counter[str] = Counter()

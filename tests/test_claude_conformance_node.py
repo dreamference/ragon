@@ -205,7 +205,6 @@ def test_a_recipe_without_images_is_named_in_the_receipt(
     assert images == {"recipe": False, "node": False, "memory_gb": None}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6929: a refusal could name any platform")
 @pytest.mark.parametrize(
     ("platform", "system", "machine"),
     [
@@ -227,7 +226,6 @@ def test_a_refusal_that_names_another_platform_fails(
     assert " 0 disagree" not in said
 
 
-@pytest.mark.xfail(strict=True, reason="bug #920: the status of the model data was not read")
 @pytest.mark.parametrize("status", [404, 500])
 def test_a_failed_answer_about_the_model_says_nothing_about_images(
     gate, tmp_path, monkeypatch, status
@@ -240,7 +238,6 @@ def test_a_failed_answer_about_the_model_says_nothing_about_images(
     assert "does not say whether its model takes images" in said
 
 
-@pytest.mark.xfail(strict=True, reason="bug #920: any value was a capability")
 @pytest.mark.parametrize("value", ["yes", "false", 1, [True]], ids=repr)
 def test_a_model_list_whose_capability_is_no_boolean_fails(gate, tmp_path, monkeypatch, value):
     whole = model_gate_claude.ModelGateClaude.model_info.__func__

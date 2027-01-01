@@ -362,6 +362,8 @@ class ModelGateClaudeRoute:
         status, body = await self.gate.adapters.engine_call("GET", MODEL_INFO_PATH, None)
         if not status:
             return silent
+        if status != HTTP_OK:
+            return False
         try:
             record = json.loads(body)
         except (ValueError, RecursionError):

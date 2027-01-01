@@ -226,7 +226,6 @@ def test_the_model_list_says_whether_images_are_seen(gate, vision):
     assert body["data"][0]["capabilities"]["image_input"] == {"supported": vision is True}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #920: the gate did not read the status")
 @pytest.mark.parametrize("status", [404, 500, 503])
 def test_a_failed_answer_about_the_model_is_no_image_input(gate, status):
     gate.engine.server.info_status = status  # its body still says that the model takes images
