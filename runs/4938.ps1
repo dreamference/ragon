@@ -104,7 +104,7 @@ function Get-KitRagon {
     if ($kit -ine $expectedKit -or [IO.File]::ReadAllText((Join-Path $kit '.coord-run')) -cne "coord-run $name") {
         throw 'verified staged kit required'
     }
-    return (Get-Item -LiteralPath (Join-Path $kit 'bin/ragon.exe') -ErrorAction Stop).FullName
+    return (Get-KitLauncher $kit)
 }
 
 function Assert-Passed([string]$Log, [string[]]$Names) {
