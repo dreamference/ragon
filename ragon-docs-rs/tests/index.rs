@@ -2006,7 +2006,6 @@ fn an_arabic_line_detected_in_pieces_is_read_from_the_right() {
 /// Two new tmpfs mounts number their files alike; `bwrap` gives the copy of this test its own two.
 #[test]
 #[cfg(target_os = "linux")]
-#[ignore = "bug #6623: bubblewrap masks an integration binary built under its tmpfs mounts"]
 fn a_lock_on_another_file_system_is_not_held() {
     use std::os::unix::fs::MetadataExt;
     if std::env::var_os("RAGON_DOCS_LOCK_CHILD").is_some() {
@@ -2028,11 +2027,16 @@ fn a_lock_on_another_file_system_is_not_held() {
         assert!(!index::lock_held(other), "another file system's lock");
         return;
     }
+    // A Cargo target under either tmpfs mount will be hidden in the child.
+    let child_exe = "/dev/ragon-docs-lock-test";
     let out = std::process::Command::new("bwrap")
         .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
         .args(["--tmpfs", "/var/tmp", "--tmpfs", "/mnt"])
-        .args(["--setenv", "RAGON_DOCS_LOCK_CHILD", "1"])
+        .arg("--ro-bind")
         .arg(std::env::current_exe().unwrap())
+        .arg(child_exe)
+        .args(["--setenv", "RAGON_DOCS_LOCK_CHILD", "1"])
+        .arg(child_exe)
         .args([
             "a_lock_on_another_file_system_is_not_held",
             "--exact",
