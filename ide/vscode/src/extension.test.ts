@@ -9,6 +9,7 @@ import {
 import { RpcClient } from "../../../desktop/ui/src/rpc";
 import { shownChanges } from "../../../desktop/shared/shown-changes";
 import { linksAllowed } from "../../../desktop/electron/src/symlink-support";
+import { writeWorkAttachment } from "../../../desktop/electron/src/attachments";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
 import { env as vscodeEnv, FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, window, window as editorWindow, workspace } from "../test/mocks/vscode";
 import { ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND } from "./approvals";
@@ -3733,6 +3734,57 @@ else if (question === "never answer") {
     } };
     await send({ type: "work/send", message: turn });
     expect(children[0].written).toContainEqual(turn);
+  });
+
+  const pasted = (text: string) => ({ type: "work/attach", name: "shot.png", kind: "image", data: Buffer.from(text).toString("base64") });
+
+  test.fails("a paste removes old day folders and leaves a file or a link of such a name (bug #5892)", async () => {
+    const { temp, home, send } = hostPanel();
+    const attachments = path.join(home, "attachments");
+    const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10).replace(/-/g, "");
+    const [recent, folder, file, link] = [day(3), day(40), day(41), day(42)];
+    const elsewhere = path.join(temp, "elsewhere");
+    for (const made of [path.join(attachments, recent), path.join(attachments, folder), elsewhere]) {
+      fs.mkdirSync(made, { recursive: true });
+      fs.writeFileSync(path.join(made, "kept.png"), "old");
+    }
+    fs.writeFileSync(path.join(attachments, file), "the user's own file");
+    linkFolder(elsewhere, path.join(attachments, link));
+    const { path: stored } = (await send(pasted("new"))) as { path: string };
+    expect(fs.readdirSync(attachments).sort()).toEqual([link, file, recent, path.basename(path.dirname(stored))].sort());
+    expect(fs.readFileSync(path.join(attachments, file), "utf8")).toBe("the user's own file");
+    expect(fs.readFileSync(path.join(elsewhere, "kept.png"), "utf8")).toBe("old");
+  });
+
+  test.fails("a paste gets the next number when the desktop app takes its name just before the write (bug #5892)", async () => {
+    const { home, send } = hostPanel();
+    const write = fs.writeFileSync;
+    const others: string[] = [];
+    let writing = false;
+    const spy = vi.spyOn(fs, "writeFileSync").mockImplementation((...args) => {
+      // The name is chosen and its file is not there yet: the other app's whole paste runs here, twice.
+      if (!writing && others.length < 2) {
+        writing = true;
+        const data = Buffer.from(`desktop ${others.length + 1}`).toString("base64");
+        others.push(writeWorkAttachment(home, { name: "shot.png", kind: "image", data }).path);
+        writing = false;
+      }
+      write(...args);
+    });
+    onTestFinished(() => spy.mockRestore());
+    const { path: stored } = (await send(pasted("editor"))) as { path: string };
+    expect([...others, stored].map((file) => path.basename(file))).toEqual(["shot.png", "shot-1.png", "shot-2.png"]);
+    expect([...others, stored].map((file) => fs.readFileSync(file, "utf8"))).toEqual(["desktop 1", "desktop 2", "editor"]);
+  });
+
+  test("a paste that the disk refuses ends at once with that error (bug #5892)", async () => {
+    const { send } = hostPanel();
+    const spy = vi.spyOn(fs, "writeFileSync").mockImplementation(() => {
+      throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    });
+    onTestFinished(() => spy.mockRestore());
+    await expect(send(pasted("new"))).rejects.toThrow("ENOSPC");
+    expect(spy).toHaveBeenCalledOnce();
   });
 
   test("work/advisor-status answers the launcher's node and level (bug #5892)", async () => {

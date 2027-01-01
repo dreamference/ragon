@@ -211,3 +211,37 @@ it("the editor composer includes the visible context until it is turned off", as
     input: [{ type: "text", text: "Plain request", text_elements: [] }],
   }));
 });
+
+it.fails("the path menu opens a file at a Windows drive root in that root (bug #5892)", async () => {
+  expect(await openedFromPathMenu(["C:\\notes.md", "D:/notes.md"])).toEqual([["C:\\", "notes.md"], ["D:/", "notes.md"]]);
+});
+
+it("the path menu opens any other file in its folder (bug #5892)", async () => {
+  expect(await openedFromPathMenu(["C:\\docs\\notes.md", "/work/project/notes.md", "/notes.md"]))
+    .toEqual([["C:\\docs", "notes.md"], ["/work/project", "notes.md"], ["/", "notes.md"]]);
+});
+
+/** A turn that changed `files`, then for each a right-click on its path and "Open in the editor": the folder and name asked for. */
+async function openedFromPathMenu(files: string[]): Promise<unknown[]> {
+  contextFixture = true;
+  const before = messages.length;
+  const sent = () => messages.slice(before);
+  await submit("Change them");
+  await vi.waitFor(() => expect(sent().some(({ message }) => message?.method === "turn/start")).toBe(true));
+  await act(async () => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: {
+    method: "item/started",
+    params: { threadId: exampleThread.id, turnId: "test-turn", startedAtMs: 0, item: {
+      id: "change", type: "fileChange", status: "completed", changes: files.map((path) => ({ path, kind: { type: "add" }, diff: "one\n" })),
+    } },
+  } } })));
+  for (const file of files) {
+    const named = [...host.querySelectorAll<HTMLElement>("[data-path]")].find((element) => element.dataset.path === file);
+    await act(async () => void named!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+    const open = [...host.querySelectorAll<HTMLButtonElement>(".path-menu button")].find((button) => button.textContent === "Open in the editor");
+    await act(async () => open!.click());
+  }
+  return sent().filter(({ type }) => type === "editor/open").map((message) => {
+    const { root: folder, path } = message as unknown as { root: string; path: string };
+    return [folder, path];
+  });
+}
