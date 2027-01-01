@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,3 +46,17 @@ def test_the_windows_supervisor_drills_have_time_for_a_slow_machine():
     """The job was stopped at 30 minutes with every drill green: its first step alone took 22."""
     data = yaml.safe_load((WORKFLOWS / "windows.yml").read_text(encoding="utf-8"))
     assert data["jobs"]["supervisor-drills"]["timeout-minutes"] >= 60
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4771: no workflow asks the supervised bridges")
+def test_windows_asks_both_supervised_bridges_for_their_health():
+    """The crates' tests start no bridge under the supervisor: its arguments and the bridge's can part."""
+    found = [s for s in steps("windows.yml") if "supervised-bridges-proof.py" in s.get("run", "")]
+    assert len(found) == 1, "one step of windows.yml runs supervised-bridges-proof.py"
+    assert not found[0].get("continue-on-error")
+    lines = [line.strip() for line in found[0]["run"].splitlines()]
+    built = next(i for i, line in enumerate(lines) if line.startswith("cargo build --release"))
+    assert {"ragon-signal", "ragon-supervisor", "ragon-standin-engine"} <= set(lines[built].split())
+    asked = next(i for i, line in enumerate(lines) if "supervised-bridges-proof.py" in line)
+    for at in (built, asked):
+        assert lines[at + 1] == "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
