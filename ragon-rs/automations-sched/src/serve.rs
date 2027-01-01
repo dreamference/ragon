@@ -47,11 +47,12 @@ pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> H
 fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle) -> tokio::task::JoinHandle<()> {
     let store = AutomationStore::new(codex_home);
     let lock_path = store.sidecars_root().join(".scheduler.lock");
-    let inner = Arc::new(Mutex::new((Scheduler::new(store, settings), machine)));
+    let inner = Arc::new(Mutex::new((Scheduler::new(store.clone(), settings), machine)));
     let task = handle;
     tokio::spawn(async move {
         // Held for the life of the loop; a second loop on the same store waits for it.
         let mut instance_lock: Option<std::fs::File> = None;
+        let mut shown: Option<std::fs::File> = None;
         loop {
             if instance_lock.is_none() {
                 instance_lock = crate::host::acquire_instance_lock(&lock_path);
@@ -63,6 +64,7 @@ fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachi
                     continue;
                 }
             }
+            shown = shown.or_else(|| crate::host::show_loop(&store));
             let now = now_ms();
             let (state, control) = (inner.clone(), task.control.clone());
             let wake_at = tokio::task::spawn_blocking(move || {

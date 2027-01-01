@@ -2038,6 +2038,49 @@ fn ws_exchange_thread_read<R: std::io::Read, W: std::io::Write>(
     out
 }
 
+/// Opens the lock file `path`, which stays when nobody holds it.
+fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let (mut folder, mut file) = (std::fs::DirBuilder::new(), OpenOptions::new());
+    folder.recursive(true);
+    file.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        folder.mode(0o700);
+        file.mode(0o600);
+    }
+    if let Some(parent) = path.parent() {
+        folder.create(parent)?;
+    }
+    file.open(path)
+}
+
+/// Waits for the lock on `path` and holds it as long as the returned file lives.
+pub(crate) fn lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = open_lock_file(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Locked by the loop that runs on the store, and by nothing else.
+fn loop_lock_path(store: &AutomationStore) -> PathBuf {
+    store.sidecars_root().join(".scheduler.live")
+}
+
+/// Says that a loop runs on the store, as long as the returned file lives. The caller holds the
+/// instance lock. `None` while a [`loop_runs`] looks at this moment: the next round tries again.
+pub(crate) fn show_loop(store: &AutomationStore) -> Option<std::fs::File> {
+    let file = open_lock_file(&loop_lock_path(store)).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
+/// Whether a loop runs on the store. The instance lock does not tell: others take it for a moment too.
+/// Lookers share this lock, so none takes another for the loop; what cannot be told counts as no loop.
+pub(crate) fn loop_runs(store: &AutomationStore) -> bool {
+    std::fs::File::open(loop_lock_path(store)).is_ok_and(|file| matches!(file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
 /// Takes the scheduler's `.scheduler.lock`, independently of the store's writer lock. Only one loop fires the
 /// automations of a store, so a `ragon-automations-serve` beside `ragon web` waits as a standby.
 /// The lock is held as long as the returned file lives. `None` when another process holds it.

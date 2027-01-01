@@ -944,6 +944,12 @@ fn patch_remote_status(
     }
 }
 
+/// The `requirements.toml` that keeps automations off: the scheduler drops every request then.
+fn turned_off_by(env: &Environment) -> Option<PathBuf> {
+    let files = env.system_requirements_path.iter().cloned().chain([env.codex_home.join("requirements.toml")]);
+    files.into_iter().find(|path| ragon_automations_sched::host::requirements_disable_automations(path))
+}
+
 fn cmd_run(env: &Environment, store: &AutomationStore, id: &str, json_out: bool) -> Output {
     if let Err(err) = validate_automation_id(id) {
         return Output::err(2, format!("ragon automations run: {err}\n"));
@@ -967,8 +973,12 @@ fn cmd_run(env: &Environment, store: &AutomationStore, id: &str, json_out: bool)
                 Err(err) => return render_run_result(id, json_out, Err(err)),
             };
             let result = client.request("POST", &format!("/api/automations/{id}/run"), Some(&json!({})));
+            if result.is_err() && client.refused && let Some(path) = turned_off_by(env) {
+                let path = path.display();
+                return Output::err(1, format!("ragon automations run: automations are turned off by `{path}`\n"));
+            }
             if result.is_err()
-                && client.nobody_listens()
+                && client.refused
                 && let Some(left) = ragon_automations_sched::engine::leave_run_request(&env.codex_home, id, env.now_ms)
             {
                 return match left {

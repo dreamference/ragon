@@ -269,7 +269,7 @@ fn request_path(store: &AutomationStore, run_id: &str) -> PathBuf {
     requests_dir(store).join(format!("{run_id}.json"))
 }
 
-pub(crate) fn save_request(store: &AutomationStore, run: &ManualRun) -> Result<()> {
+fn save_request(store: &AutomationStore, run: &ManualRun) -> Result<()> {
     std::fs::create_dir_all(requests_dir(store))?;
     let path = request_path(store, &run.run_id);
     let tmp = path.with_extension("json.tmp");
@@ -291,6 +291,19 @@ fn saved_requests(store: &AutomationStore) -> Vec<ManualRun> {
     runs
 }
 
+/// Saves a "run now" unless one of the same automation already waits; `false` then. The look and the
+/// save are one step for every process that asks: the API of any web server and the command line.
+pub(crate) fn admit_request(store: &AutomationStore, run: &ManualRun) -> Result<bool> {
+    let _alone = crate::host::lock_file(&store.sidecars_root().join(".requests.lock"))?;
+    // A request whose run has its record is done; the next tick removes it.
+    let waits = |saved: &ManualRun| saved.automation_id == run.automation_id && store.load_run(&saved.automation_id, &saved.run_id).is_err();
+    if saved_requests(store).iter().any(waits) {
+        return Ok(false);
+    }
+    save_request(store, run)?;
+    Ok(true)
+}
+
 /// Leaves a "run now" in the store for the loop that runs on it, which takes it on its next look, at
 /// most [`MAX_SLEEP_MS`] later. Returns the run id; `None` when no loop runs, and then nothing is left.
 ///
@@ -298,14 +311,15 @@ fn saved_requests(store: &AutomationStore) -> Vec<ManualRun> {
 /// A request of this automation already waits, or the request could not be saved.
 pub fn leave_run_request(codex_home: &std::path::Path, automation_id: &str, now_ms: i64) -> Option<std::result::Result<String, String>> {
     let store = AutomationStore::new(codex_home);
-    if crate::host::acquire_instance_lock(&store.sidecars_root().join(".scheduler.lock")).is_some() {
+    if !crate::host::loop_runs(&store) {
         return None;
     }
-    if saved_requests(&store).iter().any(|run| run.automation_id == automation_id) {
-        return Some(Err("a run of this automation is already waiting to start".to_string()));
-    }
     let run = ManualRun { automation_id: automation_id.to_string(), run_id: ragon_automations::make_run_id(now_ms) };
-    Some(save_request(&store, &run).map(|()| run.run_id).map_err(|err| format!("the run request could not be saved: {err}")))
+    Some(match admit_request(&store, &run) {
+        Ok(true) => Ok(run.run_id),
+        Ok(false) => Err("a run of this automation is already waiting to start".to_string()),
+        Err(err) => Err(format!("the run request could not be saved: {err}")),
+    })
 }
 
 /// Requests from outside the loop (the API's `run`).
@@ -318,18 +332,20 @@ impl Control {
     /// Asks for a run of the automation outside its schedule, under the run id the caller names.
     /// Returns `false` when a run of this automation is already waiting to be taken up.
     pub fn request_run(&self, automation_id: &str, run_id: &str) -> bool {
-        matches!(self.request_saved_run(automation_id, run_id, |_| Ok(())), Ok(true))
+        matches!(self.request_saved_run(automation_id, run_id, |_| Ok(true)), Ok(true))
     }
 
-    /// As [`Control::request_run`], with the request handed to `save` before any tick can take it.
-    /// A request that cannot be saved is not taken.
-    pub(crate) fn request_saved_run(&self, automation_id: &str, run_id: &str, save: impl FnOnce(&ManualRun) -> Result<()>) -> Result<bool> {
+    /// As [`Control::request_run`], with the request handed to `admit` before any tick can take it.
+    /// A request that is not admitted is not taken.
+    pub(crate) fn request_saved_run(&self, automation_id: &str, run_id: &str, admit: impl FnOnce(&ManualRun) -> Result<bool>) -> Result<bool> {
         let Ok(mut manual) = self.manual.lock() else { return Ok(false) };
         if manual.iter().any(|queued| queued.automation_id == automation_id) {
             return Ok(false);
         }
         let run = ManualRun { automation_id: automation_id.to_string(), run_id: run_id.to_string() };
-        save(&run)?;
+        if !admit(&run)? {
+            return Ok(false);
+        }
         manual.push(run);
         Ok(true)
     }

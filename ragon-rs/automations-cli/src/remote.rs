@@ -35,7 +35,8 @@ use sha2::{Digest, Sha256};
 
 use crate::Environment;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Windows asks a closed port again for about two seconds before it says that the port is refused.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 5 } else { 2 });
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CA_FILE_BYTES: u64 = 128 * 1024;
@@ -87,8 +88,8 @@ pub struct ApiClient {
     is_loopback_target: bool,
     /// Configured with plain HTTP: the first verified HTTPS connection is written down.
     remembers_https: bool,
-    /// The last request reached a server; a failure after that leaves its delivery open.
-    connected: bool,
+    /// The last request ended with a refused connection: nothing listens there and nobody took it.
+    pub(crate) refused: bool,
 }
 
 impl ApiClient {
@@ -133,7 +134,7 @@ impl ApiClient {
             codex_home: env.codex_home.clone(),
             is_loopback_target,
             remembers_https: !endpoint.https,
-            connected: false,
+            refused: false,
         }))
     }
 
@@ -151,13 +152,8 @@ impl ApiClient {
             codex_home: env.codex_home.clone(),
             is_loopback_target: true,
             remembers_https: false,
-            connected: false,
+            refused: false,
         })
-    }
-
-    /// Whether the last request failed because nothing listens there, so that nobody can have taken it.
-    pub(crate) fn nobody_listens(&self) -> bool {
-        !self.connected && TcpStream::connect_timeout(&self.addr, CONNECT_TIMEOUT).is_err()
     }
 
     pub(crate) fn request_index(&mut self) -> Result<HttpReply, String> {
@@ -234,13 +230,13 @@ impl ApiClient {
     }
 
     pub fn request(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<HttpReply, String> {
-        self.connected = false;
+        self.refused = false;
         let addr = self.addr;
         verify_target_addr(self.is_loopback_target, self.credential.as_ref(), addr)?;
         if self.credential.is_none() && self.is_loopback_target && self.tls.is_none() {
             let web_state = self.codex_home.join("web");
             if web_state.is_dir() {
-                self.credential = Some(loopback_sign_in(&web_state, addr, &self.authority)?);
+                self.credential = Some(loopback_sign_in(&web_state, addr, &self.authority, &mut self.refused)?);
             }
         }
         verify_target_addr(self.is_loopback_target, self.credential.as_ref(), addr)?;
@@ -250,9 +246,8 @@ impl ApiClient {
             None => Vec::new(),
         };
 
-        let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        let mut stream = connect(&addr, &mut self.refused)
             .map_err(|err| format!("could not connect to {}: {err}", self.authority))?;
-        self.connected = true;
         let peer = stream.peer_addr().map_err(|err| err.to_string())?;
         let wire = self.prepare_wire_for_peer(method, path, &payload, peer)?;
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
@@ -704,9 +699,15 @@ fn parse_credential(trimmed: &str, allow_bare_device_token: bool) -> Result<Cred
     }
 }
 
-fn loopback_sign_in(web_state: &Path, addr: SocketAddr, authority: &str) -> Result<Credential, String> {
+/// Connects, and notes in `refused` whether the port was closed; any other failure tells nothing.
+fn connect(addr: &SocketAddr, refused: &mut bool) -> std::io::Result<TcpStream> {
+    TcpStream::connect_timeout(addr, CONNECT_TIMEOUT)
+        .inspect_err(|err| *refused = err.kind() == std::io::ErrorKind::ConnectionRefused)
+}
+
+fn loopback_sign_in(web_state: &Path, addr: SocketAddr, authority: &str, refused: &mut bool) -> Result<Credential, String> {
     verify_target_addr(true, None, addr)?;
-    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+    let mut stream = connect(&addr, refused)
         .map_err(|err| format!("ragon web is not answering on {authority}: {err}"))?;
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
@@ -962,7 +963,7 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let addr = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1), 3100));
         assert!(is_allowed_node_ip(addr.ip()));
-        assert!(loopback_sign_in(state.path(), addr, "localhost").unwrap_err().contains("loopback"));
+        assert!(loopback_sign_in(state.path(), addr, "localhost", &mut false).unwrap_err().contains("loopback"));
         assert!(!state.path().join("logins").exists());
 
         for is_loopback_target in [true, false] {
@@ -974,7 +975,7 @@ mod tests {
                 codex_home: state.path().into(),
                 is_loopback_target,
                 remembers_https: false,
-                connected: false,
+                refused: false,
             };
             assert!(client.request("GET", "/api/automations", None).unwrap_err().contains("loopback"));
             assert!(
