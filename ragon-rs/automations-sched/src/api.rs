@@ -2023,21 +2023,33 @@ fn damaged_bare_repository(root: &Path) -> std::io::Result<Option<PathBuf>> {
         for entry in std::fs::read_dir(&dir)? {
             let entry = entry?;
             let name = entry.file_name();
-            head |= name == "HEAD";
+            // A disk that ignores case may list these names in any case.
+            head |= name.eq_ignore_ascii_case("HEAD");
             if entry.file_type()?.is_dir() {
-                refs |= name == "refs";
-                objects |= name == "objects";
+                refs |= name.eq_ignore_ascii_case("refs");
+                objects |= name.eq_ignore_ascii_case("objects");
                 pending.push(entry.path());
             }
         }
-        if dir != root && refs && objects && !head && has_git_objects(&dir.join("objects"))? {
+        if dir != root && refs && objects && !head && has_git_objects(&dir)? {
             return Ok(Some(dir));
         }
     }
     Ok(None)
 }
 
-fn has_git_objects(objects: &Path) -> std::io::Result<bool> {
+/// Whether the `objects` folder of `dir`, in any case, holds a pack or a loose object.
+fn has_git_objects(dir: &Path) -> std::io::Result<bool> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name().eq_ignore_ascii_case("objects") && entry.path().is_dir() && holds_objects(&entry.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn holds_objects(objects: &Path) -> std::io::Result<bool> {
     for entry in std::fs::read_dir(objects)? {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
@@ -2045,13 +2057,13 @@ fn has_git_objects(objects: &Path) -> std::io::Result<bool> {
         }
         let name = entry.file_name();
         let name = name.as_encoded_bytes();
-        let is_pack_dir = name == b"pack";
+        let is_pack_dir = name.eq_ignore_ascii_case(b"pack");
         if !is_pack_dir && !(name.len() == 2 && name.iter().all(u8::is_ascii_hexdigit)) {
             continue;
         }
         for object in std::fs::read_dir(entry.path())? {
             let object = object?;
-            let name = object.file_name();
+            let name = object.file_name().to_ascii_lowercase();
             let name = name.as_encoded_bytes();
             let looks_like_object = if is_pack_dir {
                 name.starts_with(b"pack-") && name.ends_with(b".pack")
@@ -2127,7 +2139,10 @@ fn nested_repository(wt: &Path, tree: &str) -> Result<Option<(String, PathBuf)>,
     let git_dir = PathBuf::from(git_trimmed(wt, &["rev-parse", "--path-format=absolute", "--git-dir"])?);
     // Where the worktree's own submodules keep their commits, also after `git submodule deinit`.
     let modules = git_dir.join("modules");
-    if let Some(found) = repository_under(wt, is_git_dir)? {
+    // Git does not recognise a damaged store, nor one whose names have another case on a disk that
+    // tells them apart; its objects are somebody's commits all the same.
+    let is_store = |dir: &Path| Ok(is_git_dir(dir)? || has_git_objects(dir).map_err(|err| format!("{}: {err}", dir.display()))?);
+    if let Some(found) = repository_under(wt, is_store)? {
         return Ok(Some((shown(&found, wt), found)));
     }
     match std::fs::symlink_metadata(&modules) {
@@ -2176,11 +2191,11 @@ fn repository_under(root: &Path, is_bare: impl Fn(&Path) -> Result<bool, String>
         for entry in entries(&dir)? {
             let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;
             let name = entry.file_name();
-            // The file systems of Windows and macOS find `.git` under any case.
+            // The file systems of Windows and macOS find these names under any case.
             dot_git |= name.eq_ignore_ascii_case(".git");
-            head |= name == "HEAD";
-            refs |= name == "refs";
-            objects |= name == "objects";
+            head |= name.eq_ignore_ascii_case("HEAD");
+            refs |= name.eq_ignore_ascii_case("refs");
+            objects |= name.eq_ignore_ascii_case("objects");
             if entry.file_type().map_err(|err| format!("{}: {err}", entry.path().display()))?.is_dir() {
                 pending.push(entry.path());
             }

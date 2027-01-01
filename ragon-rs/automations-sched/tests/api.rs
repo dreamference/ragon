@@ -1203,19 +1203,16 @@ fn assert_discard_refused_with_markers(run: &str, renames: &[(&str, &str)], with
 }
 
 #[test]
-#[ignore = "bug #5390"]
 fn discard_is_refused_while_an_ignored_bare_repository_has_its_objects_under_another_case() {
     assert_discard_refused_with_markers("run-case-1", &[("objects", "Objects")], false);
 }
 
 #[test]
-#[ignore = "bug #5390"]
 fn discard_is_refused_while_a_bare_repository_without_head_has_its_objects_under_another_case() {
     assert_discard_refused_with_markers("run-case-2", &[("objects", "Objects")], true);
 }
 
 #[test]
-#[ignore = "bug #5390"]
 fn discard_is_refused_while_every_name_of_a_bare_repository_has_another_case() {
     let all = [("objects/pack", "objects/PACK"), ("objects", "OBJECTS"), ("refs", "Refs"), ("HEAD", "Head")];
     assert_discard_refused_with_markers("run-case-3", &all, false);
