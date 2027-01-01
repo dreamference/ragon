@@ -3,11 +3,13 @@
 import ctypes
 import gzip
 import os
+import re
 import shutil
 import time
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
+from stat import S_ISREG
 from typing import Final
 
 from dreamference.config.file_lock import FileLock
@@ -31,6 +33,61 @@ WIN_APPEND_ACCESS: Final[int] = 0x00100004
 WIN_SHARE_ALL: Final[int] = 0x07
 WIN_OPEN_ALWAYS: Final[int] = 4
 WIN_ATTR_NORMAL: Final[int] = 0x80
+
+
+_CLOSED_LOG: Final[re.Pattern[str]] = re.compile(
+    r"([a-zA-Z0-9_-]+)\.(?:[2-9]|[1-9][0-9]+)\.log\.gz"
+)
+
+
+def _remove_closed_log(path: Path, component: str, scanned: os.stat_result) -> int:
+    lock_path = path.with_name(f"{component}.lock")
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        with os.fdopen(os.open(lock_path, flags, 0o600), "r+b") as lock:
+            FileLock.lock(lock, wait=False)
+            current = path.lstat()
+            if (
+                not os.path.samestat(scanned, current)
+                or current.st_size != scanned.st_size
+                or current.st_mtime_ns != scanned.st_mtime_ns
+            ):
+                return 0
+            path.unlink()
+            return current.st_size
+    except OSError:
+        return 0
+
+
+def prune_logs(directory: Path) -> int:
+    """Remove the oldest closed component archives until the diagnostics budget fits.
+
+    Args:
+        directory: The managed logs directory, including trace storage.
+
+    Returns:
+        The number of bytes still over budget after pruning.
+    """
+    total = 0
+    archives: list[tuple[int, Path, str, os.stat_result]] = []
+    for folder, _, names in os.walk(directory):
+        for name in names:
+            path = Path(folder) / name
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if not S_ISREG(info.st_mode):
+                continue
+            total += info.st_size
+            match = _CLOSED_LOG.fullmatch(name)
+            if path.parent == directory and match is not None:
+                archives.append((info.st_mtime_ns, path, match[1], info))
+    for _, path, component, info in sorted(archives):
+        if total <= DIAGNOSTICS_MAX_BYTES:
+            break
+        total -= _remove_closed_log(path, component, info)
+    return max(0, total - DIAGNOSTICS_MAX_BYTES)
 
 
 class LogFileSink:

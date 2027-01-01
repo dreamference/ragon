@@ -140,6 +140,7 @@ _ARG_INSTALL: Final[str] = "install"
 _ARG_KWARGS: Final[str] = "kwargs"
 _ARG_LIST: Final[str] = "list"
 _ARG_LOGS: Final[str] = "logs"
+_ARG_PRUNE: Final[str] = "prune"
 _ARG_DIAG: Final[str] = "diag"
 _ARG_MAIN_MODEL: Final[str] = "main-model"
 _ARG_MCP: Final[str] = "mcp"
@@ -372,6 +373,13 @@ class DreamferenceCLIController:
                     return str(installed_bin / name)
         return str(pathlib.Path(INSTALL_DIR, "bin", name))
 
+    @staticmethod
+    def _prune_logs() -> int:
+        from dreamference.config.log_file_sink import prune_logs
+        from dreamference.config.setup_logging import state_logs_dir
+
+        return prune_logs(state_logs_dir())
+
     @classmethod
     def run_diag(cls, out: str | None, content_records: list[str]) -> int:
         """Writes a support bundle for the user to look at and send by hand.
@@ -395,6 +403,7 @@ class DreamferenceCLIController:
         if path.exists() or path.is_symlink():
             print(f"❌ {path} is already there. Name a new file with --out.")
             return 1
+        cls._prune_logs()
         try:
             meta = SupportBundle.build_for_job(
                 path.absolute(),
@@ -2682,14 +2691,14 @@ class DreamferenceCLIController:
 
         # Command: ragon-admin logs
         logs_parser = subparsers.add_parser(
-            "logs", help="Tail the model server Docker container logs"
+            "logs", help="Tail server logs, inspect MCP logs or prune closed log archives"
         )
         logs_parser.add_argument(
             "target",
             nargs="?",
-            choices=["server", "mcp"],
+            choices=["server", "mcp", _ARG_PRUNE],
             help="server: model server container logs. mcp: the agent's MCP server lifecycle, "
-            "read from ~/.ragon/logs_2.sqlite, or $CODEX_HOME (the TUI logs there, not to a file)",
+            "read from ~/.ragon/logs_2.sqlite, or $CODEX_HOME. prune: enforce the diagnostics budget",
         )
         logs_parser.add_argument(
             "--port",
@@ -5681,6 +5690,7 @@ class DreamferenceCLIController:
         from dreamference.vllm_server.model_gate import ModelGate
 
         ModelGate.require_ports(args.port, not getattr(args, "no_gate", False))
+        cls._prune_logs()
         with PortTransition.locked(args.port) as transition:
             generation = transition.generation()
             if vllm_mgr.fallback_origin is not None:
@@ -6993,6 +7003,16 @@ class DreamferenceCLIController:
                     print(f"❌ ragon's app-server daemon did not stop (exit code {returncode}).")
                     sys.exit(returncode)
                 print("✅ ragon's app-server daemon stopped.")
+
+        elif args.command == _ARG_LOGS and args.target == _ARG_PRUNE:
+            excess = cls._prune_logs()
+            if excess:
+                print(
+                    f"⚠️  Logs are still {excess} bytes over budget after pruning closed archives."
+                )
+                sys.exit(1)
+            print("✅ Logs are within the diagnostics budget.")
+            sys.exit(0)
 
         elif args.command == _ARG_LOGS:
             from dreamference.cli.first_run import FirstRun

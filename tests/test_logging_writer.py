@@ -483,7 +483,6 @@ def test_setup_logging_writes_a_start_line_under_the_temporary_home(
     assert "jane" not in text and str(tmp_path) not in text
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6194: logs prune is missing")
 def test_logs_prune_removes_oldest_closed_archives_across_components(tmp_path, monkeypatch):
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
     from dreamference.config.log_file_sink import DIAGNOSTICS_MAX_BYTES
