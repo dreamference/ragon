@@ -2883,3 +2883,98 @@ fn an_interrupted_run_whose_record_cannot_be_read_at_the_start_is_closed_later()
     assert_eq!((cut.state, cut.error.as_deref()), (RunState::Failed, Some("interrupted")));
     assert_eq!(rig.machine.started, ["run-cut"]);
 }
+
+/// Cuts the record off, as a torn write leaves it.
+fn damage(rig: &Rig, run_id: &str) {
+    std::fs::write(rig.store.run_record_path("watch", run_id), b"{ cut o").unwrap();
+}
+
+/// A new process on the store, with room for a run on each of its ticks.
+fn restart_with_room(rig: &mut Rig, from_ms: i64) {
+    rig.restart();
+    for second in 1..5 {
+        rig.machine.running = 0;
+        rig.tick(from_ms + second * 10_000);
+    }
+}
+
+// Bug #2682: the queue on disk is older than a run that was started from it, and the run's record is damaged.
+#[test]
+fn a_stale_queue_entry_whose_record_is_damaged_does_not_run_again() {
+    for manual in [true, false] {
+        let mut rig = rig(HOURLY);
+        rig.tick(T0 + 10 * MIN);
+        rig.machine.running = 1;
+        let start = T0 + if manual { 20 * MIN } else { HOUR };
+        if manual {
+            rig.control.request_run("watch", "run-asked");
+        }
+        rig.tick(start + 10_000);
+        let stale = std::fs::read(rig.queue_file()).unwrap();
+        rig.machine.running = 0;
+        rig.tick(start + 20_000);
+        assert_eq!(rig.machine.started.len(), 1, "manual {manual}");
+        let run_id = rig.machine.started[0].clone();
+        damage(&rig, &run_id);
+        std::fs::write(rig.queue_file(), stale).unwrap();
+        restart_with_room(&mut rig, start + 30_000);
+        assert_eq!(rig.machine.started, [run_id.as_str()], "manual {manual}");
+        assert_eq!(std::fs::read(rig.store.run_record_path("watch", &run_id)).unwrap(), b"{ cut o", "manual {manual}: left as it is");
+    }
+}
+
+// Bug #2682: as above for an entry of a release that gave a due run its id only when it started.
+#[test]
+fn a_stale_queue_entry_without_an_id_does_not_run_beside_a_damaged_record() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.running = 1;
+    rig.tick(T0 + HOUR + 10_000);
+    let mut stale: serde_json::Value = serde_json::from_slice(&std::fs::read(rig.queue_file()).unwrap()).unwrap();
+    stale[0]["run_id"] = serde_json::Value::Null;
+    std::fs::write(rig.queue_file(), stale.to_string()).unwrap();
+    let runs = rig.store.runs_dir("watch");
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::write(runs.join(format!("run-{}-00000a.json", T0 + HOUR + 20_000)), b"{ cut o").unwrap();
+    restart_with_room(&mut rig, T0 + HOUR + 30_000);
+    assert!(rig.machine.started.is_empty(), "{:?}", rig.machine.started);
+    assert_eq!((rig.records().len(), rig.count(RunState::Missed)), (1, 1), "the time is named: {:?}", rig.records());
+    rig.tick(T0 + 2 * HOUR + 10_000);
+    assert_eq!(rig.machine.started.len(), 1, "the next time runs");
+}
+
+// Bug #2682: the process ended before the tick that started the run was saved, so the time is due once more.
+#[test]
+fn a_due_time_whose_run_left_a_damaged_record_does_not_run_again() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    let queue = rig.queue_file();
+    let aside = put_aside(&queue);
+    let _ = rig.try_tick(T0 + HOUR + 10_000);
+    put_back(&queue, &aside);
+    assert_eq!(rig.machine.started.len(), 1);
+    let run_id = rig.machine.started[0].clone();
+    damage(&rig, &run_id);
+    restart_with_room(&mut rig, T0 + HOUR + 30_000);
+    assert_eq!(rig.machine.started, [run_id.as_str()]);
+    assert_eq!(rig.count(RunState::Missed), 1, "the time is named: {:?}", rig.records());
+    rig.machine.running = 0;
+    rig.tick(T0 + 2 * HOUR + 10_000);
+    assert_eq!(rig.machine.started.len(), 2, "the next time runs");
+}
+
+// Bug #2682: a request the API saved, with its record damaged and no entry in the queue.
+#[test]
+fn a_saved_request_whose_record_is_damaged_does_not_run_again() {
+    let mut rig = rig(HOURLY);
+    rig.control.request_run("watch", "run-asked");
+    rig.tick(T0 + MIN);
+    assert_eq!(rig.machine.started, ["run-asked"]);
+    damage(&rig, "run-asked");
+    let request = rig.store.sidecars_root().join(".requests/run-asked.json");
+    std::fs::create_dir_all(request.parent().unwrap()).unwrap();
+    std::fs::write(&request, r#"{"automation_id":"watch","run_id":"run-asked"}"#).unwrap();
+    restart_with_room(&mut rig, T0 + 2 * MIN);
+    assert_eq!(rig.machine.started, ["run-asked"]);
+    assert!(!request.exists(), "the request is used up");
+}
