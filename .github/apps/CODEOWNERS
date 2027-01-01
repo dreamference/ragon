@@ -4098,3 +4098,4 @@
 /tests/messenger_vendors.py                      @dreamference/quality
 /tests/messenger_wall.py                         @dreamference/quality
 /tests/test_messenger_asia_round_trip.py         @dreamference/quality
+/runs/6861.sh                                    @dreamference/messengers
