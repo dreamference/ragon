@@ -306,13 +306,13 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
     }
   });
 
-  it.fails("carries nothing with the switch off, not even a trace the page names (bug #5216)", async () => {
+  it("carries nothing with the switch off, not even a trace the page names (bug #5216)", async () => {
     process.env.RAGON_BIN = nodeScript(dir, "ragon", `setTimeout(() => { ${STAND_IN} }, 6000);`);
     const writer = await new StandInWriter().listen(telemetryDir()!);
     try {
       expect(server.start()).not.toHaveProperty("telemetry");
       await server.send({ ...start(7), trace: theirs }, 0);
-      await until(() => got().length === 1);
+      await vi.waitFor(() => expect(got()).toHaveLength(1), { timeout: 15_000 });
       expect(got()[0]).not.toHaveProperty("trace");
       expect(writer.got).toEqual([]);
     } finally {
