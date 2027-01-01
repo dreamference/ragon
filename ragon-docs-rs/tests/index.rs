@@ -3081,9 +3081,6 @@ fn a_citation_whose_file_became_a_folder_is_not_opened() {
 #[cfg(unix)]
 #[test]
 fn a_collection_removed_during_a_run_is_not_indexed_again() {
-    use std::os::unix::fs::PermissionsExt;
-    use std::sync::mpsc;
-
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home) = scratch_home();
     let mut docs = DocsToml::default();
@@ -3095,7 +3092,49 @@ fn a_collection_removed_during_a_run_is_not_indexed_again() {
     }
     docs.save().unwrap();
 
-    // Pause only the first extraction, after the active database has been opened.
+    let (worker, started, release) = gated_worker(&home);
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let outcomes = std::thread::scope(|scope| {
+        let indexer = scope.spawn(|| {
+            let env = env(&host, &home, worker);
+            index::run(&env, &docs, None, false).unwrap()
+        });
+        wait_for("the first extraction", 10, || started.is_file());
+        assert!(ragon_docs::config::db_path("active").is_file());
+        cli(&home, &["remove", "queued"]);
+
+        // The app gives `docs remove` 30 s, so it must not wait for the run (#7055).
+        let removal = cli_within(&home, &["remove", "active"], 10);
+        let named = DocsToml::load().unwrap().get("active").is_some();
+        std::fs::write(&release, "").unwrap();
+        let said = removal.expect("`docs remove` waited for the indexing run");
+        assert!(said.contains("is deleted when the indexing run"), "{said}");
+        assert!(!named, "docs.toml still names the removed collection");
+        indexer.join().unwrap()
+    });
+
+    assert!(
+        outcomes.contains(&("kept".into(), Outcome::Ok)),
+        "{outcomes:?}"
+    );
+    let recreated: Vec<_> = ["active", "queued"]
+        .into_iter()
+        .filter(|name| ragon_docs::config::db_path(name).exists())
+        .collect();
+    assert!(
+        recreated.is_empty(),
+        "recreated removed databases: {recreated:?}"
+    );
+}
+
+/// A worker whose first extraction waits for a file: the worker, the file it makes when it starts
+/// and the file that lets it go on.
+#[cfg(unix)]
+fn gated_worker(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
     let worker = home.join("gated-worker");
     let started = home.join("worker-started");
     let release = home.join("worker-release");
@@ -3119,52 +3158,216 @@ os.execv(real, [real] + sys.argv[1:])
     )
     .unwrap();
     std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (worker, started, release)
+}
+
+/// What `cli` prints, or nothing when the command is still running after `seconds`.
+#[cfg(unix)]
+fn cli_within(home: &Path, args: &[&str], seconds: u64) -> Option<String> {
+    let mut child = cli_command(home, args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > Duration::from_secs(seconds) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Adds the collection `name` over the new folder `folder` with one note that says `text`.
+#[cfg(unix)]
+fn add_note(docs: &mut DocsToml, home: &Path, name: &str, folder: &str, text: &str) {
+    let root = home.join(folder);
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("note.txt"), text).unwrap();
+    docs.add(&root, Some(name), home).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_collection_added_again_during_a_run_never_shows_the_removed_text() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let mut docs = DocsToml::default();
+    add_note(&mut docs, &home, "active", "old", "The walrus is old.");
     let host = LocalHost {
         dir: home.join("locks"),
         started: Mutex::new(Vec::new()),
     };
-    let outcomes = std::thread::scope(|scope| {
+    run_index(&env(&host, &home, exe()), &docs, None, false).unwrap();
+    let mut searcher = Searcher::default();
+    searcher.refresh(&docs.collections).unwrap();
+    assert_eq!(searcher.opened().len(), 1);
+
+    // The second run has something to read, and stops there with the old text in its database.
+    std::fs::write(home.join("old/more.txt"), "Another walrus.").unwrap();
+    let (worker, started, release) = gated_worker(&home);
+    std::thread::scope(|scope| {
         let indexer = scope.spawn(|| {
-            let env = env(&host, &home, worker);
-            index::run(&env, &docs, None, false).unwrap()
+            index::run(&env(&host, &home, worker), &docs, None, false).unwrap();
         });
         wait_for("the first extraction", 10, || started.is_file());
-        assert!(ragon_docs::config::db_path("active").is_file());
-        cli(&home, &["remove", "queued"]);
-
-        let (finished, removal) = mpsc::channel();
-        let home = &home;
-        scope.spawn(move || {
-            cli(home, &["remove", "active"]);
-            finished.send(()).unwrap();
-        });
-        // A removal may wait for the active writer. If it returns early, record that
-        // the database was actually deleted before allowing indexing to resume.
-        let removed_before_resume = removal.recv_timeout(Duration::from_secs(2)).is_ok();
-        let active_db = ragon_docs::config::db_path("active");
-        let active_was_deleted = !active_db.exists();
-        std::fs::write(&release, "").unwrap();
-        if removed_before_resume {
-            assert!(
-                active_was_deleted,
-                "successful removal did not delete the active database"
-            );
+        let removal = cli_within(&home, &["remove", "active"], 10);
+        let mut again = DocsToml::default();
+        if removal.is_some() {
+            add_note(&mut again, &home, "active", "new", "The heron is new.");
+            again.save().unwrap();
         }
-        indexer.join().unwrap()
+        let found = search_finds(&home, "walrus", "note.txt", "walrus");
+        searcher.refresh(&again.collections).unwrap();
+        let still_open = searcher.opened().len();
+        std::fs::write(&release, "").unwrap();
+        indexer.join().unwrap();
+        assert!(
+            removal.is_some(),
+            "`docs remove` waited for the indexing run"
+        );
+        assert!(!found, "the removed text is found under the new collection");
+        assert_eq!(still_open, 0, "an open searcher kept the removed index");
     });
-
     assert!(
-        outcomes.contains(&("kept".into(), Outcome::Ok)),
+        !ragon_docs::config::db_path("active").exists(),
+        "the removed index outlived the run"
+    );
+
+    let docs = DocsToml::load().unwrap();
+    let outcomes = index::run(&env(&host, &home, exe()), &docs, None, false).unwrap();
+    assert_eq!(outcomes, vec![("active".to_string(), Outcome::Ok)]);
+    assert!(search_finds(&home, "heron", "note.txt", "heron"));
+    assert!(!search_finds(&home, "walrus", "note.txt", "walrus"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_removal_left_by_a_killed_run_is_finished_by_the_next_run_or_removal() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    for finish_with_a_run in [true, false] {
+        let (_dir, home) = scratch_home();
+        let mut docs = DocsToml::default();
+        for name in ["gone", "other", "off"] {
+            add_note(&mut docs, &home, name, name, "A local indexing fixture.");
+        }
+        let host = LocalHost {
+            dir: home.join("locks"),
+            started: Mutex::new(Vec::new()),
+        };
+        run_index(&env(&host, &home, exe()), &docs, None, false).unwrap();
+        // A disabled collection keeps its index.
+        DocsToml::update(|docs| {
+            docs.collections[2].enabled = false;
+            Ok(())
+        })
+        .unwrap();
+
+        // The run that is killed: its lock goes with it, and it cleans nothing up.
+        let db = ragon_docs::config::db_path("gone");
+        let killed = std::fs::File::create(db.with_extension("db.lock")).unwrap();
+        ragon_docs::host::flock(&killed, true).unwrap();
+        let removal = cli_within(&home, &["remove", "gone"], 10);
+        drop(killed);
+        assert!(
+            removal.is_some(),
+            "`docs remove` waited for the indexing run"
+        );
+        assert!(db.is_file());
+
+        if finish_with_a_run {
+            let docs = DocsToml::load().unwrap();
+            index::run(&env(&host, &home, exe()), &docs, None, false).unwrap();
+            assert!(ragon_docs::config::db_path("other").is_file());
+        } else {
+            cli(&home, &["remove", "other"]);
+        }
+        assert!(!db.exists(), "run: {finish_with_a_run}");
+        assert!(ragon_docs::config::db_path("off").is_file());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_collection_that_cannot_be_indexed_does_not_end_the_run() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let mut docs = DocsToml::default();
+    for name in ["named", "escaping", "locked", "kept"] {
+        add_note(&mut docs, &home, name, name, "A local indexing fixture.");
+    }
+    // Names a hand-edited docs.toml can hold and `docs add` refuses.
+    docs.collections[0].name = "My Notes".into();
+    docs.collections[1].name = "../outside".into();
+    docs.save().unwrap();
+    let db = ragon_docs::config::db_path("My Notes");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    std::fs::write(&db, "an index an earlier version made").unwrap();
+    let outside = db.parent().unwrap().parent().unwrap().join("outside.db");
+    std::fs::write(&outside, "not an index of ours").unwrap();
+    // A lock that cannot be opened.
+    std::fs::create_dir(ragon_docs::config::db_path("locked").with_extension("db.lock")).unwrap();
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let outcomes = index::run(&env(&host, &home, exe()), &docs, None, false)
+        .expect("one collection ended the whole run");
+    let names: Vec<_> = outcomes.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["My Notes", "../outside", "locked", "kept"]);
+    assert!(
+        outcomes[..3]
+            .iter()
+            .all(|(_, outcome)| matches!(outcome, Outcome::Failed(_))),
         "{outcomes:?}"
     );
-    let recreated: Vec<_> = ["active", "queued"]
-        .into_iter()
-        .filter(|name| ragon_docs::config::db_path(name).exists())
-        .collect();
-    assert!(
-        recreated.is_empty(),
-        "recreated removed databases: {recreated:?}"
-    );
+    assert_eq!(outcomes[3].1, Outcome::Ok);
+
+    cli(&home, &["remove", "My Notes"]);
+    cli(&home, &["remove", "../outside"]);
+    assert!(!db.exists());
+    assert!(outside.is_file(), "a file outside the index folder is gone");
+    let left = DocsToml::load().unwrap();
+    assert_eq!(left.collections.len(), 2, "{left:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_docs_toml_broken_during_a_run_fails_the_later_collections_one_by_one() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let mut docs = DocsToml::default();
+    for name in ["active", "queued", "last"] {
+        add_note(&mut docs, &home, name, name, "A local indexing fixture.");
+    }
+    docs.save().unwrap();
+    let (worker, started, release) = gated_worker(&home);
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let result = std::thread::scope(|scope| {
+        let indexer = scope.spawn(|| index::run(&env(&host, &home, worker), &docs, None, false));
+        wait_for("the first extraction", 10, || started.is_file());
+        std::fs::write(ragon_docs::config::docs_toml(), "not toml [").unwrap();
+        std::fs::write(&release, "").unwrap();
+        indexer.join().unwrap()
+    });
+    let outcomes = result.expect("the run ended without saying what was indexed");
+    assert_eq!(outcomes[0], ("active".to_string(), Outcome::Ok));
+    assert_eq!(outcomes.len(), 3, "{outcomes:?}");
+    assert!(outcomes[1..]
+        .iter()
+        .all(|(_, outcome)| matches!(outcome, Outcome::Failed(_))));
 }
 
 // The budget comes from /proc/meminfo; ragon-docs ships on Linux only.
