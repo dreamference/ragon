@@ -6,6 +6,7 @@ network namespace can be made the test skips; with `RAGON_REQUIRE_NETNS=1` it fa
 
 import json
 import os
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Any
 import pytest
 from cryptography import x509
 
-from scripts import company_site_proxy
+from scripts import company_site, company_site_proxy
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "scripts" / "company_site.py"
@@ -129,6 +130,49 @@ def test_both_authorities_write_certificates_that_strict_verification_asks_for(
     # A certificate without a subject has to mark its names as critical (RFC 5280, 4.1.2.6).
     names = server.extensions.get_extension_for_class(x509.SubjectAlternativeName)
     assert names.critical and not list(server.subject)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5515: an incomplete packet ends the log")
+def test_an_incomplete_packet_is_logged_and_the_log_goes_on() -> None:
+    seen = probe("incomplete")
+    at = seen["address"]
+
+    half = drop("forward", at["staff-1"], at["node"], None, "udp")
+    whole = drop("forward", at["staff-1"], at["node"], 5353, "udp")
+    assert sorted(seen["drops"], key=str) == sorted([half, whole], key=str)
+
+
+def attribute(kind: int, value: bytes) -> bytes:
+    return struct.pack("HH", 4 + len(value), kind) + value + bytes(-len(value) % 4)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5515: a record that lacks something ends the log")
+@pytest.mark.parametrize(
+    ("record", "rule"),
+    [
+        (b"", None),
+        (bytes(8), None),
+        (attribute(10, b"forward\0"), "forward"),
+        (attribute(10, b"forward\0") + attribute(9, b"\x45" + bytes(18)), "forward"),
+    ],
+    ids=["empty", "attribute-of-no-length", "no-packet", "packet-shorter-than-its-header"],
+)
+def test_a_record_that_lacks_something_is_still_a_drop(record: bytes, rule: str | None) -> None:
+    nothing = {"from": None, "to": None, "protocol": None, "port": None}
+    assert company_site.drop_line(bytes(4) + record) == {"rule": rule, **nothing}
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5515: the command goes on without the program")
+@pytest.mark.parametrize(
+    ("part", "program"), [("router", "log-drops"), ("outside", "outside"), ("proxy", "proxy")]
+)
+def test_the_site_fails_at_once_when_one_of_its_own_programs_ends(part: str, program: str) -> None:
+    # The command's own exit code would be 0. Its process numbers are the site's own.
+    done = in_site("sh", "-c", f"kill $(ip netns pids {part}) && sleep 5 && echo went on")
+
+    assert done.returncode == 1, done.stderr
+    assert f"company_site: {program} ended while the command ran" in done.stderr
+    assert "went on" not in done.stdout
 
 
 def test_the_exit_code_of_the_command_is_passed_on() -> None:
