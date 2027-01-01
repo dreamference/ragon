@@ -251,6 +251,30 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "stale image temporary file survived the disk cap (bug #7045)")]
+    fn an_old_temporary_file_is_collected() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let id = store.persist("https://example.test/image.png", &png(), "", None).unwrap();
+        let stale = store.images_dir.join(format!("{id}.jpg.123.ThreadId(4).tmp"));
+        let fresh = store.images_dir.join(format!("{id}.jpg.123.ThreadId(5).tmp"));
+        let unrelated = store.images_dir.join(format!("{id}.jpg.notes.tmp"));
+        for path in [&stale, &fresh, &unrelated] {
+            std::fs::write(path, b"partial image").unwrap();
+        }
+        let time = SystemTime::now();
+        std::fs::File::options().write(true).open(&stale).unwrap()
+            .set_modified(time - std::time::Duration::from_secs(86_400)).unwrap();
+        let cap = std::fs::metadata(store.path(&id)).unwrap().len() + 13;
+        let removed = store.collect_garbage(now(), GC_MAX_AGE_SECONDS, cap);
+        assert!(fresh.is_file());
+        assert!(unrelated.is_file());
+        assert!(store.lookup_id(&id).is_some());
+        assert!(!stale.exists(), "stale image temporary file survived the disk cap (bug #7045)");
+        assert_eq!(removed, 1);
+    }
+
+    #[test]
     fn the_id_is_the_source_urls_sha256_prefix() {
         // Python: hashlib.sha256(b"https://example.test/a.jpg").hexdigest()[:16]
         assert_eq!(file_id("https://example.test/a.jpg"), file_id("https://example.test/a.jpg"));
