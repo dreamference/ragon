@@ -2627,12 +2627,14 @@ fn started_before(home: &Path, receipts: &Map<String, Value>, key: &str, node: &
         return Some(refused(BUSY_UNREADABLE_MSG, "ownership"));
     }
     let jid = existing.get("job").and_then(Value::as_str)?;
-    let rec = read_json_file(&jobs_dir(home).join(format!("{jid}.json")))?;
     match never_started(home, jid) {
         None => return Some(refused(BUSY_UNREADABLE_MSG, "ownership")),
         Some(true) => return None,
         Some(false) => {}
     }
+    let Some(rec) = read_json_file(&jobs_dir(home).join(format!("{jid}.json"))) else {
+        return Some(refused(BUSY_UNREADABLE_MSG, "ownership"));
+    };
     Some(json!({ "ok": true, "job": jid, "record": scrub_job_record(rec) }))
 }
 
@@ -2719,15 +2721,15 @@ fn job_start_with(home: &Path, request: &Value, write: impl Fn(&Path, &Value) ->
     }) else {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
     };
+    // Hold the index across the retry decision and the row write.
+    let Ok(index_held) = hold_store(home, "index") else {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    };
     if let Some(ref key) = req_key
         && let Some(answer) = started_before(home, &receipts, key, node, action)
     {
         return answer;
     }
-    // Held from here to the row: no other process changes the index in between.
-    let Ok(index_held) = hold_store(home, "index") else {
-        return refused(BUSY_UNREADABLE_MSG, "ownership");
-    };
     let Some(mut index) = index_to_change(home) else {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
     };
