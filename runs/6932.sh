@@ -8,14 +8,31 @@ start_run 6932 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 copy_source ragon-rs
 # The crates build by themselves only outside the workspace of the Codex export.
 rm -f "$fixture/source/ragon-rs/Cargo.toml"
+# check CRATE "CARGO TARGET" TEST...: each test alone, its crate built once.
 check() {
-    local crate=$1 name=$2
+    local crate=$1 target=$2 name log
     shift 2
-    cargo test -j "${CARGO_BUILD_JOBS:-4}" --manifest-path "$fixture/source/ragon-rs/$crate/Cargo.toml" \
-        "$@" "$name" -- --exact > "$RUN_EVIDENCE/$crate.log" 2>&1 ||
-        { tail -n 30 "$RUN_EVIDENCE/$crate.log"; return 1; }
-    expect_cargo_pass "$RUN_EVIDENCE/$crate.log" "$name"
+    for name in "$@"; do
+        log="$RUN_EVIDENCE/$crate-${name##*::}.log"
+        # shellcheck disable=SC2086 # The target is an option and its value.
+        cargo test -j "${CARGO_BUILD_JOBS:-4}" --manifest-path "$fixture/source/ragon-rs/$crate/Cargo.toml" \
+            $target "$name" -- --exact > "$log" 2>&1 ||
+            { tail -n 30 "$log"; return 1; }
+        expect_cargo_pass "$log" "$name" || { echo "$name did not run"; return 1; }
+    done
 }
-check signal a_bridge_left_on_a_secondary_node_does_not_connect_to_signal --test daemon
-check web the_bridge_on_this_machine_is_told_the_nodes_role --test primary_only
+check signal "--test daemon" \
+    a_bridge_left_on_a_secondary_node_does_not_connect_to_signal \
+    a_bridge_that_is_told_no_role_does_not_connect_to_signal \
+    a_web_that_never_answers_the_role_is_given_up_and_said_in_the_status \
+    a_bridge_moved_to_another_web_while_it_asks_goes_by_that_ones_role
+check signal --lib \
+    serve::tests::the_bridge_starts_once_its_node_is_no_secondary_and_ends_once_it_is \
+    serve::tests::the_waiting_bridge_names_the_primary_by_its_advertised_name \
+    serve::tests::a_running_bridge_goes_on_while_the_question_for_the_role_is_not_answered \
+    serve::tests::the_role_is_asked_with_the_device_cookie_when_the_binding_key_is_refused \
+    sidecar::tests::the_status_of_a_bridge_that_waits_for_its_role_says_why
+check web "--test primary_only" \
+    the_bridge_on_this_machine_is_told_the_nodes_role \
+    the_bridge_is_told_the_primarys_advertised_name
 finish_run
