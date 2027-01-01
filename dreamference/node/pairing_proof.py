@@ -8,6 +8,7 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_ssh_private_key, load_ssh_public_key
 
+from dreamference.node.join_transport import SERVICE_KEY, SERVICE_KEY_RETRY
 from dreamference.node.node_pairing import NodePairing
 
 SIGNED_FIELDS: Final = (
@@ -29,6 +30,8 @@ class PairingProof:
     @staticmethod
     def _message(fields: Mapping[str, object]) -> bytes:
         values = [fields.get(name) for name in SIGNED_FIELDS]
+        if fields.get(SERVICE_KEY) == SERVICE_KEY_RETRY:
+            values.append(SERVICE_KEY_RETRY)
         return json.dumps(["ragon-node-pairing-completion-v1", *values]).encode("ascii")
 
     @classmethod

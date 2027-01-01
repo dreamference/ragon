@@ -18,6 +18,7 @@ from dreamference.node.join_transport import (
     PAIRING_COMPLETED,
     PAIRING_PREPARE_PATH,
     SERVICE_KEY,
+    SERVICE_KEY_RETRY,
     SERVICE_KEY_WANTED,
 )
 from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
@@ -187,29 +188,46 @@ class PairingCompletion:
             f"{PIN_COMMENT}:{self.primary_id}:{node_id}:"
         ):
             return False
-        if answer.get("status") == PAIRING_APPROVED:
+        approved = answer.get("status") == PAIRING_APPROVED
+        kept = self._staged_service_key(path, attempt)
+        requested = self._service_key_request()
+        recover = (
+            answer.get("status") == PAIRING_COMPLETED
+            and answer.get(SERVICE_KEY_RETRY) is True
+            and not kept
+            and bool(requested)
+        )
+        if approved:
             probe_tag = PAIRING_PROBE_PREFIX + NodeServe.key_tag(key)
-            kept = self._staged_service_key(path, attempt)
             self._save_attempt(path, {**attempt, PROBE_TAG: probe_tag, **kept})
             if not NodeServe.authorize(key, issue_wipe=False, probe_only=True):
                 return False
-            status, answer = self.post(
-                PAIRING_COMPLETE_PATH,
-                {
-                    **attempt,
-                    "proof": proof,
-                    **self._certificate_request(),
-                    **self._service_key_request(),
-                },
-            )
-            if status in TERMINAL_REFUSALS:
-                self._clear_attempt(path, attempt, revoke_probe=True)
+        if approved or recover:
+            if recover:
+                requested = {SERVICE_KEY: SERVICE_KEY_RETRY}
+            status, answer = self._post_completion(attempt, proof, requested, path)
         return (
             status == HTTPStatus.OK
             and answer.get("status") == PAIRING_COMPLETED
             and answer.get("id") == request_id
             and self._confirm(answer, key, attempt, path)
         )
+
+    def _post_completion(
+        self, attempt: dict[str, str], proof: str, requested: dict[str, str], path: Path
+    ) -> tuple[int, Mapping[str, object]]:
+        if requested.get(SERVICE_KEY) == SERVICE_KEY_RETRY:
+            signed = PairingProof.sign({**attempt, **requested})
+            if signed is None:
+                return HTTPStatus.SERVICE_UNAVAILABLE, {}
+            proof = signed
+        status, answer = self.post(
+            PAIRING_COMPLETE_PATH,
+            {**attempt, "proof": proof, **self._certificate_request(), **requested},
+        )
+        if status in TERMINAL_REFUSALS:
+            self._clear_attempt(path, attempt, revoke_probe=True)
+        return status, answer
 
     def _confirm(
         self, answer: Mapping[str, object], key: str, attempt: dict[str, str], path: Path
@@ -221,7 +239,7 @@ class PairingCompletion:
             self.primary_id, attempt["id"], lambda: self._install_service_key(path, attempt)
         )
         if paired:
-            # Also when the key has to wait: no later answer brings the certificate.
+            # Keep the certificate even if the staged service key still has to wait.
             self._install_certificate(answer)
             if self._key_waits:
                 return False  # The attempt stays, and the next run installs the key.

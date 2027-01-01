@@ -1059,7 +1059,7 @@ def test_completion_retries_with_one_locked_pairing(
         _assert_secondary_membership(pair, adapter, options)
 
     assert len(probes) == (2 if interruption == "probe" else 1)
-    assert replies == {"probe": [409, 200], "record": [200], "reply": [200]}[interruption]
+    assert replies == {"probe": [409, 200], "record": [200], "reply": [200, 200]}[interruption]
     assert len(writes) == 1
     _assert_primary_membership(pair, clock, audit)
 
@@ -1290,29 +1290,44 @@ def test_a_service_key_that_could_not_be_written_is_installed_by_the_next_run(
     assert pair.service.store.verify_key(key) is not None
 
 
-def test_a_service_key_from_a_lost_completion_reply_is_recovered(
-    completion_pair, monkeypatch
-):
+def test_a_service_key_from_a_lost_completion_reply_is_recovered(completion_pair, monkeypatch):
     pair = completion_pair
     _migrated(pair, monkeypatch)
     _approve(pair)
 
-    class ReplyLost(Exception):
+    class ReplyLostError(Exception):
         pass
 
     def drop_answer():
-        raise ReplyLost
+        raise ReplyLostError
 
     with _node_home(monkeypatch, pair.secondary_home):
-        with pytest.raises(ReplyLost):
+        with pytest.raises(ReplyLostError):
             _complete_on_the_secondary(pair, monkeypatch, answered=drop_answer)
         assert ServiceKey.read() is None
-        assert _complete_on_the_secondary(pair, monkeypatch, resume=True)
-        recovered = ServiceKey.read()
-    assert recovered is not None
-    assert pair.service.store.verify_key(recovered)["username"] == AccountsStore.service_name(
-        pair.secondary_id
-    )
+
+    with _node_home(monkeypatch, pair.primary_home):
+        reopened = AccountsStore(pair.service.store.path)
+    with closing(reopened.db):
+        monkeypatch.setattr(pair.service, "pairing", PairingRequests(reopened))
+        retry = {**pair.fields, "service_key": "service_key_retry"}
+        with _node_home(monkeypatch, pair.primary_home):
+            assert _request(pair.service, PAIRING_COMPLETE_PATH, retry)[0] == 404
+
+        with _node_home(monkeypatch, pair.secondary_home):
+            assert _complete_on_the_secondary(pair, monkeypatch, resume=True)
+            recovered = ServiceKey.read()
+            proof = PairingProof.sign(retry)
+        assert recovered is not None
+        holder = reopened.verify_key(recovered)
+        assert holder is not None and holder["username"] == AccountsStore.service_name(
+            pair.secondary_id
+        )
+        with _node_home(monkeypatch, pair.primary_home):
+            status, answer = _request(
+                pair.service, PAIRING_COMPLETE_PATH, {**retry, "proof": proof}
+            )
+            assert status == 200 and "service_key" not in answer
 
 
 def test_a_service_key_that_could_not_be_staged_is_still_installed(completion_pair, monkeypatch):

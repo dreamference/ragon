@@ -14,7 +14,9 @@ from contextlib import contextmanager
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Final
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_ssh_public_key
 
 from dreamference.node.join_transport import (
@@ -23,6 +25,7 @@ from dreamference.node.join_transport import (
     PAIRING_COMPLETED,
     PAIRING_NOT_ADVERTISED,
     SERVICE_KEY,
+    SERVICE_KEY_RETRY,
     SERVICE_KEY_WANTED,
     comparison_code,
 )
@@ -38,6 +41,7 @@ if TYPE_CHECKING:
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
 MAX_PENDING: Final[int] = 5
+REPLY_NONCE_BYTES: Final[int] = 12
 PENDING_TTL_S: Final[int] = 600
 GRANT_TTL_S: Final[int] = 600
 # After this long a drain of the due audit lines starts no further line.
@@ -492,6 +496,7 @@ class PairingRequests:
         return HTTPStatus.OK, {
             "status": PAIRING_COMPLETED if row["used_at"] is not None else PAIRING_APPROVED,
             "id": row["id"],
+            SERVICE_KEY_RETRY: True,
             "key": NodeAdminRuntime.pairing_key(primary_key, row["node_id"]),
         }
 
@@ -533,20 +538,46 @@ class PairingRequests:
         # Asked again for its answer: the node shows the person who pairs that nothing renews.
         warning = NodeCertificate.prepare()
         NodePoolCheck.paired(row["node_id"])
-        key = self._service_key(fields, row["node_id"])
+        key = self._service_key(fields, row)
         answer = {"status": PAIRING_COMPLETED, "id": row["id"], **signed, **key}
         return status, {**answer, "warning": warning} if warning else answer
 
-    def _service_key(self, fields: Mapping[str, object], node_id: str) -> dict[str, str]:
-        """The node's first service key, if it asks for one; the pairing stands without it."""
-        # Loading the accounts package imports this queue through AccountsOauth.
+    def _service_key(self, fields: Mapping[str, object], row: sqlite3.Row) -> dict[str, str]:
+        """Issues once, or recovers the unused key from this exact signed approval."""
         from dreamference.accounts.accounts_error import AccountsError
 
-        if fields.get(SERVICE_KEY) != SERVICE_KEY_WANTED:
+        wanted, receipt = fields.get(SERVICE_KEY), fields.get("receipt")
+        if wanted not in (SERVICE_KEY_WANTED, SERVICE_KEY_RETRY) or not isinstance(receipt, str):
             return {}
+        # The receipt is random and the database holds only its hash. An envelope from
+        # another approval cannot be opened here.
+        cipher = AESGCM(bytes.fromhex(receipt))
+        purpose = f"node-pairing-service-key:{row['id']}".encode("ascii")
+
+        def keep_reply(key: str, key_hash: str) -> None:
+            nonce = secrets.token_bytes(REPLY_NONCE_BYTES)
+            envelope = nonce + cipher.encrypt(nonce, key.encode("ascii"), purpose)
+            self.store.db.execute(
+                "INSERT INTO pairing_service_keys (request_id, key_hash, envelope) VALUES (?, ?, ?)",
+                (row["id"], key_hash, envelope),
+            )
+
         try:
-            key = self.store.first_node_key(node_id)
-        except (AccountsError, sqlite3.Error) as error:
+            if wanted == SERVICE_KEY_RETRY:
+                saved = self.store.db.execute(
+                    "SELECT p.envelope FROM pairing_service_keys p JOIN keys k USING (key_hash)"
+                    " JOIN users u USING (user_id)"
+                    " WHERE p.request_id = ? AND k.revoked IS NULL AND k.last_use IS NULL"
+                    " AND u.removed IS NULL"
+                    " AND u.user_id NOT IN (SELECT user_id FROM provider_suspensions)",
+                    (row["id"],),
+                ).fetchone()
+                if saved is not None:
+                    envelope = saved["envelope"]
+                    nonce, sealed = envelope[:REPLY_NONCE_BYTES], envelope[REPLY_NONCE_BYTES:]
+                    return {SERVICE_KEY: cipher.decrypt(nonce, sealed, purpose).decode("ascii")}
+            key = self.store.first_node_key(row["node_id"], on_issue=keep_reply)
+        except (AccountsError, sqlite3.Error, InvalidTag) as error:
             LOG.warning(f"A paired node got no service key: {error}")
             return {}
         return {SERVICE_KEY: key} if key else {}

@@ -1,8 +1,8 @@
 """The primary node's account store (specs/DREAMFERENCE_AUTH.md §9, §12, §13).
 
 One SQLite file under the node's state directory, mode 0600. Passwords are hashed with argon2id
-(the empty password too), refresh tokens and API keys are stored as SHA-256 only, and an audit
-line never carries a password, a token or a key.
+(the empty password too). Refresh tokens and API keys are checked by SHA-256 hash. A pending
+pairing reply is sealed with its receipt, and an audit line never carries a credential.
 """
 
 import base64
@@ -201,6 +201,18 @@ CREATE INDEX IF NOT EXISTS pairing_requests_pending ON pairing_requests(expires)
     WHERE approved_at IS NULL;
 CREATE INDEX IF NOT EXISTS pairing_requests_active_node ON pairing_requests(node_id, expires)
     WHERE used_at IS NULL;
+CREATE TABLE IF NOT EXISTS pairing_service_keys (
+    request_id TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, envelope BLOB NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS pairing_service_key_used AFTER UPDATE OF last_use, revoked ON keys
+    WHEN (OLD.last_use IS NULL AND NEW.last_use IS NOT NULL)
+      OR (OLD.revoked IS NULL AND NEW.revoked IS NOT NULL)
+    BEGIN DELETE FROM pairing_service_keys WHERE key_hash = NEW.key_hash; END;
+CREATE TRIGGER IF NOT EXISTS pairing_service_key_removed AFTER DELETE ON keys
+    BEGIN DELETE FROM pairing_service_keys WHERE key_hash = OLD.key_hash; END;
+CREATE TRIGGER IF NOT EXISTS pairing_service_key_closed AFTER UPDATE OF receipt_hash ON pairing_requests
+    WHEN NEW.receipt_hash IS NULL
+    BEGIN DELETE FROM pairing_service_keys WHERE request_id = NEW.id; END;
 CREATE TABLE IF NOT EXISTS pairing_audit_due (
     id TEXT PRIMARY KEY, tried INTEGER NOT NULL DEFAULT 0
 );
@@ -1194,7 +1206,13 @@ class AccountsStore:
         self.audit("key", name, "admin", "ok")
         return name, key
 
-    def first_node_key(self, node_id: str, client: str = "node-pairing") -> str | None:
+    def first_node_key(
+        self,
+        node_id: str,
+        client: str = "node-pairing",
+        *,
+        on_issue: Callable[[str, str], None] | None = None,
+    ) -> str | None:
         """Mints the service key of a node whose account never had one (AUTH §13).
 
         Only for a pairing that an admin approved, or an account that the caller has just made. A
@@ -1204,6 +1222,7 @@ class AccountsStore:
         Args:
             node_id: The node's id.
             client: The client kind for the audit line.
+            on_issue: Saves a pairing reply inside the issuance transaction, given the key and hash.
 
         Returns:
             The key, or None when the account has or had one.
@@ -1221,6 +1240,8 @@ class AccountsStore:
             ).fetchone():
                 return None
             key = self._insert_plain_key(row, KEY_NAME)
+            if on_issue is not None:
+                on_issue(key, self._hash(key))
         self.audit("key", name, client, "ok")
         return key
 

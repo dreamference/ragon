@@ -35,6 +35,7 @@ const COMPLETED: &str = "completed";
 const SERVICE_KEY_FILE: &str = "service-key";
 const SERVICE_KEY: &str = "service_key";
 const SERVICE_KEY_WANTED: &str = "wanted";
+const SERVICE_KEY_RETRY: &str = "service_key_retry";
 const SERVICE_KEY_PREFIX: &str = "sk-ragon-";
 
 const INVALID_STATUS: &str = "The primary returned an invalid pairing status.";
@@ -723,12 +724,6 @@ impl<'a> Flow<'a> {
         }
         let Some((_, private_key)) = self.node.key() else { return Ok(false) };
         let overlay = Some(record.overlay_name.as_str()).filter(|name| !name.is_empty());
-        let signed = std::fs::read_to_string(private_key).ok().and_then(|key| {
-            let r = &*record;
-            let values: [&str; 7] = [&r.request_id, &r.receipt, &r.primary_id, &r.node_id, &r.public_key, &r.host_key, &r.ssh_user];
-            wire::proof(&key, &values.into_iter().map(Some).chain([overlay]).collect::<Vec<_>>())
-        });
-        let Some(proof) = signed else { return Ok(false) };
         let mut fields = object(&[
             ("id", &record.request_id),
             ("receipt", &record.receipt),
@@ -752,12 +747,28 @@ impl<'a> Flow<'a> {
             return Ok(false);
         }
         let earlier = text(&answer, "status") == COMPLETED;
-        if text(&answer, "status") == APPROVED {
+        let approved = text(&answer, "status") == APPROVED;
+        // A node that joins asks also when it holds a key, which may be a former primary's.
+        let wants_key = record.service_key.is_empty() && !(record.followed_before && has_service_key(&home));
+        let recover = earlier && wants_key && answer.get(SERVICE_KEY_RETRY) == Some(&Value::Bool(true));
+        if approved {
             let Ok(tag) = self.node.key_tag(&key) else { return Ok(false) };
             record.probe_tag = format!("{PROBE_PREFIX}{tag}");
             if record.save(&home).is_err() || self.node.stage(&key).is_err() {
                 return Ok(false);
             }
+        }
+        if approved || recover {
+            let signed = std::fs::read_to_string(private_key).ok().and_then(|key| {
+                let r = &*record;
+                let values: [&str; 7] = [&r.request_id, &r.receipt, &r.primary_id, &r.node_id, &r.public_key, &r.host_key, &r.ssh_user];
+                let mut signed: Vec<_> = values.into_iter().map(Some).chain([overlay]).collect();
+                if recover {
+                    signed.push(Some(SERVICE_KEY_RETRY));
+                }
+                wire::proof(&key, &signed)
+            });
+            let Some(proof) = signed else { return Ok(false) };
             fields.set("host_key", Value::str(&record.host_key));
             fields.set("ssh_user", Value::str(&record.ssh_user));
             if let Some(name) = overlay {
@@ -768,9 +779,8 @@ impl<'a> Flow<'a> {
                 Ok(request) => fields.set("certificate_request", Value::str(request)),
                 Err(reason) => self.console.say(&format!("No cluster certificate could be asked for: {reason}")),
             }
-            // A node that joins asks also when it holds a key, which may be a former primary's.
-            if record.service_key.is_empty() && !(record.followed_before && has_service_key(&home)) {
-                fields.set(SERVICE_KEY, Value::str(SERVICE_KEY_WANTED));
+            if wants_key {
+                fields.set(SERVICE_KEY, Value::str(if recover { SERVICE_KEY_RETRY } else { SERVICE_KEY_WANTED }));
             }
             (status, answer) = post(wire::COMPLETE_PATH, &fields)?;
         }
@@ -804,8 +814,7 @@ impl<'a> Flow<'a> {
             }
             return Ok(false);
         }
-        // An answer from an earlier run brought the certificate; this one brings none.
-        self.declined = if earlier { self.uncertified() } else { self.install_certificate(&answer) };
+        self.declined = if earlier && !recover { self.uncertified() } else { self.install_certificate(&answer) };
         self.key_waits = stored.err();
         if self.key_waits.is_none() && !record.service_key.is_empty() {
             // Used once: a later run does not put it back over a newer one.
