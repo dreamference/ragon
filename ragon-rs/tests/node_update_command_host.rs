@@ -271,6 +271,10 @@ fn stop() {
     let error = format!("{:#}", host.stop().unwrap_err());
     assert!(error.contains("ragon server stop") && error.contains("refused"), "{error}");
     clean();
+    unsafe { std::env::set_var(SILENT, "43") };
+    let error = format!("{:#}", host.stop().unwrap_err());
+    assert!(error.contains("ragon server stop") && error.contains("43"), "{error}");
+    clean();
 }
 
 fn start_healthy() {
