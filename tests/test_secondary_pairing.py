@@ -978,9 +978,6 @@ def paired_by(secondary, certified, monkeypatch):
     return pair
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #5516: the name of the primary is not kept"
-)
 @pytest.mark.parametrize("command", [SecondaryPairing, ClusterJoin])
 @pytest.mark.parametrize("typed", ["primary.example", "Primary.Example."])
 def test_a_node_paired_by_a_dns_name_reaches_its_primary_by_it(
@@ -1011,9 +1008,6 @@ def test_a_node_paired_by_a_dns_name_reaches_its_primary_by_it(
     assert AccountsSecondary.find_primary(PRIMARY_ID) is None
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #5516: the name of the primary is not kept"
-)
 def test_a_name_typed_with_the_doors_port_leads_to_the_model_port(paired_by, monkeypatch):
     """The door is asked when the model port is closed, as for an announced primary."""
     monkeypatch.setattr(flow, "DOOR_PORT", paired_by.port)

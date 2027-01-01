@@ -61,6 +61,8 @@ DNS_NAME: Final = re.compile(
     r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.?",
     re.IGNORECASE | re.ASCII,
 )
+# A name that a DNS server answers: in a domain, not of multicast DNS, and no IPv4 address.
+BEYOND_HOME: Final = re.compile(r".+\.(?!local$|[0-9]+$)[^.]+")
 CODE_GROUP: Final = rf"[{ALPHABET}]{{{GROUP_LEN}}}"
 CODE: Final = re.compile("-".join([CODE_GROUP] * CODE_GROUPS))
 POLL_S: Final = 2.0
@@ -580,6 +582,8 @@ class SecondaryPairing:
             if joined:
                 with suppress(OSError):  # The membership stands without the name.
                     cls._remember_cluster(call, record.primary_id)
+                with suppress(OSError, ValueError, http.client.HTTPException):
+                    cls._keep_name(record)
         except KeyboardInterrupt:
             result = ("\nStopped. The approval stands: " + cls._again(), 130)
         except (OSError, ValueError, http.client.HTTPException) as error:
@@ -640,6 +644,37 @@ class SecondaryPairing:
                 + cls._again()
             )
         return f"The primary could not finish the pairing (status {status}). Please " + cls._again()
+
+    @classmethod
+    def _keep_name(cls, record: SecondaryPairingRecord) -> None:
+        """Keeps the DNS name the primary was asked at, for a network without announcements.
+
+        An IP address may change, and a name of the home network is announced there anyway. The
+        authority is pinned with the name, and only the one that was approved with the request.
+        """
+        name = record.address.rstrip(".").lower()
+        if not DNS_NAME.fullmatch(name) or not BEYOND_HOME.fullmatch(name):
+            return
+        pin = AccountsSecondary.ca_path(record.primary_id)
+        kept = pin.is_file()
+        pem = pin.read_bytes() if kept else cls._shown_ca(name, record.port)
+        der = ssl.PEM_cert_to_DER_cert(pem.decode("ascii").strip())
+        authority = ssl.DER_cert_to_PEM_cert(der).encode("ascii")
+        if ModelGateTls.fingerprint(authority) != record.ca_fingerprint:
+            return
+        # The model port: a connection goes on to the door by itself while that one is closed.
+        port = DEFAULT_MODEL_PORT if record.port == DOOR_PORT else record.port
+        with NodeAdminRuntime.pin_lock():
+            if NodeSettings.pinned_primary() != record.primary_id or pin.is_file() != kept:
+                return
+            pin.parent.mkdir(parents=True, exist_ok=True)
+            if not kept:
+                AccountsSecondary.machine_ca_path(record.primary_id).unlink(missing_ok=True)
+                ModelGateTls.write_private(pin, authority)
+            ModelGateTls.write_private(
+                AccountsSecondary.name_path(record.primary_id),
+                AccountsSecondary.gate_url(name, port).encode("ascii"),
+            )
 
     @staticmethod
     def _remember_cluster(call: Wire, primary_id: str) -> None:

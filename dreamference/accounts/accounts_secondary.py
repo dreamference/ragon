@@ -11,6 +11,7 @@ the primary unreachable, a forwarded route answers 503 and an uncached live chec
 """
 
 import base64
+import contextlib
 import hashlib
 import json
 import socket
@@ -152,7 +153,11 @@ class AccountsSecondary:
     def find_primary(
         cls, node_id: str, browse: Callable[[], list[dict[str, str]]] | None = None
     ) -> str | None:
-        """The pinned primary's gate URL from its advertisement; another id is ignored (§7)."""
+        """The pinned primary's gate URL from its advertisement; another id is ignored (§7).
+
+        Without one it is the DNS name this node was paired by, which counts only with the primary's
+        authority pinned (tracker #5516): the name gives the address, the certificate says who answers.
+        """
         if browse is None:
             from dreamference.node.node_browser import NodeBrowser
 
@@ -160,7 +165,15 @@ class AccountsSecondary:
         for entry in browse():
             if entry.get("node") == node_id and entry.get("address"):
                 return cls.gate_url(entry["address"], entry.get("port"))
+        with contextlib.suppress(OSError, ValueError):
+            if cls.ca_path(node_id).is_file():
+                return cls.name_path(node_id).read_text(encoding="utf-8").strip() or None
         return None
+
+    @classmethod
+    def name_path(cls, node_id: str) -> Path:
+        """Where the gate URL with a primary's DNS name is kept, beside its pinned authority."""
+        return cls.ca_path(node_id).with_name("dns-name")
 
     @classmethod
     def ca_path(cls, node_id: str) -> Path:
