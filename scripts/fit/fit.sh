@@ -406,7 +406,8 @@ for asset_repo, pin, size in assets:
     # can be re-created offline. Incomplete files and short blobs don't earn a disk credit.
     if blob.is_file() and blob.stat().st_size == size:
         remaining -= size
-print(whole_gb(remaining))
+# The update itself still needs the working room: the release, its packages and a new engine image.
+print(whole_gb(remaining + headroom_bytes))
 PYTHON
 }
 
