@@ -443,6 +443,10 @@ mod settling {
         let engine = engine();
         let install = node_without_sidecars("rollback-sidecars", engine.port);
         broken_tree(&install.staging());
+        // It still answers while the node runs (#6609), and is no program from then on.
+        let launcher = install.staging().join("bin/ragon.exe");
+        std::fs::write(&launcher, "#!/bin/sh\nprintf new >\"$0\"; chmod 600 \"$0\"; exit 0\n").unwrap();
+        std::fs::set_permissions(&launcher, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let outcome = swap(&install, &CommandHost { install: &install, wait_s: 1 }, "v0.9.11").unwrap();
         assert!(matches!(outcome, Outcome::RolledBack { restarted: true, .. }), "{outcome:?}");
         assert_settled(&install);
