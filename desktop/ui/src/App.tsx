@@ -4605,10 +4605,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     ];
     // With a preview tab in front, Ctrl+Shift+C copies the page's address (the preview's own key, PreviewTab.tsx).
     const previewInFront = tabsShown && paneActive?.kind === "preview";
+    // Option+digit on a Mac's ABC layout types a symbol. In a field the key is that symbol alone: without the
+    // physical key's code it matches only a binding that names the symbol, not the one for the digit.
+    const pressed = typedInField(event)
+      ? { key: event.key, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey, metaKey: event.metaKey }
+      : event;
     for (const [action, id] of shellKeys) {
       if ((id === "undoAction" || id === "redoAction") && typing) continue;
       if (id === "copyWorkingDirectory" && previewInFront) continue;
-      if (matches(event, action)) {
+      if (matches(pressed, action)) {
         event.preventDefault();
         if (commandAllowed(id)) commands[id]();
         return;

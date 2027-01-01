@@ -206,7 +206,7 @@ describe("go to chat 1-9 with a Mac's ABC layout (#5774)", () => {
   beforeEach(() => { before = macKeys(); setMacKeys(true); });
   afterEach(() => setMacKeys(before));
 
-  it.fails("#5774 leaves the symbol Option+digit types to the field it is typed in", async () => {
+  it("#5774 leaves the symbol Option+digit types to the field it is typed in", async () => {
     const server = await start();
     const composer = host.querySelector<HTMLTextAreaElement>(".composer-card textarea")!;
     await act(async () => {
