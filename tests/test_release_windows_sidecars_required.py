@@ -60,7 +60,7 @@ def _run_step(
         bin_dir / "gh"
     )  # the only stand-in: no network, a previous release with the assets the test names
     gh.write_text(
-        '#!/bin/sh\ncase "$2" in list) echo v0.9.10;; view) printf "%s" "$PREVIOUS";; esac\nexit 0\n'
+        '#!/bin/sh\ncase "$2" in list|--paginate) echo v0.9.10;; view) printf "%s" "$PREVIOUS";; esac\nexit 0\n'
     )
     gh.chmod(0o755)
     env = {
