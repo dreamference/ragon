@@ -37,6 +37,8 @@ names=(a_turn_keeps_its_bounds_when_the_last_page_following_it_closes
     a_thread_missing_from_an_incomplete_loaded_page_keeps_its_bounds
     an_unanswered_resume_still_holds_the_bounds
     an_older_listed_turn_without_an_answered_resume_still_holds_the_bounds
+    a_finished_turn_of_an_idle_loaded_thread_ends_the_watch_while_the_resume_is_refused
+    a_thread_status_that_shows_no_end_still_holds_the_bounds
     tool_calls_count_while_the_turn_list_is_refused
     a_refused_turn_list_of_a_thread_not_loaded_ends_the_watch
     a_refused_resume_is_tried_again

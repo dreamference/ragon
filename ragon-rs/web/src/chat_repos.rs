@@ -11849,6 +11849,14 @@ mod tests {
         ListBehindResumeSilent,
         /// Lists the turn before this one and refuses `thread/resume`.
         ListBehindResumeError,
+        /// As `ListBehindResumeError`, and the thread is loaded but idle: the turn is over.
+        IdleListBehind,
+        /// Refuses `thread/resume` and lists no turn; the thread is loaded but idle.
+        IdleListEmpty,
+        /// As `ListBehindResumeError`, and the thread is in `systemError`, which a running turn can be in too.
+        SystemErrorListBehind,
+        /// As `ListBehindResumeError`, and refuses `thread/read`.
+        ListBehindReadError,
         /// Goes away with `turn/interrupt` unread.
         LosesInterrupt,
     }
@@ -11927,7 +11935,14 @@ mod tests {
                                 Some(Fault::LoadedListSilent) if method == "thread/loaded/list" => continue,
                                 Some(Fault::ListSilent) if method == "thread/turns/list" => continue,
                                 Some(Fault::ListsError) => matches!(method, "thread/turns/list" | "thread/loaded/list"),
-                                Some(Fault::ResumeError | Fault::ListBehindResumeError) => method == "thread/resume",
+                                Some(Fault::ListBehindReadError) => matches!(method, "thread/resume" | "thread/read"),
+                                Some(
+                                    Fault::ResumeError
+                                    | Fault::ListBehindResumeError
+                                    | Fault::IdleListBehind
+                                    | Fault::IdleListEmpty
+                                    | Fault::SystemErrorListBehind,
+                                ) => method == "thread/resume",
                                 Some(Fault::ListError | Fault::ListErrorNotLoaded | Fault::LoadedListSilent | Fault::LoadedListFirstPage) => {
                                     method == "thread/turns/list"
                                 }
@@ -11954,10 +11969,26 @@ mod tests {
                                 "thread/turns/list"
                                     if matches!(
                                         fault,
-                                        Some(Fault::ListBehind | Fault::ListBehindResumeSilent | Fault::ListBehindResumeError)
+                                        Some(
+                                            Fault::ListBehind
+                                                | Fault::ListBehindResumeSilent
+                                                | Fault::ListBehindResumeError
+                                                | Fault::IdleListBehind
+                                                | Fault::SystemErrorListBehind
+                                                | Fault::ListBehindReadError
+                                        )
                                     ) =>
                                 {
                                     (json!({ "data": [{ "id": "turn-r0", "status": "completed" }] }), after.clone())
+                                }
+                                "thread/turns/list" if fault == Some(Fault::IdleListEmpty) => (json!({ "data": [] }), after.clone()),
+                                "thread/read" => {
+                                    let status = match fault {
+                                        Some(Fault::IdleListBehind | Fault::IdleListEmpty) => json!({ "type": "idle" }),
+                                        Some(Fault::SystemErrorListBehind) => json!({ "type": "systemError" }),
+                                        _ => json!({ "type": "active", "activeFlags": [] }),
+                                    };
+                                    (json!({ "thread": { "id": "thr-r1", "status": status } }), Vec::new())
                                 }
                                 "thread/resume" => {
                                     let page = (request["params"]["initialTurnsPage"]["itemsView"] == "full")
@@ -12317,6 +12348,30 @@ mod tests {
     async fn an_older_listed_turn_without_an_answered_resume_still_holds_the_bounds() {
         for (name, fault) in
             [("orphan-behind-silent", Fault::ListBehindResumeSilent), ("orphan-behind-refused", Fault::ListBehindResumeError)]
+        {
+            let mut o = Orphan::start(name, "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+            o.is_held_to_its_bounds_under(fault).await;
+        }
+    }
+
+    /// Bug #6675: a turn whose end was missed is not watched for ever while every resume is refused: its thread is
+    /// still loaded, but idle.
+    #[tokio::test]
+    async fn a_finished_turn_of_an_idle_loaded_thread_ends_the_watch_while_the_resume_is_refused() {
+        for (name, fault) in [("orphan-idle-behind", Fault::IdleListBehind), ("orphan-idle-empty", Fault::IdleListEmpty)] {
+            let o = Orphan::start(name, "", json!([]), vec![], vec![]).await;
+            o.page(101, "turn/started", turn_started());
+            o.server.forget_tab(101);
+            o.fail_next(fault);
+            assert!(!o.sweep_leaves_the_watch().await, "{name}: a finished turn stays watched");
+        }
+    }
+
+    /// Bug #6675: a thread status that does not show the end of the turn keeps its bounds.
+    #[tokio::test]
+    async fn a_thread_status_that_shows_no_end_still_holds_the_bounds() {
+        for (name, fault) in
+            [("orphan-status-error", Fault::SystemErrorListBehind), ("orphan-status-refused", Fault::ListBehindReadError)]
         {
             let mut o = Orphan::start(name, "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
             o.is_held_to_its_bounds_under(fault).await;
