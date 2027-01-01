@@ -910,6 +910,9 @@ def test_start_without_a_gate_clears_its_version_only_after_removal(monkeypatch,
     claim.write_text('{"version": "old"}')
 
     def docker(command, **_kwargs):
+        if command == ["docker", "ps", "--format", "{{.Names}}"]:
+            names = "" if removed else ModelGate.container_name(port)
+            return subprocess.CompletedProcess(command, 0, names, "")
         assert command == ["docker", "rm", "-f", ModelGate.container_name(port)]
         return subprocess.CompletedProcess(command, 0 if removed else 1)
 
@@ -920,7 +923,7 @@ def test_start_without_a_gate_clears_its_version_only_after_removal(monkeypatch,
         with pytest.raises(SystemExit, match="engine was not started"):
             manager._refuse_without_gate(port)
     else:
-        monkeypatch.setattr(manager, "_end_shared_units", lambda **kwargs: None)
+        monkeypatch.setattr(ModelGate, "stop_web", lambda: None)
         manager._take_public_port(["docker", "run"], {"port": port, "api_key": None}, None, False)
 
     if removed:
