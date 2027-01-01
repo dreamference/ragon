@@ -196,8 +196,11 @@ def switch(home: Path, *words: str) -> None:
 def enable_notifications(home: Path) -> None:
     switch(home, "on")
     config = home / ".ragon" / "config.toml"
-    with config.open("a") as out:
-        out.write("\n[features]\nremote_sessions = true\n")
+    text = config.read_text(encoding="utf-8")
+    config.write_text(
+        text.replace("[features]\n", "[features]\nremote_sessions = true\n", 1),
+        encoding="utf-8",
+    )
 
 
 def own_primary(home: Path) -> Path:
