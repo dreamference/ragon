@@ -1,10 +1,10 @@
 // A browser that a test keeps open on the Ask page of a real `ragon web`, told what to do line by line.
-// Usage: node ask_page_driver.js   (NODE_PATH names Playwright)
-// Reads {"do": "open"|"signin"|"ask", ...} per line and answers each with one JSON line.
+// Usage: node ask_page_driver.js   (NODE_PATH names Playwright, ASK_PAGE_ARGUMENTS more of Chromium's as JSON)
+// Reads {"do": "open"|"signin"|"me"|"ask", ...} per line and answers each with one JSON line.
 const { chromium } = require("playwright");
 const { createInterface } = require("readline");
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: JSON.parse(process.env.ASK_PAGE_ARGUMENTS || "[]") });
   const page = await (await browser.newContext()).newPage();
   page.setDefaultTimeout(20000);
   // The welcome of a first visit may come at any moment and covers the page.
@@ -12,6 +12,7 @@ const { createInterface } = require("readline");
   await page.addLocatorHandler(later, () => later.click());
   const composer = () => page.locator(".composer textarea");
   const look = async () => ({
+    url: page.url(),
     composer: await composer().isVisible().catch(() => false),
     form: await page.locator("#password").isVisible().catch(() => false),
     message: await page.evaluate(() => (document.getElementById("message") || {}).textContent || "").catch(() => ""),
@@ -22,7 +23,7 @@ const { createInterface } = require("readline");
   const steps = {
     open: async ({ url }) => {
       const answer = await page.goto(url);
-      await ready();
+      if (!answer || answer.status() < 500) await ready();
       return { status: answer && answer.status() };
     },
     signin: async ({ user, password }) => {
@@ -32,6 +33,12 @@ const { createInterface } = require("readline");
       await page.waitForFunction(() => document.querySelector(".composer textarea") || (document.getElementById("message") || {}).textContent);
       return {};
     },
+    me: async () => ({
+      me: await page.evaluate(async () => {
+        const token = Object.values(localStorage).find((kept) => /^[\w-]+\.[\w-]+\.[\w-]+$/.test(kept));
+        return (await fetch("/ragon/v1/users/me", { headers: { Authorization: `Bearer ${token}` } })).json();
+      }),
+    }),
     ask: async ({ text, answers }) => {
       await composer().waitFor({ state: "visible" });
       await composer().fill(text);

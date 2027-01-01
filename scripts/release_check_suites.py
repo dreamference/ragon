@@ -150,6 +150,7 @@ SUITES: tuple[Suite, ...] = (
         (
             "tests/test_accounts_restart_and_outage.py",
             "tests/test_accounts_service_unit.py",
+            "tests/test_secondary_page_browser.py",
             "tests/test_node_without_accounts.py",
         ),
         needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),

@@ -50,7 +50,7 @@ elif asked["accounts"]:
         store.create_user(name, asked["password"])
 gate = model_gate.GATE_DIR
 (gate / "runtime").mkdir(parents=True)
-tls = ModelGateTls.ensure(Path.home() / ".local/share/dreamference/tls", ["localhost"])
+tls = ModelGateTls.ensure(Path.home() / ".local/share/dreamference/tls", asked["names"])
 assert ModelGateTls.stage(tls, gate)
 model_gate.ModelGate.write_node_info()
 model_gate.ModelGate.write_auth_settings()
@@ -90,6 +90,8 @@ class LiveNode:
     with_accounts = True
     # Where a service manager starts the accounts service; None: this class starts it.
     unit_port = None
+    # What its certificate says.
+    names = ("localhost",)
 
     def __init__(self, stack, root, claim, model, users=(), primary=None):
         assert Path(RAGON).is_file(), "RAGON_E2E_RAGON is no file"
@@ -111,6 +113,7 @@ class LiveNode:
             "accounts": self.with_accounts,
             "users": list(users),
             "password": PASSWORD,
+            "names": list(self.names),
         }
         made = json.loads(self.python("-c", SET_UP, json.dumps(asked)).splitlines()[-1])
         self.id, self.state, self.ca = made["id"], Path(made["gate"]), Path(made["ca"])
