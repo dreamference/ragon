@@ -157,6 +157,8 @@ pub mod update;
 #[cfg(target_os = "linux")]
 mod update_bridges;
 mod update_rollback;
+#[cfg(target_os = "linux")]
+mod update_services;
 
 /// For the Codex patches that print a version (`update::shown_version`).
 pub use update::shown_version;

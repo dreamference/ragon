@@ -659,6 +659,7 @@
 /ragon-rs/src/update_app_record_tests.rs         @dreamference/release
 /tests/test_install_node_upgrade_e2e.py          @dreamference/release
 /ragon-rs/src/update_rollback.rs                 @dreamference/release
+/ragon-rs/src/update_services.rs                 @dreamference/release
 /ragon-rs/update-rollback/                       @dreamference/release
 /dreamference/cli/installed_version.py            @dreamference/release
 /tests/test_installed_version.py                 @dreamference/release
@@ -1631,6 +1632,7 @@
 /tests/test_update_secondary_bridges.py         @dreamference/release
 /tests/test_secondary_bridge_migration.py       @dreamference/nodes
 /tests/test_linux_update_services.py            @dreamference/release
+/runs/6911.sh                                   @dreamference/release
 /tests/test_ci_bubblewrap_permission.py                 @dreamference/quality
 /tests/test_ci_skip_guards.py                           @dreamference/quality
 /tests/test_ragon_rs_small_workspaces.py                @dreamference/quality

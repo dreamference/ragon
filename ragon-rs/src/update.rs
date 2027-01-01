@@ -1194,6 +1194,15 @@ pub async fn run() -> anyhow::Result<()> {
     {
         eprintln!("⚠️  {error:#}");
     }
+    // Last: one that does not come back ends the command with an error.
+    #[cfg(target_os = "linux")]
+    if let Some(home) = ragon_node_locator::home_dir() {
+        run_blocking("the running services were not looked at", move || {
+            crate::update_services::name_other_copies(&install_dir);
+            crate::update_services::restart_replaced(&home)
+        })
+        .await?;
+    }
     Ok(())
 }
 

@@ -347,9 +347,6 @@ def test_linux_node_update_migrates_from_the_installed_venv_and_can_roll_back(
     assert (night / UPDATE_MIGRATION_DONE).read_text() == "undo\n"
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6911: ragon update leaves the running services on the old program"
-)
 @pytest.mark.skipif(sys.platform != "linux", reason="systemd user units")
 @pytest.mark.parametrize("comes_back", [True, False])
 def test_ragon_update_restarts_the_services_that_run_a_replaced_program(
