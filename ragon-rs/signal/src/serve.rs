@@ -486,6 +486,7 @@ pub(crate) async fn serve_inner(
     daemon.poll_settings().await;
     eprintln!("ragon-signal {}: started ({} mode)", env!("CARGO_PKG_VERSION"), match daemon.config.mode { Mode::Dedicated => "dedicated", Mode::Linked { .. } => "linked" });
     let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut ticked_s = (now_ms() / 1000).saturating_sub(1);
     let mut airgap = tokio::time::interval(AIRGAP_EVERY);
     let mut node_pairs = tokio::time::interval(Duration::from_secs(30));
     node_pairs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -545,6 +546,10 @@ pub(crate) async fn serve_inner(
                     return Err(Stop::Unlinked);
                 }
                 let now = now_ms();
+                // Whether a second that is `at` into each `every` has come since the last tick: a tick may
+                // come late, after the seconds it was for.
+                let before = std::mem::replace(&mut ticked_s, now / 1000);
+                let due = |every: u64, at: u64| (now / 1000 + every - at) / every != (before + every - at) / every;
                 group_admin_retention.tick(state_dir, now / 1000);
                 if daemon.agent.is_none() && now >= daemon.next_attempt_ms {
                     daemon.connect().await;
@@ -552,18 +557,18 @@ pub(crate) async fn serve_inner(
                 let actions = daemon.bridge.on_tick(now);
                 daemon.carry_out(actions).await;
                 daemon.tell_drops().await;
-                if now / 1000 % 5 == 0 {
+                if due(5, 0) {
                     daemon.write_status(true);
                 }
-                if now / 1000 % 60 == 0 {
+                if due(60, 0) {
                     daemon.sweep_attachments(SystemTime::now());
                     daemon.poll_settings().await;
                 }
-                if now / 1000 % 300 == 150 {
+                if due(300, 150) {
                     daemon.push_reports().await;
                     daemon.push_automation_reports().await;
                 }
-                if now / 1000 % 30 == 20 {
+                if due(30, 20) {
                     daemon.push_sync_notices().await;
                 }
             }
@@ -632,7 +637,7 @@ impl Daemon {
             return;
         }
         let after = self.night_seen.clone().unwrap_or_default();
-        let Ok(value) = agent::web_json(self.config.port, &self.cookie, &format!("/api/night/reports?after={after}"), None).await else { return };
+        let Ok(value) = agent::short(agent::web_json(self.config.port, &self.cookie, &format!("/api/night/reports?after={after}"), None)).await else { return };
         if self.night_seen.is_none() {
             self.night_seen = value.get("latest").and_then(Value::as_str).map(str::to_string).or_else(|| Some(String::new()));
             self.save_conversation();
@@ -656,7 +661,7 @@ impl Daemon {
             return;
         }
         let after = self.automation_seen.unwrap_or(0);
-        let Ok(value) = agent::web_json(self.config.port, &self.cookie, &format!("/api/automations/reports?after={after}"), None).await else { return };
+        let Ok(value) = agent::short(agent::web_json(self.config.port, &self.cookie, &format!("/api/automations/reports?after={after}"), None)).await else { return };
         if value.get("airgapped") == Some(&Value::Bool(true)) {
             return;
         }
@@ -700,7 +705,7 @@ impl Daemon {
             path.push_str("&generation=");
             path.push_str(generation);
         }
-        let Ok(value) = agent::web_json(self.config.port, &self.cookie, &path, None).await else { return };
+        let Ok(value) = agent::short(agent::web_json(self.config.port, &self.cookie, &path, None)).await else { return };
         let latest = value.get("seq").and_then(Value::as_u64).or_else(|| value.get("latest").and_then(Value::as_u64));
         let Some(latest) = latest else { return };
         let generation = value.get("generation").and_then(Value::as_str).filter(|id| {
@@ -726,7 +731,7 @@ impl Daemon {
     async fn push_node_pairs(&mut self) {
         let Some(binding) = self.node_pair_binding() else { return };
         let body = json!({ "kind": "signal", "identity": binding.identity });
-        let Ok(value) = agent::web_json(self.config.port, &binding.credential(), PAIRING_MESSENGER_PATH, Some(&body)).await else { return };
+        let Ok(value) = agent::short(agent::web_json(self.config.port, &binding.credential(), PAIRING_MESSENGER_PATH, Some(&body))).await else { return };
         let Some(requests) = value["requests"].as_array() else { return };
         self.node_pair_prompts.retain(|_, prompt| {
             prompt.binding_key == binding.key && requests.iter().any(|entry| entry["id"] == prompt.request)
@@ -2230,7 +2235,6 @@ mod tests {
     /// Each read the daemon's loop waits for ends by itself when `ragon web` takes the connection and
     /// says nothing, and a thread whose level was not told is not taken for `off`.
     #[tokio::test]
-    #[ignore = "bug #7017"]
     async fn the_loops_questions_to_a_web_that_never_answers_are_given_up() {
         use tokio::io::AsyncReadExt;
         let dir = exclusive_dir();

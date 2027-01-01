@@ -305,6 +305,16 @@ fn activity(params: &Value) -> Option<String> {
     }
 }
 
+/// How long the daemon's loop waits for one short read. Below the air-gap poll's 5 s, so that the loop has
+/// time for its other work while every poll is held.
+const SHORT_READ: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// `read`, given up as an error when `ragon web` took the connection and does not answer. Not for an
+/// upload or a transcription: those may take long.
+pub(crate) async fn short<T>(read: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::time::timeout(SHORT_READ, read).await.unwrap_or_else(|_| Err(format!("ragon web did not answer within {} s", SHORT_READ.as_secs())))
+}
+
 /// A raw HTTP/1.1 exchange on loopback; returns (status, headers, body).
 async fn http(port: u16, request: &[u8]) -> Result<(u16, String, Vec<u8>), String> {
     http_limited(port, request, 32 * 1024 * 1024).await
@@ -557,7 +567,7 @@ impl ChatSettings {
 pub async fn chat_settings(port: u16, cookie: &str) -> Result<ChatSettings, String> {
     let auth = credential_line(cookie);
     let request = format!("GET /api/chat/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n");
-    let (status, _, body) = http(port, request.as_bytes()).await?;
+    let (status, _, body) = short(http(port, request.as_bytes())).await?;
     if status != 200 {
         return Err(format!("ragon web did not report the chat settings (HTTP {status})"));
     }
@@ -587,7 +597,7 @@ pub async fn thread_airgap(port: u16, cookie: &str, thread: &str) -> Result<bool
 async fn airgapped(port: u16, cookie: &str, path: &str) -> Result<Value, String> {
     let auth = credential_line(cookie);
     let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n");
-    let (status, _, body) = http_limited(port, request.as_bytes(), 64 * 1024).await?;
+    let (status, _, body) = short(http_limited(port, request.as_bytes(), 64 * 1024)).await?;
     if status != 200 {
         return Err(format!("ragon web did not report the air-gap level (HTTP {status})"));
     }

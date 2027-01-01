@@ -1798,7 +1798,6 @@ async fn web_holding_the_air_gap_question(holds: tokio::sync::mpsc::UnboundedSen
 /// seconds, and the question must not take those seconds away whatever second the bridge started in.
 #[cfg(unix)]
 #[tokio::test]
-#[ignore = "bug #7017"]
 async fn a_bridge_goes_on_and_stops_while_its_web_holds_the_air_gap_question() {
     let bridges = (0..5u64).map(|n| async move {
         tokio::time::sleep(Duration::from_secs(n)).await;
