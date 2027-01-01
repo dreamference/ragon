@@ -524,7 +524,6 @@ async fn pair_in_a_revoked_chat_drops_the_binding_and_the_hub_redeems_no_code() 
 }
 
 #[tokio::test]
-#[ignore = "bug #6918"]
 async fn a_revoked_chat_is_told_to_pair_again_when_it_asks() {
     let chat = "telegram:7";
     let key = "key-ada";

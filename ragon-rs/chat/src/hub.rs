@@ -2975,7 +2975,15 @@ impl Hub {
                 false
             }
             None => {
-                self.notice(to, "Ragon's web server did not say whether this thread is air-gapped, so nothing was sent. Try again in a moment.");
+                if self.factory.is_some()
+                    && let Some((identity, binding)) = self.bound(chat)
+                    && self.binding_stands(&binding.key).await == Some(false)
+                {
+                    self.forget_binding(adapter, &identity, &binding.key);
+                    self.notice(to, crate::bindings::instruction_in(&self.config.dir, adapter));
+                } else {
+                    self.notice(to, "Ragon's web server did not say whether this thread is air-gapped, so nothing was sent. Try again in a moment.");
+                }
                 false
             }
         }
