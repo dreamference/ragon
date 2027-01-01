@@ -5,5 +5,8 @@ source "${RUN_REPO:?}/runs/common.bash"
 start_run 5268 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 cd "$RUN_REPO"
 prepare_run_python
-run_pytest 1 tests/test_admin_accounts.py::test_damaged_groups_hide_only_the_group_picker
+run_pytest 5 tests/test_admin_accounts.py::test_damaged_groups_hide_only_the_group_picker \
+    "tests/test_admin_accounts.py::test_remove_and_purge_succeed_and_say_so_with_damaged_groups" \
+    tests/test_accounts_user_actions.py::test_remove_succeeds_and_says_so_with_damaged_groups \
+    tests/test_accounts_groups.py::test_forget_removed_says_when_the_file_cannot_be_written
 finish_run
