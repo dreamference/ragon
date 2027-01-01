@@ -1,4 +1,4 @@
-"""Codex export fixtures used by proof run scripts."""
+"""Fixtures used by proof run scripts."""
 
 import os
 import shutil
@@ -73,3 +73,28 @@ def test_export_codex_uses_its_own_checkout_when_source_is_linked(tmp_path: Path
     assert not copied.is_symlink()
     assert (copied / ".git").is_dir()
     assert not list(shared.iterdir())
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or shutil.which("bash") is None,
+    reason="the shared run fixture needs Bash",
+)
+@pytest.mark.xfail(strict=True, reason="bug #5175: sccache inherits the disposable TMPDIR")
+def test_run_fixture_does_not_inherit_the_sccache_wrapper(tmp_path: Path) -> None:
+    completed = subprocess.run(
+        ["bash", str(COMMON.with_name("5175.sh"))],
+        env={
+            **os.environ,
+            "RUN_REPO": str(COMMON.parents[1]),
+            "RUN_EVIDENCE": str(tmp_path / "evidence"),
+            "RUN_ISSUE": "5175",
+            "RUN_PLATFORM": "fixture",
+            "RUN_HEAD": "0" * 40,
+            "TMPDIR": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
