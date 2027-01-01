@@ -151,7 +151,10 @@ class AdminSettings:
     @classmethod
     def settings_fields(cls) -> dict[str, dict[str, str]]:
         """The catalogue's `settingsFields`: section -> field name -> kind."""
-        return {s: {f.name: f.kind for f in fields} for s, fields in SECTIONS.items()}
+        fields = {section: {f.name: f.kind for f in rows} for section, rows in SECTIONS.items()}
+        # The native Mac runner owns this field and its node-advertise.json storage.
+        fields["server"]["pictureInput"] = BOOL_KIND
+        return fields
 
     @classmethod
     def why_not(cls, field: Field, value: object) -> str | None:
