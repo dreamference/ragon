@@ -43,7 +43,8 @@ jobs:
   suites:
     if: ${{ !startsWith(github.event_name, 'pull_request') && vars.RELEASE_CHECK_SUITES_RUNNER != '' }}
     runs-on: ${{ fromJSON(vars.RELEASE_CHECK_SUITES_RUNNER) }}
-    timeout-minutes: 120
+    # the Admin cases of web-candidate alone may take two hours
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: What the machine must bring, all of it named
@@ -167,6 +168,11 @@ jobs:
         env:
           PYTHONPATH: ${{ runner.temp }}/terminal-deps
         run: python3 scripts/release_check_suites.py
+      # Ask in the candidate's own web page and in its Admin, in a browser, answered by a real ragon-engine.
+      # The machine brings RAGON_ASK_ENGINE_PORT and RAGON_ASK_CONF_ARGS (the script's header). The stub of
+      # `start` is no engine: a machine without one fails here, and so does the release.
+      - name: Ask in the candidate's web page on the real engine
+        run: python3 scripts/release_check_suites.py --only web-candidate
       # Each case gets its own fresh primary in its own network namespace (accounts on; `local`: accounts off).
       # restart and cli must pass. company and local are known not to pass in 0.9.11 and ship so: there, and only
       # there, the one failure each is known for (exit 10: read from the test's report) is reported by name and

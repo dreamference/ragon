@@ -24,6 +24,9 @@
 #                   exit: it did not run (release_check_admin_verdict.py reads that from the test's report)
 #   stop            ends what start began
 #
+# Not made here: the real ragon-engine and the seeded Admin node of the web-candidate step (RAGON_ASK_ENGINE_PORT,
+# RAGON_ASK_CONF_ARGS in DIR/.env). Without them that step fails, and the release with it.
+#
 # Every secret is made here, for one run: the sidecars' own, and each primary's admin password.
 # An Admin primary lives in a bubblewrap namespace with its own loopback, host name, /tmp and CA bundle, so its
 # ports (8000, 3100, 18000, 18100) never meet the stub's, the sidecar node's or another case's.

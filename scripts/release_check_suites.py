@@ -30,6 +30,9 @@ RAGON_SIDECAR_PIDS maps each sidecar to its listener's PID (tests/data/sidecar_c
 RAGON_E2E_PLAYWRIGHT_DIR is a node-provided switch (the directory holding the browser test runner's node_modules).
 RAGON_REMOTE_REACHABILITY_BIN_DIR holds the pinned NetBird client and server extracted by the workflow.
 RAGON_KEYCLOAK_CONTAINER_TESTS and RAGON_FORGE_CONTAINER_TESTS are set here.
+The workflow runs web-candidate as a step of its own: RAGON_ASK_ENGINE_PORT is the loopback port of a resident
+ragon-engine and RAGON_ASK_CONF_ARGS the arguments of scripts/ask_conformance_run.py for the seeded Admin node, whose
+server must be RAGON_E2E_RAGON itself (--reset with ask_conformance_node.py --serve starts it from there).
 The release build runs web-signin separately with its freshly built RAGON_WEB_SIGNIN_NODE example.
 """
 
