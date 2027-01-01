@@ -660,6 +660,29 @@ def _run_with_gate_start_failure(port, late_holder, containers, enabled, active,
     return subprocess.CompletedProcess(command, status, stdout, stderr)
 
 
+def _late_gate_port_candidate():
+    with socket.socket() as candidate:
+        candidate.bind((LOCAL, 0))
+        return candidate.getsockname()[1]
+
+
+def _late_gate_test_port():
+    return _late_gate_port_candidate()
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #7065: occupied engine port")
+def test_late_gate_fixture_rejects_an_occupied_engine_port(claim, monkeypatch):
+    from dreamference.vllm_server.model_gate import ENGINE_BIND_ADDRESS, ModelGate
+
+    occupied, available = claim(derived=True), claim(derived=True)
+    candidates = iter((occupied, available))
+    monkeypatch.setattr(sys.modules[__name__], "_late_gate_port_candidate", candidates.__next__)
+    with socket.socket() as listener:
+        listener.bind((ENGINE_BIND_ADDRESS, ModelGate.engine_port(occupied)))
+        listener.listen()
+        assert _late_gate_test_port() == available
+
+
 @pytest.mark.parametrize("late_bind", [True, False], ids=["late-bind", "engine-fallback"])
 def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(
     tmp_path, monkeypatch, capsys, late_bind
@@ -692,9 +715,7 @@ def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(
         existing.bind((LOCAL, 0))
         existing.listen()
         existing_port = existing.getsockname()[1]
-        with socket.socket() as candidate:
-            candidate.bind((LOCAL, 0))
-            port = candidate.getsockname()[1]
+        port = _late_gate_test_port()
         live = {ModelGate.container_name(existing_port), f"dreamference-vllm-{existing_port}"}
         containers = live.copy()
 
