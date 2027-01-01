@@ -2115,6 +2115,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_closing_tab_interrupts_a_turn_the_person_holds_while_the_run_is_undecided() {
+        let (server, store) = heartbeat_server("hb-settled-claim");
+        undecided_run(&store);
+        let (mut tab, _page) = open_tab(&server);
+        let mut upstream = connect(&mut tab);
+        ragon_automations_sched::claim_turn_for_person(&server.config.codex_home, HEARTBEAT_THREAD, "u1");
+        tab.shared.running_turns.lock().unwrap().insert(HEARTBEAT_THREAD.to_owned(), "u1".to_owned());
+        tab.interrupt_running_turns().await;
+        let sent = upstream.try_recv().expect("the person's turn was left running");
+        assert!(sent.to_text().unwrap().contains("turn/interrupt"));
+    }
+
+    #[tokio::test]
     async fn a_request_whose_page_is_gone_is_not_claimed_for_the_person() {
         // The page's side ends first, or the app-server's: the tab has not been closed yet.
         for page_gone in [true, false] {
