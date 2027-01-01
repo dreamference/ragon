@@ -1323,13 +1323,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            arch: arm64
-          - runner: windows-latest
-            target: x86_64-pc-windows-msvc
-            arch: x64
+        # 0.9.12 has no desktop app for Windows on Arm: its row is left out, so nothing of it is built.
+        include: >-
+          ${{ fromJSON(inputs.version == '0.9.12'
+          && '[{"runner":"windows-latest","target":"x86_64-pc-windows-msvc","arch":"x64"}]'
+          || '[{"runner":"windows-11-arm","target":"aarch64-pc-windows-msvc","arch":"arm64"},
+          {"runner":"windows-latest","target":"x86_64-pc-windows-msvc","arch":"x64"}]') }}
     env:
       INPUT_VERSION: ${{ inputs.version }}
     steps:
