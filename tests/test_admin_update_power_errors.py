@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ from dreamference.admin.update_power_actions import (
 from dreamference.admin.update_power_actions import AdminUpdatePowerActions as Act
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_reboot_record import NodeRebootRecord
+from dreamference.node.node_reboot_record import KEEP_RECORDS, NodeRebootRecord
 
 OWN = "11111111-1111-4111-8111-111111111111"
 PEER = "22222222-2222-4222-8222-222222222222"
@@ -368,6 +369,117 @@ def test_a_refused_power_request_leaves_no_expected_reboot(
     act = Act.node_reboot if action == "reboot" else Act.node_shutdown
     assert act({"name": OWN})["ok"] is False
     assert NodeRebootRecord.expected(home) == before
+
+
+def _refuse_power(monkeypatch: pytest.MonkeyPatch, refusal: str) -> None:
+    """Has every power request refused by the caller, the helper or a missing signing key."""
+
+    def issue(*_a: Any, **_k: Any) -> str:
+        if refusal == "ticket":
+            raise RootTicketError("node_id")
+        return "ticket"
+
+    monkeypatch.setattr(RootTicket, "issue", staticmethod(issue))
+    monkeypatch.setattr(
+        RootTicket,
+        "call",
+        classmethod(lambda *_a, **_k: subprocess.CompletedProcess([], 1, "", "refused")),
+    )
+    if refusal == "caller":
+        monkeypatch.setattr(Act, "POWER_CALL", lambda *_a: (False, "refused"))
+
+
+@pytest.mark.parametrize("writer", ["request", "provisioning"])
+@pytest.mark.parametrize("step", ["record", "take back"])
+def test_a_refused_power_request_keeps_what_another_process_records_beside_it(
+    home: Path, monkeypatch: pytest.MonkeyPatch, step: str, writer: str
+) -> None:
+    """Bug #6840: the other writer starts between this request's read of the file and its write."""
+    if writer == "provisioning" and sys.platform == "win32":
+        pytest.skip("the remote line is for a POSIX shell")
+    _refuse_power(monkeypatch, "caller")
+    write = NodeRebootRecord._write.__func__
+    others: list[threading.Thread] = []
+    calls: list[int] = []
+
+    def other() -> None:
+        if writer == "request":
+            NodeRebootRecord.record("update", home)
+        else:
+            subprocess.run(["/bin/sh", "-c", NodeRebootRecord.remote_line("update")], check=True)
+
+    def slow(cls: Any, entries: list[dict], under: Path | None) -> Path:
+        if threading.current_thread() is threading.main_thread():
+            calls.append(1)
+            if len(calls) == (1 if step == "record" else 2):
+                others.append(threading.Thread(target=other))
+                others[0].start()
+                others[0].join(1)
+        return write(cls, entries, under)
+
+    monkeypatch.setattr(NodeRebootRecord, "_write", classmethod(slow))
+    assert Act.node_reboot({"name": OWN})["ok"] is False
+    others[0].join(30)
+    assert [entry["reason"] for entry in NodeRebootRecord.expected(home)] == ["update"]
+
+
+def test_a_refused_power_request_evicts_no_earlier_record(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bug #6840: the history is full, and another request succeeds while this one is asked."""
+    now = int(time.time())
+    for age in range(KEEP_RECORDS, 0, -1):
+        NodeRebootRecord.record("update", home, now=now - 60 * age)
+    before = NodeRebootRecord.expected(home)
+    assert len(before) == KEEP_RECORDS
+    _refuse_power(monkeypatch, "caller")
+    assert Act.node_reboot({"name": OWN})["ok"] is False
+    assert NodeRebootRecord.expected(home) == before
+
+    def refuse_beside_another(*_a: Any) -> tuple[bool, str]:
+        monkeypatch.setattr(Act, "POWER_CALL", lambda *_a: (True, "asked"))
+        assert Act.node_shutdown({"name": OWN})["ok"] is True
+        return False, "refused"
+
+    monkeypatch.setattr(Act, "POWER_CALL", refuse_beside_another)
+    assert Act.node_reboot({"name": OWN})["ok"] is False
+    after = NodeRebootRecord.expected(home)
+    assert after[:-1] == before[1:]
+    assert after[-1]["reason"] == "shutdown"
+
+
+def test_two_power_requests_in_one_second_leave_one_record_when_one_is_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bug #6840: a time and a reason are all a record says, so either of two equal ones may go."""
+    monkeypatch.setattr(time, "time", lambda: 1_800_000_000.5)
+
+    def refuse_beside_another(*_a: Any) -> tuple[bool, str]:
+        monkeypatch.setattr(Act, "POWER_CALL", lambda *_a: (True, "asked"))
+        assert Act.node_reboot({"name": OWN})["ok"] is True
+        return False, "refused"
+
+    monkeypatch.setattr(Act, "POWER_CALL", refuse_beside_another)
+    assert Act.node_reboot({"name": OWN})["ok"] is False
+    assert NodeRebootRecord.expected(home) == [{"at": 1_800_000_000, "reason": "reboot"}]
+
+
+@pytest.mark.parametrize("refusal", ["caller", "helper", "ticket"])
+def test_a_refusal_is_answered_when_its_record_cannot_be_taken_back(
+    home: Path, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """Bug #6840: the answer is the refusal, and it says what the monitor will now believe."""
+    _refuse_power(monkeypatch, refusal)
+
+    def full(*_a: Any, **_k: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(NodeRebootRecord, "discard", full)
+    answer = Act.node_reboot({"name": OWN})
+    assert answer["ok"] is False
+    said = str(answer)
+    assert ("signing key" if refusal == "ticket" else "refused") in said
+    assert "No space left on device" in said and "15 minutes" in said
 
 
 def test_a_rollback_that_stops_part_way_says_whether_programs_changed(
