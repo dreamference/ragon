@@ -2,21 +2,27 @@
 
 Fake-tests audit rows 81 (live status), 82 (single-session logout) and 85 (refresh rotation through the
 launcher). The binary is the candidate's own launcher; the issuer is the real Python accounts service
-with its real store, run in-process and pinned with DREAMFERENCE_VLLM_HOST. Every outcome is read
+with its real store, run in-process behind the primary's real gate, which proves who it is over TLS and
+is pinned with DREAMFERENCE_VLLM_HOST and its fingerprint. Every outcome is read
 from the service (is that session's refresh token still valid), not from the binary's own words.
 
 Gated: RAGON_E2E_RAGON is the candidate `ragon` binary; RAGON_E2E_REQUIRE=1 turns a missing gate into
 a failure, so the release-check job cannot go green without running it.
 """
 
+import asyncio
+import hashlib
 import json
 import os
+import ssl
 import subprocess
 import threading
 
 import pytest
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
+from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_tls import LOOPBACK_NAME, ModelGateTls
 
 RAGON = os.environ.get("RAGON_E2E_RAGON", "")
 REQUIRED = os.environ.get("RAGON_E2E_REQUIRE") == "1"
@@ -47,12 +53,32 @@ def stack(tmp_path):
     oauth.password_grant = recording
     service = AccountsService.server(oauth, port=0)
     threading.Thread(target=service.serve_forever, daemon=True).start()
+    state = tmp_path / "node"
+    state.mkdir()
+    node = {"node_id": "node-1", "name": "box", "accounts": True}
+    (state / "node.json").write_text(json.dumps(node), encoding="utf-8")
+    tls = ModelGateTls.ensure(state / "tls", [LOOPBACK_NAME])
+    authority = ssl.PEM_cert_to_DER_cert((tls / "ca.pem").read_text(encoding="utf-8"))
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    gate = ModelGateService(
+        ("127.0.0.1", 0),
+        ("127.0.0.1", 9),  # no model: nothing here asks one
+        str(state),
+        accounts=("127.0.0.1", service.server_address[1]),
+        tls_dir=str(tls),
+        app_server_socket=str(state / "unused-app-server.sock"),
+    )
+    port = asyncio.run_coroutine_threadsafe(gate.start(), loop).result(30)
     yield {
         "store": store,
-        "url": f"http://127.0.0.1:{service.server_address[1]}",
+        "url": f"https://{LOOPBACK_NAME}:{port}",
+        "fingerprint": hashlib.sha256(authority).hexdigest(),
         "tmp": tmp_path,
         "grants": grants,
     }
+    loop.call_soon_threadsafe(gate.server.close)
+    loop.call_soon_threadsafe(loop.stop)
     service.shutdown()
 
 
@@ -75,9 +101,9 @@ def ragon(stack, home, *args, stdin=""):
 
 
 def sign_in(stack, home, password=PASSWORD):
-    return ragon(
-        stack, home, "login", "--username", "alice", "--password-stdin", stdin=password + "\n"
-    )
+    confirmed = ("--fingerprint", stack["fingerprint"])
+    words = ("login", "--username", "alice", "--password-stdin", *confirmed)
+    return ragon(stack, home, *words, stdin=password + "\n")
 
 
 def tokens_of(stack, home):

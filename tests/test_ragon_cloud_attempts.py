@@ -7,6 +7,7 @@ model, no network beyond loopback.
 
 import asyncio
 import contextlib
+import json
 import os
 import subprocess
 import sys
@@ -93,6 +94,11 @@ async def submitted(tmp_path, checkout, patches, *, switched_on=True, before_rep
         sign_in(codex_home, ALICE, "P", Path(c.cas["P"]))
         state = c.nodes["P"]["state"]
         (state / mgc.STORE_DIR).mkdir(mode=0o700, exist_ok=True)
+        # The client sends its sign-in only to a primary that says who it is and that it has accounts.
+        identity = dict.fromkeys(("node_id", "name", "primary_id", "primary_name"), "P")
+        (state / "node.json").write_text(
+            json.dumps({**identity, "accounts": True}), encoding="utf-8"
+        )
         if switched_on:
             set_remote_sessions(state, True)
         gate = f"https://localhost:{c.nodes['P']['port']}"

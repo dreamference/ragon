@@ -7,7 +7,7 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { closeLeftovers } from "./apps";
-import { main, open, readPrefs, startWork } from "./backlog-session";
+import { main, open, prefsFile, readPrefs, startWork } from "./backlog-session";
 import { projectFolders, received } from "./stand-in";
 
 const launcher = process.env.RAGON_E2E_NIGHT_LAUNCHER;
@@ -68,7 +68,8 @@ test("a chat queues a real Night Shift task and shows and applies its result", a
     const taskFiles = () => fs.existsSync(tasks) ? fs.readdirSync(tasks).filter((name) => name.endsWith(".json")) : [];
     await expect.poll(() => taskFiles().length).toBe(1);
     const id = path.basename(taskFiles()[0], ".json");
-    await expect.poll(() => readPrefs(home).nightThreads).toEqual({ [id]: turn?.params?.threadId });
+    await expect.poll(() => fs.existsSync(prefsFile(home)) ? readPrefs(home).nightThreads : undefined)
+      .toEqual({ [id]: turn?.params?.threadId });
     const card = page.getByRole("region", { name: `Night Shift: ${title}` });
     await expect(card.locator(".night-status")).toHaveText("queued");
     await expect(card.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);

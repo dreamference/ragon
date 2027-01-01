@@ -37,6 +37,8 @@ POLL_S: Final[float] = 0.5
 COMMAND_TIMEOUT_S: Final[int] = 180
 TOOLS: Final[tuple[str, ...]] = ("avahi-daemon", "avahi-browse", "sudo", "ip", "curl")
 WEB_UNIT: Final[str] = "ragon-web.service"
+CONNECTION_REFUSED: Final[int] = 7  # curl's exit code
+AUTHORITY: Final[str] = f"{CONTAINER_HOME}/.local/share/dreamference/tls/ca.pem"
 
 # What an Ubuntu node has and the bare container has not: the accounts and the settings of the
 # system bus, Avahi and sudo, and a network. `lan0` is the node's end of the cable. Its name is not
@@ -95,12 +97,26 @@ class NodeMachine:
         return NodeBrowser.parse(result.stdout)
 
     def page(self, address: str, port: str) -> str:
-        """The web page's status line and body as the other computer gets them; empty when none."""
+        """The web page's status line and body as the other computer gets them; empty when none.
+
+        The network gets the page over HTTPS only, under the name that the node's certificate holds, so
+        the other computer trusts this node's authority and asks for that name at `address`.
+        """
+        name = f"{self.root('hostname').stdout.strip()}.local"
         result = self.root(
             *("ip", "netns", "exec", "other"),
-            *("curl", "-sSi", "--max-time", "5", f"http://{address}:{port}/"),
+            *("curl", "-sSi", "--http1.1", "--cacert", AUTHORITY, "--max-time", "5"),
+            *("--resolve", f"{name}:{port}:{address}", f"https://{name}:{port}/"),
         )
         return result.stdout
+
+    def closed(self, address: str, port: str) -> bool:
+        """Whether the other computer's connection is refused, which no certificate has a part in."""
+        result = self.root(
+            *("ip", "netns", "exec", "other"),
+            *("curl", "-sS", "--max-time", "5", f"http://{address}:{port}/"),
+        )
+        return result.returncode == CONNECTION_REFUSED
 
     def web_log(self) -> str:
         """The web unit's state, for a failure's message."""
@@ -151,7 +167,7 @@ def test_an_enabled_node_is_found_and_serves_its_web_page_until_it_is_disabled(r
         assert placed.returncode == 0, placed.stderr
 
         assert node.advertised() == []
-        assert node.page(NODE_ADDRESS, "3100") == ""
+        assert node.closed(NODE_ADDRESS, "3100")
         assert "Advertised: no" in node.admin("node", "status")
 
         said = node.admin("node", "enable", "--yes")
@@ -179,7 +195,7 @@ def test_an_enabled_node_is_found_and_serves_its_web_page_until_it_is_disabled(r
         _wait_for("the node was still found", lambda: node.advertised() == [], lambda: said)
         _wait_for(
             "the web page still answered the other computer",
-            lambda: node.page(NODE_ADDRESS, web_port) == "",
+            lambda: node.closed(NODE_ADDRESS, web_port),
             lambda: said + node.web_log(),
         )
         assert node.root("test", "-e", str(NodeServiceFile.service_path)).returncode == 1

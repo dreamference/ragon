@@ -91,6 +91,15 @@ def test_t3_both_refuse_the_same_wrong_values(tmp_path, override):
     got = run(ragon, [*override, "features", "list"], tmp_path / "b")
     assert got[0] != 0, got
     assert "expected a boolean" in got[1], got
+    # The one difference (codex-patches/0069): ragon names the switch, codex only the value it got.
+    switch = override[1] == "features.daemon_auto_start=maybe"
+    if switch:
+        wanted = "invalid type for `features.daemon_auto_start`, expected a boolean"
+        assert wanted in got[1], got
     if codex is not None:
         want = run(codex, [*override, "features", "list"], tmp_path / "a")
-        assert got == want
+        if switch:
+            assert want[0] == got[0], (want, got)
+            assert 'invalid type: string "maybe", expected a boolean' in want[1], want
+        else:
+            assert got == want

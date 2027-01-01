@@ -70,17 +70,22 @@ async function instance(home: string, issuer: string, ca: string, enabled: boole
   return { app, page };
 }
 
-test("switch on pairs two desktop windows, steers only on the host and returns locally", async () => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "paired-desktop-"));
-  const hostHome = path.join(temp, "host");
-  const clientHome = path.join(temp, "client");
-  const hostSocket = process.platform === "win32" ? `\\\\.\\pipe\\${path.basename(temp)}` : path.join(temp, "agent.sock");
+function localhostCertificate(temp: string): { ca: string; key: string } {
   const ca = path.join(temp, "ca.pem");
   const key = path.join(temp, "key.pem");
   execFileSync("openssl", [
     "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
     "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", ca,
   ], { stdio: "ignore" });
+  return { ca, key };
+}
+
+test("switch on pairs two desktop windows, steers only on the host and returns locally", async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "paired-desktop-"));
+  const hostHome = path.join(temp, "host");
+  const clientHome = path.join(temp, "client");
+  const hostSocket = process.platform === "win32" ? `\\\\.\\pipe\\${path.basename(temp)}` : path.join(temp, "agent.sock");
+  const { ca, key } = localhostCertificate(temp);
   const relay = new WebSocketServer({ noServer: true });
   let paired = false;
   const gate = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(ca) }, async (req, res) => {
@@ -168,10 +173,9 @@ test("switch on pairs two desktop windows, steers only on the host and returns l
 test("switch off hides remote control and runs an ordinary local turn", async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-local-"));
   const home = path.join(temp, "local");
-  const cert = path.join(temp, "unused.pem");
-  fs.writeFileSync(cert, "");
   try {
-    const local = await instance(home, "https://localhost", cert, false);
+    const { ca } = localhostCertificate(temp);
+    const local = await instance(home, "https://localhost", ca, false);
     await connections(local.page);
     await expect(local.page.getByRole("group", { name: "Control other devices" })).toHaveCount(0);
     await expect(local.page.getByRole("group", { name: "Control this computer" })).toHaveCount(0);

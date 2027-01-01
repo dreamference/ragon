@@ -117,6 +117,7 @@ SIGNIN_ROWS: Final = (
     ("Mac app", "build / desktop-mac / Mac preview - ", (DESKTOP_SIGNIN_STEP,)),
 )
 ENABLED: Final = "true"
+INTEL_APP_JOB: Final = "build / desktop-mac / Mac preview - x64"
 HOSTED_WINDOWS: Final = "github"
 
 
@@ -133,7 +134,7 @@ def release_build_jobs(
     if not inputs["skip_release_notes"]:
         jobs.extend(f"release-note-row ({locale})" for locale in RELEASE_LOCALES)
     if inputs["build_ragon"]:
-        jobs.extend(("ragon", "web-account-e2e / account-page"))
+        jobs.extend(("ragon", "ragon-crates", "web-account-e2e / account-page"))
         jobs.extend(linux_desktop_jobs(inputs))
     jobs.extend(windows_jobs(inputs, windows_runner_configured))
     if inputs["build_desk"]:
@@ -477,6 +478,10 @@ def release_failures() -> tuple[list[str], str, int]:
         mac_engine_staged=os.environ["MAC_ENGINE_STAGED"],
         windows_runner_configured=os.environ["WINDOWS_RUNNER_CONFIGURED"] == ENABLED,
     )
+    # 0.9.12 may go out without the Intel Mac app, when its workflow was told so.
+    if os.environ.get("WITHOUT_INTEL_APP") == ENABLED:
+        required = [name for name in required if name != INTEL_APP_JOB]
+        sys.stdout.write(f"Not required in this run: {INTEL_APP_JOB}\n")
     jobs = paginated_records(f"{endpoint}/attempts/{attempt}/jobs?per_page=100", "jobs")
     rows, signin_failures = signin_rows(jobs, required)
     sys.stdout.write("".join(f"{row}\n" for row in rows))

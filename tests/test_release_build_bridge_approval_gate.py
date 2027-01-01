@@ -23,8 +23,8 @@ SOURCES = {
 }
 
 
-def _steps() -> list[dict[str, Any]]:
-    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ragon"]["steps"]
+def _steps(job: str = "ragon") -> list[dict[str, Any]]:
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][job]["steps"]
     assert isinstance(steps, list)
     return steps
 
@@ -43,7 +43,8 @@ def test_the_step_runs_after_the_build_and_before_packaging_and_cannot_be_skippe
 
 def test_the_gate_is_armed_in_this_step_and_not_for_every_crate() -> None:
     assert "RAGON_RELEASE_GATE=1" in _steps()[_index(STEP)]["run"]
-    assert "RAGON_RELEASE_GATE" not in str(_steps()[_index("Test every ragon-rs crate")])
+    crates = [s for s in _steps("ragon-crates") if s.get("name") == "Test every ragon-rs crate"]
+    assert len(crates) == 1 and "RAGON_RELEASE_GATE" not in str(crates)
 
 
 @pytest.mark.parametrize("name", [TELEGRAM, SIGNAL, ANSWERS])

@@ -3775,13 +3775,20 @@ pub(crate) mod tests {
     fn the_shown_version_is_the_release_this_binary_was_built_as() {
         let shown = shown_version("0.9.8+1");
         match RAGON_VERSION {
-            Some(release) => assert_eq!(shown, release),
+            // A release candidate also names its commit: `0.9.12+g0123456789ab`.
+            Some(release) => match option_env!("RAGON_DISPLAY_VERSION").filter(|display| !display.is_empty()) {
+                Some(display) => {
+                    assert_eq!(shown, display);
+                    assert!(shown.starts_with(&format!("{release}+g")), "{shown} is not a candidate of {release}");
+                }
+                None => assert_eq!(shown, release),
+            },
             None => {
                 assert_eq!(shown, "0.9.8.1");
                 assert_eq!(shown_version("<VERSION>"), "<VERSION>", "an earlier answer is not another version's");
             }
         }
-        assert!(!shown.contains('+'));
+        assert!(!shown.contains("+1"), "Cargo's stamp is not shown");
     }
     use crate::release_signature::testing::{key_line, sign};
     use std::ffi::OsString;

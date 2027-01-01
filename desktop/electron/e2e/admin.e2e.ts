@@ -5,6 +5,7 @@
 // CA sends nothing. Needs a display and the Vite build (`npm run package` first).
 //   npm run e2e -- admin
 import { execFileSync } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
@@ -68,7 +69,9 @@ function prepareSignIn(home: string, url: string, pem: string): void {
   fs.writeFileSync(path.join(codexHome, "config.toml"), "chatgpt_base_url = " + JSON.stringify(url + "/backend-api/"));
   fs.writeFileSync(path.join(home, "account-sign-in.json"), JSON.stringify({
     issuer: url, nodeId: NODE,
-    auth: { version: 2, active: NODE, entries: { [NODE]: { tokens: { access_token: grant("ragon") } } } },
+    // As the launcher keeps a sign-in: the plain file, and the record of the one primary it belongs to.
+    auth: { auth_mode: "chatgpt", tokens: { access_token: grant("ragon"), id_token: grant("ragon") } },
+    record: { primary_id: NODE, primary_name: "primary", authority_sha256: new X509Certificate(pem).fingerprint256.replace(/:/g, "").toLowerCase(), kind: "account" },
   }));
 }
 

@@ -137,8 +137,7 @@ test("4 composer: @ files, $ skills, / commands, the picker, follow-ups, approva
 });
 
 /** A git repository in the stand-in's `fetcher` folder: one commit, then two edits and a new file. */
-function scratchRepo(home: string): string {
-  const root = projectFolders(home).fetcher;
+function scratchRepo(home: string, root = projectFolders(home).fetcher): string {
   fs.writeFileSync(path.join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n");
   const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
   const run = (...args: string[]) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" });
@@ -353,7 +352,8 @@ test("6 review pane: scopes, stage by hunk, comments, split view, a generated me
 
 test("7 worktrees: a new thread in a worktree with setup, Create branch here, hand-off, actions, the environment editor", async () => {
   const { app, page, home, shoot, close } = await open();
-  const root = scratchRepo(home);
+  // A checkout of its own: the stand-in's chats are at work in src/fetcher, and a hand-off waits for those.
+  const root = scratchRepo(home, path.join(home, "own", "fetcher"));
   const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
   const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
   fs.mkdirSync(path.join(root, ".codex", "environments"), { recursive: true });

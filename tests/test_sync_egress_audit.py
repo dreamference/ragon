@@ -123,6 +123,12 @@ def test_sync_egress_audit_trace_pairs_a_device_and_traces_its_agent_with_the_no
     assert (work / "node/.config/dreamference/node-id").read_text(
         encoding="utf-8"
     ).strip() == "audit-node"
+    # The device is signed in to that node and trusts its certificate: `ragon sync` finds no other.
+    device = work / "device/.ragon"
+    record = json.loads((device / "primary.json").read_text(encoding="utf-8"))
+    authority = (work / "node/.local/share/dreamference/tls/ca.pem").read_text(encoding="utf-8")
+    assert record["primary_id"] == "audit-node"
+    assert (device / "nodes/audit-node/ca.pem").read_text(encoding="utf-8") == authority
     assert Path(
         work, f"device/.ragon/sessions/2015/10/22/rollout-2020-10-22T10-00-00-{EXEC_ID}.jsonl"
     ).is_file()

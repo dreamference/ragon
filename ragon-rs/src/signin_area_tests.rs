@@ -135,7 +135,11 @@ fn secure_server_named(dir: &Path, node_id: &str, san: &str) -> Option<(Server, 
 /// Write `body` as the whole answer to a request for `file`. The length is in it, so a client has all of the
 /// answer before the server closes: the `s_server` of LibreSSL (a Mac's own) and of OpenSSL 1.1.1 (GitHub's
 /// macOS 15) closes without TLS's own end, which the client refuses where only the close ends the answer.
+///
+/// On Windows openssl writes its files with CRLF, and `s_server` reads the page as text, each CRLF as one LF:
+/// the body goes without them, or the length would promise more than comes.
 fn page(file: &Path, body: &str) -> std::io::Result<()> {
+    let body = body.replace("\r\n", "\n");
     std::fs::write(file, format!("HTTP/1.0 200 ok\r\nContent-Length: {}\r\n\r\n{body}", body.len()))
 }
 

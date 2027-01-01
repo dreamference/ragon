@@ -70,10 +70,14 @@ try {
     Set-Content -LiteralPath (Join-Path $Outside "kept") -Value "kept"
     & "$env:SystemRoot\System32\cmd.exe" /c mklink /J (Join-Path $Node "link") $Outside | Out-Null
     # As ragon-rs/supervisor/src/private_file.rs leaves it: one account named, nothing inherited.
-    # LOCAL SERVICE stands for the service's account: nobody running this test is it, and icacls
-    # refuses a SID that names no account (status 1332).
-    & "$env:SystemRoot\System32\icacls.exe" $Private /inheritance:r /grant:r "*S-1-5-19:F" | Out-Null
-    Check "the private file is closed" $LASTEXITCODE 0
+    # LOCAL SERVICE (LS) stands for the service's account: nobody running this test is it. The list is
+    # set whole: icacls /inheritance:r takes away inherited entries only, and in GitHub's TEMP the
+    # new file holds entries of its own for the administrators and the runner's account (#6617).
+    $Acl = New-Object Security.AccessControl.FileSecurity
+    $Acl.SetSecurityDescriptorSddlForm("D:P(A;;FA;;;LS)", [Security.AccessControl.AccessControlSections]::Access)
+    [IO.File]::SetAccessControl($Private, $Acl)
+    $Named = [IO.File]::GetAccessControl($Private).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+    Check "the private file is closed" (@($Named | ForEach-Object { $_.IdentityReference.Value }) -join " ") "S-1-5-19"
     $Refused = $false
     try { [IO.File]::SetAttributes($Private, [IO.FileAttributes]::Normal) } catch [UnauthorizedAccessException] { $Refused = $true }
     catch [Management.Automation.MethodInvocationException] { $Refused = $_.Exception.InnerException -is [UnauthorizedAccessException] }

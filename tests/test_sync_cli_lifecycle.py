@@ -7,15 +7,19 @@ import sqlite3
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import pytest
 import requests
+from bound_home import bind
 from remote_conform import MockModel, environment, write_config
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.audit.sync_egress_audit import PAIRING_CODE
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 USER, PASSWORD = "alice", "correct horse battery staple"
+TLS_DIR = Path(".local/share/dreamference/tls")
 
 
 def run_cli(binary, env, *args):
@@ -87,6 +91,15 @@ def accounts_service(tmp_path, node):
     return service
 
 
+def make_primary(node, device):
+    """The device syncs only with the primary it is signed in to, over that machine's certificate."""
+    node_id = node / ".config" / "dreamference" / "node-id"
+    node_id.parent.mkdir(parents=True)
+    node_id.write_text("test-node\n")
+    tls = ModelGateTls.ensure(node / TLS_DIR, ["localhost", "127.0.0.1"])
+    bind(device / "codex", "test-node", Path(tls) / "ca.pem", "account")
+
+
 def sign_in(phone, base, url):
     """The browser's way in: nothing before the account sign-in, the thread after it."""
     assert phone.get(url, timeout=5).status_code in (401, 404)
@@ -113,9 +126,7 @@ def test_sync_cli_applies_hub_actions_to_saved_session(claim, tmp_path):
     config.write_text("[sync]\nexec = true\n")
     node = tmp_path / "node"
     node_env = {**environment(node), "DREAMFERENCE_VLLM_HOST": "http://localhost:9"}
-    node_id = node / ".config" / "dreamference" / "node-id"
-    node_id.parent.mkdir(parents=True)
-    node_id.write_text("test-node\n")
+    make_primary(node, device)
     port = str(claim())
     base = f"http://localhost:{port}"
 
