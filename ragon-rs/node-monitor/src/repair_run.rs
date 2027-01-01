@@ -67,6 +67,7 @@ pub struct Systemd<'a> {
     /// A service that runs and does not answer, or that systemd starts again and again. It counts as
     /// dead until its one restart.
     hung: Cell<Option<ServiceKey>>,
+    bridges_listed: Cell<bool>,
 }
 
 impl<'a> Systemd<'a> {
@@ -76,6 +77,7 @@ impl<'a> Systemd<'a> {
             host,
             runtime_dir: format!("XDG_RUNTIME_DIR=/run/user/{uid}"),
             hung: Cell::new(None),
+            bridges_listed: Cell::new(true),
         }
     }
 
@@ -320,6 +322,8 @@ impl ServiceManager for Systemd<'_> {
             ],
             READ_TIMEOUT,
         );
+        let listed = listed.ok().filter(|output| output.success);
+        self.bridges_listed.set(listed.is_some());
         let bridges: Vec<String> = listed
             .map(|output| output.stdout)
             .unwrap_or_default()
@@ -343,6 +347,10 @@ impl ServiceManager for Systemd<'_> {
             ))
         }));
         states
+    }
+
+    fn bridges_listed(&self) -> bool {
+        self.bridges_listed.get()
     }
 
     fn state(&self, service: ServiceKey) -> UnitState {

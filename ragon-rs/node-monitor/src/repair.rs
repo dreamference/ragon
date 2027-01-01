@@ -115,6 +115,11 @@ pub enum UnitState {
 pub trait ServiceManager {
     /// Every target that is there to be watched, read together.
     fn states(&self) -> Vec<(Target, UnitState)>;
+    /// Whether the last [`states`](Self::states) could list the further bridges. Without that list
+    /// a bridge that is not among them is unknown, not removed.
+    fn bridges_listed(&self) -> bool {
+        true
+    }
     fn state(&self, service: ServiceKey) -> UnitState;
     /// Starts this one dead service, once. A service that runs by now is left as it is.
     fn restart(&self, service: ServiceKey) -> io::Result<()>;
@@ -681,6 +686,7 @@ impl Ledger {
             .open
             .keys()
             .filter(|name| ServiceKey::parse(name).is_none())
+            .filter(|_| manager.bridges_listed())
             .filter(|name| !states.iter().any(|(target, _)| target.name() == **name))
             .cloned()
             .collect();
