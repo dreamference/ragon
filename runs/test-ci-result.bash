@@ -23,6 +23,8 @@ name=${url#*/actions/}
 query=${name#*\?}
 name=${name%%\?*}
 file="$STUB/api/${name//\//_}"
+# A listing GitHub does not answer: curl --fail ends with 22.
+[[ ! -e $file.down ]] || exit 22
 [[ $name == workflows/* ]] || exec cat "$file"
 # GitHub lists only the runs of the branch the query names.
 exec python3 - "$file" "$query" <<'PY'
@@ -347,32 +349,82 @@ fresh; candidate 2 "$entry_head" in_progress; run 1 "$entry_head"; jobs "$deskto
 expect '1222 running candidate before an older green dry run' 75
 fresh; candidate 43 "$entry_head"; JOB_RUN_ID=43 jobs "$desktop_proof"; run 1 "$entry_head"; jobs "$desktop_proof"
 expect '1222 cancelled candidate before an older green dry run' 0
+# A candidate list that cannot be read may hide a newer red run: no receipt, and the output names the list.
+fresh; run 1 "$entry_head"; jobs "$desktop_proof"; : > "$STUB/api/workflows_release-candidate.yml_runs.down"
+expect '1222 candidate listing unavailable beside a green dry run' 75
+if ! grep -Fq 'the run list of release-candidate.yml could not be read' "$scratch/out"; then
+    printf '1222 candidate listing unavailable: the output does not name the list\n' >&2
+    tail -n 3 "$scratch/out" >&2
+    failed=1
+fi
 
 # The other receipts of the shared release build: the real entry point, the real workflow as its source.
 cp "$test_dir/../.github/workflows/mac-engine.yml" "$STUB/origin/.github/workflows/"
 cp "$test_dir/../.github/release-engine-windows.json" "$STUB/origin/.github/"
 mkdir -p "$STUB/origin/ragon-rs/browser/tests"
 cp "$test_dir/../ragon-rs/browser/tests/real_chromium_smoke.rs" "$STUB/origin/ragon-rs/browser/tests/"
+# The files the sources of #4353 and #6501 name.
+(cd "$test_dir/.." && tar -cf - scripts/ci/primary_watchdog_windows.ps1 .github/scripts/two_account_results.py \
+    ragon-rs/src/{worktree,code_index,docs_index,node_pairing,update}.rs ragon-rs/src/sandbox_share/two_accounts.rs \
+    ragon-rs/desk/src/undo/{tests,windows_tests}.rs) | tar -xf - -C "$STUB/origin"
 origin add -A
 entry_head=$(commit 'Sources of the other receipts')
+# prepare ISSUE: the real entry point with the fixture's commit as the named fix
+prepare() {
+    sed -E "s/^(check_.*) [0-9a-f]{40} /\1 $fix /" "$test_dir/$1.sh" > "$scratch/$1.sh"
+}
 # receipt ISSUE PLATFORM JOB...: green in a candidate, and green in a dry run
 receipt() {
     local platform=$2 issue=$1 entry="$scratch/$1.sh"
     shift 2
-    sed -E "s/^(check_.*) [0-9a-f]{40} /\1 $fix /" "$test_dir/$issue.sh" > "$entry"
+    prepare "$issue"
     fresh; candidate 1 "$entry_head"; jobs "$@"
     platform=$platform expect "$issue release candidate" 0
     fresh; run 1 "$entry_head"; jobs "$@"
     platform=$platform expect "$issue dry run" 0
 }
-receipt 689 linux 'build / windows / Node engine - windows-gfx1151@self-hosted|Package the signed-off engine|The zip serves a completion'
 receipt 784 linux 'build / ragon-crates|Install Chromium for the release tests|Test every ragon-rs crate' \
     'build / ragon|Install Chromium for the release tests'
 receipt 844 linux 'build / ragon-crates|Test every ragon-rs crate' \
     'build / ragon|Test the standalone ragon-rs crates in the export|Test the leaf ragon-rs crates'
 receipt 989 linux 'build / test|Install the programs the remote tests run|Test'
-receipt 1018 mac 'build / mac-engine / Image-search daemon (packed runtime)|The daemon embeds and searches'
 receipt 1321 linux 'build / Packaged Stop and Revert (macOS)|Run real Stop and Revert from the release DMG'
+windows_checks() {
+    printf "build / windows / $1 - %s-pc-windows-msvc|$2\n" aarch64 x86_64
+}
+mapfile -t both < <(windows_checks 'Install and air gap' "The primary's watchdog against the service manager")
+receipt 4353 linux "${both[@]}"
+mapfile -t both < <(windows_checks 'Install and air gap' 'Sandbox setup on a PC with two users')
+receipt 5078 linux "${both[@]}"
+mapfile -t both < <(windows_checks ragon \
+    'Sandbox files of two accounts|Launcher tests|Update from the published release to this build|Desk sandbox against the built ragon')
+receipt 6501 linux "${both[@]}"
+
+# The candidate's inputs skip two jobs: the Windows engine (windows_x64_runner: github) and the Mac image
+# daemon (its version is the pinned one, so the staged Mac engine ships). It is no evidence for #689 and
+# #1018 and must not hold up, or be needed for, a proof from a workflow that does run the job.
+skipped_by_candidate() {
+    local issue=$1 platform=$2 proof=$3 entry="$scratch/$1.sh"
+    prepare "$issue"
+    fresh; run 1 "$entry_head"; jobs "$proof"
+    platform=$platform expect "$issue dry run" 0
+    fresh; candidate 2 "$entry_head" in_progress; run 1 "$entry_head"; jobs "$proof"
+    platform=$platform expect "$issue running candidate beside an older dry run proof" 0
+    fresh; candidate 42 "$entry_head"; job 42 "$entry_head" skipped skipped "${proof%%[@|]*}"; run 1 "$entry_head"; jobs "$proof"
+    platform=$platform expect "$issue red candidate beside an older dry run proof" 0
+    fresh; candidate 1 "$entry_head"; job 1 "$entry_head" skipped skipped "${proof%%[@|]*}"
+    platform=$platform expect "$issue candidate skipped the job" 75
+    fresh; run 1 "$entry_head"; jobs "$proof"; : > "$STUB/api/workflows_release-candidate.yml_runs.down"
+    platform=$platform expect "$issue dry run proof without the candidate listing" 0
+}
+engine_steps='Package the signed-off engine|The zip serves a completion'
+skipped_by_candidate 689 linux "build / windows / Node engine - windows-gfx1151@self-hosted|$engine_steps"
+skipped_by_candidate 1018 mac 'build / mac-engine / Image-search daemon (packed runtime)|The daemon embeds and searches'
+issue=689
+entry=$scratch/689.sh
+fresh; candidate 2 "$entry_head" in_progress; windows_run 1 "$entry_head"
+jobs "Node engine - windows-gfx1151@self-hosted|$engine_steps"
+expect '689 running candidate beside an older standalone proof' 0
 
 issue=5089
 entry=$scratch/5089.sh
