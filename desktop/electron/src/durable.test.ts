@@ -1,11 +1,12 @@
 // What replacing a file keeps of writing over it (durable.ts).
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { replaceFile, replaceFileSync } from "./durable";
+import { replaceFile, replaceFileSync, saveChosenFile } from "./durable";
 import { HISTORY_DIR, enableRecall, pruneRecall } from "./recall";
 import { skipWithoutLinks } from "./symlink-support";
 
@@ -138,5 +139,47 @@ describe("replacing a file (#6353)", () => {
     fs.writeFileSync(path.join(home, HISTORY_DIR, ".ragon-write-1.tmp"), "half a question");
     pruneRecall(home, []);
     expect(fs.readdirSync(path.join(home, HISTORY_DIR))).toEqual(["index.json"]);
+  });
+});
+
+describe("writing a file the user chose (#6353)", () => {
+  onUnix("keeps its mode and its access list", async (context) => {
+    const mac = process.platform === "darwin";
+    const file = path.join(folder(), "thread.md");
+    fs.writeFileSync(file, "the earlier export, which is the longer one");
+    fs.chmodSync(file, 0o600);
+    const list = () => mac
+      ? execFileSync("/bin/ls", ["-le", file], { encoding: "utf8" }).split("\n").slice(1).join("\n")
+      : execFileSync("getfacl", ["-cpn", file], { encoding: "utf8" });
+    const given = mac ? spawnSync("/bin/chmod", ["+a", "everyone allow read", file]) : spawnSync("setfacl", ["-m", "u:65534:r", file]);
+    if (given.status !== 0) context.skip("this system sets no access lists here");
+    const before = list();
+    expect(before).toMatch(mac ? /everyone/ : /user:65534:r/);
+    const mode = fs.statSync(file).mode;
+    await saveChosenFile(file, "new");
+    expect([fs.readFileSync(file, "utf8"), fs.statSync(file).mode, list()]).toEqual(["new", mode, before]);
+  });
+
+  it("writes through a link, also to a file that is not there yet", async (context) => {
+    skipWithoutLinks(context);
+    const dir = folder();
+    fs.symlinkSync("real", path.join(dir, "link"));
+    for (const text of ["first", "second"]) {
+      await saveChosenFile(path.join(dir, "link"), text);
+      expect(fs.lstatSync(path.join(dir, "link")).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(path.join(dir, "real"), "utf8")).toBe(text);
+    }
+    expect(fs.readdirSync(dir).sort()).toEqual(["link", "real"]);
+  });
+
+  onUnix("refuses a file whose owner or group the new one cannot have, and leaves it as it was", async () => {
+    const dir = folder();
+    const file = path.join(dir, "thread.md");
+    fs.writeFileSync(file, "old");
+    const stat = fs.promises.stat.bind(fs.promises);
+    vi.spyOn(fs.promises, "stat").mockImplementation(async (place) => Object.assign(await stat(place), { gid: 65533 }) as never);
+    await expect(saveChosenFile(file, "new")).rejects.toThrow("thread.md belongs to another account or group");
+    expect(fs.readFileSync(file, "utf8")).toBe("old");
+    expect(fs.readdirSync(dir)).toEqual(["thread.md"]);
   });
 });

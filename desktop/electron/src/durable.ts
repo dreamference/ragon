@@ -1,6 +1,7 @@
 // Replacing a file so that a power loss leaves its old content or its new: the new content is written
 // beside it and synced, takes the name, and then the folder is synced. A rename alone can reach the
 // disk before the data does, and then the file comes back empty.
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -137,6 +138,53 @@ export async function replaceFile(file: string, data: string, mode?: number): Pr
   try {
     await stage(staging, data, mode);
     await publish(staging, file);
+  } finally {
+    await fs.promises.rm(staging, { force: true });
+  }
+}
+
+/** `written` for a place that may be on a slow share. */
+async function chosen(file: string): Promise<string> {
+  let target = file;
+  for (let hops = 0; hops < 40; hops += 1) {
+    const link = await fs.promises.readlink(target).catch(() => null);
+    if (link === null) return target;
+    target = path.resolve(await fs.promises.realpath(path.dirname(target)), link);
+  }
+  throw new Error(`Too many links at ${file}.`);
+}
+
+/**
+ * Writes a file the user named, such as an export. One that is there keeps its owner, mode and access
+ * list (on Windows it takes its folder's); another name of it, a hard link, keeps the old content.
+ */
+export async function saveChosenFile(file: string, data: string): Promise<void> {
+  const target = await chosen(file);
+  const held = await fs.promises.stat(target).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (held) await fs.promises.access(target, fs.constants.W_OK);
+  if (!held || process.platform === "win32") return replaceFile(target, data);
+  const staging = beside(target);
+  try {
+    // Node copies no access list; `cp -p` does.
+    await new Promise<void>((resolve, reject) => {
+      execFile("/bin/cp", ["-p", target, staging], (error) => error ? reject(error) : resolve());
+    });
+    const handle = await fs.promises.open(staging, "r+");
+    try {
+      const made = await handle.stat();
+      if (made.uid !== held.uid || made.gid !== held.gid) {
+        throw new Error(`${path.basename(target)} belongs to another account or group. Choose another name.`);
+      }
+      await handle.truncate();
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await publish(staging, target);
   } finally {
     await fs.promises.rm(staging, { force: true });
   }

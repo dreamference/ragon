@@ -1364,6 +1364,11 @@ const cases = {
     return [{}, value(home)];
   },
   "dialog/save-text": ({ file }) => {
+    desktop.execFile.mockImplementation((program: string, args: string[], done: (error: null) => void) => {
+      expect([program, args[0], args[1]]).toEqual(["/bin/cp", "-p", file]);
+      fs.copyFileSync(args[1], args[2]);
+      done(null);
+    });
     desktop.saveDialog.mockResolvedValue({ canceled: false, filePath: file });
     return [{ name: document, text: "exported" }, value(file, () => expect(fs.readFileSync(file, "utf8")).toBe("exported"))];
   },
@@ -1414,7 +1419,7 @@ const cases = {
   },
 } satisfies Cases;
 
-it.fails.each(["a new file", "a file that is there"])("dialog/save-text over %s is on the disk, and what was there is never half written (#6353)", async (over) => {
+it.each(["a new file", "a file that is there"])("dialog/save-text over %s is on the disk, and what was there is never half written (#6353)", async (over) => {
   const f = fixture();
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   desktop.execFile.mockImplementation(actual.execFile);

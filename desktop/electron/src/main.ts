@@ -40,6 +40,7 @@ import { requirementsNotice } from "./ask";
 import { codexHome, findAdminTool, findRagon, levelWithoutRagon, noRagon, oldHomeNotice, remoteSessionsEnabled } from "./bridge";
 import { desktopFileEdit, FileEdits } from "./file-edit";
 import { officePreview } from "./office";
+import { saveChosenFile } from "./durable";
 import { findEditors, openCommand, openOrReveal, terminalCommand, type Editor } from "./editors";
 import { environments, writeEnvironment } from "./environments";
 import * as git from "./git";
@@ -1791,7 +1792,7 @@ export function createMessageHandler({
         const name = path.basename(String(message.name)) || "thread.md";
         const chosen = await dialog.showSaveDialog(own, { title: "Export the thread", defaultPath: path.join(knownFolder("documents"), name) });
         if (chosen.canceled || !chosen.filePath) return null;
-        await fs.promises.writeFile(chosen.filePath, String(message.text), "utf8");
+        await saveChosenFile(chosen.filePath, String(message.text));
         return chosen.filePath;
       }
       case "dialog/open-folder": {

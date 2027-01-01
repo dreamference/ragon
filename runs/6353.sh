@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux scope=shared kit=none tools=git,node,npm,openssl
+# est_minutes=3 needs=none platform=linux scope=shared kit=none tools=git,node,npm,openssl,setfacl,getfacl
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 export RUN_REPO=${RUN_REPO:-$root}
@@ -19,6 +19,6 @@ start_run 6353 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source desktop ragon-rs/web ragon-rs/tests/fixtures ragon-rs/vectors
 cd "$fixture/source/desktop/electron"
 install_js
-npm test -- src/durable.test.ts src/durable-writes.test.ts src/handoff.test.ts src/remote-sessions.test.ts -t '#6353' --reporter=json --outputFile="$RUN_EVIDENCE/regression.json"
-expect_vitest_passes "$RUN_EVIDENCE/regression.json" 31 '#6353'
+npm test -- src/durable.test.ts src/durable-writes.test.ts src/handoff.test.ts src/main-router.test.ts src/remote-sessions.test.ts -t '#6353' --reporter=json --outputFile="$RUN_EVIDENCE/regression.json"
+expect_vitest_passes "$RUN_EVIDENCE/regression.json" 36 '#6353'
 finish_run
