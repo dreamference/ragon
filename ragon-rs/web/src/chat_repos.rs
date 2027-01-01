@@ -6047,13 +6047,13 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     // commands among its items. A turn list of a paginated thread holds only what is stored, not those.
     let page = json!({ "limit": 1, "sortDirection": "desc", "itemsView": "full" });
     let resume = json!({ "threadId": thread, "excludeTurns": true, "initialTurnsPage": page });
-    let resumed = ask_keeping(&mut upstream, &mut next_id, "thread/resume", resume, &mut missed).await?;
+    let resumed = ask_keeping(&mut upstream, &mut next_id, "thread/resume", resume, &mut missed).await;
     // Asked after the resume, so a turn that ends from here on is reported by a notification.
     let list = json!({ "threadId": thread, "limit": 1, "sortDirection": "desc" });
     let turns = ask_keeping(&mut upstream, &mut next_id, "thread/turns/list", list, &mut missed).await;
     let listed = turns.as_ref().and_then(|turns| turns.pointer("/result/data")).and_then(Value::as_array);
     let is_turn = |found: &&Value| found.get("id").and_then(Value::as_str) == Some(turn);
-    let live = resumed.pointer("/result/initialTurnsPage/data/0").filter(is_turn);
+    let live = resumed.as_ref().and_then(|resumed| resumed.pointer("/result/initialTurnsPage/data/0")).filter(is_turn);
     let running = match listed {
         // The turn may run and not be stored yet: then only the resume has it.
         Some(listed) => listed
@@ -6063,9 +6063,11 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
             .is_some_and(|found| found.get("status").and_then(Value::as_str) == Some("inProgress")),
         // A refusal or no answer says nothing of the turn. A thread that is not loaded runs none.
         None => {
-            let loaded = ask_keeping(&mut upstream, &mut next_id, "thread/loaded/list", json!({}), &mut missed).await?;
-            let loaded = loaded.pointer("/result/data").and_then(Value::as_array);
-            loaded.is_none_or(|ids| ids.iter().any(|id| id.as_str() == Some(thread)))
+            let loaded = ask_keeping(&mut upstream, &mut next_id, "thread/loaded/list", json!({}), &mut missed).await;
+            let result = loaded.as_ref().and_then(|loaded| loaded.get("result"));
+            let partial = result.and_then(|result| result.get("nextCursor")).is_some_and(|cursor| !cursor.is_null());
+            let ids = result.and_then(|result| result.get("data")).and_then(Value::as_array);
+            partial || ids.is_none_or(|ids| ids.iter().any(|id| id.as_str() == Some(thread)))
         }
     };
     if !running {
@@ -6081,7 +6083,7 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     for value in &missed {
         apply_notification(server, follower, value, &send);
     }
-    if resumed.get("result").is_none() || listed.is_none() {
+    if resumed.as_ref().and_then(|resumed| resumed.get("result")).is_none() || listed.is_none() {
         // Without the resume no notification comes, and without the list nothing shows that the turn still runs:
         // hold it to its bounds now, and the next sweep asks again.
         crate::relay::check_repo_watches(server, follower, &send);
@@ -12286,21 +12288,18 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #6675"]
     async fn an_unanswered_loaded_thread_list_still_holds_the_bounds() {
         let mut o = Orphan::start("orphan-loaded-silent", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
         o.is_held_to_its_bounds_under(Fault::LoadedListSilent).await;
     }
 
     #[tokio::test]
-    #[ignore = "bug #6675"]
     async fn a_thread_missing_from_an_incomplete_loaded_page_keeps_its_bounds() {
         let mut o = Orphan::start("orphan-loaded-next", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
         o.is_held_to_its_bounds_under(Fault::LoadedListFirstPage).await;
     }
 
     #[tokio::test]
-    #[ignore = "bug #6675"]
     async fn an_unanswered_resume_still_holds_the_bounds() {
         let mut o = Orphan::start("orphan-resume-silent", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
         o.is_held_to_its_bounds_under(Fault::ResumeSilent).await;
