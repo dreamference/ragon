@@ -1,7 +1,7 @@
 //! Unit-level gaps of the advisor crate: rollout parsing, the state file, the packet clip and the
 //! verdict gate's branches that the hook tests only reach through a whole session.
 use ragon_advise::gate::{self, Consult, verdict};
-use ragon_advise::packet::clip;
+use ragon_advise::packet::{Inputs, build, clip};
 use ragon_advise::rollout::{Item, Rollout, parse, turn_start};
 use ragon_advise::store::{CommandState, State, Store};
 
@@ -77,6 +77,45 @@ fn turn_start_is_the_last_user_message_or_zero() {
     assert_eq!(turn_start(&items), 2);
     assert_eq!(turn_start(&[cmd("x", None)]), 0);
     assert_eq!(turn_start(&[]), 0);
+}
+
+#[test]
+#[ignore = "bug #6172"]
+fn turn_start_skips_runtime_context() {
+    let task = "Make the parser accept empty input.";
+    let mut items = vec![
+        Item::User(task.into()),
+        cmd("pytest", Some("Process exited with code 0")),
+    ];
+    items.extend((0..8).map(|_| {
+        Item::User(format!("<subagent_notification>{}</subagent_notification>", "x".repeat(512)))
+    }));
+    items.push(Item::Assistant("Parser output: empty list.".into()));
+
+    let start = turn_start(&items);
+    let review = verdict(&items, &State::default(), false, true);
+    let packet = build(&Inputs {
+        items: &items, ledger: "", diff: "", question: "Review this change.", cap_chars: 2_000,
+    });
+    let keeps_user_task = packet.as_deref().is_some_and(|text| {
+        text.starts_with(&format!("## User messages\n[1] {task}\n\n## Session\n"))
+    });
+    assert_eq!(
+        (start, review, keeps_user_task),
+        (0, Ok(Consult::Verdict), true),
+        "runtime context moved the turn past its test or crowded the real task out of the packet",
+    );
+}
+
+#[test]
+fn a_new_user_task_can_quote_a_complete_runtime_fragment() {
+    let task = "Explain why <subagent_notification>done</subagent_notification> appears in the log.";
+    let items = [Item::User("Previous task".into()), Item::User(task.into())];
+    assert_eq!(turn_start(&items), 1);
+    let packet = build(&Inputs {
+        items: &items, ledger: "", diff: "", question: "Review this change.", cap_chars: 2_000,
+    }).expect("the quoted task fits");
+    assert!(packet.contains(&format!("[2] {task}\n\n## Session")));
 }
 
 #[test]
