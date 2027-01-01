@@ -67,9 +67,9 @@ def test_state_writers_fsync_before_replace_or_link(writer, tmp_path, monkeypatc
     assert all(on_disk for _target, on_disk in published), published
 
 
-def _without_hard_links(monkeypatch):
+def _without_hard_links(monkeypatch, refusal=errno.EPERM):
     def no_links(*_args, **_kwargs):
-        raise OSError(errno.EPERM, "no hard links here")
+        raise OSError(refusal, "no hard links here")
 
     monkeypatch.setattr(os, "link", no_links)
 
@@ -95,21 +95,38 @@ def test_a_backup_on_a_share_without_hard_links_has_its_name_only_after_the_sync
     assert list(tmp_path.iterdir()) == [target]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6101: a folder without one-step names gets no backup")
 @pytest.mark.skipif(os.name == "nt", reason="Windows publishes by rename, without a link")
-def test_a_share_that_cannot_publish_in_one_step_gets_no_backup_file(tmp_path, monkeypatch):
-    _without_hard_links(monkeypatch)
+@pytest.mark.parametrize("refusal", [errno.EPERM, errno.ENOTSUP])
+def test_a_share_that_cannot_publish_in_one_step_still_gets_a_whole_backup(
+    refusal, tmp_path, monkeypatch, synced
+):
+    target = tmp_path / "a"
+    _without_hard_links(monkeypatch, refusal)
     # Nor a rename that refuses an existing name.
     monkeypatch.setattr(rename_new, "_native", lambda: None)
-    with pytest.raises(OSError, match="no hard links here"):
-        AdminBackups(tmp_path)._publish_exclusive(tmp_path / "a", b"data")
-    assert list(tmp_path.iterdir()) == []
+    AdminBackups(tmp_path)._publish_exclusive(target, b"data")
+    assert target.read_bytes() == b"data"
+    assert (target.stat().st_ino, target.stat().st_size) in synced
+    assert list(tmp_path.iterdir()) == [target]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows publishes by rename, without a link")
-def test_a_backup_on_a_share_without_hard_links_keeps_an_earlier_one(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "one_step",
+    [
+        True,
+        pytest.param(False, marks=pytest.mark.xfail(strict=True, reason="bug #6101")),
+    ],
+)
+def test_a_backup_on_a_share_without_hard_links_keeps_an_earlier_one(
+    one_step, tmp_path, monkeypatch
+):
     target = tmp_path / "a"
     target.write_bytes(b"earlier")
     _without_hard_links(monkeypatch)
+    if not one_step:
+        monkeypatch.setattr(rename_new, "_native", lambda: None)
     with pytest.raises(FileExistsError):
         AdminBackups(tmp_path)._publish_exclusive(target, b"data")
     assert target.read_bytes() == b"earlier"
