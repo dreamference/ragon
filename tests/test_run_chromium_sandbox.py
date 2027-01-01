@@ -11,7 +11,6 @@ COMMON = Path(__file__).resolve().parents[1] / "runs" / "common.bash"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux Chromium sandbox")
-@pytest.mark.xfail(strict=True, reason="bug #5417: the app's permission is never tested")
 @pytest.mark.parametrize(
     ("diagnostic", "expected"),
     [
@@ -30,7 +29,7 @@ def test_chromium_sandbox_is_decided_by_the_app(
     restriction.write_text("1\n", encoding="utf-8")
     app = tmp_path / "Ragon"
     standins = {
-        bindir / "id": 'echo 1000',
+        bindir / "id": "echo 1000",
         bindir / "xvfb-run": 'shift; exec "$@"',
         app: """[ "$#" = 1 ] && [ "$1" = --version ] || exit 99
 printf '%s\n' "$HOME" > "$PROBE"

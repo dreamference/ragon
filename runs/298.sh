@@ -28,7 +28,7 @@ prepare_scripted_electron() {
     node node_modules/electron/install.js > "$RUN_EVIDENCE/electron-runtime.log" 2>&1
     local electron=$PWD/node_modules/electron/dist/electron
     prepare_linux_desktop_runtime "$electron"
-    if ! linux_sandbox_works "$PWD/node_modules/electron/dist/chrome-sandbox"; then
+    if ! linux_sandbox_works "$electron"; then
         printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$electron" > "$fixture/electron-nosandbox"
         chmod +x "$fixture/electron-nosandbox"
         export RAGON_E2E_ELECTRON="$fixture/electron-nosandbox"

@@ -21,7 +21,7 @@ runner=()
 if [[ $(uname -s) == Linux ]]; then
     electron_bin="$PWD/node_modules/electron/dist/electron"
     prepare_linux_desktop_runtime "$electron_bin"
-    if [[ -z ${RAGON_E2E_ELECTRON:-} ]] && ! linux_sandbox_works "$PWD/node_modules/electron/dist/chrome-sandbox"; then
+    if [[ -z ${RAGON_E2E_ELECTRON:-} ]] && ! linux_sandbox_works "$electron_bin"; then
         printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$electron_bin" > "$fixture/electron-nosandbox"
         chmod +x "$fixture/electron-nosandbox"
         export RAGON_E2E_ELECTRON="$fixture/electron-nosandbox"

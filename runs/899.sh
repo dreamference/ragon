@@ -42,14 +42,16 @@ DISPLAY=":$(< "$fixture/display")"
 export DISPLAY
 # With the session bus of a logged-in desktop, the specs time out waiting for the app's page. They run without it.
 unset WAYLAND_DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR
-# The kit is unpacked, not installed, so it has no profile for Chromium's own sandbox. The specs also ask
-# the app for its version without RAGON_E2E_APP_ARGS, so the flag is given here.
-mkdir "$fixture/app"
-ln -s "$(dirname "$app")/resources" "$fixture/app/resources"
-printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$app" > "$fixture/app/Ragon"
-chmod +x "$fixture/app/Ragon"
-app=$fixture/app/Ragon
-export RAGON_GATE_APP=$app
+# The version check starts the executable directly, so it needs the same flag
+# as the browser tests when the app's sandbox probe was refused.
+if [[ " ${RAGON_E2E_APP_ARGS:-} " == *' --no-sandbox '* ]]; then
+    mkdir "$fixture/app"
+    ln -s "$(dirname "$app")/resources" "$fixture/app/resources"
+    printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$app" > "$fixture/app/Ragon"
+    chmod +x "$fixture/app/Ragon"
+    app=$fixture/app/Ragon
+    export RAGON_GATE_APP=$app
+fi
 
 # The release specs look for an unwanted notice as soon as the composer shows. The app asks its node
 # later, so these cases first measure how long a wanted notice takes and then wait longer than that.

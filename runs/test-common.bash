@@ -147,11 +147,14 @@ if [[ $(uname -s) == Linux ]]; then
     ln -s /bin/* "$desk/bin/" 2>/dev/null || true
     rm -f "$desk/bin/xvfb-run" "$desk/bin/Xvfb" "$desk/bin/xauth" \
         "$desk/bin/apt-cache" "$desk/bin/apt-get" "$desk/bin/dpkg-deb" \
-        "$desk/bin/dpkg-architecture" "$desk/bin/ldd" "$desk/bin/node" "$desk/bin/npm" \
-        "$desk/bin/id" "$desk/bin/unshare"
-    printf '#!/bin/sh\necho 1000\n' > "$desk/bin/id"
-    printf '#!/bin/sh\nexit "${DESK_UNSHARE:-0}"\n' > "$desk/bin/unshare"
-    printf '#!/bin/sh\nexit 0\n' > "$desk/kit/Ragon"
+        "$desk/bin/dpkg-architecture" "$desk/bin/ldd" "$desk/bin/node" "$desk/bin/npm"
+    cat > "$desk/kit/Ragon" <<'SH'
+#!/bin/sh
+if [ "${DESK_REFUSAL:-0}" = 1 ]; then
+    echo 'No usable sandbox!' >&2
+    exit 1
+fi
+SH
     chmod +x "$desk/kit/Ragon"
     : > "$desk/kit/resources/app.asar"
     printf '#!/bin/sh\necho "  Candidate: 1.0"\n' > "$desk/bin/apt-cache"
@@ -170,7 +173,12 @@ SH
     cat > "$desk/bin/dpkg-deb" <<'SH'
 #!/bin/sh
 mkdir -p "$3/usr/bin" "$3/usr/lib/x86_64-linux-gnu"
-printf '#!/bin/sh\nexit 0\n' > "$3/usr/bin/xvfb-run"
+cat > "$3/usr/bin/xvfb-run" <<'XVFB'
+#!/bin/sh
+shift # -a
+if [ "$1" = -e ]; then shift 2; fi
+exec "$@"
+XVFB
 printf '#!/bin/sh\nexit 0\n' > "$3/usr/bin/Xvfb"
 printf '#!/bin/sh\nexit 0\n' > "$3/usr/bin/xauth"
 chmod +x "$3/usr/bin/xvfb-run" "$3/usr/bin/Xvfb" "$3/usr/bin/xauth"
@@ -188,7 +196,14 @@ SH
     cat > "$desk/bin/node" <<'SH'
 #!/bin/sh
 mkdir -p node_modules/electron/dist node_modules/.bin
-printf '#!/bin/sh\nprintf "%%s\\n" "$*"\n' > node_modules/electron/dist/electron
+cat > node_modules/electron/dist/electron <<'ELECTRON'
+#!/bin/sh
+if [ "$1" = --version ] && [ "${DESK_REFUSAL:-0}" = 1 ]; then
+    echo 'No usable sandbox!' >&2
+    exit 1
+fi
+printf '%s\n' "$*"
+ELECTRON
 : > node_modules/electron/dist/chrome-sandbox
 cat > node_modules/.bin/asar <<'ASAR'
 #!/bin/sh
@@ -216,19 +231,18 @@ else
 fi
 finish_run
 SH
-    # sandbox, AppArmor restriction, exit status of the namespace trial
-    for desk_case in 'on 0 0' 'off 1 0' 'off 0 1'; do
-        read -r sandbox restrict trial <<< "$desk_case"
-        echo "$restrict" > "$desk/restrict"
+    for sandbox in on off; do
+        refusal=0
+        [[ $sandbox == on ]] || refusal=1
         rc=0
         env -u RAGON_E2E_APP_ARGS -u RAGON_E2E_ELECTRON \
             PATH="$desk/bin" RUN_REPO="$desk/repo" RUN_KIT="$desk/kit" RUN_PLATFORM=linux \
-            RUN_ISSUE=4062 RUN_HEAD="$RUN_HEAD" RUN_EVIDENCE="$desk/evidence-$sandbox-$restrict$trial" \
-            RUN_APPARMOR_RESTRICT="$desk/restrict" DESK_UNSHARE="$trial" DESK_SANDBOX="$sandbox" \
+            RUN_ISSUE=4062 RUN_HEAD="$RUN_HEAD" RUN_EVIDENCE="$desk/evidence-$sandbox" \
+            DESK_REFUSAL="$refusal" DESK_SANDBOX="$sandbox" \
             "$BASH" "$desk/run.bash" > "$scratch/out" 2>&1 || rc=$?
         if [[ $rc != 0 ]] || ! grep -Fq "Chromium sandbox: $sandbox" "$scratch/out" ||
            ! grep -q 'RUN-RESULT issue=4062 result=PASS platform=linux' "$scratch/out"; then
-            printf 'desktop case "%s" failed (exit %s)\n' "$desk_case" "$rc" >&2
+            printf 'desktop case "%s" failed (exit %s)\n' "$sandbox" "$rc" >&2
             tail -n 8 "$scratch/out" >&2
             exit 1
         fi

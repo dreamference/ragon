@@ -381,25 +381,31 @@ prepare_linux_desktop_runtime() {
     check_linux_desktop_display
 }
 
-# Chromium needs its setuid helper or an unprivileged user namespace. AppArmor's
-# restriction binds a binary without a profile, as in the fixture, even where
-# unshare has one, so read it before trying the namespace. Root has no sandbox.
+# Chromium starts its sandbox before Electron handles --version. The executable's
+# own AppArmor profile applies to that startup. Only a sandbox refusal allows the
+# test harness to retry without it. An unrelated startup error stays visible.
 linux_sandbox_works() {
-    local helper=$1
-    local restrict=${RUN_APPARMOR_RESTRICT:-/proc/sys/kernel/apparmor_restrict_unprivileged_userns}
-    local works=1
-    if [[ $(id -u) != 0 ]]; then
-        if [[ -u $helper && $(stat -c '%u' "$helper" 2>/dev/null) == 0 ]]; then
-            works=0
-        elif [[ ! -r $restrict || $(<"$restrict") != 1 ]] &&
-             unshare --user --map-root-user true 2>/dev/null; then
-            works=0
+    local app=$1 probe log works=0
+    probe=$(mktemp -d "${TMPDIR:-/tmp}/chromium-probe.XXXXXX") || return 0
+    log="$probe/startup.log"
+    if ! (
+        ulimit -c 0
+        xvfb-run -a env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
+            -u ELECTRON_RUN_AS_NODE -u ELECTRON_DISABLE_SANDBOX \
+            HOME="$probe" XDG_CONFIG_HOME="$probe" XDG_DATA_HOME="$probe" XDG_CACHE_HOME="$probe" \
+            timeout -k 2 15 "$app" --version
+    ) > "$log" 2>&1; then
+        if grep -Eq 'No usable sandbox!|SUID sandbox helper binary was found, but is not configured correctly|Running as root without --no-sandbox is not supported|Failed to move to new namespace:.*Operation not permitted' "$log"; then
+            works=1
+        else
+            cat "$log" >&2
         fi
     fi
+    rm -rf -- "$probe"
     if ((works == 0)); then
-        printf 'Chromium sandbox: on (%s)\n' "$helper"
+        printf 'Chromium sandbox: on (%s)\n' "$app"
     else
-        printf 'Chromium sandbox: off, --no-sandbox (%s)\n' "$helper"
+        printf 'Chromium sandbox: off, --no-sandbox (%s)\n' "$app"
     fi
     return "$works"
 }
@@ -408,9 +414,7 @@ prepare_linux_desktop() {
     export RAGON_GATE_APP
     RAGON_GATE_APP=$(linux_app)
     prepare_linux_desktop_runtime "$RAGON_GATE_APP"
-    local helper
-    helper="$(dirname "$RAGON_GATE_APP")/chrome-sandbox"
-    if [[ -z ${RAGON_E2E_APP_ARGS:-} ]] && ! linux_sandbox_works "$helper"; then
+    if [[ -z ${RAGON_E2E_APP_ARGS:-} ]] && ! linux_sandbox_works "$RAGON_GATE_APP"; then
         export RAGON_E2E_APP_ARGS="--no-sandbox"
     fi
     cd "$fixture/source/desktop/electron"
@@ -420,10 +424,9 @@ prepare_linux_desktop() {
 prepare_scripted_desktop() {
     node node_modules/electron/install.js 2>&1 | tee "$RUN_EVIDENCE/electron-runtime.log"
     local electron_bin="$PWD/node_modules/electron/dist/electron"
-    local helper="$PWD/node_modules/electron/dist/chrome-sandbox"
     if [[ $(uname -s) == Linux ]]; then
         prepare_linux_desktop_runtime "$electron_bin"
-        if [[ -z ${RAGON_E2E_ELECTRON:-} ]] && ! linux_sandbox_works "$helper"; then
+        if [[ -z ${RAGON_E2E_ELECTRON:-} ]] && ! linux_sandbox_works "$electron_bin"; then
             printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$electron_bin" > "$fixture/electron-nosandbox"
             chmod +x "$fixture/electron-nosandbox"
             export RAGON_E2E_ELECTRON="$fixture/electron-nosandbox"
