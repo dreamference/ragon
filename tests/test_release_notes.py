@@ -291,6 +291,9 @@ def test_missing_spec_controls_the_localized_release_gates(tmp_path, allow_gener
         "${{ needs.validate.outputs.skip_release_notes == 'true' }}"
     )
     assert jobs["release-note-row"]["if"] == "${{ !inputs.skip_release_notes }}"
+    # A skipped ancestor skips every job behind it that has no condition of its own.
+    for name in ("python-dist", "python-node-wheel"):
+        assert jobs[name].get("if") == "${{ !failure() && !cancelled() }}", name
     for step in jobs["python-dist"]["steps"]:
         if (
             step.get("name") == "Check the 20-language release notes"
