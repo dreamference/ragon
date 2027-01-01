@@ -1,7 +1,7 @@
 diff --git a/codex-rs/exec/tests/suite/hooks.rs b/codex-rs/exec/tests/suite/hooks.rs
 --- a/codex-rs/exec/tests/suite/hooks.rs
 +++ b/codex-rs/exec/tests/suite/hooks.rs
-@@ -41,3 +41,47 @@
+@@ -41,3 +41,94 @@
      assert!(marker_path.exists(), "session start hook did not run");
      Ok(())
  }
@@ -47,5 +47,52 @@ diff --git a/codex-rs/exec/tests/suite/hooks.rs b/codex-rs/exec/tests/suite/hook
 +            std::fs::remove_file(&marker)?;
 +        }
 +    }
++    Ok(())
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "bug #5242: human exec output drops the Stop hook warning"]
++async fn exec_prints_stop_hook_warning() -> anyhow::Result<()> {
++    let test = test_codex_exec();
++    let warning = "The advisor did not answer, so this session goes on without advice.";
++    let output = json!({ "systemMessage": warning });
++    std::fs::write(
++        test.home_path().join("hooks.json"),
++        serde_json::to_vec_pretty(&json!({
++            "hooks": {
++                "Stop": [{
++                    "hooks": [{
++                        "type": "command",
++                        "command": format!("printf '%s' '{output}'"),
++                    }],
++                }],
++            },
++        }))?,
++    )?;
++
++    let server = responses::start_mock_server().await;
++    let body = responses::sse(vec![
++        responses::ev_response_created("response_1"),
++        responses::ev_assistant_message("response_1", "done"),
++        responses::ev_completed("response_1"),
++    ]);
++    responses::mount_sse_once(&server, body).await;
++
++    let output = test
++        .cmd_with_server(&server)
++        .arg("--skip-git-repo-check")
++        .arg("--dangerously-bypass-hook-trust")
++        .arg("run the stop hook")
++        .assert()
++        .success()
++        .get_output()
++        .clone();
++    assert_eq!(String::from_utf8(output.stdout)?.trim(), "done");
++    let stderr = String::from_utf8(output.stderr)?;
++    assert!(stderr.contains("hook: Stop Completed"), "{stderr}");
++    assert!(
++        stderr.contains(warning),
++        "missing Stop hook warning:\n{stderr}"
++    );
 +    Ok(())
 +}
