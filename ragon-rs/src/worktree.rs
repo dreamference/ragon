@@ -750,7 +750,10 @@ impl IndexLock {
             Ok(_) => true,
             Err(err) => err.kind() == std::io::ErrorKind::NotFound,
         };
-        let replaced = copied && change(&new) && std::fs::rename(&new, &self.index).is_ok();
+        let changed = copied && change(&new);
+        #[cfg(test)]
+        tests::reached("install");
+        let replaced = changed && std::fs::rename(&new, &self.index).is_ok();
         let _ = std::fs::remove_file(&new);
         replaced
     }
@@ -884,6 +887,8 @@ fn remove_unregistered(session: &Session) -> Option<String> {
     let checkout = session.checkout.to_string_lossy();
     // Asked while the checkout is there: it is what tells where a moved repository is.
     let repository = repository_of(session);
+    #[cfg(test)]
+    tests::reached("deleting");
     let remove_entry = || git(&repository, &["worktree", "remove", "--force", &checkout], None);
     let _ = remove_entry();
     // What git left, of a locked worktree for one.
@@ -3363,6 +3368,169 @@ mod tests {
             assert_late_not_lost(&session, &answer, point);
             assert!(!session.home.exists(), "{point}");
         }
+    }
+
+    /// Has the lock taken away as the worktree goes, and `late.py` staged right then, by the folder that
+    /// holds the index: deleting that folder file by file, git may take `index.lock` before `index`.
+    fn stage_once_unlocked(fixture: &Fixture, session: &Session) -> (PathBuf, Answer) {
+        let admin = PathBuf::from(run_git(&session.checkout, &["rev-parse", "--absolute-git-dir"]));
+        let text = fixture.home().join("late.txt");
+        std::fs::write(&text, "late\n").unwrap();
+        let blob = run_git(&fixture.repo(), &["hash-object", "-w", &text.to_string_lossy()]);
+        let (git_dir, repo, answer) = (admin.clone(), fixture.repo(), Answer::default());
+        let told = answer.clone();
+        let act = move || {
+            let _ = std::fs::remove_file(git_dir.join("index.lock"));
+            let output = std::process::Command::new("git")
+                .current_dir(&repo)
+                .arg("--git-dir")
+                .arg(&git_dir)
+                .args(["update-index", "--add", "--cacheinfo", &format!("100644,{blob},late.py")])
+                .output();
+            *told.borrow_mut() = Some(output.unwrap());
+        };
+        AT.set(Some(("deleting", Box::new(act))));
+        (admin, answer)
+    }
+
+    fn assert_no_index_outlives_its_lock(admin: &Path, answer: &Answer, case: &str) {
+        let answer = answer.borrow_mut().take().unwrap_or_else(|| panic!("{case}: the point was not reached"));
+        let staged = answer.status.success();
+        assert!(!staged, "{case}: a version was staged without an error while the worktree was deleted, and is gone");
+        assert!(!admin.exists(), "{case}");
+        let left = admin.parent().and_then(Path::parent).unwrap().read_dir().unwrap().flatten().map(|entry| entry.file_name());
+        let left: Vec<_> = left.filter(|name| name.to_string_lossy().starts_with("ragon-")).collect();
+        assert!(left.is_empty(), "{case}: {left:?}");
+    }
+
+    #[test]
+    fn a_discard_leaves_no_index_to_stage_in_once_its_lock_goes() {
+        let fixture = Fixture::new("unlocked-discard");
+        let session = session_with_staged(&fixture, "staged\n", Some("staged\n"));
+        let (admin, answer) = stage_once_unlocked(&fixture, &session);
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_no_index_outlives_its_lock(&admin, &answer, &format!("{lines:?}"));
+        assert_eq!((code, session.home.exists()), (0, false), "{lines:?}");
+        assert_eq!(run_git(&fixture.repo(), &["branch", "--list", &session.branch]), "");
+    }
+
+    #[test]
+    fn the_next_start_leaves_no_index_to_stage_in_once_its_lock_goes() {
+        let fixture = Fixture::new("unlocked-start");
+        let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        let (admin, answer) = stage_once_unlocked(&fixture, &session);
+        let (_, held) = clean_up(&fixture.home(), &fixture.repo());
+        assert_no_index_outlives_its_lock(&admin, &answer, &format!("{held:?}"));
+        assert!(!session.home.exists(), "{held:?}");
+        assert_eq!(run_git(&fixture.repo(), &["branch", "--list", &session.branch]), "");
+    }
+
+    /// The folder that holds the index cannot leave git's list in one step: nothing is deleted, and the
+    /// session is still listed for the next try.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_whose_git_folder_cannot_be_taken_away_stays_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new("admin-stays");
+        let session = session_with_staged(&fixture, "staged\n", Some("staged\n"));
+        let common = fixture.repo().join(".git");
+        let worktrees = common.join("worktrees");
+        let allow = {
+            let worktrees = worktrees.clone();
+            move |mode| std::fs::set_permissions(&worktrees, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let deny = allow.clone();
+        AT.set(Some(("destroy", Box::new(move || deny(0o555)))));
+        let (lines, code) = discard_by_id(&fixture, &session);
+        allow(0o755);
+        assert_eq!(code, 1, "{lines:?}");
+        assert!(lines[0].starts_with("Not discarded: "), "{lines:?}");
+        assert_eq!(std::fs::read_to_string(session.checkout.join("auth.py")).unwrap(), "staged\n", "{lines:?}");
+        assert_eq!(run_git(&session.checkout, &["show", ":auth.py"]), "staged", "{lines:?}");
+        let (listed, _) = command(&fixture.home(), &fixture.repo(), "list", false);
+        assert!(listed.join("\n").contains(&session.id), "{listed:?}");
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!((code, session.home.exists()), (0, false), "{lines:?}");
+    }
+
+    /// A session with a commit of its own and edits on top, and what a failed reset must leave as it is.
+    fn session_with_work(fixture: &Fixture) -> (Session, impl Fn() -> [String; 5]) {
+        let (session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        let checkout = session.checkout.clone();
+        std::fs::write(checkout.join("auth.py"), "committed\n").unwrap();
+        run_git(&checkout, &["commit", "-qam", "own work"]);
+        std::fs::write(checkout.join("auth.py"), "edited\n").unwrap();
+        std::fs::write(checkout.join("new.py"), "new\n").unwrap();
+        let state = move || {
+            [
+                run_git(&checkout, &["rev-parse", "HEAD"]),
+                run_git(&checkout, &["symbolic-ref", "HEAD"]),
+                run_git(&checkout, &["status", "--porcelain"]),
+                std::fs::read_to_string(checkout.join("auth.py")).unwrap(),
+                std::fs::read_to_string(checkout.join("new.py")).unwrap_or_default(),
+            ]
+        };
+        (session, state)
+    }
+
+    /// The answer names every ref made for the state, and the next discard goes through.
+    fn assert_reset_failed_and_can_be_retried(fixture: &Fixture, session: &Session, lines: &[String]) {
+        let text = lines.join("\n");
+        assert!(lines[0].starts_with("Could not reset"), "{text}");
+        let refs = run_git(&fixture.repo(), &["for-each-ref", "--format=%(refname)", SNAPSHOTS]);
+        assert_eq!(refs.lines().count(), 2, "the files and the commit are kept: {refs}");
+        for name in refs.lines() {
+            assert!(text.contains(name), "{name} is not named: {text}");
+        }
+        let (lines, code) = command(&fixture.home(), &session.checkout, "discard", true);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(run_git(&session.checkout, &["rev-parse", "HEAD"]), session.base);
+        assert_eq!(run_git(&session.checkout, &["status", "--porcelain"]), "");
+    }
+
+    /// The new index cannot be put in place: nothing else has moved to the base either.
+    #[test]
+    fn a_discard_from_inside_changes_nothing_when_the_index_cannot_be_replaced() {
+        let fixture = Fixture::new("index-not-replaced");
+        let (session, state) = session_with_work(&fixture);
+        let before = state();
+        let index = PathBuf::from(run_git(&session.checkout, &["rev-parse", "--absolute-git-dir"])).join("index");
+        let aside = index.with_file_name("index.aside");
+        let (from, to) = (index.clone(), aside.clone());
+        let act = move || {
+            std::fs::rename(&from, &to).unwrap();
+            // No file can take the place of a folder that holds something.
+            std::fs::create_dir_all(from.join("in the way")).unwrap();
+        };
+        AT.set(Some(("install", Box::new(act))));
+        let (lines, code) = command(&fixture.home(), &session.checkout, "discard", true);
+        std::fs::remove_dir_all(&index).unwrap();
+        std::fs::rename(&aside, &index).unwrap();
+        assert_eq!(code, 1, "{lines:?}");
+        assert_eq!(state(), before, "{lines:?}");
+        assert_reset_failed_and_can_be_retried(&fixture, &session, &lines);
+    }
+
+    /// Git cannot move HEAD, after the index was put in place: the old index is back.
+    #[test]
+    fn a_discard_from_inside_puts_the_index_back_when_the_checkout_fails() {
+        let fixture = Fixture::new("head-not-moved");
+        let (session, state) = session_with_work(&fixture);
+        run_git(&session.checkout, &["add", "new.py"]);
+        let before = state();
+        let admin = PathBuf::from(run_git(&session.checkout, &["rev-parse", "--absolute-git-dir"]));
+        let staged = run_git(&session.checkout, &["ls-files", "-s"]);
+        std::fs::write(admin.join("HEAD.lock"), "").unwrap();
+        let (lines, code) = command(&fixture.home(), &session.checkout, "discard", true);
+        std::fs::remove_file(admin.join("HEAD.lock")).unwrap();
+        assert_eq!(code, 1, "{lines:?}");
+        assert_eq!(state()[..2], before[..2], "{lines:?}");
+        assert_eq!(run_git(&session.checkout, &["ls-files", "-s"]), staged, "{lines:?}");
+        let left = admin.read_dir().unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
+        assert_eq!(left.filter(|name| name.starts_with(INDEX_LOCK) || name == "index.lock").count(), 0);
+        assert_reset_failed_and_can_be_retried(&fixture, &session, &lines);
     }
 
     /// Another process's lock stays and is named; one that a killed Ragon left does not hold the session.
