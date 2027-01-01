@@ -10,6 +10,7 @@ from dreamference.accounts.accounts_enterprise_secret_box import EnterpriseSecre
 from dreamference.accounts.accounts_remote_io import write_json
 from dreamference.accounts.groups import AccountsGroups
 from dreamference.admin.backups import AdminBackups
+from dreamference.advisor import rename_new
 from dreamference.chat.gmail_search_service import GmailSearchService
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.node.node_power_settings import NodePowerSettings
@@ -66,15 +67,52 @@ def test_state_writers_fsync_before_replace_or_link(writer, tmp_path, monkeypatc
     assert all(on_disk for _target, on_disk in published), published
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows publishes by rename, without a link")
-def test_a_backup_on_a_share_without_hard_links_is_synced(tmp_path, monkeypatch, synced):
+def _without_hard_links(monkeypatch):
     def no_links(*_args, **_kwargs):
-        # The copy made next may get the inode of the staged file: only its own sync counts.
-        synced.clear()
         raise OSError(errno.EPERM, "no hard links here")
 
     monkeypatch.setattr(os, "link", no_links)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows publishes by rename, without a link")
+@pytest.mark.xfail(strict=True, reason="bug #6101: a copy is made under the final name")
+def test_a_backup_on_a_share_without_hard_links_has_its_name_only_after_the_sync(
+    tmp_path, monkeypatch, synced
+):
     target = tmp_path / "a"
+    named_early = []
+    sync = os.fsync
+
+    def fsync(descriptor):
+        named_early.append(target.exists())
+        sync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    _without_hard_links(monkeypatch)
     AdminBackups(tmp_path)._publish_exclusive(target, b"data")
     assert target.read_bytes() == b"data"
     assert (target.stat().st_ino, target.stat().st_size) in synced
+    assert named_early and not any(named_early), "the final name was there before the sync"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows publishes by rename, without a link")
+@pytest.mark.xfail(strict=True, reason="bug #6101: a copy is made under the final name")
+def test_a_share_that_cannot_publish_in_one_step_gets_no_backup_file(tmp_path, monkeypatch):
+    _without_hard_links(monkeypatch)
+    # Nor a rename that refuses an existing name.
+    monkeypatch.setattr(rename_new, "_native", lambda: None)
+    with pytest.raises(OSError, match="no hard links here"):
+        AdminBackups(tmp_path)._publish_exclusive(tmp_path / "a", b"data")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows publishes by rename, without a link")
+def test_a_backup_on_a_share_without_hard_links_keeps_an_earlier_one(tmp_path, monkeypatch):
+    target = tmp_path / "a"
+    target.write_bytes(b"earlier")
+    _without_hard_links(monkeypatch)
+    with pytest.raises(FileExistsError):
+        AdminBackups(tmp_path)._publish_exclusive(target, b"data")
+    assert target.read_bytes() == b"earlier"
+    assert list(tmp_path.iterdir()) == [target]
