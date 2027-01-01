@@ -163,7 +163,6 @@ def kept_bytes(path: Path) -> list[bytes]:
     return [copy.read_bytes() for copy in path.parent.glob(f".{path.name}.*.kept")]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6831: a copy that was not put back is removed")
 @pytest.mark.parametrize("denied", ["replace", "read_bytes"])
 def test_a_fleet_import_whose_put_back_fails_keeps_the_earlier_content(
     denied: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -209,7 +208,6 @@ def test_a_fleet_import_whose_put_back_fails_keeps_the_earlier_content(
     assert kept_bytes(other) == [b"before too"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6831: a copy that was not put back is removed")
 @pytest.mark.parametrize("units_on_disk", [True, False], ids=["kept", "from-state"])
 def test_a_schedule_change_whose_put_back_fails_keeps_the_earlier_content(
     units_on_disk: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -238,7 +236,6 @@ def test_a_schedule_change_whose_put_back_fails_keeps_the_earlier_content(
     assert [kept_bytes(path) for path in files] == [[data] for data in before]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6831: a failed cleanup is the change's answer")
 @pytest.mark.parametrize("fails", [False, True], ids=["succeeds", "fails"])
 def test_a_copy_that_cannot_be_removed_does_not_change_the_schedules_answer(
     fails: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

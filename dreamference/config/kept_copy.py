@@ -1,14 +1,20 @@
 """A file's earlier bytes kept beside its place, to put back when a change fails."""
 
+import logging
 import os
 import shutil
 import tempfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
+LOG = logging.getLogger(__name__)
+
 
 class KeptCopy:
-    """Made before a change; putting it back is a rename, which a full disk allows."""
+    """Made before a change; putting it back is a rename, which a full disk allows.
+
+    A copy whose put-back failed may be the only earlier content: do not `drop` it.
+    """
 
     def __init__(self, path: Path, otherwise: bytes | None = None) -> None:
         """Keeps the file at `path`, or `otherwise` where there is none; nothing without both."""
@@ -46,7 +52,7 @@ class KeptCopy:
 
     @staticmethod
     def drop_all(copies: Iterable["KeptCopy"]) -> None:
-        """Removes the copies that were not put back."""
+        """Removes copies that are not needed."""
         for copy in copies:
             copy.drop()
 
@@ -56,12 +62,21 @@ class KeptCopy:
             return False
         if not self._there and self._target.is_file():
             shutil.copymode(self._target, self._kept)  # no earlier mode: the written file's
-        self._kept.replace(self._target)
+        try:
+            self._kept.replace(self._target)
+        except OSError:
+            LOG.warning(
+                "%s was not put back; its earlier content is in %s", self._target, self._kept
+            )
+            raise
         self._kept = None
         return True
 
     def drop(self) -> None:
-        """Removes a copy that was not put back."""
+        """Removes a copy that is not needed; one that cannot be removed is logged and stays."""
         if self._kept is not None:
-            self._kept.unlink(missing_ok=True)
+            try:
+                self._kept.unlink(missing_ok=True)
+            except OSError:
+                LOG.warning("%s could not be removed", self._kept, exc_info=True)
             self._kept = None

@@ -290,13 +290,12 @@ class FleetFile:
             for put_back in reversed(undo):
                 cls._put_back(put_back)
             raise
-        finally:
-            cls._release(undo)
+        cls._release(undo)
         return done
 
     @staticmethod
     def _release(undo: list[Callable[[], None]]) -> None:
-        """Lets each saver drop what it kept for putting back."""
+        """After a success, lets each saver drop what it kept for putting back."""
         for put_back in undo:
             release = getattr(put_back, "done", None)
             if release:

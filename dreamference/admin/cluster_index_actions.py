@@ -1091,6 +1091,8 @@ class AdminClusterIndexActions:
     def _save_files(cls, paths: list[Path]) -> Callable[[], None]:
         """Notes these files as they are; the result puts them back, removing the new ones.
 
+        A file that cannot be put back keeps its earlier content in the copy beside it.
+
         Its `wrote` notes them as the import left them: when one differs from that later, another
         writer has been at them and the whole group stays.
         """
@@ -1113,7 +1115,8 @@ class AdminClusterIndexActions:
                     cls._put_file_back(path, data, kept[path])
                 except OSError as error:
                     failed = failed or error
-            KeptCopy.drop_all(kept.values())
+                else:
+                    kept[path].drop()
             if failed:
                 raise failed
 

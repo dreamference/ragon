@@ -1217,13 +1217,17 @@ class AdminBackups:
             self._safe_systemctl(["disable", "--now", TIMER_UNIT])
         self._restore_kept(timer_path, None)
         self._restore_kept(service_path, None)
+        KeptCopy.drop_all([kept[timer_path], kept[service_path]])
         self._restore_kept(self._state_path, state)
         if reloaded or enable_attempted:
             self._safe_systemctl(["daemon-reload"])
 
     @staticmethod
     def _restore_kept(path: Path, kept: KeptCopy | None) -> None:
-        """Puts the kept copy back; without one the file was not there, so it is removed."""
+        """Puts the kept copy back, or removes a file that was not there.
+
+        A copy that cannot go back stays beside the file.
+        """
         with contextlib.suppress(OSError):
             if kept is None or not kept.put_back():
                 path.unlink(missing_ok=True)
@@ -1295,8 +1299,7 @@ class AdminBackups:
                 enable_attempted=enable_attempted,
             )
             raise
-        finally:
-            KeptCopy.drop_all(kept.values())
+        KeptCopy.drop_all(kept.values())
         return {
             "summary": f"every {every} at {at} {TIMEZONE}",
             "fields": {
