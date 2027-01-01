@@ -179,7 +179,11 @@ describe("replacing a file (#6353)", () => {
 
   it.each(savers.flatMap((which) => [["open", "EACCES"], ["open", "ENOENT"], ["open", "EMFILE"], ["sync", "EACCES"], ["sync", "EPERM"]].map(([step, code]) => [which, step, code] as const)))(
     "%s: is not done when the %s of a folder answers %s", async (which, step, code) => {
-      const file = path.join(folder(), "state.json");
+      // In the user's home, wherever this computer keeps its temporary files.
+      const home = folder();
+      const file = path.join(home, "own", "state.json");
+      fs.mkdirSync(path.dirname(file));
+      vi.spyOn(os, "homedir").mockReturnValue(home);
       failing(step as "open" | "sync", code);
       await expect((async () => SAVERS[which](file))()).rejects.toMatchObject({ code });
     });
@@ -262,6 +266,87 @@ describe("replacing a file (#6353)", () => {
       }
       expect(fs.readdirSync(own)).toEqual(["state"]);
     });
+
+  it.each(["makeFolderSync", "makeFolder"].flatMap((which) =>
+    [["sync", "EACCES"], ["sync", "EPERM"], ["sync", "EROFS"], ["close", "EPERM"]].map(([step, code]) => [which, step, code] as const)))(
+    "%s: is not done when the %s of a folder above that Windows opened answers %s outside the user's home", async (which, step, code) => {
+      const top = fs.realpathSync(folder());
+      const own = path.join(top, "own");
+      fs.mkdirSync(own);
+      vi.spyOn(os, "homedir").mockReturnValue(fs.realpathSync(folder()));
+      const fault = () => Object.assign(new Error(`${step} failed`), { code });
+      const here = (flags: unknown) => (flags === "r+" && !onWindows ? "r" : flags) as string;
+      const ofTop = new Set<number>();
+      const openSync = fs.openSync.bind(fs);
+      const fsyncSync = fs.fsyncSync.bind(fs);
+      const closeSync = fs.closeSync.bind(fs);
+      const open = fs.promises.open.bind(fs.promises);
+      vi.spyOn(fs, "openSync").mockImplementation((at, flags, mode) => {
+        const descriptor = openSync(at, here(flags), mode);
+        if (at === top) ofTop.add(descriptor);
+        return descriptor;
+      });
+      vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor) => {
+        if (step === "sync" && ofTop.has(descriptor)) throw fault();
+        fsyncSync(descriptor);
+      });
+      vi.spyOn(fs, "closeSync").mockImplementation((descriptor) => {
+        closeSync(descriptor);
+        if (ofTop.delete(descriptor) && step === "close") throw fault();
+      });
+      vi.spyOn(fs.promises, "open").mockImplementation(async (at, flags, mode) => {
+        const handle = await open(at, here(flags), mode);
+        if (at !== top) return handle;
+        const close = handle.close.bind(handle);
+        if (step === "sync") handle.sync = () => Promise.reject(fault());
+        else handle.close = async () => {
+          await close();
+          throw fault();
+        };
+        return handle;
+      });
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+      try {
+        await expect((async () => SAVERS[which](path.join(own, "state", "file")))()).rejects.toMatchObject({ code });
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    });
+
+  it.each([["win32", "darwin"], ["darwin", "win32"]])("a test on %s that says it is on %s opens folders as the first can, and files as asked", async (host, told) => {
+    const dir = folder();
+    const file = path.join(dir, "state");
+    fs.writeFileSync(file, "old");
+    const asked: unknown[] = [];
+    const { openSync } = fs;
+    const { open } = fs.promises;
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const say = (value: string) => Object.defineProperty(process, "platform", { ...platform, value });
+    // Not spies: the stand-in under test puts its own on top.
+    const passed = (at: unknown, flags: unknown) => {
+      asked.push([at === dir ? "folder" : "file", flags]);
+      return (at === dir && !onWindows ? "r" : flags) as string;
+    };
+    fs.openSync = (at, flags, mode) => openSync(at, passed(at, flags), mode);
+    fs.promises.open = async (at, flags, mode) => open(at, passed(at, flags), mode);
+    try {
+      say(host);
+      openFoldersAsHere();
+      say(told);
+      for (const [at, flags] of [[dir, told === "win32" ? "r+" : "r"], [file, "r+"], [file, "r"]]) {
+        fs.closeSync(fs.openSync(at, flags));
+        await (await fs.promises.open(at, flags)).close();
+      }
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      vi.restoreAllMocks();
+      fs.openSync = openSync;
+      fs.promises.open = open;
+    }
+    const ofHost = host === "win32" ? "r+" : "r";
+    expect(asked).toEqual([["folder", ofHost], ["folder", ofHost], ["file", "r+"], ["file", "r+"], ["file", "r"], ["file", "r"]]);
+  });
 
   // Windows flushes only what was opened for writing. Elsewhere a folder cannot be, so this opens it for reading.
   onUnix("on Windows the folder is opened for writing and synced after the file has its name", async () => {
