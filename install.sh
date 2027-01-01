@@ -2134,19 +2134,6 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     fi
 fi
 
-# The services of this user that run now, each with its process: one that is still the same process
-# at the end runs the old program (restart_services below). `?`: systemd could not be asked.
-USER_SERVICES="ragon-web.service ragon-chat.service ragon-sync.service"
-RAN=""
-service_pid() { systemctl --user show --property=MainPID --value "$1" 2>/dev/null < /dev/null || echo '?'; }
-if [ "$os" = "unknown-linux-gnu" ] && command -v systemctl > /dev/null 2>&1; then
-    for unit in $USER_SERVICES; do
-        [ -f "$HOME/.config/systemd/user/$unit" ] || continue
-        pid="$(service_pid "$unit")"
-        [ "$pid" = 0 ] || RAN="$RAN $unit=${pid:-?}"
-    done
-fi
-
 # Everything is checked before anything is placed. Each file is renamed over the old one, so a
 # running session keeps its binary and a new one never sees a half-written file.
 mkdir -p "$INSTALL_DIR/bin" "$LINK_DIR"
@@ -3148,45 +3135,93 @@ service_step() {
         case "$1" in done) say "✅ services: $2" ;; todo) say "👉 services: $2" ;; failed) fail "services: $2" ;; esac
     fi
 }
-# Those of $RAN, the web server before the chat bridge that talks to it. A stopped one stays stopped.
+# What a service of this user runs, by the program itself and not by its process number, which says
+# nothing of one that started during the install. RUNS: installed, old, other (a copy elsewhere that this
+# install did not replace: PROGRAM), stopped, failed or unknown; PID: its process.
+service_look() {
+    local said active load same=0
+    RUNS=unknown PID="" PROGRAM=""
+    if ! said="$(systemctl --user show --property=LoadState,ActiveState,MainPID,ExecStart "$1" 2>/dev/null < /dev/null)"; then
+        service_configured "$1" || RUNS=stopped
+        return 0
+    fi
+    active="$(printf '%s\n' "$said" | sed -n 's/^ActiveState=//p')"
+    load="$(printf '%s\n' "$said" | sed -n 's/^LoadState=//p')"
+    PID="$(printf '%s\n' "$said" | sed -n 's/^MainPID=//p')"
+    PROGRAM="$(printf '%s\n' "$said" | sed -n 's/^ExecStart={ path=\(.*\) ; argv\[\]=.*/\1/p' | head -n 1)"
+    case "$load:$active" in
+        *:failed) RUNS=failed; return 0 ;;
+        *:inactive | *:deactivating) RUNS=stopped; return 0 ;;
+    esac
+    case "$PID" in '' | 0 | *[!0-9]*) return 0 ;; esac
+    cmp -s "/proc/$PID/exe" "$INSTALL_DIR/bin/ragon" 2>/dev/null || same=$?
+    case "$same" in
+        0) RUNS=installed ;;
+        1) if [ -z "$PROGRAM" ] || [ "$PROGRAM" -ef "$INSTALL_DIR/bin/ragon" ]; then RUNS=old; else RUNS=other; fi ;;
+    esac
+}
+# Whether a unit of that name is anywhere the user's systemd reads, for when it cannot be asked.
+service_configured() {
+    local folder
+    for folder in "${XDG_CONFIG_HOME:-$HOME/.config}" "$HOME/.config" "${XDG_DATA_HOME:-$HOME/.local/share}" \
+        "${XDG_RUNTIME_DIR:-/run}" /etc /run /usr/local/lib /usr/local/share /usr/lib /usr/share; do
+        [ ! -e "$folder/systemd/user/$1" ] || return 0
+    done
+    return 1
+}
+# The web server before the chat bridge that talks to it. A stopped one stays stopped. The lock of the
+# programs is held until each has been looked at again: another install or `ragon update` neither swaps
+# them nor restarts a service meanwhile, and finds them renewed afterwards.
 restart_services() {
-    local entry unit pid now again="" unasked="" new="" down=""
-    for entry in $RAN; do
-        unit="${entry%=*}"; pid="${entry##*=}"
-        now="$(service_pid "$unit")"
-        # From a terminal in the web page this script would end with the service.
-        if [ "$pid" = '?' ] || [ "$now" = '?' ] || grep -q "/$unit" /proc/self/cgroup 2>/dev/null; then
-            unasked="$unasked $unit"
-        elif [ "$now" = "$pid" ]; then
-            again="$again $unit"
-        fi
+    local entry unit pid locked=0 again="" unasked="" new="" down="" stopped=""
+    if { exec 7<> "$CLIENT_LOCK"; } 2>/dev/null; then
+        if take_lock 7 30; then locked=1; fi
+    fi
+    for unit in ragon-web.service ragon-chat.service ragon-sync.service; do
+        service_look "$unit"
+        case "$RUNS" in
+            unknown) unasked="$unasked $unit" ;;
+            other)
+                case "$unit" in ragon-sync.service) entry="sync enable" ;; ragon-chat.service) entry="chat start" ;; *) entry="web start" ;; esac
+                service_step todo "$unit runs $PROGRAM, which this install did not replace: \`$INSTALL_DIR/bin/ragon $entry\` starts it on this version (with the options it had)" ;;
+            old)
+                # From a terminal in the web page this script would end with the service.
+                if [ "$locked" = 0 ] || grep -q "/$unit" /proc/self/cgroup 2>/dev/null; then
+                    unasked="$unasked $unit"
+                else
+                    again="$again $unit"
+                fi ;;
+        esac
     done
     [ -z "$unasked" ] || service_step todo "these may still run the version before this one; if they run: \`systemctl --user try-restart$unasked\`"
     if [ -n "$again" ]; then
         say ""
         say "🔁 Starting again on the new programs:$again. An answer being written there right now stops; ask again."
         for unit in $again; do
-            pid=0
-            if systemctl --user try-restart "$unit" > /dev/null 2>&1 < /dev/null; then pid="$(service_pid "$unit")"; fi
-            new="$new $unit=$pid"
+            systemctl --user try-restart "$unit" > /dev/null 2>&1 < /dev/null || true
+            service_look "$unit"
+            new="$new $unit=$PID"
         done
         # systemd calls one that ends at once started too: it is up when it is the same process later.
         sleep 3
         again=""
         for entry in $new; do
             unit="${entry%=*}"; pid="${entry##*=}"
-            now="$(service_pid "$unit")"
-            case "$now" in '' | 0 | *[!0-9]*) now=none ;; esac
-            if [ "$now" = "$pid" ]; then again="$again $unit"; else down="$down $unit"; fi
+            service_look "$unit"
+            if [ "$RUNS" = installed ] && [ "$PID" = "$pid" ]; then again="$again $unit"
+            elif [ "$RUNS" = stopped ]; then stopped="$stopped $unit"
+            else down="$down $unit"; fi
         done
         [ -z "$again" ] || service_step done "started again on the new programs:$again"
-        [ -z "$down" ] || service_step failed "did not start again:$down; run \`systemctl --user restart$down\`, and \`systemctl --user status$down\` says why"
+        [ -z "$stopped" ] || service_step todo "stopped meanwhile and left so:$stopped; \`systemctl --user start$stopped\` starts them"
+        [ -z "$down" ] || service_step failed "did not start again on the new programs:$down; run \`systemctl --user restart$down\`, and \`systemctl --user status$down\` says why"
     fi
+    { exec 7>&-; } 2>/dev/null || true
     return 0
 }
-# What runs a copy of its own, or as another account, takes an administrator: it is only named.
+# What runs a copy of its own takes an administrator: it is only named, and only when that copy differs.
 name_system_services() {
-    local copies="${RAGON_SYSTEM_PROGRAMS:-/usr/local/lib/ragon}" units
+    local copies="${RAGON_SYSTEM_PROGRAMS:-/usr/local/lib/ragon}"
     differs() { [ -f "$copies/$1" ] && [ -f "$INSTALL_DIR/bin/$1" ] && ! cmp -s "$copies/$1" "$INSTALL_DIR/bin/$1"; }
     if differs ragon-signal; then
         service_step todo "the Signal bridge has a copy of its own, which is another version: \`ragon signal setup --refresh\` (sudo)"
@@ -3194,10 +3229,6 @@ name_system_services() {
     if differs ragon-primary-watchdog; then
         service_step todo "the primary's watchdog has a copy of its own, which is another version: \`sudo $INSTALL_DIR/bin/ragon-primary-watchdog install\`"
     fi
-    command -v systemctl > /dev/null 2>&1 || return 0
-    units="$(systemctl list-units --plain --no-legend --state=active 'ragon-web-acct-*.service' 2>/dev/null < /dev/null \
-        | awk '$1 ~ /^ragon-web-acct-.*[.]service$/ { printf " %s", $1 }')" || units=""
-    [ -z "$units" ] || service_step todo "other accounts' web servers still run the version before this one: \`sudo systemctl try-restart$units\`"
 }
 if [ "$os" = "unknown-linux-gnu" ]; then name_system_services; restart_services; fi
 

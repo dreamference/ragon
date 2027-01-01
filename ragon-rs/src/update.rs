@@ -1152,6 +1152,11 @@ pub async fn run() -> anyhow::Result<()> {
     // The marker is beside the real executable, even when it was launched through a symlink.
     let (install_dir, _) = resolve_launcher_exe()?;
     ensure_self_update_allowed(&install_dir)?;
+    #[cfg(target_os = "linux")]
+    let through_the_record = match crate::update_rollback::here_for_update()? {
+        Some(here) => here.updates_through_the_record()?,
+        None => false,
+    };
     update_release().await?;
     // Also on a release that was current already: an updater without this step left them on.
     #[cfg(target_os = "linux")]
@@ -1194,12 +1199,16 @@ pub async fn run() -> anyhow::Result<()> {
     {
         eprintln!("⚠️  {error:#}");
     }
-    // Last: one that does not come back ends the command with an error.
+    // Last, so that the command for one that does not come back is the last line. Where whole versions are
+    // kept, their engine has stopped every service for the swap and started it in the new version.
     #[cfg(target_os = "linux")]
-    if let Some(home) = ragon_node_locator::home_dir() {
+    if !through_the_record
+        && let Some(home) = ragon_node_locator::home_dir()
+    {
         run_blocking("the running services were not looked at", move || {
             crate::update_services::name_other_copies(&install_dir);
-            crate::update_services::restart_replaced(&home)
+            crate::update_services::restart_replaced(&home, &install_dir);
+            Ok(())
         })
         .await?;
     }
