@@ -5,6 +5,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { readSettingsLines } from "../../electron/e2e/settings-language";
 import * as bridge from "./bridge";
 import type { AdminLocale } from "./i18n";
 import { adminLanguageNames, formatNumber, loadAdminLocale } from "./i18n";
@@ -228,6 +229,27 @@ describe("Settings in the chosen language", () => {
       expect(await noEnglishLeft("connections")).toEqual(expect.arrayContaining(["loading", "ready", "stopped", nodeStates.hint]));
     } finally {
       vi.mocked(bridge.nodes.list).mockResolvedValue(before);
+    }
+  });
+
+  it.fails("collects Settings translations without the launcher warning (bug #5107)", async () => {
+    const warning = "WARNING: proceeding, even though we could not create PATH aliases";
+    vi.mocked(bridge.statusText).mockResolvedValue(warning);
+    try {
+      await show("en", dialog("notifications"));
+      const view = host.querySelector<HTMLElement>(".settings-view")!;
+      expect(view.querySelector(".status-text")?.textContent).toBe(warning);
+      const english = readSettingsLines(view);
+
+      await show("pt", dialog("notifications"));
+      const translated = host.querySelector<HTMLElement>(".settings-view")!;
+      expect(translated.querySelector(".status-text")?.textContent).toBe(warning);
+      expect(readSettingsLines(translated)).toContain("Notificações");
+      expect(english).not.toContain(warning);
+      expect(readSettingsLines(translated)).not.toContain(warning);
+      expect(translated.querySelector(".status-text")?.textContent).toBe(warning);
+    } finally {
+      vi.mocked(bridge.statusText).mockImplementation(async () => null as never);
     }
   });
 

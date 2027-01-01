@@ -3709,3 +3709,4 @@
 /scripts/company_site_proxy.py @dreamference/nodes
 /runs/5515.sh @dreamference/release
 /runs/6879.sh @dreamference/release
+/desktop/electron/e2e/settings-language.ts @dreamference/desktop

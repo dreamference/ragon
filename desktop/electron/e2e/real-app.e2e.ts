@@ -23,6 +23,7 @@ import path from "node:path";
 import { appVersionLine, closeDriven, launchOverCdp, stopApp, type DrivenApp } from "./debug-port";
 import { binName, homeEnv, readConfigFromRealAppServer, writeBin } from "./node-bin";
 import { startStub, userTexts, type Stub } from "./real-stub";
+import { readSettingsLines } from "./settings-language";
 import { needsOwnClipboard } from "./private-clipboard";
 
 const out = path.join(__dirname, "..", "out");
@@ -543,7 +544,7 @@ test.describe("packaged desktop languages", () => {
         await entries.nth(index).dispatchEvent("click");
         await expect(entries.nth(index)).toHaveAttribute("aria-current", "page");
         await expect(page.locator(".settings-page h2, .settings-page h3").first()).toBeVisible();
-        pages.push((await page.locator(".settings-view").innerText()).split("\n").map(text => text.trim()));
+        pages.push(await page.locator(".settings-view").evaluate(readSettingsLines));
       }
       return pages;
     };
