@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 import sqlite3
@@ -22,6 +23,7 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 
+from dreamference.accounts.accounts_admin import AccountsAdmin
 from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.accounts.accounts_oauth import NODES_PATH, AccountsOauth
 from dreamference.accounts.accounts_service import AccountsService
@@ -1092,9 +1094,6 @@ def _migrated(pair, monkeypatch):
     return answer
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6457: a migrated secondary never receives a service key"
-)
 def test_an_approved_pairing_gives_a_migrated_secondary_its_service_key(
     completion_pair, monkeypatch
 ):
@@ -1106,6 +1105,86 @@ def test_an_approved_pairing_gives_a_migrated_secondary_its_service_key(
     holder = pair.service.store.verify_key(key)
     assert holder is not None and holder["service"] and holder["key_name"] == "node"
     assert holder["username"] == AccountsStore.service_name(pair.secondary_id)
+
+
+def test_only_an_approved_pairing_gives_a_reserved_account_its_key(completion_pair, monkeypatch):
+    pair = completion_pair
+    status, answer = _migrated(pair, monkeypatch)
+    assert status == 200 and answer["created"] is False and "key" not in answer
+    wanted = {**pair.fields, "service_key": "wanted"}
+    assert _request(pair.service, PAIRING_COMPLETE_PATH, wanted)[0] == 404
+    _approve(pair)
+    monkeypatch.setattr(NodePairing, "verify_approved_peer", lambda *_: True)
+    assert "service_key" not in _request(pair.service, PAIRING_PREPARE_PATH, wanted)[1]
+    status, _ = _request(pair.service, PAIRING_COMPLETE_PATH, {**wanted, "proof": "0" * 128})
+    assert status == 404
+    account = pair.service.store.user_by_name(AccountsStore.service_name(pair.secondary_id))
+    assert pair.service.store.keys(account["user_id"]) == []
+    # A node that asks for none, as an earlier release, uses up nothing.
+    assert "service_key" not in _request(pair.service, PAIRING_COMPLETE_PATH, pair.fields)[1]
+    first = _request(pair.service, PAIRING_COMPLETE_PATH, wanted)[1]["service_key"]
+    status, again = _request(pair.service, PAIRING_COMPLETE_PATH, wanted)
+    assert status == 200 and "service_key" not in again, "one approval gives one key"
+    assert pair.service.store.verify_key(first) is not None
+    status, answer = _request(pair.service, NODES_PATH, {"node_id": pair.secondary_id})
+    assert status == 200 and "key" not in answer
+
+
+def test_a_revoked_service_key_is_not_replaced_by_a_later_approval(
+    completion_pair, monkeypatch, caplog, capsys
+):
+    pair = completion_pair
+    _migrated(pair, monkeypatch)
+    store, name = pair.service.store, AccountsStore.service_name(pair.secondary_id)
+    key = store.mint_key(name, "node")
+    store.revoke_key(name, "node")
+    _approve(pair)
+    assert _finish_on_the_secondary(pair, monkeypatch) is None
+    assert store.verify_key(key) is None
+    assert store.keys(store.user_by_name(name)["user_id"]) == []
+    assert f"ragon-admin node user key {name} --name node" in caplog.text
+    # What it names works: the admin makes the new key.
+    args = argparse.Namespace(name=name, key_name="node", revoke=None, json=True)
+    capsys.readouterr()
+    AccountsAdmin._do_key(args, store)
+    made = json.loads(capsys.readouterr().out)["key"]
+    assert store.verify_key(made)["username"] == name
+
+
+def test_a_machine_that_was_never_registered_gets_its_service_key_too(completion_pair, monkeypatch):
+    pair = completion_pair
+    _approve(pair)
+    key = _finish_on_the_secondary(pair, monkeypatch)
+    name = AccountsStore.service_name(pair.secondary_id)
+    assert pair.service.store.verify_key(key)["username"] == name
+
+
+def test_a_service_key_is_kept_when_the_last_step_here_fails(completion_pair, monkeypatch):
+    pair = completion_pair
+    _migrated(pair, monkeypatch)
+    _approve(pair)
+    with monkeypatch.context() as failing:
+        failing.setattr(NodeServe, "finish_pairing", lambda _key: False)
+        with pytest.raises(AssertionError):
+            _finish_on_the_secondary(pair, failing)
+    key = _finish_on_the_secondary(pair, monkeypatch)
+    assert key is not None and pair.service.store.verify_key(key) is not None
+
+
+def test_a_migrated_secondary_paired_the_old_way_gets_its_key_once_its_old_pairing_is_removed(
+    completion_pair, monkeypatch
+):
+    pair = completion_pair
+    _migrated(pair, monkeypatch)
+    NodePairing.save_approved_peer(
+        {"node": pair.secondary_id, "name": "old", "user": "fixture-account", "ssh_port": 22}
+    )
+    _approve(pair)
+    # The command on the secondary names the removal (SecondaryPairing._unfinished).
+    assert _request(pair.service, PAIRING_PREPARE_PATH, pair.fields)[0] == 409
+    _remove_member(pair, monkeypatch)
+    key = _finish_on_the_secondary(pair, monkeypatch)
+    assert key is not None and pair.service.store.verify_key(key) is not None
 
 
 def _commit_record_only(pair, monkeypatch):

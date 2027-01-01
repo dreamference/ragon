@@ -24,6 +24,7 @@ class SecondaryPairingRecord:
     host_key: str
     ssh_user: str
     overlay_name: str = ""
+    followed_before: bool = False  # It had chosen this primary before it asked.
 
     @staticmethod
     def path() -> Path:
@@ -47,6 +48,7 @@ class SecondaryPairingRecord:
         kinds = {field.name: field.type for field in fields(cls)}
         if not isinstance(data, dict) or data.get("node_id") != node_id:
             return None
+        data.setdefault("followed_before", False)  # a request sent by an earlier release
         if {name: type(value) for name, value in data.items()} != kinds:
             return None
         return cls(**data)

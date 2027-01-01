@@ -459,6 +459,16 @@ def test_pinning_a_primary_keeps_the_node_s_service_key(monkeypatch):
         assert ServiceKey.path().stat().st_mode & 0o077 == 0
 
 
+def test_a_node_whose_account_was_reserved_is_told_what_its_admin_has_to_do(monkeypatch, capsys):
+    answer = {"username": "ragon-node-0f8e1c52", "created": False}
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: NODE))
+    monkeypatch.setattr(AccountsSecondary, "ask", lambda *_args: (200, answer))
+    AccountsMigrate.register_node_key({"address": "192.0.2.1"}, NODE)
+    said = capsys.readouterr().out
+    assert ServiceKey.read() is None and "No service key" in said
+    assert "`ragon-admin node request`" in said and "`ragon-admin node approve`" in said
+
+
 def test_a_primary_that_is_down_does_not_fail_the_pin(monkeypatch, capsys):
     def ask(self, method, path, headers, body=b""):
         raise OSError("down")

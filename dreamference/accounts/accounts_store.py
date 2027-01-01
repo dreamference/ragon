@@ -37,6 +37,7 @@ from dreamference.accounts.accounts_limiter import (
 )
 from dreamference.accounts.accounts_password_policy import AccountsPasswordPolicy
 from dreamference.accounts.accounts_source import LOCAL_SOURCE
+from dreamference.node.service_key import KEY_NAME
 
 # What `password_state` answers.
 PASSWORD_OK: Final[str] = "ok"
@@ -1157,6 +1158,24 @@ class AccountsStore:
             return self._public(self._row(name))
         except AccountsError:
             return self.create_user(name, secrets.token_urlsafe(24), service=True)
+
+    def first_node_key(self, node_id: str) -> str | None:
+        """Mints the service key of an approved node whose account never had one (AUTH §13).
+
+        Only for a pairing that an admin approved. A key that was revoked counts as well: what the
+        admin took away does not come back with a later pairing.
+
+        Returns:
+            The key, or None when the account has or had one.
+
+        Raises:
+            AccountsError: When another caller has just minted it.
+        """
+        account = self.ensure_service_account(node_id)
+        had = self.db.execute(
+            "SELECT 1 FROM keys WHERE user_id = ? AND key_name = ?", (account["user_id"], KEY_NAME)
+        ).fetchone()
+        return None if had else self.mint_key(account["username"], KEY_NAME, "node-pairing")
 
     @classmethod
     def service_name(cls, node_id: str) -> str:

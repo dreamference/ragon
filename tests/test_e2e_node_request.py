@@ -419,9 +419,6 @@ def test_a_reply_lost_until_the_grant_ran_out_still_ends_in_one_membership(world
     _assert_one_member(world)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6457: a migrated secondary never receives a service key"
-)
 def test_a_migrated_secondary_gets_its_service_key_with_the_admins_approval(world, monkeypatch):
     monkeypatch.setattr(AccountsMigrate, "advertise", classmethod(lambda cls: None))
     store, primary_id = world.service.store, world.node["primary"]
@@ -440,6 +437,20 @@ def test_a_migrated_secondary_gets_its_service_key_with_the_admins_approval(worl
     assert key.stat().st_mode & 0o077 == 0
     holder = store.verify_key(key.read_text().strip())
     assert holder is not None and holder["username"] == store.service_name(NODE_ID)
+
+
+def test_a_node_whose_service_key_was_revoked_is_told_on_its_terminal_what_to_do(world):
+    store = world.service.store
+    name = store.ensure_service_account(NODE_ID)["username"]
+    store.mint_key(name, "node")
+    store.revoke_key(name, "node")
+    command = _request(world)
+    command.code()
+    world.approve()
+    code, text = command.end()
+    assert code == 0 and MEMBER in text, text
+    assert f"ragon-admin node user key {name} --name node" in text, text
+    assert not (world.home / ".config/dreamference/service-key").exists()
 
 
 @pytest.mark.parametrize("member", [False, True], ids=["reply-lost", "member"])

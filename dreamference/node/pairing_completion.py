@@ -17,6 +17,8 @@ from dreamference.node.join_transport import (
     PAIRING_COMPLETE_PATH,
     PAIRING_COMPLETED,
     PAIRING_PREPARE_PATH,
+    SERVICE_KEY,
+    SERVICE_KEY_WANTED,
 )
 from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
@@ -26,6 +28,7 @@ from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.pairing_proof import PairingProof
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
+from dreamference.node.service_key import ServiceKey
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -183,19 +186,31 @@ class PairingCompletion:
             if not NodeServe.authorize(key, issue_wipe=False, probe_only=True):
                 return False
             status, answer = self.post(
-                PAIRING_COMPLETE_PATH, {**attempt, "proof": proof, **self._certificate_request()}
+                PAIRING_COMPLETE_PATH,
+                {
+                    **attempt,
+                    "proof": proof,
+                    **self._certificate_request(),
+                    **self._service_key_request(),
+                },
             )
             if status in TERMINAL_REFUSALS:
                 self._clear_attempt(path, attempt, revoke_probe=True)
-        paired = (
+        completed = (
             status == HTTPStatus.OK
             and answer.get("status") == PAIRING_COMPLETED
             and answer.get("id") == request_id
+        )
+        if completed:  # Before the steps that may fail here: a retry brings no second key.
+            self._keep_service_key(answer)
+        paired = (
+            completed
             and self._promoted(key, attempt, path)
             and NodeAdminRuntime.follow_authorized_primary(self.primary_id, request_id)
         )
         if paired:
             self._install_certificate(answer)
+            self._tell_without_service_key(node_id)
         return paired
 
     def _promoted(self, key: str, attempt: dict[str, str], path: Path) -> bool:
@@ -217,6 +232,37 @@ class PairingCompletion:
         except (ClusterTlsError, OSError, ValueError) as error:
             LOG.warning(f"No cluster certificate could be asked for: {error}")
             return {}
+
+    @staticmethod
+    def _service_key_request() -> dict[str, str]:
+        """Asks for the node's service key when this machine holds none."""
+        return {} if ServiceKey.read() else {SERVICE_KEY: SERVICE_KEY_WANTED}
+
+    @staticmethod
+    def _keep_service_key(answer: Mapping[str, object]) -> None:
+        """Keeps the service key of this authenticated answer, which brings it only once."""
+        key = answer.get(SERVICE_KEY)
+        if isinstance(key, str) and key and not ServiceKey.read():
+            try:
+                ServiceKey.write(key)
+            except OSError as error:
+                LOG.warning(f"The service key could not be stored: {error}")
+
+    @staticmethod
+    def _tell_without_service_key(node_id: str) -> None:
+        """Says what the admin can do for a paired node that got no key; the pairing stands."""
+        if ServiceKey.read():
+            return
+        # Loading the accounts package imports this module through the pairing queue.
+        from dreamference.accounts.accounts_store import AccountsStore
+
+        account = AccountsStore.service_name(node_id)
+        LOG.warning(
+            "Paired without a service key: the primary gives a node its key once. An admin can "
+            f"make a new one there: `ragon-admin node user key {account} --name node` (if that "
+            "name is taken, first the same with `--revoke node` in place of `--name node`). Put "
+            f"the key in {ServiceKey.path()}, readable by you alone."
+        )
 
     @staticmethod
     def _install_certificate(answer: Mapping[str, object]) -> None:

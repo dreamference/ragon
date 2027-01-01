@@ -27,6 +27,13 @@ CHOICE_SECONDARY: Final[str] = "secondary"
 AUTH_TXT: Final[str] = "auth"
 PRIMARY_COMMAND: Final[str] = "primary"
 MIGRATE_COMMAND: Final[str] = "migrate"
+KEY_NEEDS_APPROVAL: Final[str] = (
+    "💡 The primary knows this node's account already, so its admin has to approve the key. On both"
+    " nodes, set node_pairing_v2 = true under [features] in ~/.config/dreamference/config.toml."
+    " Then run `ragon-admin node request` here and choose the same primary; there, the admin"
+    " compares the code and runs `ragon-admin node approve`. If this node had a key before, the"
+    " pairing brings none, and says how the admin makes a new one."
+)
 Browse = Callable[[], list[dict[str, str]]]
 # address, port, node id -> that node's CA certificate (PEM); raises OSError.
 FetchCa = Callable[[str, str | int | None, str], bytes]
@@ -322,7 +329,8 @@ class AccountsMigrate:
 
         With the key, a node the primary's admin has paired may tell it which client a sign-in
         came from (enterprise auth spec §6.1); without it the primary counts by this node's
-        address. A failure never fails the pin.
+        address. A primary that knows the account already sends no key: its admin approves this
+        node first. A failure never fails the pin.
         """
         from dreamference.accounts.accounts_secondary import AccountsSecondary
         from dreamference.node.service_key import ServiceKey
@@ -350,6 +358,8 @@ class AccountsMigrate:
                 "⚠️  No service key from the primary: it counts this node's sign-in limits by"
                 " this node's address."
             )
+            if isinstance(answer, dict) and answer.get("created") is False:
+                cls._say(KEY_NEEDS_APPROVAL)
 
     @classmethod
     def follow_role(cls) -> str | None:

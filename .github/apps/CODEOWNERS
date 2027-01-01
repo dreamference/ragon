@@ -123,6 +123,7 @@
 /runs/6814.sh @dreamference/release
 /runs/5260.sh @dreamference/nodes
 /runs/5217.sh @dreamference/desktop
+/runs/6457.sh @dreamference/nodes
 /runs/5321.sh @dreamference/nodes
 /runs/6672.sh @dreamference/agent
 /runs/6789.sh @dreamference/agent

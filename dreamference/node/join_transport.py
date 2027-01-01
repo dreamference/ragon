@@ -12,6 +12,9 @@ PAIRING_COMPLETE_PATH: Final[str] = PAIRING_PATH + "/complete"
 
 PAIRING_APPROVED: Final[str] = "approved"
 PAIRING_COMPLETED: Final[str] = "completed"
+# A node without a service key says so as it completes its pairing, and the answer may bring one.
+SERVICE_KEY: Final[str] = "service_key"
+SERVICE_KEY_WANTED: Final[str] = "wanted"
 # Why a completion was refused: this network has no advert of the node.
 PAIRING_NOT_ADVERTISED: Final[str] = "not_advertised"
 # The node's certificate request in its completion; the answer then carries what was signed.

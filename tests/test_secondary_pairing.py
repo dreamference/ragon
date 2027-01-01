@@ -1,6 +1,7 @@
 """Secondary installer pairing against isolated primary fixtures."""
 
 import base64
+import dataclasses
 import datetime
 import http.server
 import json
@@ -56,6 +57,7 @@ from dreamference.node.secondary_pairing import (
     SecondaryPairing,
 )
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
+from dreamference.node.service_key import ServiceKey
 from dreamference.vllm_server import host_root_helper
 from dreamference.vllm_server.model_gate_tls import CA_CERT, CA_KEY, ModelGateTls
 
@@ -551,6 +553,47 @@ def test_a_used_request_whose_key_cannot_be_promoted_is_kept(secondary, monkeypa
     monkeypatch.setattr(NodeServe, "authorize", lambda *_, **__: False)
     assert SecondaryPairing._finish(call, record) == 1
     assert "can be written" in capsys.readouterr().out
+    assert SecondaryPairingRecord.read(secondary[0]) == record
+
+
+def test_an_expired_request_for_a_service_key_leaves_the_node_with_its_primary(
+    secondary, monkeypatch, capsys
+):
+    """#6457: this node followed its primary before it asked; it stays so without an approval."""
+    _at_a_terminal(monkeypatch)
+    record, _, call, _ = _used(secondary, missing=True)
+    dataclasses.replace(record, followed_before=True).save()
+    NodeAdminRuntime.choose_primary(PRIMARY_ID)
+    monkeypatch.setattr(
+        SecondaryPairing, "_connect", lambda *_: PrimaryLink(PRIMARY_ID, FINGERPRINT, call)
+    )
+    assert SecondaryPairing.run() == 1
+    assert "That request expired." in capsys.readouterr().out
+    assert NodeSettings.pinned_primary() == PRIMARY_ID
+
+
+@pytest.mark.parametrize("keyed", [False, True], ids=["no-key", "key"])
+def test_a_secondary_asks_only_its_own_primary_and_only_without_a_service_key(
+    keyed, secondary, monkeypatch, capsys
+):
+    _at_a_terminal(monkeypatch)
+    NodeAdminRuntime.choose_primary("another")
+    if keyed:
+        ServiceKey.write("sk-ragon-held")
+    connected = []
+    link = PrimaryLink(PRIMARY_ID, FINGERPRINT, lambda *_: pytest.fail("sent a request"))
+    monkeypatch.setattr(SecondaryPairing, "_connect", lambda *_: connected.append(1) or link)
+    assert SecondaryPairing.run() == 1
+    said = capsys.readouterr().out
+    assert ("without a primary" if keyed else "follows another primary (another)") in said
+    assert bool(connected) is not keyed and NodeSettings.pinned_primary() == "another"
+
+
+def test_a_request_of_an_earlier_release_is_still_read(secondary):
+    record, *_ = _used(secondary)
+    saved = json.loads(SecondaryPairingRecord.path().read_text())
+    del saved["followed_before"]
+    SecondaryPairingRecord.path().write_text(json.dumps(saved))
     assert SecondaryPairingRecord.read(secondary[0]) == record
 
 

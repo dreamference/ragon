@@ -590,6 +590,7 @@ The launcher stops refusing `login` and `logout` (`ragon-rs/src/lib.rs:148-154`,
 
 **The service account** (owner 2026-11-19).
 - Each node has one, `ragon-node-<short node id>` (the first 8 hex characters of the node id), created on the primary when the node is set up as primary or when it pins a primary.
+- `ragon-admin node migrate` reserves the account of each secondary before that secondary pins, without a key. The admin of the primary then approves the key: the secondary runs `ragon-admin node request`, also when it follows this primary already, and the completed pairing (`node_pairing_v2`) brings the key. An account gets a key this way once: one that has or had a service key, also a revoked one, gets none.
 - Role user, marked "service" in `list`, cannot sign in at the screen (the password grant refuses it with `invalid_grant`).
 - Its key sits in a file under the node's state dir, mode `0600`, readable by the node's login user whose units run the nights.
 - Readers: Night Shift (`dreamference/night_shift/night_shift_task_run.py:932`, `:1020`), the SWE-bench harness (`swe_bench_instance_run.py:1385`), the egress audit (`dreamference/audit/egress_audit.py:358`), the Codex test runner (`codex_test_runner.py:91`, `:531`; `codex_runner.py:78`) and the first-run check (`first_run.py:189`). Each sets `RAGON_API_KEY` from the file for the `ragon` it starts.
@@ -945,7 +946,7 @@ The owner answered the thirteen questions on 2026-11-19. Nine confirm the defaul
 7. **The order of the picker's lines.** **Decided (2026-11-19), the default:** Codex's order, the two changed labels in the places of the lines they replace (§8.2).
 8. **Translations.** **Decided (2026-11-19), the default:** a table in `ragon-rs`, the language from `LC_ALL`, `LC_MESSAGES` and `LANG`, English when none matches (§8.5).
 9. **The account switcher.** **Decided (2026-11-19), differs from the default:** one `auth.json` holds every primary's entry with an `active` marker; Codex's reader and writer use the active entry (patch `0041`; layout in §11). *Superseded 2026-12-27: one sign-in for one primary, no switcher (§11).*
-10. **A secondary's service account.** **Decided (2026-11-19), the default:** the secondary registers it on the primary through `/ragon/v1/nodes` when it pins the primary, keyed by its node id, with no admin step; the admin sees it marked "service" and may remove it (§13).
+10. **A secondary's service account.** **Decided (2026-11-19), the default:** the secondary registers it on the primary through `/ragon/v1/nodes` when it pins the primary, keyed by its node id, with no admin step; the admin sees it marked "service" and may remove it (§13). An account that `node migrate` reserved gets its key through an approved pairing request instead (§13).
 11. **The accounts service port.** **Decided (2026-11-19), the default:** 18100 on loopback, a constant in `dreamference/config/ports.py`; the gate forwards the authentication routes to it (§9).
 12. **What `--all` revokes.** **Decided (2026-11-19), the default:** every session of the user on every machine; API keys stay, and are revoked by name (§11).
 13. **Windows and Mac nodes at version 1.0.** **Decided (2026-11-19), differs from the default (an option the owner added):** both ship with the auth gate in 1.0 and no ungated node ships; the requirement is in their specs (§7).

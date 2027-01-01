@@ -54,6 +54,7 @@ from dreamference.node.pairing_requests import PENDING_TTL_S
 from dreamference.node.primary_link import PrimaryLink, Wire
 from dreamference.node.primary_trust import PrimaryTrust
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
+from dreamference.node.service_key import ServiceKey
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 DNS_NAME: Final = re.compile(
@@ -83,6 +84,10 @@ HOST_KEY_FIELDS: Final = 2
 NO_SSH_SERVER: Final = (
     "The primary finishes a pairing over SSH, and this machine has no SSH server with an Ed25519 "
     "host key. Install one (`sudo apt install openssh-server`), then try again.\n"
+)
+OTHER_PRIMARY: Final = (
+    "This machine follows another primary ({primary}). Only that one can give it its service key: "
+    "choose it, or run `ragon-admin node primary <node id>` first to change."
 )
 REFUSED: Final = "The primary refused the pairing request."
 # The other client says the same (pairing_request.rs, KEY_GONE; a test compares them).
@@ -169,6 +174,9 @@ class SecondaryPairing:
         if reached is None:
             return 1
         link, port = reached
+        pinned = NodeSettings.pinned_primary()
+        if pinned and link.node != pinned:
+            return cls._say((OTHER_PRIMARY.format(primary=pinned), 1))
         public_key = NodePairing.ensure_key()
         if not public_key:
             raise OSError("there is no public key")
@@ -205,8 +213,13 @@ class SecondaryPairing:
         if not NodeSettings.features()[NODE_PAIRING_V2]:
             return "Node pairing requests are switched off."
         # Stopped after the last step but one: this node follows the primary of its open request.
-        finishing = record is not None and NodeSettings.pinned_primary() == record.primary_id
-        if not node_id or (NodeSettings.role() in (ROLE_PRIMARY, ROLE_SECONDARY) and not finishing):
+        pinned = NodeSettings.pinned_primary()
+        finishing = record is not None and pinned == record.primary_id
+        # Its primary reserved its account (`node migrate`): the approval brings the service key.
+        keyless = record is None and pinned is not None and ServiceKey.read() is None
+        if not node_id or (
+            NodeSettings.role() in (ROLE_PRIMARY, ROLE_SECONDARY) and not (finishing or keyless)
+        ):
             return "Pairing requires an installed node without a primary or its own accounts."
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             return "Open a terminal to request pairing."
@@ -430,6 +443,7 @@ class SecondaryPairing:
                 host_key=host_key,
                 ssh_user=cls._account(),
                 overlay_name=cls._overlay_name(identity["node_id"]),
+                followed_before=NodeSettings.pinned_primary() == link.node,
                 **identity,
             )
             # Before the wait: a closed terminal does not lose an approval that comes later.
@@ -493,7 +507,10 @@ class SecondaryPairing:
     @classmethod
     def _over(cls, call: Wire, record: SecondaryPairingRecord) -> int | None:
         """The primary keeps the request no longer: this node joined earlier, or it expired."""
-        if NodeSettings.pinned_primary() == record.primary_id:
+        if NodeSettings.pinned_primary() == record.primary_id and not (
+            # It followed this primary before it asked, and goes on to.
+            record.followed_before and not NodeServe.lets_in(record.primary_id)
+        ):
             try:
                 left = NodeAdminRuntime.unfollow_without_key(
                     record.primary_id, lambda: not NodeServe.lets_in(record.primary_id)

@@ -22,6 +22,8 @@ from dreamference.node.join_transport import (
     PAIRING_APPROVED,
     PAIRING_COMPLETED,
     PAIRING_NOT_ADVERTISED,
+    SERVICE_KEY,
+    SERVICE_KEY_WANTED,
     comparison_code,
 )
 from dreamference.node.key_accounts import PAIRING_REQUEST
@@ -531,8 +533,23 @@ class PairingRequests:
         # Asked again for its answer: the node shows the person who pairs that nothing renews.
         warning = NodeCertificate.prepare()
         NodePoolCheck.paired(row["node_id"])
-        answer = {"status": PAIRING_COMPLETED, "id": row["id"], **signed}
+        key = self._service_key(fields, row["node_id"])
+        answer = {"status": PAIRING_COMPLETED, "id": row["id"], **signed, **key}
         return status, {**answer, "warning": warning} if warning else answer
+
+    def _service_key(self, fields: Mapping[str, object], node_id: str) -> dict[str, str]:
+        """The node's first service key, if it asks for one; the pairing stands without it."""
+        # Loading the accounts package imports this queue through AccountsOauth.
+        from dreamference.accounts.accounts_error import AccountsError
+
+        if fields.get(SERVICE_KEY) != SERVICE_KEY_WANTED:
+            return {}
+        try:
+            key = self.store.first_node_key(node_id)
+        except (AccountsError, sqlite3.Error) as error:
+            LOG.warning(f"A paired node got no service key: {error}")
+            return {}
+        return {SERVICE_KEY: key} if key else {}
 
     def _complete_verified_request(
         self, fields: Mapping[str, object], row: sqlite3.Row, record: dict[str, Any], host_key: str
