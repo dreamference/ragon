@@ -62,8 +62,8 @@ class Window {
 
   async close(): Promise<void> {
     if (!this.server.running) return;
-    this.server.stop();
-    await this.end;
+    // Resolves once the child has closed, which is after `end`: only then may its home go (#4708).
+    await this.server.stop();
   }
 
   /** Starts a chat in `cwd` as Work does for a first message that names the browser, and says `text` in it. */

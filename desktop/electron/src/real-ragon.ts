@@ -173,6 +173,37 @@ export function packagedAppExecutable(outDir: string, env: NodeJS.ProcessEnv = p
 }
 
 /**
+ * Removes a scratch home that a program may still be writing into: a `ragon desk look-hook` outlives the
+ * server that started it by a moment and makes `.ragon/desk` again (#4708). The WHOLE removal is repeated
+ * (`rmSync`'s own retries repeat only the rmdir, not the emptying) until the home is gone and has stayed
+ * gone for `quietMs`, all within `limitMs`; else it throws. (`rmSync`'s ten retries gave up after 16.5 s.)
+ */
+export async function removeHome(home: string, { quietMs = 300, limitMs = 30_000 } = {}): Promise<void> {
+  const end = Date.now() + limitMs;
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  for (;;) {
+    let why: unknown = "a program makes it again";
+    try {
+      fs.rmSync(home, { recursive: true, force: true });
+      const quiet = Date.now() + quietMs;
+      while (!fs.existsSync(home)) {
+        const now = Date.now();
+        if (now >= end) {
+          why = "the limit came before it had stayed away long enough";
+          break;
+        }
+        if (now >= quiet) return;
+        await pause(20);
+      }
+    } catch (error) {
+      why = error;
+    }
+    if (Date.now() >= end) throw new Error(`the scratch home ${home} could not be removed in ${limitMs} ms`, { cause: why });
+    await pause(50);
+  }
+}
+
+/**
  * Runs `body` with the process's environment isolated from this machine's own Ragon settings (a
  * scratch HOME and CODEX_HOME, no level or config path set), as the launcher would see a fresh user.
  */
@@ -204,7 +235,7 @@ export async function withCleanHome<T>(body: (home: string) => Promise<T>): Prom
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
-    fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    await removeHome(home);
   }
 }
 

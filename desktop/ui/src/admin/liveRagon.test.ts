@@ -46,5 +46,5 @@ describe("the ragon a live test runs", () => {
   // Only a checkout with its Git directory can tell its key; an exported tree skips every installed build.
   it.runIf(fs.existsSync(path.resolve(__dirname, "../../../../.git")))("reads this checkout's build key", () => {
     expect(checkoutKey()).toMatch(/^[0-9a-f]{12}-[0-9a-f]{12}$/);
-  });
+  }, 60_000); // Above the 30 s that `checkoutKey` gives the Python and Git it starts.
 });

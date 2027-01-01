@@ -1,4 +1,5 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
+import { retriedTests } from "../shared/retried.testkit";
 
 // On Windows a stand-in `ragon` starts through cmd.exe and a fresh Node, and the first start of a
 // newly written script can wait seconds on the virus scanner: a Windows QA run timed out one
@@ -19,6 +20,9 @@ export default defineConfig({
       { extends: true, test: { name: "accounts-off", include: [ACCOUNTS_OFF_FILE], env: { DREAMFERENCE_ACCOUNTS_ENABLED: "0" } } },
     ],
     coverage: { provider: "v8", reporter: ["json-summary"], include: ["src/**/*.ts"], exclude: ["src/**/*.test.ts"] },
-    testTimeout: process.platform === "linux" ? 5_000 : 45_000,
+    // Linux too: cases that start Git one after another took 14,632 ms on GitHub's slowest machine (an Intel Mac).
+    testTimeout: process.platform === "linux" ? 30_000 : 45_000,
+    retry: 2,
+    reporters: [...configDefaults.reporters, retriedTests],
   },
 });

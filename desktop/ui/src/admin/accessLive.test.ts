@@ -145,7 +145,8 @@ async function until(check: () => boolean | Promise<boolean>, what: string): Pro
   throw new Error(`timed out waiting for ${what}`);
 }
 
-describe.skipIf(!RAGON)("ragon web's browser sign-in against a live server", () => {
+// No second try: the cases share one server, its home and the browser's cookies, so it could pass on what the first left.
+describe.skipIf(!RAGON)("ragon web's browser sign-in against a live server", { retry: 0 }, () => {
   beforeAll(async () => {
     home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), ".ragon-web-live-")));
     fs.mkdirSync(path.join(home, ".ragon"));

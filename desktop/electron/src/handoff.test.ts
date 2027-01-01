@@ -19,14 +19,25 @@ vi.mock("../../shared/server", async (original) => {
   return { ...real, runProgram };
 });
 
+// For the cases that hand over and take back a whole chat, each with dozens of Git commands one after another: 14,632 ms
+// of the 20 s they had, on GitHub's Intel Mac (#2285).
+const WHOLE_HANDOFF = 60_000;
+
 const cleanup: string[] = [];
-const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: gitEnv() }).trim();
+// Git's own upkeep runs on in the background after a commit and writes into `.git` while the clean-up removes it (#2285).
+const UPKEEP_OFF = { maintenance: "maintenance.auto=false", gc: "gc.auto=0" };
+const run = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", UPKEEP_OFF.maintenance, "-c", UPKEEP_OFF.gc, ...args], { cwd, encoding: "utf8", env: gitEnv() }).trim();
 const write = (dir: string, name: string, data: string | Buffer) => fs.writeFileSync(path.join(dir, name), data);
 
 afterEach(() => {
   // macOS can still be writing under .git when the test ends: try again instead of failing on it.
   for (const root of cleanup.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
+
+/** Turns the upkeep off in the repository itself too: the handoff under test starts Git there on its own. */
+function withoutUpkeep(repo: string) {
+  for (const setting of Object.values(UPKEEP_OFF)) run(repo, "config", ...setting.split("="));
+}
 
 function setup() {
   // `native`: Windows may give the temporary folder by its short name (RUNNER~1), and the app names the long one.
@@ -35,6 +46,7 @@ function setup() {
   const seed = path.join(root, "origin");
   fs.mkdirSync(seed);
   run(seed, "init", "-q", "-b", "main");
+  withoutUpkeep(seed);
   run(seed, "config", "user.name", "Handoff Test");
   run(seed, "config", "user.email", "handoff@example.invalid");
   fs.mkdirSync(path.join(seed, "app"));
@@ -46,6 +58,7 @@ function setup() {
   const checkouts = ["source", "destination"].map((name) => {
     run(root, "clone", "-q", "--no-local", seed, name);
     const checkout = path.join(root, name);
+    withoutUpkeep(checkout);
     run(checkout, "config", "user.name", "Handoff Test");
     run(checkout, "config", "user.email", "handoff@example.invalid");
     return checkout;
@@ -256,7 +269,7 @@ describe("cross-computer chat handoff", () => {
     expect(run(a, "rev-parse", "HEAD")).toBe(run(b, "rev-parse", "HEAD"));
     expect(run(a, "diff")).toContain("+returned with more changes");
     expect(fs.readFileSync(path.join(subA, "image.bin"))).toEqual(binary);
-  }, 20_000);
+  }, WHOLE_HANDOFF);
 
   it.each(["merge", "rebase", "cherry-pick", "revert"])("refuses a resolved but uncommitted %s and keeps its state", async (operation) => {
     const { root, a, subA, file } = setup();
@@ -585,7 +598,7 @@ describe("cross-computer chat handoff", () => {
         for (const [name, content] of Object.entries(staged)) expect(run(b, "show", ":" + name)).toBe(content);
         expect([fromGit(b, "app/code.txt"), fromGit(b, "app/gone.txt"), fs.existsSync(path.join(b, "app/new.txt"))]).toEqual(["original\n", "to be removed\n", false]);
       }
-    }, 30_000);
+    }, 2 * WHOLE_HANDOFF); // Two of them, one after the other: over the 30 s it had on a busy Mac (#2285).
 
     it.each([
       { work: "saved again", meanwhile: (b: string) => write(b, "app/code.txt", "B\n"), saved: { "app/code.txt": "B\n" }, staged: {} },
@@ -619,7 +632,7 @@ describe("cross-computer chat handoff", () => {
         expect(run(b, "rev-parse", "HEAD")).toBe(sent);
         expect(run(b, "branch", "--show-current")).toBe(fresh ? "incoming" : "main");
       }
-    }, 30_000);
+    }, 2 * WHOLE_HANDOFF); // Two of them, one after the other: over the 30 s it had on a busy Mac (#2285).
 
     it("takes nothing out when a handed-off file was saved in the second of the import, with the same size", async () => {
       const saved = fresh ? "PENDING on the source\n" : "COMMITTED on the source\n";
@@ -636,7 +649,7 @@ describe("cross-computer chat handoff", () => {
       });
       expect(error).toContain("without losing work saved there meanwhile");
       expect(text(b, "app/code.txt")).toBe(saved);
-    }, 20_000);
+    }, WHOLE_HANDOFF);
 
     it("takes nothing out when a commit was made", async () => {
       const { b, sent, error } = await failed((checkout) => {
@@ -645,26 +658,26 @@ describe("cross-computer chat handoff", () => {
       });
       expect(error).toContain("without losing work saved there meanwhile");
       expect(run(b, "log", "-1", "--format=%s %P")).toBe("Destination commit " + sent);
-    }, 20_000);
+    }, WHOLE_HANDOFF);
 
     it("takes nothing out when the person switched to another branch", async () => {
       const { b, sent, error } = await failed((checkout) => run(checkout, "switch", "-qc", "elsewhere"));
       expect(error).toContain("without losing work saved there meanwhile");
       expect([run(b, "branch", "--show-current"), run(b, "rev-parse", "HEAD")]).toEqual(["elsewhere", sent]);
-    }, 20_000);
+    }, WHOLE_HANDOFF);
 
     it.runIf(fresh)("takes nothing out when the branch to go back to moved", async () => {
       const { b, sent, error } = await failed((checkout) => run(checkout, "update-ref", "refs/heads/main", "HEAD"));
       expect(error).toContain("without losing work saved there meanwhile");
       expect([run(b, "branch", "--show-current"), run(b, "rev-parse", "main")]).toEqual(["incoming", sent]);
-    }, 20_000);
+    }, WHOLE_HANDOFF);
 
     it("goes back to a checkout without a branch", async () => {
       const { b, before, error } = await failed((checkout) => write(checkout, "other/code.txt", "B\n"), false, (checkout) => run(checkout, "switch", "-q", "--detach"));
       expect(error).toBe("Synthetic resume failure");
       expect([run(b, "branch", "--show-current"), run(b, "rev-parse", "HEAD"), run(b, "rev-parse", "main")]).toEqual(["", before, before]);
       expect(run(b, "status", "--porcelain")).toBe("M other/code.txt");
-    }, 20_000);
+    }, WHOLE_HANDOFF);
   });
 
   // Every state a file can be in here while the app-server is asked, for every way a handoff can touch it:
