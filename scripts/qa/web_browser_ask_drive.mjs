@@ -388,11 +388,12 @@ try {
   await openThread(parent);
   await expectAnswer("WORK_SHARED_6895", "WORK-SHARED-6895");
   await expectAnswer("WORK_PARENT_6895", "WORK-PARENT-6895");
-  const parentDistinct = await page.getByText("WORK_CHILD_6895", { exact: true }).count() === 0;
+  const historyUserMessage = (text) => page.locator(".turn .item.user").and(page.getByText(text, { exact: true }));
+  const parentDistinct = await historyUserMessage("WORK_CHILD_6895").count() === 0;
   await openThread(child);
   await expectAnswer("WORK_SHARED_6895", "WORK-SHARED-6895");
   await expectAnswer("WORK_CHILD_6895", "WORK-CHILD-6895");
-  const childDistinct = await page.getByText("WORK_PARENT_6895", { exact: true }).count() === 0;
+  const childDistinct = await historyUserMessage("WORK_PARENT_6895").count() === 0;
   check("6895 Work fork and parent keep separate histories",
     Boolean(parent && child && parent !== child && forkHistory && parentDistinct && childDistinct));
 
