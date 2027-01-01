@@ -246,6 +246,7 @@ if "ragon-admin server start" in words:
 
     sys.addaudithook(host_model_port_is_busy)
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
+    from dreamference.config.port_claim import PortClaim
     from dreamference.hardware import model_disk_check
     from dreamference.hardware.hardware_manager import HardwareManager
     from dreamference.hardware.release_asset_downloader import ReleaseAssetDownloader
@@ -258,6 +259,8 @@ if "ragon-admin server start" in words:
     import dreamference.hardware
     from dreamference.node.node_job import NodeJob
 
+    # The test Docker owns no host sockets. Keep the port preflight inside that fixture too.
+    PortClaim.taken = staticmethod(lambda address, port: False)
     NodeJob.node_airgap_level = classmethod(lambda cls: "off")
     dreamference.hardware.download_model = lambda *args, **kwargs: None
     box = HardwareTelemetry(is_gb10=True, gpu_name="NVIDIA GB10", driver_version="0", arch="aarch64",
@@ -351,7 +354,6 @@ def test_an_update_that_leaves_the_old_server_running_says_that_its_guard_is_los
     assert not (home / ".local/state/ragon/containers" / f"{NAME}.cid").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7138: the simulated startup checks the host port")
 def test_an_update_that_starts_the_server_again_guards_it_and_says_nothing(old_node):
     home, install = old_node
     options = [option for option in INSTALL_OPTIONS if option != "--no-model"]
