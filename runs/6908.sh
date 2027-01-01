@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tracker #6908, adopted-generation desktop handover.
-# est_minutes=5 needs=none platform=linux,mac,windows scope=shared kit=none tools=git,node,npm,cargo
+# Tracker #6908, adopted-generation desktop handover. On Linux also with two packaged apps: the handover at the
+# real paths, `ragon update` from one to the next, and what the update says about an app that is open.
+# est_minutes=60 needs=none platform=linux,mac,windows scope=shared kit=none tools=git,node,npm,cargo
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6908 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
@@ -20,4 +21,91 @@ npx --no-install vitest run --maxWorkers=4 --reporter=default --reporter=json \
     --outputFile.json="$RUN_EVIDENCE/desktop-rescue-6908.json" \
     src/installed-version.test.ts -t 'starts the adopted desktop generation'
 expect_vitest_passes "$RUN_EVIDENCE/desktop-rescue-6908.json" 1 'starts the adopted desktop generation'
+if [[ $RUN_PLATFORM != linux ]]; then
+    finish_run
+    exit 0
+fi
+
+for tool in python3 bwrap dpkg-deb ssh-keygen ssh curl; do
+    command -v "$tool" > /dev/null || block_run "no $tool"
+done
+private=(bwrap --dev-bind / / --unshare-pid --unshare-net --proc /proc)
+"${private[@]}" true || block_run 'no unprivileged namespaces'
+
+cd "$fixture"
+cargo build --locked -j "${CARGO_BUILD_JOBS:-4}" --manifest-path "$src/ragon-rs/update-rollback/Cargo.toml" \
+    --target-dir "$fixture/target" --bin ragon-rescue
+rm -rf -- "$src"
+# A launcher takes a release from this machine only with the test feature `standin-release`; no release has it.
+export_codex
+prepare_run_python
+new=$(PYTHONPATH="$fixture/source" python3 -c 'import dreamference; print(dreamference.__version__)')
+old=0.8.9
+cd "$fixture/src/codex-rs"
+probe=update::e2e::an_update_tells_a_failed_look_for_the_app_from_an_open_app
+cargo test --release -p ragon-launcher --lib -- --exact "$probe" > "$RUN_EVIDENCE/app-probe.log" 2>&1 ||
+    { tail -n 40 "$RUN_EVIDENCE/app-probe.log"; exit 1; }
+expect_cargo_pass "$RUN_EVIDENCE/app-probe.log" "$probe"
+resources="$fixture/source/desktop/electron/resources"
+mkdir -p "$resources" "$fixture/kit"
+cargo build --release -p codex-code-mode-host --bin codex-code-mode-host > "$RUN_EVIDENCE/helper.log" 2>&1
+cp target/release/codex-code-mode-host "$resources/"
+for version in "$old" "$new"; do
+    RAGON_VERSION=$version cargo build --release -p codex-cli --bin codex --features ragon-launcher/standin-release \
+        > "$RUN_EVIDENCE/launcher-$version.log" 2>&1
+    cp target/release/codex "$fixture/kit/ragon-$version"
+done
+
+cd "$fixture/source/desktop/ui"
+install_js > "$RUN_EVIDENCE/ui-deps.log" 2>&1
+cd "$fixture/source/desktop/electron"
+npm ci --no-audit --no-fund > "$RUN_EVIDENCE/electron-deps.log" 2>&1
+node node_modules/electron/install.js
+for version in "$old" "$new"; do
+    cp "$fixture/kit/ragon-$version" "$resources/ragon"
+    RAGON_VERSION=$version npm run package > "$RUN_EVIDENCE/package-$version.log" 2>&1
+    name=new
+    [[ $version == "$old" ]] && name=old
+    mv out/Ragon-linux-* "$fixture/kit/$name"
+done
+
+# A screen of its own, and no Chromium sandbox inside another namespace.
+prepare_linux_desktop_runtime "$fixture/kit/new/Ragon"
+export RAGON_E2E_APP_ARGS=--no-sandbox
+playwright=(env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS xvfb-run -a npx --no-install playwright test -c e2e/playwright.config.ts --workers=1 --retries=0 --reporter=list)
+
+# The set-up's own paths belong to root, so the handover gets a file tree where this user is root and that
+# holds them: nothing is written to /usr or /var of the machine.
+rescue="$fixture/rescue"
+(umask 022; mkdir "$rescue"; RAGON_DESKTOP_RESCUE_FIXTURE="$rescue" "$RAGON_DESKTOP_RESCUE_BIN" --prepare-desktop) \
+    > "$fixture/rescue.json"
+generation=$(python3 -c 'import json, os, sys; print(os.path.relpath(os.path.dirname(json.load(sys.stdin)[1]), sys.argv[1]))' \
+    "$rescue/generations" < "$fixture/rescue.json")
+rm -rf -- "$rescue/old app" "$rescue/generations/$generation"
+cp -a "$fixture/kit/old" "$rescue/old app"
+cp -a "$fixture/kit/new" "$rescue/generations/$generation"
+cp "$fixture/target/debug/ragon-rescue" "$rescue/generations/"
+chmod -R go-w "$rescue"
+tree=(bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --unshare-net --tmpfs /)
+for entry in /* /usr/* /usr/local/* /usr/local/lib/*; do
+    case "$entry" in
+        /usr|/usr/local|/usr/local/lib) tree+=(--dir "$entry") ;;
+        /proc|/dev|/tmp|/var|/usr/local/lib/ragon-generations|*'*') ;;
+        *) if [[ -L $entry ]]; then tree+=(--symlink "$(readlink "$entry")" "$entry"); else tree+=(--ro-bind "$entry" "$entry"); fi ;;
+    esac
+done
+tree+=(--proc /proc --dev-bind /dev /dev --tmpfs /tmp --dir /var --dir /var/lib --tmpfs /var/tmp --bind "$fixture" "$fixture"
+    --bind "$RUN_EVIDENCE" "$RUN_EVIDENCE" --bind "$rescue/state" /var/lib/ragon-update
+    --bind "$rescue/generations" /usr/local/lib/ragon-generations --chdir "$PWD")
+RAGON_PACKAGED_START_APP="$rescue/old app/Ragon" \
+    RAGON_PACKAGED_START_ACTIVE="/usr/local/lib/ragon-generations/$generation/Ragon" \
+    "${tree[@]}" "${playwright[@]}" --output="$RUN_EVIDENCE/packaged-start" packaged-start 2>&1 |
+    tee "$RUN_EVIDENCE/packaged-start.log"
+expect_playwright_passes "$RUN_EVIDENCE/packaged-start.log" 1
+
+# `ragon update` asks for any running `Ragon`, so it gets its own process list; and only this machine's network.
+PYTHONPATH="$fixture/source" RAGON_E2E_ACCOUNTS_PYTHON="$RUN_PYTHON" RAGON_UPGRADE_E2E_KIT="$fixture/kit" \
+    "${private[@]}" "${playwright[@]}" --output="$RUN_EVIDENCE/app-upgrade" app-upgrade 2>&1 |
+    tee "$RUN_EVIDENCE/app-upgrade.log"
+expect_playwright_passes "$RUN_EVIDENCE/app-upgrade.log" 1
 finish_run

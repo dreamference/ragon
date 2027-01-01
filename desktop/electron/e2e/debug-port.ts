@@ -126,7 +126,8 @@ export function versionLine(output: string): string {
 
 /** The app's own `--version` line (`Ragon <version>`, what the About panel shows). */
 export function appVersionLine(exe: string): string {
-  return versionLine(execFileSync(exe, ["--version"], { encoding: "utf8", timeout: 30_000 }));
+  const extraArgs = (process.env.RAGON_E2E_APP_ARGS ?? "").split(/\s+/).filter(Boolean);
+  return versionLine(execFileSync(exe, ["--version", ...extraArgs], { encoding: "utf8", timeout: 30_000 }));
 }
 
 export interface DrivenApp {
