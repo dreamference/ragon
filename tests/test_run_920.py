@@ -144,7 +144,7 @@ def run_sh(tmp_path, engine, on_amd, on_nvidia):
 def test_windows_names_the_card_by_what_the_engine_loaded(tmp_path, module, expected):
     script = f"""
 function Invoke-RestMethod {{ [pscustomobject]@{{ data = @([pscustomobject]@{{ owned_by = 'ragon-engine' }}) }} }}
-function Get-NetTCPConnection {{ [pscustomobject]@{{ OwningProcess = 4 }} }}
+function Get-NetTCPConnection {{ [pscustomobject]@{{ LocalAddress = '127.0.0.1'; OwningProcess = 4 }} }}
 function Get-Process {{ [pscustomobject]@{{ Modules = @([pscustomobject]@{{ ModuleName = '{module}' }}) }} }}
 . '{ROOT / "runs" / "920.ps1"}'
 exit $LASTEXITCODE
@@ -231,4 +231,25 @@ def test_the_windows_amd_proof_gives_a_receipt_for_its_own_issue(tmp_path):
 @NEEDS_PWSH
 def test_the_windows_amd_proof_gives_no_receipt_on_another_card(tmp_path):
     code, said = run_windows(tmp_path, "6929.ps1", [("127.0.0.1", 4, "nvcuda.dll")])
+    assert code == 75 and "BLOCKED: " in said and "RUN-RESULT" not in said, said
+
+
+@NEEDS_PWSH
+def test_the_windows_amd_proof_uses_the_loopback_owner_and_isolates_evidence(tmp_path):
+    owners = [
+        ("127.0.0.2", 5, "nvcuda.dll"),
+        ("127.0.0.1", 4, "amdhip64_7.dll"),
+    ]
+    evidence = tmp_path / "evidence"
+    for name in ("first", "second"):
+        code, said = run_windows(tmp_path, "6929.ps1", owners, name)
+        assert code == 7 and "RUN-RESULT issue=6929 result=PASS" in said, said
+    runs = list(evidence.glob("run-*/run.log"))
+    assert len(runs) == 2, runs
+
+    wrong = [
+        ("127.0.0.2", 5, "amdhip64_7.dll"),
+        ("127.0.0.1", 4, "nvcuda.dll"),
+    ]
+    code, said = run_windows(tmp_path, "6929.ps1", wrong, "wrong")
     assert code == 75 and "BLOCKED: " in said and "RUN-RESULT" not in said, said

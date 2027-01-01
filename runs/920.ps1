@@ -23,8 +23,14 @@ if (!$engine) {
 # The platform by its name in the public table: the card whose library this engine has loaded.
 $loaded = @()
 try {
-    $owner = @(Get-NetTCPConnection -State Listen -LocalPort $engine | ForEach-Object { $_.OwningProcess })[0]
-    $loaded = @((Get-Process -Id $owner).Modules | ForEach-Object { $_.ModuleName })
+    # The owner of the address that is asked, 127.0.0.1; a listener for every address only where that has none.
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $engine)
+    foreach ($address in '127.0.0.1', '0.0.0.0', '::') {
+        $owners = @($listeners | Where-Object { $_.LocalAddress -ceq $address } | ForEach-Object { $_.OwningProcess } |
+            Sort-Object -Unique)
+        if ($owners.Count) { break }
+    }
+    if ($owners.Count -eq 1) { $loaded = @((Get-Process -Id $owners[0]).Modules | ForEach-Object { $_.ModuleName }) }
 } catch { Write-Output "The engine's process cannot be read: $_" }
 $proven = @(
     if ($loaded -match '^amdhip64') { 'windows-amd' }
@@ -41,6 +47,8 @@ if ($WindowsAmdProof -and $proven[0] -cne 'windows-amd') {
 }
 $issue = if ($WindowsAmdProof) { '6929' } else { '920' }
 Invoke-IssueRun $issue 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=model' {
+    # Two runs at once may be given one folder: each keeps its files in its own.
+    $evidence = (New-Item -ItemType Directory -Path (Join-Path $evidence "run-$([guid]::NewGuid())")).FullName
     $checkout = Copy-RunSource @('dreamference', 'tests/fixtures', 'tests/claude_api', 'scripts', 'runs/920.py', 'pyproject.toml')
     $python = if ($env:RUN_PYTHON) { $env:RUN_PYTHON } else { 'python3' }
     Invoke-Logged 'venv.log' $python @('-m', 'venv', (Join-Path $fixture 'venv'))
