@@ -32,13 +32,20 @@ struct NodeStore {
 impl EngineCtx {
     /// Keys are indexed by engine ID. Additional credentials may use a documented secondary name.
     pub fn new(keys: BTreeMap<String, String>) -> Result<Self, reqwest::Error> {
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(2))
-            .timeout(Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .pool_max_idle_per_host(2)
-            .build()?;
+        let builder = || {
+            Client::builder()
+                .connect_timeout(Duration::from_secs(2))
+                .timeout(Duration::from_secs(5))
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .pool_max_idle_per_host(2)
+        };
+        let client = builder().build();
+        // reqwest gives up on a computer's list with nothing usable in it. The built-in
+        // authorities do without one.
+        #[cfg(not(windows))]
+        let client = client.or_else(|_| builder().tls_built_in_native_certs(false).build());
+        let client = client?;
         Ok(Self {
             client,
             keys: Arc::new(keys),
