@@ -344,9 +344,21 @@ class MatrixHomeserver:
     def stop_overlay(cls) -> bool:
         """Disable the Matrix TLS unit and report whether systemd confirmed it."""
         done = cls._run(["systemctl", "--user", "disable", "--now", TLS_SERVICE_UNIT], timeout=60)
-        if done.returncode != 0:
-            _say(f"⚠️  Could not disable {TLS_SERVICE_UNIT}: {done.stderr.strip()}")
-        return done.returncode == 0
+        if done.returncode == 0:
+            return True
+        unit = pathlib.Path(cls.unit_dir()) / TLS_SERVICE_UNIT
+        if not unit.exists() and not unit.is_symlink():
+            state = cls._run(
+                ["systemctl", "--user", "show", "--property=LoadState,ActiveState", TLS_SERVICE_UNIT],
+                timeout=60,
+            )
+            if state.returncode == 0 and set(state.stdout.splitlines()) == {
+                "LoadState=not-found",
+                "ActiveState=inactive",
+            }:
+                return True
+        _say(f"⚠️  Could not disable {TLS_SERVICE_UNIT}: {done.stderr.strip()}")
+        return False
 
     # -- Docker ---------------------------------------------------------------------------------
 
