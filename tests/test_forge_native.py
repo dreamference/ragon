@@ -383,7 +383,6 @@ def test_pe_normalize_main_rewrites_the_file_in_place_and_refuses_wrong_argument
 
 @pytest.mark.skipif(sys.platform == "win32", reason="forge/windows stage.sh is a POSIX bash script")
 @pytest.mark.skipif(shutil.which("sha256sum") is None, reason="Forge staging uses sha256sum")
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6700: host bypasses proxy")
 def test_stage_refuses_an_unknown_target_a_missing_forgejo_and_a_wrong_zip_sum(tmp_path):
     forgejo = tmp_path / "forgejo.exe"
     forgejo.write_text("forgejo", encoding="utf-8")
@@ -409,8 +408,8 @@ def test_stage_refuses_an_unknown_target_a_missing_forgejo_and_a_wrong_zip_sum(t
         "RAGON_FORGE_PIN": str(fake_pin),
         "MINGIT_CACHE": str(cache),
         "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
-        "NO_PROXY": "*",
-        "no_proxy": "*",
+        "NO_PROXY": "",
+        "no_proxy": "",
         "HTTPS_PROXY": "http://127.0.0.1:9",
         "https_proxy": "http://127.0.0.1:9",
     }
