@@ -361,6 +361,22 @@ impl Node {
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
 
+    /// The next question for a browser's sign-in waits until the sender is gone.
+    fn hold_sign_in_check(&self) -> oneshot::Sender<()> {
+        let (release, held) = oneshot::channel();
+        *self.world.held_browsers.lock().unwrap() = Some(held);
+        release
+    }
+
+    /// Moves the clock to the next regular check of the sign-ins, and waits until it asks.
+    async fn sign_in_check_falls_due(&self) {
+        let before = self.world.asked_browsers.load(Ordering::SeqCst);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        tokio::time::resume();
+        until("the sign-in is asked for", || self.world.asked_browsers.load(Ordering::SeqCst) > before).await;
+    }
+
     /// A turn on h1 that starts `wait_s` from now and takes a second is told.
     async fn tells_a_turn_after(&mut self, wait_s: u64) {
         tokio::time::sleep(Duration::from_secs(wait_s)).await;
@@ -636,6 +652,61 @@ async fn a_listener_that_ends_is_replaced_soon() {
     node.world.host.says.send(Value::Null).unwrap();
     node.tells_a_turn_after(6).await;
     assert_eq!(node.world.attached.lock().unwrap().len(), 2);
+}
+
+/// Switched off until the listener has stopped, and on again while the accounts service, asked for the
+/// browser's sign-in, does not answer: a turn on the linked host is told meanwhile.
+#[tokio::test]
+async fn a_slow_sign_in_check_after_switching_on_loses_no_turn() {
+    let mut node = Node::listening().await;
+    node.switch("false");
+    until("switched off, it stops listening", || node.world.host.says.receiver_count() == 0).await;
+    let _release = node.hold_sign_in_check();
+    let before = node.world.asked_browsers.load(Ordering::SeqCst);
+    node.switch("true");
+    until("the sign-in is asked for", || node.world.asked_browsers.load(Ordering::SeqCst) > before).await;
+    node.tells_a_turn_after(12).await;
+}
+
+/// The connection to the linked host ends while the accounts service does not answer.
+#[tokio::test]
+async fn a_listener_that_ends_during_a_slow_sign_in_check_is_replaced_soon() {
+    let mut node = Node::settled().await;
+    let _release = node.hold_sign_in_check();
+    node.sign_in_check_falls_due().await;
+    node.world.host.says.send(Value::Null).unwrap();
+    node.tells_a_turn_after(6).await;
+}
+
+/// A check that is still waited for when it is switched off and on is not joined by a second one; the
+/// next one comes when it is over.
+#[tokio::test]
+async fn the_sign_ins_are_checked_once_at_a_time() {
+    let node = Node::settled().await;
+    let release = node.hold_sign_in_check();
+    node.sign_in_check_falls_due().await;
+    let asked = || node.world.asked_browsers.load(Ordering::SeqCst);
+    let before = asked();
+    node.switch("false");
+    until("switched off, it stops listening", || node.world.host.says.receiver_count() == 0).await;
+    node.switch("true");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(asked(), before, "a second check beside the one that is waited for");
+    drop(release);
+    until("the check after the switch", || asked() > before).await;
+}
+
+/// A browser that was signed out is forgotten by the regular check alone, with no message to send: then
+/// nobody asks, and the listening stops.
+#[tokio::test]
+async fn a_signed_out_browser_ends_the_listening() {
+    let node = Node::settled().await;
+    node.world.browsers.lock().unwrap().as_mut().unwrap().clear();
+    node.sign_in_check_falls_due().await;
+    until("it stops listening", || node.world.host.says.receiver_count() == 0).await;
+    let attached = node.world.attached.lock().unwrap().len();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(node.world.attached.lock().unwrap().len(), attached, "it listens again");
 }
 
 /// A host the gate lists and cannot reach is tried at the slow pace once the switch is long past.
