@@ -10,9 +10,10 @@ rsync -a --delete --exclude node_modules --exclude .vite --exclude out --exclude
 ssh "$HOST" "mkdir -p ragon-rs/web"; rsync -a "$ROOT/ragon-rs/web/policy.json" $HOST:ragon-rs/web/
 ssh "$HOST" "bash -s" <<R
 set -e; cd shots-app
-mkdir -p ~/shots-node; npm i --silent --prefix ~/shots-node node@22 npm@11
-export PATH=\$HOME/shots-node/node_modules/node/bin:\$HOME/shots-node/node_modules/.bin:\$PATH
-for d in ui electron; do (cd \$d; [ -d node_modules ] || npm ci --silent); done
+node_package="node-linux-\$(node -p 'process.arch')"
+mkdir -p ~/shots-node; npm i --ignore-scripts --silent --prefix ~/shots-node "\$node_package@22" npm@11
+export PATH=\$HOME/shots-node/node_modules/\$node_package/bin:\$HOME/shots-node/node_modules/.bin:\$PATH
+for d in ui electron; do (cd \$d; [ -d node_modules ] || npm ci --ignore-scripts --silent); done
 cd electron; rm -rf .vite out; npm run package >/tmp/shots-package.log 2>&1 || { tail -20 /tmp/shots-package.log; exit 1; }
 rm -rf ../../shots-app-out; SHOTS_OUT=\$HOME/shots-app-out SHOTS_LABEL='$LABEL' E2E_HEADLESS=1 DISPLAY=:0 npx playwright test -c e2e/playwright.config.ts admin-style-shots 2>&1 | tail -15
 R

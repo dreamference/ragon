@@ -3657,3 +3657,8 @@
 /ide/vscode/.npmrc @dreamference/desktop
 /ide/vscode/scripts/setup-signer.cjs @dreamference/desktop
 /.github/dependency-count-approvals.json @dreamference/security
+/tests/claude_sessions/.npmrc @dreamference/quality
+/tests/client_smokes/.npmrc @dreamference/quality
+/tests/vendor_sdks/.npmrc @dreamference/quality
+/tests/dependency_counts_baseline.json @dreamference/quality
+/scripts/dependency_counts.py @dreamference/quality

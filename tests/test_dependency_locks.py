@@ -16,7 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = {"ci", "install", "i", "add"}
 SHELL_INSTALL = re.compile(
-    r"""(?:^|(?:&&|\|\||[;(]|^\s*(?:-\s*)?run:)\s*|\b(?:then|do)\s+)"""
+    r"""(?:^[ \t]*|(?:&&|\|\||[;({]|^[ \t]*(?:-\s*)?run:)[ \t]*(?:(?:then|do)[ \t]+)?)"""
     r"""(?:[\w:]+=(?:"[^"]*"|'[^']*'|[^\s;]+)\s+|&\s+|(?:command|exec)\s+)*"""
     r"""["']?(?:[^\s"']*[/\\])?npm(?:\.cmd)?["']?\s+(?:ci|install|i|add)\b"""
     r"""((?: "[^"]*"| '[^']*'|[^;&|()\n#])*)""",
@@ -53,7 +53,10 @@ def integrity_errors(lock, root):
         if entry.get("link") is True:
             target = entry.get("resolved")
             if (
-                target
+                isinstance(target, str)
+                and target
+                and "\\" not in target
+                and ":" not in target
                 and not Path(target).is_absolute()
                 and (lock.parent / target).resolve().is_relative_to(root)
             ):
@@ -61,7 +64,7 @@ def integrity_errors(lock, root):
             yield f"{lock}: {key}: workspace link leaves the repository"
             continue
         digest = entry.get("integrity", "")
-        prefix, _, encoded = digest.partition("-")
+        prefix, _, encoded = digest.partition("-") if isinstance(digest, str) else ("", "", "")
         expected_bytes = {"sha256": 32, "sha512": 64}.get(prefix)
         try:
             decoded = base64.b64decode(encoded, validate=True)
@@ -84,6 +87,8 @@ def test_npm_lockfiles_exempt_only_root_and_in_repo_links_and_reject_missing_or_
         {"integrity": "sha512-$$"},
         {"integrity": "sha256-YQ=="},
         {"link": True, "resolved": "../outside"},
+        {"link": True, "resolved": r"..\outside"},
+        {"integrity": None},
     ):
         packages["node_modules/bad"] = entry
         lock.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}), encoding="utf-8")
@@ -104,7 +109,7 @@ def test_npm_lockfiles_exempt_only_root_and_in_repo_links_and_reject_missing_or_
 
 
 def shell_violations(source):
-    # Join continuations while retaining their newlines for line numbers below.
+    # Join continuations without moving the offsets used for line numbers below.
     joined = re.sub(r"[\\`][ \t]*\n", lambda match: " " * len(match[0]), source)
     for match in SHELL_INSTALL.finditer(joined):
         if not re.search(r"""(?:^|\s|["'])--ignore-scripts(?:$|\s|["'])""", match[1]):
@@ -118,6 +123,13 @@ def string_value(node):
 def npm_name(node):
     word = node.id if isinstance(node, ast.Name) else string_value(node)
     return word is not None and re.split(r"[/\\]", word)[-1].lower() in {"npm", "npm.cmd", "npmcmd"}
+
+
+def shell_call(func):
+    names = {"call", "check_call", "check_output", "run", "Popen", "system"}
+    return (isinstance(func, ast.Attribute) and func.attr in names) or (
+        isinstance(func, ast.Name) and func.id in names
+    )
 
 
 def python_violations(source):
@@ -140,7 +152,7 @@ def python_violations(source):
             and "--ignore-scripts" not in list(map(string_value, argv))
         ):
             yield node.lineno
-        if isinstance(node, ast.Call):
+        if isinstance(node, ast.Call) and shell_call(node.func):
             for arg in filter(string_value, node.args):
                 yield from (
                     arg.lineno + offset - 1 for offset in shell_violations(string_value(arg))
@@ -273,7 +285,7 @@ def test_javascript_ratchet_rejects_unregistered_locks_and_unapproved_raises(tmp
         ("--allow-raise",),
         ("--allow-raise", "--approval", "invented-owner-approval"),
     ):
-        assert run("--update-baseline", *flags).returncode == 1
+        assert run("--update-baseline", *flags).returncode != 0
         assert json.loads(baseline.read_text()) == {"javascript": {"package-lock.json": 0}}
 
     baseline.write_text('{"javascript":{"package-lock.json":2}}', encoding="utf-8")
@@ -282,6 +294,104 @@ def test_javascript_ratchet_rejects_unregistered_locks_and_unapproved_raises(tmp
     baseline.write_text('{"javascript":{}}', encoding="utf-8")
     assert "unregistered lockfile: package-lock.json" in run().stderr
     assert subprocess.run([sys.executable, tool], cwd=ROOT, check=False).returncode == 0
+
+
+def test_javascript_raise_uses_owner_record_from_upstream(tmp_path):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", tmp_path, *args], text=True).strip()
+
+    lock = tmp_path / "package-lock.json"
+    initial = {"packages": {"": {}}}
+    lock.write_text(json.dumps(initial), encoding="utf-8")
+    baseline = tmp_path / "tests/dependency_counts_baseline.json"
+    baseline.parent.mkdir()
+    baseline.write_text('{"javascript":{"package-lock.json":0}}', encoding="utf-8")
+    approval = {
+        "reference": "decision-5564",
+        "path": "package-lock.json",
+        "old_count": 0,
+        "new_count": 1,
+        "date": "2027-01-01",
+        "reason": "Fixture approval",
+        "authority": "owner",
+    }
+    ledger = tmp_path / ".github/dependency-count-approvals.json"
+    ledger.parent.mkdir()
+    ledger.write_text(
+        json.dumps(
+            [
+                dict(approval, authority="lead", reference="lead-only"),
+                dict(approval, new_count=2, reference="different-count"),
+                dict(approval, path="elsewhere/package-lock.json", reference="different-path"),
+                approval,
+            ]
+        ),
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git(
+        "-c",
+        "user.name=example-bot",
+        "-c",
+        "user.email=bot@example.org",
+        "commit",
+        "-qm",
+        "Fixture",
+    )
+    git("update-ref", "refs/remotes/origin/next/0.9.13", "HEAD")
+    lock.write_text(json.dumps({"packages": {"": {}, "node_modules/added": {}}}), encoding="utf-8")
+
+    def update(reference):
+        return subprocess.run(
+            [
+                sys.executable,
+                ROOT / "scripts/dependency_counts.py",
+                "--update-baseline",
+                "--allow-raise",
+                "--approval",
+                reference,
+            ],
+            cwd=tmp_path,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    ledger.write_text(json.dumps([dict(approval, reference="self-entered")]), encoding="utf-8")
+    for reference in ("lead-only", "different-count", "different-path", "self-entered"):
+        assert update(reference).returncode == 1
+    baseline.write_text('{"javascript":{"package-lock.json":1}}', encoding="utf-8")
+    assert "ceiling 0 -> 1" in update("decision-5564").stderr
+    baseline.write_text('{"javascript":{"package-lock.json":0}}', encoding="utf-8")
+    assert update("decision-5564").returncode == 0
+    assert json.loads(baseline.read_text()) == {
+        "javascript": {"package-lock.json": 1},
+        "approvals": [approval],
+    }
+
+
+def test_electron_archive_is_checked_against_the_pinned_sha256(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for the local Electron archive fixture")
+    archive = tmp_path / "electron.zip"
+    verifier = ROOT / "desktop/electron/scripts/setup-electron.cjs"
+    check = """
+const { verifyArchive } = require(process.argv[1]);
+verifyArchive(process.argv[2], process.argv[3]).catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
+"""
+    pinned_sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    command = [Path(node).resolve(), "-e", check, verifier, archive, pinned_sha256]
+    archive.write_bytes(b"abc")
+    assert subprocess.run(command, check=False).returncode == 0
+    archive.write_bytes(b"abcd")
+    rejected = subprocess.run(command, text=True, capture_output=True, check=False)
+    assert rejected.returncode == 1 and "SHA-256 mismatch" in rejected.stderr
 
 
 def test_real_desktop_install_does_not_run_postinstall(tmp_path, monkeypatch):

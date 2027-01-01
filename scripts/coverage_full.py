@@ -94,7 +94,7 @@ def measure_typescript(out: Path, workers: int) -> list[str]:
         summary.unlink(missing_ok=True)
         log = out / f"log/{reports.name}.log"
         if not (package / "node_modules").is_dir():
-            run(["npm", "ci", "--no-audit", "--no-fund"], package, log)
+            run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], package, log)
         argv = ["npx", "vitest", "run", "--coverage", "--coverage.reporter=json-summary"]
         argv += ["--coverage.reportOnFailure", f"--coverage.reportsDirectory={reports}"]
         run([*argv, f"--maxWorkers={workers}"], package, log)
