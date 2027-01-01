@@ -738,7 +738,9 @@ def test_late_gate_bind_failure_leaves_existing_shared_units_enabled(
     ("status", "names", "stopped"),
     [
         (0, "", True),
-        (0, "dreamference-gate-18001 dreamference-vllm-8000", True),
+        (0, "dreamference-vllm-8000", True),
+        # Its own gate, which docker did not stop.
+        (0, "dreamference-gate-18001 dreamference-vllm-8000", False),
         (0, "dreamference-gate-8000", False),
         (1, "", False),
     ],
@@ -754,7 +756,6 @@ def test_a_failed_start_stops_shared_units_only_as_the_last_gate(
     manager = VLLMServerManager()
     manager.watchdog = None
     monkeypatch.setattr(manager, "_disarm", lambda name: None)
-    monkeypatch.setattr(ModelGate, "stop", classmethod(lambda cls, port: None))
     for name in ("stop_accounts", "stop_web"):
         monkeypatch.setattr(
             ModelGate, name, classmethod(lambda cls, what=name: events.append(what))
@@ -857,7 +858,7 @@ class GateNode:
         status, stdout = 0, ""
         if verb == "ps":
             stdout = "\n".join(name for name, runs in self.running.items() if runs)
-        name = command[command.index("--name") + 1] if verb == "run" else command[-1]
+        name = command[command.index("--name") + 1] if "--name" in command else command[-1]
         if act := self.meanwhile.pop((verb, name), None):
             act()
         if (verb, name) in self.refused:
@@ -982,7 +983,75 @@ def test_a_slow_gate_listing_does_not_keep_another_gate_from_ending(monkeypatch,
     assert node.stopped == ["AccountsService", "GateWebService"]
 
 
-@pytest.mark.parametrize(("operation", "verb"), [("stop", "stop"), ("remove", "rm")])
+@pytest.mark.parametrize("operation", ["stop", "remove"])
+def test_a_start_that_waits_for_the_gates_does_not_keep_another_gate_from_ending(
+    monkeypatch, capsys, airgap_off, operation
+):
+    """One stop lists the gates, a gated start waits for it, and a third port ends meanwhile."""
+    from dreamference.vllm_server.model_gate import ModelGate
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+    from tests.test_model_gate import _quiet_start
+
+    starting = 18002
+    node = GateNode(monkeypatch)
+    starter = VLLMServerManager()
+    start, remove = ModelGate.start, ModelGate.remove
+    _quiet_start(monkeypatch, starter, gate_starts=True)
+    monkeypatch.setattr(subprocess, "run", node.docker)
+    monkeypatch.setattr(ModelGate, "start", start)
+    monkeypatch.setattr(ModelGate, "remove", remove)
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **_: SimpleNamespace(stdout=iter(())))
+    for name in ("start_accounts", "start_web", "follow_nodes", "stage_tls"):
+        monkeypatch.setattr(ModelGate, name, classmethod(lambda cls: None))
+    monkeypatch.setattr(ModelGate, "start_app_server", classmethod(lambda cls, port: None))
+    monkeypatch.setattr(ModelGate, "probe", classmethod(lambda cls, host, timeout=2.0: {}))
+    changing, waiting, settled = ModelGate.changing, threading.Event(), threading.Event()
+
+    def watched(cls, wait_s=None):
+        if wait_s is None:
+            waiting.set()
+        return changing(wait_s)
+
+    monkeypatch.setattr(ModelGate, "changing", classmethod(watched))
+
+    def end_sibling():
+        try:
+            if operation == "stop":
+                VLLMServerManager().stop_server(node.SIBLING)
+            else:
+                VLLMServerManager().remove_server(node.SIBLING)
+        finally:
+            settled.set()
+
+    with ThreadPoolExecutor(2) as others:
+        jobs = []
+
+        def list_slowly():
+            jobs.append(
+                others.submit(
+                    starter.start_server, model="qwen3.8-27b-nvfp4-dflash2", port=starting
+                )
+            )
+            assert waiting.wait(DEADLINE), jobs[0]
+            node.meanwhile["stop" if operation == "stop" else "rm", node.sibling] = settled.set
+            jobs.append(others.submit(end_sibling))
+            assert settled.wait(DEADLINE)
+
+        node.meanwhile["ps", "{{.Names}}"] = list_slowly
+        node.end_own("stop")
+        for job in jobs:
+            job.result(timeout=DEADLINE)
+        assert len(jobs) == 2, "the gates were never listed"
+
+    assert not node.running.get(node.sibling), capsys.readouterr().out
+    assert node.running[ModelGate.container_name(starting)]
+    assert node.stopped in ([], ["AccountsService", "GateWebService"])
+
+
+@pytest.mark.parametrize(
+    ("operation", "verb"),
+    [("stop", "stop"), ("remove", "rm"), ("failed-launch", "stop"), ("ungated-launch", "rm")],
+)
 def test_a_gate_that_docker_did_not_end_keeps_the_shared_units(monkeypatch, operation, verb):
     """The requested gate is the only one and still runs, so its services do too."""
     node = GateNode(monkeypatch)
