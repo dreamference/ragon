@@ -1148,8 +1148,6 @@ def test_the_front_refuses_bad_requests_and_reports_stage_failures(tmp_path: Pat
         server.httpd.server_close()
 
 
-
-@pytest.mark.xfail(strict=True, reason="bug #7043: a refusal holds the slot while sending 503")
 def test_refusal_releases_the_slot_before_the_response(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -143,6 +143,7 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         generator = self.server.generator  # type: ignore[attr-defined]
         consult = self.headers.get(CONSULT_HEADER, "")
         scoped = re.fullmatch(r"[a-f0-9]{16}", consult) and hasattr(generator, "consult")
+        refusal = None
         try:
             if scoped:
                 generator.consult = (consult,)
@@ -155,13 +156,18 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
                 return
             text = generator.complete(messages, max_tokens, self.connection)
         except told as error:
-            with suppress(OSError):  # the client may have left, and so ended it
-                self._send(HTTPStatus.SERVICE_UNAVAILABLE, self._why(error))
-            return
+            try:
+                refusal = self._why(error)
+            except OSError:
+                return
         finally:
             if scoped:
                 generator.consult = None
             busy.release()
+        if refusal is not None:
+            with suppress(OSError):  # the client may have left, and so ended it
+                self._send(HTTPStatus.SERVICE_UNAVAILABLE, refusal)
+            return
         message = {"role": "assistant", "content": text}
         model = self.server.model  # type: ignore[attr-defined]
         self._send(HTTPStatus.OK, {"model": model, "choices": [{"index": 0, "message": message}]})

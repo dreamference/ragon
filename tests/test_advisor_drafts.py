@@ -104,33 +104,39 @@ def test_a_slot_that_is_never_released_is_a_failure(monkeypatch: pytest.MonkeyPa
 def test_the_next_draft_request_waits_for_the_previous_slot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sent_refusal = threading.Event()
+    checking = threading.Event()
     sent_busy = threading.Event()
     send = AdvisorHttpHandler._send
 
-    def send_with_delayed_cleanup(handler: AdvisorHttpHandler, status: int, body: dict) -> None:
-        first_refusal = status == 503 and not sent_refusal.is_set()
-        if first_refusal:
-            sent_refusal.set()
+    def refusal() -> str:
+        if not checking.is_set():
+            checking.set()
+            sent_busy.wait(10)
+        return "the halves differ"
+
+    def send_and_end_check(handler: AdvisorHttpHandler, status: int, body: dict) -> None:
+        send(handler, status, body)
         if status == 429:
             sent_busy.set()
-        send(handler, status, body)
-        if first_refusal:
-            sent_busy.wait(10)
 
-    monkeypatch.setattr(AdvisorHttpHandler, "_send", send_with_delayed_cleanup)
+    monkeypatch.setattr(AdvisorHttpHandler, "_send", send_and_end_check)
     generator = StageGenerator([], tmp_path)
-    server = AdvisorHttpServer(generator, lambda: True, 0, refusal=lambda: "the halves differ")
+    server = AdvisorHttpServer(generator, lambda: True, 0, refusal=refusal)
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     pair = [SimpleNamespace(ports={"front": server.port})]
     try:
-        assert post(pair, False) == (503, "application/json", '{"error": "the halves differ"}')
-        status, kind, body = post_after_previous(pair, True)
-        assert sent_busy.is_set()
-        assert (status, kind, body) == (503, "application/json", '{"error": "the halves differ"}')
+        expected = (503, "application/json", '{"error": "the halves differ"}')
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            previous = pool.submit(post, pair, False)
+            try:
+                assert checking.wait(5)
+                assert post_after_previous(pair, True) == expected
+                assert sent_busy.is_set()
+            finally:
+                sent_busy.set()
+            assert previous.result() == expected
     finally:
-        sent_busy.set()
         server.httpd.shutdown()
         thread.join()
         server.httpd.server_close()
