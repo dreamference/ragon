@@ -469,7 +469,7 @@ def run(
     begun = time.monotonic()
     suite.takes_images = recipe_of(platform, memory_gb)
     suite.named = NAMED.get(platform or "", "")
-    rules = conformance.load_rules()
+    rules = conformance.RuleFinder(conformance.load_rules())
     verdicts: dict[tuple[str, ...], tuple[str, str, bool]] = {}
     tally: Counter[str] = Counter()
     observed: set[public_table.Key] = set()
@@ -477,7 +477,7 @@ def run(
     for row in conformance.load_rows():
         key = (row.place, row.scope, row.kind, row.plain, row.target)
         if key not in verdicts:
-            rule = next((rule for rule in rules if rule.match(row)), None)
+            rule = rules.find(row)
             seen = suite.verdict(rule, row) if rule else ""
             problem = rule.problem(row, seen) if rule else f"{row}: no rule in cases.toml"
             matches_status = bool(rule and (not rule.today or seen == rule.today))

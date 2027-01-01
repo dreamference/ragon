@@ -110,10 +110,14 @@ class Rule:
         assert self.today not in self.expect, f"{self}: this is no gap"
         assert "refused" not in (*self.expect, self.today) or self.says, f"{self}: says what?"
 
+    def covers(self, row: Row) -> bool:
+        """Whether the rule is for rows of this place, kind and target, whatever their case."""
+        about = ((self.scope, row.place), (self.kind, row.kind), (self.target, row.target))
+        return all(re.fullmatch(wanted, got) for wanted, got in about)
+
     def match(self, row: Row) -> re.Match[str] | None:
         """The match of the row's case; None when the rule is not for this row."""
-        about = ((self.scope, row.place), (self.kind, row.kind), (self.target, row.target))
-        if not all(re.fullmatch(wanted, got) for wanted, got in about):
+        if not self.covers(row):
             return None
         return re.fullmatch(self.case, row.plain)
 
@@ -146,6 +150,22 @@ def load_rules(path: Path = RULES) -> list[Rule]:
     """The rules in their order; the first that matches a row is the row's."""
     record = tomllib.loads(path.read_text(encoding="utf-8"))
     return [Rule(**{**rule, "expect": tuple(rule["expect"])}) for rule in record["rule"]]
+
+
+class RuleFinder:
+    """Finds each row's rule without asking every rule about every row: the table is long."""
+
+    def __init__(self, rules: list[Rule]) -> None:
+        """Takes the rules in their order."""
+        self.rules = rules
+        self.covering: dict[tuple[str, str, str], list[Rule]] = {}
+
+    def find(self, row: Row) -> Rule | None:
+        """The first rule that matches the row; None for a row no rule knows."""
+        about = (row.place, row.kind, row.target)
+        if about not in self.covering:
+            self.covering[about] = [rule for rule in self.rules if rule.covers(row)]
+        return next((rule for rule in self.covering[about] if rule.match(row)), None)
 
 
 @cache

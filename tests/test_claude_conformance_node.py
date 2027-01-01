@@ -373,7 +373,6 @@ def test_a_run_that_cannot_start_says_why_in_one_line(gate, tmp_path):
     assert (code, said.count("\n")) == (2, 1) and "https" in said
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5219: every rule is compared with every row")
 def test_the_command_finds_each_rows_rule_without_asking_every_rule(monkeypatch):
     spec = importlib.util.spec_from_file_location("conformance_command", COMMAND)
     script = importlib.util.module_from_spec(spec)
