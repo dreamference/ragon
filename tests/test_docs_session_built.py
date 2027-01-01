@@ -10,6 +10,8 @@ and `RAGON_DOCS_MODEL_DIR` the run-time libraries and the embedding model of an 
 """
 
 import asyncio
+import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -20,12 +22,17 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.audit.docs_egress_audit import DocsEgressAudit
 from tests.built_ragon import scratch_folder
 from tests.remote_conform import MockModel, Rpc, app_server, binary, environment, write_config
+from tests.test_code_index_scope import _install_kit
 
 MARKER = "larkspurmark"
 PASSAGE = f"The review moved to Thursday, says {MARKER}."
 COLLECTION = "project-alpha"
+# Folders with the files of a release, `install.sh` among them: the one to test, and an older one.
+KIT = os.environ.get("RAGON_TEST_KIT", "")
+PREVIOUS_KIT = os.environ.get("RAGON_TEST_PREVIOUS_KIT", "")
 ASSETS = ("RAGON_DOCS_LIB_DIR", "RAGON_DOCS_MODEL_DIR")
 # What the desktop writes to a turn of a project whose collection is indexed (desktop/ui/src/projects.ts).
 CONTEXT = (
@@ -82,12 +89,16 @@ class Index:
             (folder / name).write_text(f"# {Path(name).stem.title()}\n\n{text}\n", encoding="utf-8")
         added = self.run("docs", "add", str(folder), "--name", COLLECTION)
         assert added.returncode == 0, added.stdout + added.stderr
+        self.wait(len(files))
+
+    def wait(self, files: int) -> None:
+        """Index until the collection has this many files."""
         deadline = time.monotonic() + 90
         while True:
             ran = self.run("docs", "index", "--collection", COLLECTION)
             status = json.loads(self.run("docs", "status", "--json").stdout)
             [found] = [one for one in status["collections"] if one["name"] == COLLECTION]
-            if found["counts"]["indexed"] == len(files) and found["last_status"] == "ok":
+            if found["counts"]["indexed"] == files and found["last_status"] == "ok":
                 return
             if (
                 time.monotonic() > deadline
@@ -153,17 +164,23 @@ def _still_running(home: Path) -> list[str]:
     return found
 
 
-@pytest.fixture(name="index")
-def _index():
+@contextlib.contextmanager
+def _scratch_home():
     home = scratch_folder("rd-")
     try:
-        yield Index(home)
+        yield home
         deadline = time.monotonic() + 30
         while (left := _still_running(home)) and time.monotonic() < deadline:
             time.sleep(0.2)
         assert left == [], "a process of the index outlived its session"
     finally:
         shutil.rmtree(home, ignore_errors=True)
+
+
+@pytest.fixture(name="index")
+def _index():
+    with _scratch_home() as home:
+        yield Index(home)
 
 
 SEARCH = {
@@ -320,6 +337,9 @@ SHOP = {
     "garden.md": "Water the tomatoes in the evening and the roses at dawn.",
 }
 QUESTION = "How do I get my money back?"
+# What a person adds after an update, one as a note and one as a PDF.
+BICYCLES = "Cyclists chain their two-wheelers to the rack beside the loading ramp."
+HOLIDAYS = "The office is closed for the first two weeks of August."
 KEYWORD_ONLY = "Note: search by meaning is unavailable"
 
 
@@ -370,3 +390,89 @@ def test_without_its_model_the_index_finds_words_and_says_so(index):
     answer = _searched(index, "tomatoes")
     assert _found(answer, SHOP) == ["garden.md"]
     assert KEYWORD_ONLY in answer and "keyword search only" in answer
+
+
+class Installed(Index):
+    """The home of a person who installs releases, with nothing that names a program or a library."""
+
+    def __init__(self, home: Path):  # pylint: disable=super-init-not-called
+        self.home = home
+        self.ragon = str(home / ".local/bin/ragon")
+        self.data = home / ".local/share/dreamference/ragon"
+        self.docs = str(self.data / "bin/ragon-docs")
+        self.settings = {
+            name: os.environ[name]
+            for name in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+            if name in os.environ
+        }
+
+    def set_up(self) -> None:
+        """`ragon-admin docs setup` of the release that is installed."""
+        ran = subprocess.run(
+            [self.home / ".local/bin/ragon-admin", "docs", "setup"],
+            env=environment(self.home),
+            cwd=self.home,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=900,
+            check=False,
+        )
+        assert ran.returncode == 0, ran.stdout + ran.stderr
+
+    def assets(self) -> dict[str, str]:
+        """The digest of each library and model file."""
+        files = [f for name in ("lib", "models") for f in (self.data / name).rglob("*")]
+        return {
+            str(f.relative_to(self.data)): hashlib.sha256(f.read_bytes()).hexdigest()
+            for f in files
+            if f.is_file()
+        }
+
+
+@pytest.mark.skipif(
+    not (KIT and PREVIOUS_KIT),
+    reason="set RAGON_TEST_KIT and RAGON_TEST_PREVIOUS_KIT to the files of two releases",
+)
+def test_an_updated_index_reads_new_files_with_the_libraries_it_has(tmp_path, monkeypatch):
+    """D13: an update replaces the programs alone; old and new files are found by meaning after it."""
+    sudo = tmp_path / "sudo"
+    sudo.write_text("#!/bin/sh\nexit 1\n")
+    sudo.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    have = {name: Path(_asset(name)) for name in ASSETS}
+    for name in [n for n in os.environ if n.startswith("RAGON_")]:
+        monkeypatch.delenv(name)
+    with _scratch_home() as home:
+        monkeypatch.setenv("HOME", str(home))
+        index = Installed(home)
+        _install_kit(Path(PREVIOUS_KIT), home, tmp_path / "previous.log")
+        # What this machine has of the libraries and models; setup fetches the rest.
+        shutil.copytree(have["RAGON_DOCS_LIB_DIR"], index.data / "lib/ragon-docs")
+        shutil.copytree(have["RAGON_DOCS_MODEL_DIR"].parent, index.data / "models")
+        index.set_up()
+        index.add(SHOP)
+        before = index.assets(), index.run("--version").stdout, Path(index.docs).read_bytes()
+
+        _install_kit(Path(KIT), home, tmp_path / "candidate.log")
+
+        assert index.assets() == before[0]
+        # Two releases, or the second install proved nothing.
+        assert index.run("--version").stdout != before[1]
+        assert Path(index.docs).read_bytes() != before[2]
+        folder = home / "codex/projects/alpha/knowledge"
+        (folder / "parking.md").write_text(f"# Parking\n\n{BICYCLES}\n", encoding="utf-8")
+        (folder / "holidays.pdf").write_bytes(DocsEgressAudit.fixture_pdf([HOLIDAYS]))
+        everything = {**SHOP, "parking.md": BICYCLES, "holidays.pdf": HOLIDAYS}
+        index.wait(len(everything))
+        for _ in range(2):
+            for query, name in (
+                (QUESTION, "refunds.md"),
+                ("Where can I lock my bike?", "parking.md"),
+                ("When is nobody at work in summer?", "holidays.pdf"),
+            ):
+                answer = _searched(index, query)
+                assert "Note:" not in answer, answer
+                assert _found(answer, everything)[0] == name, answer
+            # What the new release wants of its libraries changes nothing of that.
+            index.set_up()
