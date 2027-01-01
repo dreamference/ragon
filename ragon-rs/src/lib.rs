@@ -3658,6 +3658,7 @@ mod tests {
             return;
         }
         // A command ends its process, so each word gets one of its own.
+        let mut failures = Vec::new();
         for word in ["threads", "uninstall"] {
             let end = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", NAME, "--include-ignored"])
@@ -3666,8 +3667,11 @@ mod tests {
                 .output()
                 .unwrap();
             let text = format!("{}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr));
-            assert!(end.status.success() && text.contains("test result: ok. 1 passed"), "{word} ran as a command:\n{text}");
+            if !end.status.success() || !text.contains("test result: ok. 1 passed") {
+                failures.push(format!("{word} ran as a command:\n{text}"));
+            }
         }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]
