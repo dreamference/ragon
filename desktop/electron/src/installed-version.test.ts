@@ -1,6 +1,6 @@
-// The app at its old path on a machine that keeps two versions (trackers #216 and #1253): real child
-// processes, with a `ragon-rescue` that gives one answer.
+// The app at its old path on a machine that keeps two versions (trackers #216, #1253 and #6908).
 
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -53,6 +53,35 @@ describe("the folders of the set-up", () => {
     expect(machineOf("win32", { ProgramFiles: "D:\\Programs" })).toBeNull();
     expect(machineOf("freebsd", {})).toBeNull();
   });
+});
+
+const compiledRescue = process.env.RAGON_DESKTOP_RESCUE_BIN;
+const requireCompiledRescue = process.env.RAGON_DESKTOP_RESCUE_REQUIRED === "1";
+
+it.skipIf(!compiledRescue && !requireCompiledRescue)("starts the adopted desktop generation via the compiled rescue command (#6908)", async () => {
+  if (!compiledRescue) throw new Error("RAGON_DESKTOP_RESCUE_BIN must name the compiled rescue fixture");
+  const fixtureRoot = fs.realpathSync(fs.mkdtempSync(path.join(root, "rollback fixture ")));
+  const oldFixture = process.env.RAGON_DESKTOP_RESCUE_FIXTURE;
+  process.env.RAGON_DESKTOP_RESCUE_FIXTURE = fixtureRoot;
+  try {
+    const [old, active] = JSON.parse(execFileSync(compiledRescue, ["--prepare-desktop"], {
+      encoding: "utf8", timeout: 15_000,
+    })) as [string, string];
+    const command = installedVersion(old, {
+      platform: process.platform, state: path.join(fixtureRoot, "state"), rescue: compiledRescue,
+    });
+    expect(command).toEqual([active]);
+    if (command === null) throw new Error("The old app did not hand over to the active generation");
+    const receipt = path.join(fixtureRoot, "started app.json");
+    const args = ["--thread", "thread with spaces", 'double "quotes"', ""];
+    expect(await startInstead(command, ["--record-desktop-args", receipt, ...args])).toBe(7);
+    const [started, received] = JSON.parse(fs.readFileSync(receipt, "utf8"));
+    expect(fs.realpathSync(started)).toBe(fs.realpathSync(active));
+    expect(received).toEqual(args);
+  } finally {
+    if (oldFixture === undefined) delete process.env.RAGON_DESKTOP_RESCUE_FIXTURE;
+    else process.env.RAGON_DESKTOP_RESCUE_FIXTURE = oldFixture;
+  }
 });
 
 describe.skipIf(process.platform === "win32")("the installed version", () => {

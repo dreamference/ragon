@@ -1708,6 +1708,9 @@ jobs:
           RAGON_RELEASE_GATE: "1"
         run: |
           set -euo pipefail
+          cargo build --locked --manifest-path ../../ragon-rs/update-rollback/Cargo.toml --target-dir "$RUNNER_TEMP/desktop-rescue-fixture" --example rescue_fixture
+          export RAGON_DESKTOP_RESCUE_REQUIRED=1
+          export RAGON_DESKTOP_RESCUE_BIN="$RUNNER_TEMP/desktop-rescue-fixture/debug/examples/rescue_fixture.exe"
           npm test 2>&1 | tee "$RUNNER_TEMP/main-process-unit-tests.log"
       - name: Main process unit test result
         if: ${{ !cancelled() }}

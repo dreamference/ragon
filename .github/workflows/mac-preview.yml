@@ -215,6 +215,9 @@ jobs:
           if [[ "$BUNDLED" == "true" ]]; then
             export RAGON_BIN="$GITHUB_WORKSPACE/desktop/electron/resources/ragon" RAGON_RELEASE_GATE=1
           fi
+          cargo build --locked --manifest-path ../../ragon-rs/update-rollback/Cargo.toml --target-dir "$RUNNER_TEMP/desktop-rescue-fixture" --example rescue_fixture
+          export RAGON_DESKTOP_RESCUE_REQUIRED=1
+          export RAGON_DESKTOP_RESCUE_BIN="$RUNNER_TEMP/desktop-rescue-fixture/debug/examples/rescue_fixture"
           npm test
           npm run package
           npm run test:bundles
