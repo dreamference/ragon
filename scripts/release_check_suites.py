@@ -33,7 +33,8 @@ RAGON_KEYCLOAK_CONTAINER_TESTS and RAGON_FORGE_CONTAINER_TESTS are set here.
 The workflow runs web-candidate as a step of its own: RAGON_ASK_ENGINE_PORT is the loopback port of a resident
 ragon-engine and RAGON_ASK_CONF_ARGS the arguments of scripts/ask_conformance_run.py for the seeded Admin node, whose
 server must be RAGON_E2E_RAGON itself for the whole run: nothing listens at --url before it, and --reset with
-ask_conformance_node.py --serve starts it from there.
+ask_conformance_node.py --serve starts it there and records its process. Pass --candidate-browser-origin for the
+seeded remote-reach URL when it differs from --url. Both origins must be served by that same process.
 The release build runs web-signin separately with its freshly built RAGON_WEB_SIGNIN_NODE example.
 """
 
