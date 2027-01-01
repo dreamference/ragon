@@ -51,8 +51,8 @@ def seen():
 
 def test_a_secondary_hands_the_browser_on_to_its_primary_before_and_after_an_absence(seen):
     primary = seen["primary"]
-    status, location, _ = seen["handed on"]
-    assert (status, location) == (307, primary)
+    status, location, said = seen["handed on"]
+    assert (status, location) == (307, primary), said
     assert seen["first visit"]["url"].startswith(primary) and seen["first visit"]["form"]
     assert seen["signed in"]["composer"] and not seen["signed in"]["form"], seen["signed in"]
     assert seen["me"]["username"] == "alice"

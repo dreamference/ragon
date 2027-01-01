@@ -155,6 +155,9 @@ def main(folder):
         seen["primary"] = f"https://{HOST}:{web}/"
 
         seen["handed on"] = until(old, 307)
+        if seen["handed on"][0] != 307:
+            print(json.dumps(seen))
+            return
         seen["first visit"] = page.do("open", url=bookmark)
         seen["signed in"] = page.do("signin", user="alice", password=PASSWORD)
         seen["me"] = page.do("me")["me"]
