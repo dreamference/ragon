@@ -4,7 +4,8 @@
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 
 Invoke-IssueRun '4511' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
-    $checkout = Copy-RunSource @('ide', 'desktop', 'ragon-rs', 'contracts', 'dreamference')
+    $checkout = Copy-RunSource @('ide/vscode', 'desktop', 'ragon-rs/web/policy.json',
+        'ragon-rs/web/vectors', 'contracts', 'dreamference')
     Set-Location (Join-Path $checkout 'ide/vscode')
     try {
         Install-Js 'npm.log'

@@ -169,8 +169,9 @@ def test_the_tests_see_no_certificate_override_from_the_shell_or_from_cargo(tmp_
     (tmp_path / "src" / "codex-rs").mkdir(parents=True)
     monkeypatch.setattr(runner_module, "TEST_SOURCE_DIR", str(tmp_path / "src"))
     monkeypatch.setattr(CodexTestRunner, "scoped", classmethod(lambda cls, command, cap: command))
-    monkeypatch.setenv("SSL_CERT_FILE", "/home/x/company.pem")
-    monkeypatch.setenv("CODEX_CA_CERTIFICATE", "/home/x/company.pem")
+    inherited_ca = str(tmp_path / "inherited-ca.pem")
+    monkeypatch.setenv("SSL_CERT_FILE", inherited_ca)
+    monkeypatch.setenv("CODEX_CA_CERTIFICATE", inherited_ca)
 
     environment = CodexTestRunner.environment({}, str(tools), 6, str(tmp_path))
     assert CodexTestRunner._run_commands({}, environment) == 0

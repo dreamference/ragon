@@ -11,7 +11,8 @@ run_codex_proof() {
     export NEXTEST_STATUS_LEVEL=pass CARGO_TERM_COLOR=never
     local log="$RUN_EVIDENCE/codex-test.log"
     # The runner takes its own private test tempdir under /tmp.
-    env -u TMPDIR ragon-admin codex test --jobs 4 --test-threads 1 --memory-max 22G \
+    env -u TMPDIR PYTHONPATH="$RUN_REPO" PYTHONDONTWRITEBYTECODE=1 \
+        ragon-admin codex test --jobs 4 --test-threads 1 --memory-max 22G \
         -E "$combined" > "$log" 2>&1 || result=$?
     python3 - "$groups" "$log" <<'PY'
 from pathlib import Path
