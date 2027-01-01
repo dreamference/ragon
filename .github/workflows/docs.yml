@@ -41,7 +41,7 @@ jobs:
   # A release event runs on the tag ref, where docs/facts.json may predate main and github-pages
   # refuses tag deployments: dispatch docs.yml on main instead of building or deploying from the tag.
   dispatch-release:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && vars.SITE_HOLD == ''
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -53,7 +53,7 @@ jobs:
         run: gh workflow run docs.yml --repo "${GITHUB_REPOSITORY}" --ref main
 
   build:
-    if: github.event_name != 'release'
+    if: github.event_name != 'release' && vars.SITE_HOLD == ''
     runs-on: ubuntu-latest
     # The packages MkDocs installs run in this job: it gets no token that can publish.
     permissions:
@@ -75,12 +75,20 @@ jobs:
         run: mkdocs build --strict
 
       # The front page names the latest release (website/src/release.txt). A release publish re-runs this
-      # workflow; the tag is read before the pages are rebuilt, so the page follows each release.
+      # workflow. During a release train SITE_RELEASE_VERSION can pin the page to a published tag.
       - name: Latest release on the front page
         env:
           GH_TOKEN: ${{ github.token }}
+          SITE_RELEASE_VERSION: ${{ vars.SITE_RELEASE_VERSION }}
         run: |
-          tag="$(gh release view --repo "${GITHUB_REPOSITORY}" --json tagName --jq .tagName || true)"
+          if [[ -n "$SITE_RELEASE_VERSION" ]]; then
+            [[ "$SITE_RELEASE_VERSION" =~ ^v[0-9]+(\.[0-9]+){2,3}$ ]]
+            tag="$(gh release view "$SITE_RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" \
+              --json tagName,isDraft,isPrerelease --jq 'select((.isDraft or .isPrerelease) | not) | .tagName')"
+            [[ "$tag" == "$SITE_RELEASE_VERSION" ]]
+          else
+            tag="$(gh release view --repo "${GITHUB_REPOSITORY}" --json tagName --jq .tagName || true)"
+          fi
           if printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
             printf '%s\n' "$tag" > website/src/release.txt
             python website/src/website_builder.py > /dev/null
