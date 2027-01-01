@@ -13,6 +13,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -178,6 +179,20 @@ def test_curve_entrypoint_counts_every_turn_and_refuses_retry(endpoint, rig, tmp
         summarize.seats(rows[1:])
     with pytest.raises(ValueError, match="duplicate"):
         summarize.seats([*rows, rows[0]])
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7176: fast turns can fit in one monotonic tick")
+def test_a_turn_within_one_coarse_clock_tick_has_a_valid_receipt(endpoint, monkeypatch):
+    """The replay and receipt validator keep the timing of a real HTTP stream."""
+    monkeypatch.syspath_prepend(str(KIT))
+    import replay
+    import summarize
+
+    clock = SimpleNamespace(monotonic=lambda: 10.0, perf_counter=time.perf_counter, time=time.time)
+    monkeypatch.setattr(replay, "time", clock)
+    ask = {"model": "test", "stream": True, "tools": [{"type": "function"}], "input": "x"}
+    row = replay.answer(endpoint, "test", ask)
+    assert summarize.checked([row]) == [row]
 
 
 @pytest.mark.parametrize("model", ["cut", "cut-older-engine"])
