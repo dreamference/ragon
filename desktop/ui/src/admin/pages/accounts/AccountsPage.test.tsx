@@ -316,6 +316,29 @@ describe("Admin Accounts page buttons", () => {
     expect(n.received).toEqual([{ action: "node.group.set", inputs: { group: "new", members: ["ana"] } }]);
   });
 
+  it("does not tick an account whose name every object inherits (bug #6377)", async () => {
+    const names = ["constructor", "__proto__"];
+    const state = { ...fresh(), groups: [{ name: "crew", members: ["root"], sessions: 1, tokensPerDay: 100 }] };
+    state.people.push(...names.map(name => person(name)));
+    const n = await open(state);
+    const form = control("accounts.groups")!.querySelector("form")!;
+    const box = (who: string) => Array.from(form.querySelectorAll<HTMLInputElement>("fieldset input[type=checkbox]"))
+      .find(input => input.parentElement!.textContent!.trim() === who)!;
+
+    await typeInto(form.querySelector<HTMLInputElement>("input[required]")!, "crew");
+    expect(names.map(name => box(name).checked)).toEqual([false, false]);
+    await typeInto(form.querySelector<HTMLInputElement>("input[type=number]")!, "4");
+    await pressAndSettle(n, form.querySelector<HTMLElement>("button"));
+    expect(n.received).toEqual([{ action: "node.group.set", inputs: { group: "crew", sessions: 4 } }]);
+
+    // A tick on such a name is still an edit.
+    for (const name of names) await act(async () => box(name).click());
+    expect(names.map(name => box(name).checked)).toEqual([true, true]);
+    await pressAndSettle(n, form.querySelector<HTMLElement>("button"));
+    expect(n.received[1]).toMatchObject({ action: "node.group.set" });
+    expect([...(n.received[1].inputs.members as string[])].sort()).toEqual(["__proto__", "constructor", "root"]);
+  });
+
   it("creates, changes and removes a group with the groups form and its table button", async () => {
     const state = { ...fresh(), groups: [{ name: "crew", members: ["root"], sessions: 1, tokensPerDay: 100 }] };
     const n = await open(state);
