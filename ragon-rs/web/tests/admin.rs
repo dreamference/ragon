@@ -273,6 +273,12 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>, requests: Arc<Mutex
                             let next = (start + 8 < entries.len()).then_some(start + 8);
                             ("200 OK", json!({ "entries": page, "next": next }).to_string())
                         }
+                        Some(_) if head.starts_with("GET /ragon/v1/users/me/sessions ") => {
+                            ("200 OK", json!({"sessions": [
+                                {"id": 7, "client_id": "desktop", "current": true},
+                                {"id": "binding-0123456789abcdef", "kind": "signal"}
+                            ]}).to_string())
+                        }
                         Some(_) if head.starts_with("DELETE /ragon/v1/users/me/sessions ") => ("200 OK", json!({ "cleared": true }).to_string()),
                         Some(_) if head.starts_with("DELETE /ragon/v1/users/me ") => ("200 OK", json!({ "deleted": true }).to_string()),
                         _ => ("401 Unauthorized", "{}".to_string()),
@@ -4866,6 +4872,29 @@ async fn the_v1_sign_out_ends_this_session_s_ask_conversation() {
     let sign_out = Spec { method: "DELETE", ..Spec::get("v1/access/session") };
     let (status, body) = send(&env, &sign_out).await;
     assert_eq!(held(&env), [0, 1, 1], "only the session that signed out ({status} {body})");
+}
+
+#[tokio::test]
+#[ignore = "bug #7053: the sessions summary counts chat bindings as sign-ins"]
+async fn rest_session_summary_counts_only_sign_ins_and_keeps_chat_bindings() {
+    let env = env("rest-mixed-sessions", true, &[]).await;
+    let path = "v1/account/sessions?pageSize=1";
+    let (status, body) = send(&env, &Spec::get(path)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["items"][0]["id"], "binding-0123456789abcdef");
+    let token = first["nextPageToken"].as_str().expect("the sign-in is on page two");
+    let (status, body) = send(&env, &Spec::get(&format!("{path}&pageToken={token}"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let second: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert!(second["nextPageToken"].is_null());
+    for page in [first, second] {
+        assert_eq!(page["sessions"][0]["id"], 7);
+        assert_eq!(page["sessions"][1]["id"], "binding-0123456789abcdef");
+        assert_eq!(page["summary"], "1 active session(s)");
+    }
 }
 
 #[tokio::test]
