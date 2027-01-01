@@ -85,6 +85,7 @@
 /runs/7260.sh @dreamference/web
 /runs/7256.sh @dreamference/web
 /runs/7226.sh @dreamference/release
+/runs/7227.sh @dreamference/release
 /runs/7199.sh @dreamference/nodes
 /runs/7200.sh @dreamference/nodes
 /runs/7084.sh @dreamference/nodes

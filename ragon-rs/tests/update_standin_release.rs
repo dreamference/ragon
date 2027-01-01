@@ -36,14 +36,20 @@ mod linux {
         RELEASE_NAMESPACE, SIGNATURE_ASSET, STANDIN_KEYS_ENV, SUMS_ASSET,
     };
     use ragon_launcher::update::{
-        APP_RECORD, AppRecord, CODE_MODE_HOST, RAGON_VERSION, asset_names, format_app_record,
-        linked_onto_path, optional_commands, parse_app_record, target,
+        APP_RECORD, AppRecord, CODE_MODE_HOST, EXPORT_COMMAND, RAGON_VERSION, asset_names,
+        format_app_record, linked_onto_path, optional_commands, parse_app_record, target,
     };
     use sha2::{Digest, Sha256};
 
     const V1: &str = "0.9.1";
     const V2: &str = "0.9.2";
     const API_ENV: &str = "RAGON_STANDIN_RELEASE_API";
+
+    fn linux_optional_commands() -> impl Iterator<Item = &'static str> {
+        optional_commands()
+            .into_iter()
+            .filter(|&command| command != EXPORT_COMMAND)
+    }
 
     pub fn entry() {
         let mut args = std::env::args().skip(1);
@@ -99,7 +105,6 @@ mod linux {
         ];
 
         let mut ran = 0usize;
-        let mut xfailed = 0usize;
         for (name, test_fn) in tests {
             if let Some(sub) = filter.as_deref()
                 && !name.contains(sub)
@@ -108,29 +113,13 @@ mod linux {
             }
             print!("test {name} ... ");
             std::io::stdout().flush().ok();
-            if *name == "two_version_loopback_release_updates_client_helpers_and_desktop_app_to_v2"
-                && !std::env::args().any(|arg| arg == "--include-ignored")
-            {
-                // Expected failure, strict (bug #7227). Other panics still fail the test.
-                match std::panic::catch_unwind(test_fn) {
-                    Err(error) if error.downcast_ref::<String>().is_some_and(|message| {
-                        message.starts_with("missing ragon-telemetry-export: ")
-                    }) => {
-                        println!("xfail (bug #7227)");
-                        xfailed += 1;
-                        continue;
-                    }
-                    Err(error) => std::panic::resume_unwind(error),
-                    Ok(()) => panic!("unexpected pass (bug #7227)"),
-                }
-            }
             test_fn();
             println!("ok");
             ran += 1;
         }
         println!(
-            "\ntest result: ok. {ran} passed; 0 failed; {xfailed} ignored; 0 measured; {} filtered out",
-            tests.len() - ran - xfailed
+            "\ntest result: ok. {ran} passed; 0 failed; 0 ignored; 0 measured; {} filtered out",
+            tests.len() - ran
         );
     }
 
@@ -267,7 +256,7 @@ mod linux {
             (host_asset, gz(&helper_script(CODE_MODE_HOST, version))),
         ];
         if include_helpers_and_deb {
-            for cmd in optional_commands() {
+            for cmd in linux_optional_commands() {
                 let asset = format!("{cmd}-{triple}.gz");
                 target_entries.push((asset, gz(&helper_script(cmd, version))));
             }
@@ -783,7 +772,7 @@ mod linux {
             std::fs::read(client.bin_dir.join(CODE_MODE_HOST)).expect("read host"),
             helper_script(CODE_MODE_HOST, V2)
         );
-        for cmd in optional_commands() {
+        for cmd in linux_optional_commands() {
             let installed = client.bin_dir.join(cmd);
             assert_eq!(
                 std::fs::read(&installed).unwrap_or_else(|e| panic!("missing {cmd}: {e}")),
@@ -800,6 +789,11 @@ mod linux {
                     "{cmd} must not be linked onto ~/.local/bin"
                 );
             }
+        }
+
+        for dir in [&client.bin_dir, &client.local_bin] {
+            let error = dir.join(EXPORT_COMMAND).symlink_metadata().unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
         }
 
         // Recorded Linux desktop app unpacked from signed `.deb` and `desktop-app` updated to v0.9.2.
