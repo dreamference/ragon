@@ -25,6 +25,10 @@ names=(a_turn_keeps_its_bounds_when_the_last_page_following_it_closes
     a_failed_connection_keeps_the_watch
     nothing_listening_sweep_after_sweep_ends_the_watch
     a_refused_turn_list_keeps_the_watch_of_a_loaded_thread
+    a_turn_list_refused_every_time_still_holds_the_bounds
+    both_lists_refused_every_time_still_hold_the_bounds
+    a_turn_list_never_answered_still_holds_the_bounds
+    tool_calls_count_while_the_turn_list_is_refused
     a_refused_turn_list_of_a_thread_not_loaded_ends_the_watch
     a_refused_resume_is_tried_again
     a_refused_resume_still_holds_the_bounds

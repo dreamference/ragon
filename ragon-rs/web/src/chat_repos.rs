@@ -11812,6 +11812,10 @@ mod tests {
         ListError,
         /// Refuses `thread/turns/list`; the thread is not loaded.
         ListErrorNotLoaded,
+        /// Refuses `thread/turns/list` and `thread/loaded/list`.
+        ListsError,
+        /// Never answers `thread/turns/list`.
+        ListSilent,
         /// Lists the turn before this one: the running one is not stored yet.
         ListBehind,
         /// Goes away with `turn/interrupt` unread.
@@ -11888,6 +11892,8 @@ mod tests {
                             let method = request["method"].as_str().unwrap_or("");
                             let refused = match fault {
                                 Some(Fault::LosesInterrupt) if method == "turn/interrupt" => return,
+                                Some(Fault::ListSilent) if method == "thread/turns/list" => continue,
+                                Some(Fault::ListsError) => matches!(method, "thread/turns/list" | "thread/loaded/list"),
                                 Some(Fault::ResumeError) => method == "thread/resume",
                                 Some(Fault::ListError | Fault::ListErrorNotLoaded) => method == "thread/turns/list",
                                 _ => false,
@@ -11979,6 +11985,26 @@ mod tests {
                 }
             }
             false
+        }
+
+        /// With `fault` on every connection, sweep after sweep: no steer before the answer limit, then the steer
+        /// and, after the grace, the interrupt, both for the running turn.
+        async fn is_held_to_its_bounds_under(&mut self, fault: Fault) {
+            self.page(101, "turn/started", turn_started());
+            self.server.forget_tab(101);
+            self.fail_next(fault);
+            assert!(self.sweep_leaves_the_watch().await, "the watch of a running turn is gone");
+            assert!(self.not_steered().await, "steered before its limit");
+            self.probe.set_now_ms(800_000);
+            self.fail_next(fault);
+            assert!(self.sweep_leaves_the_watch().await, "the watch of a running turn is gone");
+            let steer = self.request("turn/steer").await.expect("no turn/steer while the turn list fails");
+            assert_eq!(steer["params"]["expectedTurnId"], "turn-r1");
+            self.probe.set_now_ms(870_000);
+            self.fail_next(fault);
+            assert!(self.sweep_leaves_the_watch().await, "the watch of a running turn is gone");
+            let interrupt = self.request("turn/interrupt").await.expect("no turn/interrupt while the turn list fails");
+            assert_eq!(interrupt["params"], json!({ "threadId": "thr-r1", "turnId": "turn-r1" }));
         }
 
         /// Whether the turn is left alone for three ticks of its follower.
@@ -12181,6 +12207,40 @@ mod tests {
         assert!(o.sweep_leaves_the_watch().await, "a refused turn list ended the watch of a running turn");
         sweep_full_access(&o.server).await;
         assert!(o.steered_as_time_passes(700_000).await, "the turn has no bound after a refused turn list");
+    }
+
+    /// Bug #6675: a turn list that is refused on every sweep does not free the turn of its bounds.
+    #[tokio::test]
+    async fn a_turn_list_refused_every_time_still_holds_the_bounds() {
+        let mut o = Orphan::start("orphan-list-ever", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+        o.is_held_to_its_bounds_under(Fault::ListError).await;
+    }
+
+    /// Bug #6675: nor when the list of loaded threads is refused with it.
+    #[tokio::test]
+    async fn both_lists_refused_every_time_still_hold_the_bounds() {
+        let mut o = Orphan::start("orphan-lists-ever", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+        o.is_held_to_its_bounds_under(Fault::ListsError).await;
+    }
+
+    /// Bug #6675: nor when the turn list is never answered.
+    #[tokio::test]
+    async fn a_turn_list_never_answered_still_holds_the_bounds() {
+        let mut o = Orphan::start("orphan-list-silent", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+        o.is_held_to_its_bounds_under(Fault::ListSilent).await;
+    }
+
+    /// Bug #6675: with the turn list refused, the tool calls of the resume and of the notifications after it count.
+    #[tokio::test]
+    async fn tool_calls_count_while_the_turn_list_is_refused() {
+        let items = json!([command("t1", "completed"), command("t2", "completed")]);
+        let between = vec![item_of_turn("item/started", "t3")];
+        let mut o = Orphan::start("orphan-list-tools", "work_tool_calls = 3", items, between, vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.server.forget_tab(101);
+        o.fail_next(Fault::ListError);
+        assert!(o.sweep_leaves_the_watch().await, "the watch of a running turn is gone");
+        o.request("turn/steer").await.expect("no turn/steer for three tool calls");
     }
 
     /// Bug #6675: with the thread not loaded no turn of it runs, whatever the turn list says.
