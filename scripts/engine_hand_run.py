@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = frozenset(
     {
         "tiny_app_server",
+        "tiny_beside",
         "tiny_chat",
         "tiny_chat_fields",
         "tiny_context_limit",
@@ -38,6 +39,7 @@ REQUIRED = frozenset(
         "tiny_kv_fp8",
         "tiny_kv_pool",
         "tiny_memory_gate",
+        "tiny_paged_flat",
         "tiny_prefix_store",
         "tiny_repetition",
         "tiny_request_span",

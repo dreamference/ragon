@@ -29,6 +29,7 @@ BUILD = ROOT / "scripts/engine_server_build.sh"
 CONTRACTS = (
     "tiny_chat",
     "tiny_app_server",
+    "tiny_beside",
     "tiny_chat_fields",
     "tiny_context_limit",
     "tiny_drafter",
@@ -38,6 +39,7 @@ CONTRACTS = (
     "tiny_kv_fp8",
     "tiny_kv_pool",
     "tiny_memory_gate",
+    "tiny_paged_flat",
     "tiny_prefix_store",
     "tiny_repetition",
     "tiny_request_span",
@@ -572,7 +574,7 @@ BROKEN: dict[str, tuple[Callable[[HandRun], object], str]] = {
     ),
     "empty results": (
         lambda run: run.write(b"<testsuite/>"),
-        "missing in the results: tiny_app_server, tiny_chat, ",
+        "missing in the results: tiny_app_server, tiny_beside, tiny_chat, ",
     ),
     "partial list": (
         lambda run: run.write(report(PASSES), tests=CONTRACTS[1:]),
