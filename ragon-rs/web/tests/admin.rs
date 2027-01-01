@@ -749,6 +749,115 @@ async fn a_key_without_the_lists_grant_is_answered_alike_for_a_paired_and_an_unk
     assert!(wrong.is_empty(), "bug #4403: {}", wrong.join("\n"));
 }
 
+/// Two nodes, and how often anything asked which nodes there are.
+struct CountedNodes(Nodes, Arc<Mutex<usize>>);
+
+impl Fleet for CountedNodes {
+    fn nodes(&self) -> Vec<NodeInfo> {
+        *self.1.lock().unwrap() += 1;
+        self.0.nodes()
+    }
+
+    fn primary(&self) -> Option<String> {
+        *self.1.lock().unwrap() += 1;
+        self.0.primary()
+    }
+}
+
+fn count_nodes(env: &Env) -> Arc<Mutex<usize>> {
+    let asked = Arc::new(Mutex::new(0));
+    let fleet = Arc::new(CountedNodes(
+        Nodes([(N1, "studio"), (N2, "attic")].map(|(id, name)| NodeInfo { id: id.into(), name: name.into() }).into()),
+        asked.clone(),
+    ));
+    env.server.admin.set_parts(move |parts| parts.fleet = fleet);
+    asked
+}
+
+/// Sends the request `of` makes for a paired node and for an unknown one. Gives what differs, in the
+/// answer or the audit, and with `asked` whether any node was looked up; both must be `status`.
+async fn told_apart(env: &Env, name: &str, status: StatusCode, asked: Option<&Mutex<usize>>, of: impl Fn(&str, u32) -> Spec) -> Option<String> {
+    let mut seen = Vec::new();
+    let mut looked_up = 0;
+    for (id, node) in [(1, N2), (2, "99999999-9999-4999-8999-999999999999")] {
+        if let Some(asked) = asked {
+            *asked.lock().unwrap() = 0;
+        }
+        let lines = env.audit.0.lock().unwrap().len();
+        let (got, body) = send(env, &of(node, id)).await;
+        looked_up += asked.map_or(0, |asked| *asked.lock().unwrap());
+        // Each v1 refusal has an ID of its own.
+        let mut body = serde_json::from_str::<Value>(&body).unwrap_or(json!(body));
+        if let Some(error) = body.get_mut("error").and_then(Value::as_object_mut) {
+            error.remove("requestId");
+        }
+        let audit: Vec<Value> = env.audit.0.lock().unwrap()[lines..].iter()
+            .map(|line| json!([line["node"], line["action"], line["risk"], line["result"]]))
+            .collect();
+        seen.push((got, body, audit));
+    }
+    (seen[0] != seen[1] || seen[0].0 != status || looked_up != 0)
+        .then(|| format!("{name}: {looked_up} look-ups, paired {:?}, unknown {:?}", seen[0], seen[1]))
+}
+
+/// Tracker #4403: every refusal for a missing grant comes before any node is looked up, and its audit
+/// line does not say whether the node named is paired.
+#[tokio::test]
+#[ignore = "bug #4403"]
+async fn a_missing_grant_is_refused_before_any_node_is_looked_up() {
+    let env = env("t4403-order", true, &[]).await;
+    key_user(&env, "admin", json!({}));
+    let store = keyed(&env);
+    let hash = ragon_web_server::auth::sha256_hex("tok-key");
+    store.revoke("u1", "ci", &hash).unwrap();
+    store.mint(&env.server.policy.admin_actions, "u1", "admin", "ci", &hash, &["main-model.set".into()], "1h").unwrap();
+    let asked = count_nodes(&env);
+    let slashed = || json!({ "modelName": "org/model" });
+    let run = |action: &'static str, inputs: Value| {
+        move |node: &str, id| Spec::post("run", run_body(node, action, inputs.clone(), id)).as_token("tok-key")
+    };
+    let get = |path: &'static str| move |node: &str, _| Spec::get(&format!("v1/nodes/{node}/{path}")).as_token("tok-key");
+    let mut wrong = Vec::new();
+    for (action, inputs) in [("chat.stop", json!({})), ("node.user.list", json!({ "sessions": false })), ("main-model.set", slashed())] {
+        wrong.extend(told_apart(&env, action, StatusCode::FORBIDDEN, Some(&asked), run(action, inputs)).await);
+    }
+    let command = |path: &'static str, body: Value| move |node: &str, id: u32| rest_post(node, path, body.clone(), id + 10).as_token("tok-key");
+    wrong.extend(told_apart(&env, "v1 chat:stop", StatusCode::FORBIDDEN, Some(&asked), command("messengers/chat:stop", json!({}))).await);
+    wrong.extend(told_apart(&env, "v1 main-model:set", StatusCode::FORBIDDEN, Some(&asked), command("main-model:set", slashed())).await);
+    for path in ["choices/model.list", "backups", "removed-accounts", "fleet-limits", "regular-keys", "forge/admin-link", "feedback", "pairing-requests"] {
+        wrong.extend(told_apart(&env, path, StatusCode::FORBIDDEN, Some(&asked), get(path)).await);
+    }
+    for path in ["operations/0123456789abcdef", "traces"] {
+        wrong.extend(told_apart(&env, path, StatusCode::NOT_FOUND, Some(&asked), get(path)).await);
+    }
+
+    // A key whose every grant is the primary's: which node that is must be read, and a member is
+    // still answered like an unknown node.
+    store.revoke("u1", "ci", &hash).unwrap();
+    store.mint(&env.server.policy.admin_actions, "u1", "admin", "ci", &hash, &["node.user.list".into()], "1h").unwrap();
+    for path in ["capabilities", "choices/node.user.list"] {
+        wrong.extend(told_apart(&env, path, StatusCode::FORBIDDEN, None, get(path)).await);
+    }
+    assert!(wrong.is_empty(), "bug #4403:\n{}", wrong.join("\n"));
+}
+
+/// Tracker #4403: the same for the list of admin keys, which the owner without accounts may not read.
+#[tokio::test]
+#[ignore = "bug #4403"]
+async fn the_key_list_is_refused_before_any_node_is_looked_up() {
+    let env = env("t4403-pick", false, &[]).await;
+    let asked = count_nodes(&env);
+    let cookie: &'static str = Box::leak(format!("{}={}", auth::SESSION_COOKIE, env.server.mint_internal_session()).into_boxed_str());
+    let wrong = told_apart(&env, "pick", StatusCode::FORBIDDEN, Some(&asked),
+        |node, _| {
+            let mut spec = Spec::post("pick", json!({ "node": node, "list": "admin.keys" }));
+            spec.token = None;
+            spec.headers.push(("cookie", cookie));
+            spec
+        }).await;
+    assert!(wrong.is_none(), "bug #4403: {}", wrong.unwrap_or_default());
+}
+
 // T25: the key store.
 
 fn key_user(env: &Env, role: &str, extra: Value) {
