@@ -565,7 +565,6 @@ def test_windows_uses_its_own_process_list(installer, monkeypatch):
     assert run.call_args.args[0][0] == "powershell"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6351: the Windows process check finds itself")
 def test_windows_does_not_take_its_own_process_check_for_an_installer(
     installer, bundle, monkeypatch
 ):

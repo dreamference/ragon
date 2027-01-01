@@ -37,6 +37,7 @@ INSTALLER_COMMAND: Final = re.compile(
 # One line per process: its number, its parent's number and its command line.
 PROCESS_LIST: Final = ("ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args=")
 # Windows hides the command line of some processes; a Python one may then be an installer.
+# The list also shows this command, so it must not contain the installer's name in one piece.
 WINDOWS_PROCESS_LIST: Final = (
     "powershell",
     "-NoProfile",
@@ -44,7 +45,7 @@ WINDOWS_PROCESS_LIST: Final = (
     "-Command",
     "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | ForEach-Object { "
     "$line = $_.CommandLine -replace '\\s+', ' '; "
-    "if (-not $line -and $_.Name -like 'py*') { $line = 'jetbrains_offline_install.py' }; "
+    "if (-not $line -and $_.Name -like 'py*') { $line = 'jetbrains_offline_install' + '.py' }; "
     "'{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $line }",
 )
 MAX_ARCHIVE: Final = 128 << 20
