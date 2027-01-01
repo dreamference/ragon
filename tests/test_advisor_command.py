@@ -2450,9 +2450,12 @@ def advisor_on_windows_host(monkeypatch):
 
 
 @pytest.mark.usefixtures("advisor_on_windows_host")
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #7071: inherited Windows host")
 @pytest.mark.parametrize("words", [["remove", "--all"], ["--all"]], ids=" ".join)
-def test_an_unknown_option_of_the_advisor_is_elsewhere_refused_as_it_was(tmp_path, words, capsys):
+def test_an_unknown_option_of_the_advisor_is_elsewhere_refused_as_it_was(
+    monkeypatch, tmp_path, words, capsys
+):
+    for module in (advisor_command, dreamference_cli_controller):
+        monkeypatch.setattr(module, "_WINDOWS", "not this one")
     controller = dreamference_cli_controller.DreamferenceCLIController
     with pytest.raises(SystemExit) as info:
         controller.run_cli(["--config", str(tmp_path / "none.toml"), "advisor", *words])
