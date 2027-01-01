@@ -74,6 +74,7 @@ def test_a_schedule_change_that_fills_the_disk_keeps_the_earlier_schedule(
     files = [backups.unit_dir / TIMER_UNIT, backups.unit_dir / SERVICE_UNIT, backups._state_path]
     before = [path.read_bytes() for path in files]
     listed = [names(backups.unit_dir), names(state)]
+    modes = [path.stat().st_mode for path in files]
     if not units_on_disk:
         for path in files[:2]:
             path.unlink()
@@ -83,6 +84,7 @@ def test_a_schedule_change_that_fills_the_disk_keeps_the_earlier_schedule(
         backups.set_schedule("day", "04:45")
     monkeypatch.undo()
     assert [path.read_bytes() for path in files] == before
+    assert [path.stat().st_mode for path in files] == modes
     assert [names(backups.unit_dir), names(state)] == listed
 
 

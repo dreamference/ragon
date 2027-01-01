@@ -14,8 +14,8 @@ class KeptCopy:
         """Keeps the file at `path`, or `otherwise` where there is none; nothing without both."""
         self._target = path.resolve()
         self._kept: Path | None = None
-        there = self._target.is_file()
-        data = self._target.read_bytes() if there else otherwise
+        self._there = self._target.is_file()
+        data = self._target.read_bytes() if self._there else otherwise
         if data is None:
             return
         fd, name = tempfile.mkstemp(
@@ -25,7 +25,7 @@ class KeptCopy:
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
-            if there:
+            if self._there:
                 shutil.copymode(self._target, kept)
         except BaseException:
             kept.unlink(missing_ok=True)
@@ -54,6 +54,8 @@ class KeptCopy:
         """Renames the copy over the file; False when there is no copy."""
         if self._kept is None:
             return False
+        if not self._there and self._target.is_file():
+            shutil.copymode(self._target, self._kept)  # no earlier mode: the written file's
         self._kept.replace(self._target)
         self._kept = None
         return True
