@@ -48,7 +48,6 @@ def test_every_line_of_the_lock_is_pinned_by_hash():
     os.environ.get("RAGON_TEST_MAC_SIDECAR_DECODER") != "1",
     reason="requires the isolated decoder dependencies from runs/5865.sh",
 )
-@pytest.mark.xfail(strict=True, raises=TypeError, reason="bug #5865: PyAV rejects metadata_errors")
 def test_locked_speech_decoder_reads_pcm_wav():
     pins = dict(
         line.split(" ", 1)[0].split("==", 1)
