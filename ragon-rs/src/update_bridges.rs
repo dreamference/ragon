@@ -14,7 +14,7 @@ const MATRIX_PROXY: &str = "ragon-matrix-proxy.service";
 const MATRIX_TLS: &str = "ragon-matrix-tls.service";
 /// What Docker calls the homeserver, and where Tailscale finds it (dreamference/chat/matrix_homeserver.py).
 const MATRIX_CONTAINER: &str = "name=^dreamference-matrix$";
-const MATRIX_ADDRESS: &str = "http://127.0.0.1:6167";
+const MATRIX_ADDRESS: &str = "127.0.0.1:6167";
 const MATRIX_UNFINISHED: &str = ".local/share/dreamference/matrix-stop-unfinished";
 /// Under the home: what was said, kept for the user.
 const MOVED: &str = ".local/share/dreamference/bridges-moved.txt";
@@ -49,7 +49,7 @@ fn answer(program: &str, args: &[&str]) -> Option<String> {
     done.status.success().then(|| String::from_utf8_lossy(&done.stdout).trim().to_owned())
 }
 
-/// The Matrix HTTPS root in a successful Tailscale reply. A malformed reply is unknown.
+/// A route to the Matrix proxy in a successful Tailscale reply. A malformed reply is unknown.
 fn matrix_route(reply: &str) -> Option<bool> {
     let status: serde_json::Value = serde_json::from_str(reply).ok()?;
     if status.is_null() {
@@ -59,15 +59,14 @@ fn matrix_route(reply: &str) -> Option<bool> {
         return Some(false);
     };
     let mut found = false;
-    for (name, site) in web.as_object()? {
+    for site in web.as_object()?.values() {
         let Some(handlers) = site.as_object()?.get("Handlers").filter(|value| !value.is_null()) else {
             continue;
         };
-        let Some(root) = handlers.as_object()?.get("/") else {
-            continue;
-        };
-        let proxy = root.as_object()?.get("Proxy").and_then(serde_json::Value::as_str);
-        found |= name.ends_with(":443") && proxy == Some(MATRIX_ADDRESS);
+        for handler in handlers.as_object()?.values() {
+            let proxy = handler.as_object()?.get("Proxy").and_then(serde_json::Value::as_str);
+            found |= proxy.is_some_and(|target| target.contains(MATRIX_ADDRESS));
+        }
     }
     Some(found)
 }
