@@ -5084,7 +5084,8 @@ args = ["apps", "serve", "gmail"]
     fn startup_explains_how_to_use_a_read_only_config() {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join("config.toml");
-        let text = "# User settings\nmodel_reasoning_effort = \"low\"\n";
+        // A setting of the command line cannot take `env_key` back, so this file has to be written.
+        let text = "# User settings\n[model_providers.ragon]\nenv_key = \"OTHER_KEY\"\n";
         // On Unix a directory without write permission prevents the same atomic replacement
         // that Windows refuses when the destination itself has its read-only attribute set.
         #[cfg(unix)]
@@ -5123,6 +5124,13 @@ args = ["apps", "serve", "gmail"]
         let message = error.to_string();
         assert!(message.contains(&config.display().to_string()), "{error:#}");
         assert!(message.contains("writable copy") && message.contains("CODEX_HOME"), "{error:#}");
+        // What to change is the folder on Unix and the file itself on Windows.
+        let fix = if cfg!(windows) { "make the file writable" } else { "make its folder (for a linked file, the target's folder) writable" };
+        assert!(message.contains(fix), "{error:#}");
+        // The refused write leaves no staging file behind.
+        let folder = target.parent().unwrap();
+        let left = |entry: std::io::Result<std::fs::DirEntry>| entry.unwrap().file_name().to_string_lossy().ends_with(".tmp");
+        assert!(!std::fs::read_dir(folder).unwrap().any(left), "a staging file is left in {}", folder.display());
     }
 
     #[test]

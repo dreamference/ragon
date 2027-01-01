@@ -901,6 +901,73 @@ fn a_session_start_shuts_the_vendor_s_channels() {
     }
 }
 
+/// What Codex would run with: the settings of the command line over the files of the home folder.
+fn effective_config(run: &Run) -> toml::Value {
+    use codex_config::{LoaderOverrides, NoopThreadConfigLoader, loader::load_config_layers_state};
+    run.args();
+    let args: Vec<&str> = run.out.split(ARG).skip(1).map(|arg| arg.strip_suffix('\n').unwrap_or(arg)).collect();
+    let given = args.windows(2).filter(|pair| pair[0] == "-c").map(|pair| pair[1].to_string());
+    let settings = codex_utils_cli::CliConfigOverrides { raw_overrides: given.collect() }.parse_overrides().unwrap();
+    let home = home().join(".ragon");
+    let loader = LoaderOverrides::without_managed_config_for_tests();
+    let files = codex_exec_server::LOCAL_FS.as_ref();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let stack = runtime.block_on(load_config_layers_state(files, &home, None, &settings, loader, &NoopThreadConfigLoader));
+    stack.unwrap().effective_config()
+}
+
+/// Tracker #6506: a config file the launcher may not write starts a session all the same. The file stays as it
+/// is, and Codex gets what a writable file would have been given, less what opens the sandbox: on the
+/// command line that would also win over a project's or a profile's own refusal.
+#[test]
+fn a_session_starts_with_a_read_only_config() {
+    let project = machine();
+    let (config, settings) = (home().join(".ragon/config.toml"), home().join("settings"));
+    let target = settings.join("config.toml");
+    let text = "# User settings\nmodel_reasoning_effort = \"low\"\nmodel_provider = \"other\"\n\n[tui]\npet = \"cat\"\n";
+    write(&target, text);
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &config).unwrap();
+    let writable = std::fs::metadata(&settings).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&settings, read_only).unwrap();
+    let run = ragon(&project, &["exec", "hi"]);
+    let users_choice = ragon(&project, &["exec", "-c", "features.guardian_approval=true", "hi"]);
+    let stayed = std::fs::metadata(&settings).unwrap().permissions().readonly();
+    std::fs::set_permissions(&settings, writable).unwrap();
+
+    assert!(stayed);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+    assert_eq!(std::fs::read_dir(&settings).unwrap().count(), 1, "only the config file is there");
+    let mut got = effective_config(&run);
+    assert_eq!(got["model_provider"].as_str(), Some("ragon"));
+    assert_eq!(got["model_reasoning_effort"].as_str(), Some("low"), "the user's own settings hold");
+    assert!(run.err.contains(&format!("{} cannot be written", config.display())), "{}", run.err);
+    let withheld = ["network_access", "writable_roots"];
+    for name in withheld {
+        assert!(run.err.contains(&format!("sandbox_workspace_write.{name}")), "{}", run.err);
+    }
+    // A `-c` the user typed wins over the launcher's.
+    assert_eq!(effective_config(&users_choice)["features"]["guardian_approval"].as_bool(), Some(true));
+
+    // The same start with the file writable: nothing else differs but the hooks, which are kept in the file.
+    let run = ragon(&project, &["exec", "hi"]);
+    let mut wanted = effective_config(&run);
+    assert_ne!(std::fs::read_to_string(&target).unwrap(), text, "a writable file is brought up to date");
+    assert!(!run.err.contains("cannot be written"), "{}", run.err);
+    let sandbox = wanted["sandbox_workspace_write"].as_table_mut().unwrap();
+    for name in withheld {
+        assert!(sandbox.remove(name).is_some(), "{name}");
+    }
+    for config in [&mut got, &mut wanted] {
+        let config = config.as_table_mut().unwrap();
+        config.remove("hooks");
+        config.retain(|_, value| value.as_table().is_none_or(|table| !table.is_empty()));
+    }
+    assert_eq!(got, wanted);
+}
+
 const REMOVED_RUNNER: &str = "runner was removed in Ragon 0.9.13";
 
 /// Tracker #5069: a saved setting or variable that still names a removed runner is said once, and
