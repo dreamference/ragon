@@ -1167,8 +1167,8 @@ def test_backup_keeps_the_previous_set_when_the_dump_would_not_restore(
         "a ref more": "owner/demo: refs/heads/gone (extra)",
         "no objects": "the dump holds no objects folder for owner/demo",
         "no refs folder": "the dump holds no refs folder for owner/demo",
-        "an empty object folder": "the dump lacks the object of owner/demo: refs/heads/main",
-        "a pack without its data": "the dump lacks the object of owner/demo: refs/heads/main",
+        "an empty object folder": "unreadable Git objects in owner/demo",
+        "a pack without its data": "unreadable Git objects in owner/demo",
     }
     assert said[fault] in capsys.readouterr().out
     assert ForgeBackup.check(previous) == 0

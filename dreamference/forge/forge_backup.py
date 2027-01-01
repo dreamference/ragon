@@ -102,11 +102,8 @@ REPOSITORY_DEPTH: Final[int] = 3
 REF_STORES: Final[frozenset[tuple[str, ...]]] = frozenset(
     {("HEAD",), ("config",), ("packed-refs",), ("refs",), ("reftable",)}
 )
-# The digits of an object's name in a repository with SHA-256 objects.
-SHA256_DIGITS: Final[int] = 64
 # Where a repository names the folders it borrows objects from.
 ALTERNATES: Final = "objects/info/alternates"
-PACKS: Final = "objects/pack/"
 # What can break a backup off: a full disk, a busy database, a command that hangs, no node id.
 TAKE_FAULTS: Final = (
     OSError,
@@ -877,7 +874,7 @@ class ForgeBackup:
             dict[str, Any]: The set's manifest.
 
         Raises:
-            RuntimeError: The set is incomplete, its database is damaged or could not be rebuilt.
+            RuntimeError: The set is incomplete or its database or Git objects could not be read.
         """
         manifest = json.loads((folder / "manifest.json").read_text())
         # A received set is another node's word: its refs are compared after the data is replaced.
@@ -917,12 +914,12 @@ class ForgeBackup:
             database = target / DATABASE_RELATIVE
             database.parent.mkdir(parents=True, exist_ok=True)
             cls._restore_database(folder, sql, database)
+            root = target / "git" / "repositories"
             repositories = {
-                f"{repo.parent.name}/{repo.stem}"
-                for repo in (target / "git" / "repositories").glob("*/*.git")
-                if repo.is_dir()
+                f"{repo.parent.name}/{repo.stem}" for repo in root.glob("*/*.git") if repo.is_dir()
             }
             cls._require_database_repositories(database, refs.keys() & repositories)
+            cls._require_repository_objects(root)
         finally:
             shutil.rmtree(extract, ignore_errors=True)
         return manifest
@@ -932,9 +929,8 @@ class ForgeBackup:
         """Refuse a new set whose restore would be refused, before any older set goes.
 
         The dump, the refs and the snapshot are read one after the other while the forge runs, so
-        the archive itself says which repositories, refs and objects a restore finds. It is read once
-        and no Git object is unpacked: the repositories of a large forge may not fit on the disk
-        twice. So the object each ref names must be there; the history below it is not walked.
+        the archive itself says which repositories, refs and objects a restore finds. Unpack
+        only the database SQL, settings and Git data needed to check the set in isolation.
 
         Args:
             folder: The new set, with its dump and the snapshot, if one was made.
@@ -948,8 +944,7 @@ class ForgeBackup:
         try:
             try:
                 with tarfile.open(folder / "dump.tar.gz", "r:gz") as archive:
-                    objects = {sha for found in refs.values() for sha in found.values()}
-                    repositories = cls._read_dump(archive, scratch, objects)
+                    repositories = cls._read_dump(archive, scratch)
             except (EOFError, zlib.error, tarfile.TarError) as error:
                 raise RuntimeError(f"the dump is truncated or corrupt: {error}") from error
             if not (scratch / DUMP_SQL).is_file():
@@ -983,31 +978,21 @@ class ForgeBackup:
                 if needed not in held:
                     raise RuntimeError(f"the dump holds no {needed} folder for {name}")
                 (root / f"{name}.git" / needed).mkdir(parents=True, exist_ok=True)
+        cls._require_repository_objects(root)
         differences = cls.compare({"refs": refs}, root)
         if differences:
             raise RuntimeError(f"the dump's refs are not the forge's: {differences[0]}")
-        for name, held in repositories.items():
-            lost = cls._ref_without_object(root / f"{name}.git", held, refs.get(name, {}))
-            if lost:
-                raise RuntimeError(f"the dump lacks the object of {name}: {lost}")
 
     @staticmethod
-    def _read_dump(
-        archive: tarfile.TarFile, target: Path, objects: set[str]
-    ) -> dict[str, set[str]]:
-        """Read a dump to its end, unpacking its SQL, its settings and what git reads refs from.
-
-        The indexes of the packs are unpacked too: they list a pack's objects.
+    def _read_dump(archive: tarfile.TarFile, target: Path) -> dict[str, set[str]]:
+        """Extract database SQL, settings and the Git data a restore checks.
 
         Args:
             archive: The open dump.
-            target: The folder they go to, with `repos` as in the dump but without objects.
-            objects: The objects to look for.
+            target: The scratch directory for validation.
 
         Returns:
-            dict[str, set[str]]: Every `owner/name` whose Git folder is in the dump, with what the
-            dump holds of it: the folders at its top, its packs, its `objects/info/alternates`, and
-            those of `objects` that are files of their own.
+            dict[str, set[str]]: Each repository and its top-level directories in the dump.
         """
         repositories: dict[str, set[str]] = {}
         for member in archive:
@@ -1016,63 +1001,47 @@ class ForgeBackup:
             if (
                 parts in {(DUMP_SQL,), ("app.ini",), PurePosixPath(APP_INI_RELATIVE).parts}
                 or in_repository[:1] in REF_STORES
-                or ("/".join(in_repository).startswith(PACKS) and member.name.endswith(".idx"))
+                or in_repository[:1] == ("objects",)
             ):
                 archive.extract(member, target, filter="data")
-            # The folder itself, or anything in it: an archive need not list folders.
-            is_folder = member.isdir() or len(parts) > REPOSITORY_DEPTH
-            if parts[:1] == ("repos",) and len(parts) >= REPOSITORY_DEPTH and is_folder:
-                owner, repo = parts[1:REPOSITORY_DEPTH]
-                if repo.endswith(".git"):
-                    held = repositories.setdefault(f"{owner}/{repo.removesuffix('.git')}", set())
-                    # The folder at the top: itself, or anything in it.
-                    held.update(in_repository[: member.isdir() or len(in_repository) > 1])
-                    path = "/".join(in_repository)
-                    wanted = path == ALTERNATES or path.startswith(PACKS)
-                    held.update({path} if wanted or "".join(in_repository[1:]) in objects else ())
+            # An archive need not list directories separately from their contents.
+            if parts[:1] != ("repos",) or len(parts) < REPOSITORY_DEPTH:
+                continue
+            owner, repo = parts[1:REPOSITORY_DEPTH]
+            if not repo.endswith(".git") or (not in_repository and not member.isdir()):
+                continue
+            held = repositories.setdefault(f"{owner}/{repo.removesuffix('.git')}", set())
+            if in_repository and (member.isdir() or len(in_repository) > 1):
+                held.add(in_repository[0])
         return repositories
 
     @staticmethod
-    def _ref_without_object(repository: Path, held: set[str], refs: dict[str, str]) -> str | None:
-        """Name a ref whose object a dump does not hold.
-
-        Args:
-            repository: The repository as `_read_dump` unpacked it, with the indexes of its packs.
-            held: What the dump holds of it, as `_read_dump` found it.
-            refs: Its refs.
-
-        Returns:
-            str | None: The ref, or None when every object is there, or when the repository borrows
-            objects from another one (`alternates`), which this does not follow.
-
-        Raises:
-            RuntimeError: The index of a pack is damaged.
-        """
-        if ALTERNATES in held:
-            return None
-        missing = {sha for sha in refs.values() if f"objects/{sha[:2]}/{sha[2:]}" not in held}
-        for index in sorted((repository / "objects" / "pack").glob("*.idx")):
-            if not missing:
-                break
-            if f"{PACKS}{index.stem}.pack" not in held:
-                continue
-            kind = "sha256" if len(next(iter(missing))) == SHA256_DIGITS else "sha1"
-            with (
-                index.open("rb") as listed,
-                subprocess.Popen(
-                    ["git", "show-index", f"--object-format={kind}"],
-                    stdin=listed,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                ) as process,
-            ):
-                # Each line is `offset object (crc)`; a large pack has millions.
-                for line in process.stdout or ():
-                    missing.discard(line.split()[1])
-            if process.returncode != 0:
-                raise RuntimeError(f"the dump's {index.name} is damaged")
-        return next((ref for ref, sha in refs.items() if sha in missing), None)
+    def _require_repository_objects(root: Path) -> None:
+        """Check that the repositories unpacked under root can read their own objects."""
+        env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        env["GIT_NO_LAZY_FETCH"] = "1"
+        for repository in sorted(root.glob("*/*.git")):
+            # Paths on the source forge cannot supply objects on the recovery node.
+            (repository / ALTERNATES).unlink(missing_ok=True)
+            result = subprocess.run(
+                [
+                    "git",
+                    "--git-dir",
+                    str(repository),
+                    "fsck",
+                    "--full",
+                    "--no-reflogs",
+                    "--no-dangling",
+                ],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            if result.returncode:
+                raise RuntimeError(
+                    f"unreadable Git objects in {repository.parent.name}/{repository.stem}"
+                )
 
     @classmethod
     def _restore_database(cls, folder: Path, sql: Path, database: Path) -> None:
@@ -1240,8 +1209,8 @@ class ForgeBackup:
     def check(cls, folder: Path | None = None) -> int:
         """Check that a set restores (`forge restore --check`), touching nothing running.
 
-        The set is restored into a scratch folder, its database rebuilt, and every ref compared
-        with the manifest.
+        The set is restored into a scratch folder, its database rebuilt, its Git objects checked,
+        and every ref compared with the manifest.
 
         Args:
             folder: The set; the newest this node holds when None.
