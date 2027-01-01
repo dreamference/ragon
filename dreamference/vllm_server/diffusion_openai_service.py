@@ -491,12 +491,18 @@ def main() -> None:  # pragma: no cover - the container entrypoint
     try:
         server = ThreadingHTTPServer((BIND_ADDRESS, port), build_handler(runner))
     except OSError as error:
-        if error.errno != errno.EADDRINUSE:
-            raise
-        target = f"port {port} is already in use" if port else "no free port is left"
-        raise OSError(
-            error.errno, f"{target}. Stop the program that holds a port, then start again."
-        ) from error
+        if error.errno == errno.EADDRINUSE:
+            target = f"port {port} is already in use" if port else "no free port is left"
+            raise OSError(
+                error.errno, f"{target}. Stop the program that holds a port, then start again."
+            ) from error
+        # The standalone Linux container script does not have the package.
+        if __package__:
+            from dreamference.config.port_claim import PortClaim
+
+            with PortClaim.named(port):
+                raise
+        raise
     _say(f"{SERVING} {model_id} on :{port}")
     threading.Thread(target=runner.load, name="diffusion-load", daemon=True).start()
     server.serve_forever()

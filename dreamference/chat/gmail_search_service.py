@@ -1786,14 +1786,20 @@ class GmailSearchService:
         try:
             return ThreadingHTTPServer(address, cls._make_handler(expected))
         except OSError as error:
-            if error.errno != errno.EADDRINUSE:
-                raise
-            target = (
-                f"port {address[1]} is already in use" if address[1] else "no free port is left"
-            )
-            raise OSError(
-                error.errno, f"{target}. Stop the program that holds a port, then start again."
-            ) from error
+            if error.errno == errno.EADDRINUSE:
+                target = (
+                    f"port {address[1]} is already in use" if address[1] else "no free port is left"
+                )
+                raise OSError(
+                    error.errno, f"{target}. Stop the program that holds a port, then start again."
+                ) from error
+            # The standalone Linux container script does not have the package.
+            if __package__:
+                from dreamference.config.port_claim import PortClaim
+
+                with PortClaim.named(address[1]):
+                    raise
+            raise
 
 
 class _RequestHandler(UnreadBodyHandler):

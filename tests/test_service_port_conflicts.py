@@ -439,7 +439,6 @@ def test_occupied_second_port(tmp_path, service):
         check_service(tmp_path, service, occupied, front)
 
 
-@pytest.mark.xfail(strict=True, raises=MissingAdviceError, reason="bug #7065: no Winsock advice")
 @pytest.mark.parametrize("service", ["diffusion", "gmail", "images", "embedding", "siglip-images"])
 def test_winsock_exclusive_port_reports_recovery_advice(tmp_path, service):
     if service == "siglip-images":
@@ -556,11 +555,12 @@ def test_cluster_door_socket_activation(tmp_path, monkeypatch, capsys):
         assert not list(units.iterdir())
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7065: the stage fixture is not a Windows executable")
-def test_advisor_setup_with_occupied_cluster_link(box, monkeypatch):
+def test_advisor_setup_with_occupied_cluster_link(box, monkeypatch, unregistered_advisor):
     from dreamference.advisor.state import AdvisorState
 
     one = box()
+    # Setup must refuse the port before it starts a stage.
+    one.engine._binary = sys.executable
     which = shutil.which
     # Even on POSIX, the extensionless stage script is unavailable in this Windows fixture.
     monkeypatch.setattr(
@@ -840,30 +840,28 @@ class SharedUnitsStoppedError(AssertionError):
     """Ending a gate took down services that should still be available."""
 
 
-class UnexpectedServiceQuery(AssertionError):
-    """The scenario tried to use the service manager outside its fixture."""
+@pytest.fixture
+def unregistered_advisor(monkeypatch):
+    from dreamference.advisor.windows_service_manager import SERVICE_NAME, WindowsServiceManager
+
+    def query(operation, tool, *args, missing_ok=False):
+        assert (operation, tool, args) == ("query", "sc.exe", ("query", SERVICE_NAME))
+        assert missing_ok
+        return subprocess.CompletedProcess([tool, *args], 1060, "", "")
+
+    monkeypatch.setattr(WindowsServiceManager, "_run", staticmethod(query))
 
 
 @pytest.fixture
-def windows_advisor_queries(monkeypatch, tmp_path):
+def windows_advisor_queries(monkeypatch, tmp_path, unregistered_advisor):
     """Exercise Windows service discovery without contacting the host's service manager."""
-    from dreamference.advisor import serve_only, windows_service_manager
+    from dreamference.advisor import serve_only
 
-    def unexpected(command, **_):
-        raise UnexpectedServiceQuery(f"unexpected service manager command: {Path(command[0]).name}")
-
-    monkeypatch.setenv("SYSTEMROOT", str(tmp_path / "windows"))
-    monkeypatch.setattr(serve_only, "sys", SimpleNamespace(platform="win32"))
-    monkeypatch.setattr(
-        windows_service_manager,
-        "subprocess",
-        SimpleNamespace(**(vars(subprocess) | {"run": unexpected})),
-    )
+    if sys.platform != "win32":
+        monkeypatch.setenv("SYSTEMROOT", str(tmp_path / "windows"))
+        monkeypatch.setattr(serve_only, "sys", SimpleNamespace(platform="win32"))
 
 
-@pytest.mark.xfail(
-    strict=True, raises=UnexpectedServiceQuery, reason="bug #7065: unexpected SCM query"
-)
 @pytest.mark.parametrize("operation", ["stop", "remove"])
 @pytest.mark.parametrize(
     "docker_state",
@@ -1214,9 +1212,6 @@ def test_an_ipv6_listener_and_an_ipv4_wildcard(monkeypatch, address):
         assert PortClaim.held_only_by(owned, "0.0.0.0", port) == (address == "::1")
 
 
-@pytest.mark.xfail(
-    strict=True, raises=UnexpectedServiceQuery, reason="bug #7065: unexpected SCM query"
-)
 def test_diffusion_manager_with_occupied_port(
     tmp_path, monkeypatch, capsys, windows_advisor_queries
 ):
@@ -1275,9 +1270,6 @@ def test_diffusion_manager_with_occupied_port(
         assert str(port) in capsys.readouterr().out
 
 
-@pytest.mark.xfail(
-    strict=True, raises=UnexpectedServiceQuery, reason="bug #7065: unexpected SCM query"
-)
 def test_failed_inspect_does_not_remove_running_sidecar(
     monkeypatch, capsys, windows_advisor_queries
 ):
