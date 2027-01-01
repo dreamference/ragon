@@ -254,8 +254,13 @@ impl SearchBackend for RouterBackend {
             let Some(address) = item.get("url").and_then(Value::as_str) else {
                 continue;
             };
-            // A fetch decides: an address that does not answer is not cited.
-            if !crate::fetch::fetch(address, 200).is_ok_and(|page| page.status < 400) {
+            // A fetch decides: an address that does not answer is not cited. A page without readable
+            // text did answer, and what is cited is the router's snippet.
+            let answers = match crate::fetch::fetch(address, 200) {
+                Ok(page) => page.status < 400,
+                Err(error) => error == crate::fetch::UNREADABLE_NOTE,
+            };
+            if !answers {
                 continue;
             }
             let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();

@@ -648,7 +648,6 @@ const TITLE_ONLY_HUMAN_CHECK: &[u8] = b"<html><head><title>Are you a robot?</tit
     <body><script>challenge()</script><noscript>Enable JavaScript</noscript></body></html>";
 
 #[test]
-#[ignore = "bug #5465: a human check that is only a title loses its note"]
 fn fetch_names_a_human_check_that_is_only_a_title() {
     let server = Server::start(|_| response("200 OK", "text/html", TITLE_ONLY_HUMAN_CHECK, ""));
     let output = fetch(&[&server.base], &[]);
@@ -662,7 +661,6 @@ fn fetch_names_a_human_check_that_is_only_a_title() {
 }
 
 #[test]
-#[ignore = "bug #5465: a human check that is only a title becomes a source"]
 fn read_does_not_number_a_human_check_that_is_only_a_title() {
     let pages = Server::start(|_| response("200 OK", "text/html", TITLE_ONLY_HUMAN_CHECK, ""));
     let json = format!(
@@ -1505,7 +1503,6 @@ fn the_router_is_tried_first_and_only_addresses_that_answer_are_kept() {
 
 /// The router's own snippet is what is cited, so an address only has to answer.
 #[test]
-#[ignore = "bug #5465: a router address that needs JavaScript counts as dead"]
 fn a_router_address_that_answers_with_a_page_that_needs_javascript_is_kept() {
     let pages = Server::start(|_| {
         response(

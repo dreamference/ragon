@@ -85,6 +85,9 @@ pub fn request_error(error: ureq::Error) -> String {
     }
 }
 
+/// The error for a page that answered, with a status below 400, but has no readable text.
+pub const UNREADABLE_NOTE: &str = "The page's text could not be read (it may require JavaScript).";
+
 /// Retrieves a page and returns its readable text, or the error the agent should see.
 ///
 /// A Google share link is resolved to the search or place it opens, without requesting Google's
@@ -151,8 +154,12 @@ fn fetch_within(
         return Err(format!("not text: {content_type}, {} bytes", body.len()));
     }
     let mut page = page(url, final_url, status, content_type, &body, max_chars);
-    if page.text.is_empty() && page.content_type.to_lowercase().contains("html") {
-        return Err("The page's text could not be read (it may require JavaScript).".to_string());
+    // A human check that is only a title goes on to its callers, which name it as one.
+    if page.text.is_empty()
+        && page.content_type.to_lowercase().contains("html")
+        && !is_robot_check(&page)
+    {
+        return Err(UNREADABLE_NOTE.to_string());
     }
     page.truncated |= cut;
     Ok(page)
