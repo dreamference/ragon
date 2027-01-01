@@ -2819,11 +2819,9 @@ def test_status_names_the_public_certificate_and_its_timer(monkeypatch, capsys):
     assert RemoteAccess.status() == 1, "nothing renews it"
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32", reason="RemoteJoinScript generates a Linux bash join script"
-)
-def test_the_join_script_runs_against_stand_in_commands_and_never_shows_the_key(tmp_path):
-    """The script as root on a bare machine, with every command it calls replaced by a stub."""
+@pytest.fixture
+def standin_remote_join(tmp_path):
+    """Run the join script with stand-ins for privileged and network commands."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "calls.log"
@@ -2870,8 +2868,17 @@ def test_the_join_script_runs_against_stand_in_commands_and_never_shows_the_key(
         encoding="utf-8",
         check=False,
     )
+    return result, log.read_text(encoding="utf-8"), home
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="RemoteJoinScript generates a Linux bash join script"
+)
+def test_the_join_script_runs_against_stand_in_commands_and_never_shows_the_key(
+    standin_remote_join,
+):
+    result, calls, home = standin_remote_join
     assert result.returncode == 0, result.stderr
-    calls = log.read_text(encoding="utf-8")
     assert "SECRET-KEY-2" not in calls + result.stdout + result.stderr
     assert "--management-url https://remote.example.org:443" in calls
     assert "--hostname house-2" in calls and "--setup-key-file" in calls
@@ -2879,6 +2886,17 @@ def test_the_join_script_runs_against_stand_in_commands_and_never_shows_the_key(
     config = (home / ".ssh" / "config").read_text(encoding="utf-8")
     assert "Host gx10-remote" in config and "HostName ragon-ab.netbird.selfhosted" in config
     assert "User owner" in config
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="RemoteJoinScript generates a Linux bash join script"
+)
+@pytest.mark.xfail(strict=True, reason="bug #7186")
+def test_the_join_script_explains_the_relay_port_after_management_connects(standin_remote_join):
+    result, _, _ = standin_remote_join
+    assert result.returncode == 0, result.stderr
+    assert "Management: Connected" in result.stdout
+    assert "outbound TCP 33080" in result.stdout
 
 
 # -- refusals and failures of the commands ----------------------------------------------------------
