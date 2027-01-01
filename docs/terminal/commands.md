@@ -20,6 +20,8 @@ ragon exec --help
 
 Use `ragon worktree on` before starting a new interactive session in a Git repository. The worktree starts from the latest commit. Commit any changes the agent needs before you start. In the session, `/worktree status` shows pending changes and `/worktree apply` brings them back into your original checkout for review.
 
+On Windows, Ragon guesses the encoding of piped command output. Text can appear garbled when a command switches to a legacy code page other than the PC’s console (OEM) or Windows (ANSI) code page.
+
 ## Choose where and how a task runs
 
 | Option | What it sets |
