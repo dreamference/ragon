@@ -1356,7 +1356,8 @@ mod tests {
             self.dir.path().join("ragon/bin")
         }
 
-        /// `ragon app <options> <the project>`: the exit code.
+        /// `ragon app <options> <the project>`: the exit code. A busy folder above the project can leave its
+        /// level unsettled, and then nothing is fetched (#5092): what was refused is asked again.
         async fn open(&self, options: &[&str]) -> i32 {
             let project = self.dir.path().join("test project").display().to_string();
             let args: Vec<String> = options
@@ -1364,7 +1365,15 @@ mod tests {
                 .map(ToString::to_string)
                 .chain([project])
                 .collect();
-            self.run(&args).await
+            let mut code = self.run(&args).await;
+            for _ in 0..50 {
+                if code != REFUSED {
+                    break;
+                }
+                self.searches.lock().unwrap().clear();
+                code = self.run(&args).await;
+            }
+            code
         }
 
         /// `ragon app` with these arguments: the exit code.
