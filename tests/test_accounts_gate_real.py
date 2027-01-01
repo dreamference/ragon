@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
+from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.service_key import ServiceKey
@@ -235,10 +236,10 @@ def test_row78_migrating_a_seeded_prior_store_keeps_credentials_and_registers_bo
 
 def bind_chats(gate, count, created=None):
     """COUNT chats of ann, all bound at the same moment when CREATED is given."""
-    oauth = AccountsOauth(gate.store, None)
+    bindings = AccountsBindings(gate.store)
     ann = gate.store.user_by_name("ann")
     for n in range(count):
-        oauth.bindings.bind(ann, "matrix", f"@chat-{n}:example.org")
+        bindings.bind(ann, "matrix", f"@chat-{n}:example.org")
     if created is not None:
         with gate.store.db:
             gate.store.db.execute("UPDATE bindings SET created = ?", (created,))
@@ -290,8 +291,8 @@ def test_bindings_pages_refuse_a_wrong_query(gate, query):
 
 
 def test_a_full_page_of_the_longest_bindings_fits_what_the_bridge_reads(gate):
-    oauth = AccountsOauth(gate.store, None)
-    oauth.bindings.bind(gate.store.user_by_name("ann"), "telegram", "\U0001f600" * 256)
+    ann = gate.store.user_by_name("ann")
+    AccountsBindings(gate.store).bind(ann, "telegram", "\U0001f600" * 256)
     token = gate.sign_in()["access_token"]
     page = gate.call("GET", "/ragon/v1/bindings?limit=1000", token=token)[1]
     assert len(json.dumps(page["bindings"][0])) * 1000 < 16 * 1024 * 1024
