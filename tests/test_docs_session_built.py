@@ -234,13 +234,13 @@ def test_the_first_file_can_be_searched_after_a_restart(index):
     assert "docs_search" in _tools_after_the_first_file(index, restart=True)
 
 
-class MissingDocsRegistration(AssertionError):
+class MissingDocsRegistrationError(AssertionError):
     """The first file is indexed, but search is absent."""
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=MissingDocsRegistration,
+    raises=MissingDocsRegistrationError,
     reason="bug #7166: the launcher offers docs_search only when a collection was there at its start",
 )
 def test_the_first_file_can_be_searched_without_a_restart(index):
@@ -250,7 +250,7 @@ def test_the_first_file_can_be_searched_without_a_restart(index):
     belongs to where the context is made (desktop/ui/src/projects.ts).
     """
     if "docs_search" not in _tools_after_the_first_file(index, restart=False):
-        raise MissingDocsRegistration("The first file is indexed, but search is absent.")
+        raise MissingDocsRegistrationError("The first file is indexed, but search is absent.")
 
 
 def _with_a_broken_block(index) -> subprocess.CompletedProcess[str]:
@@ -288,13 +288,13 @@ def test_a_chat_works_when_the_index_fails_to_describe_itself(index):
     assert MARKER not in ran.stdout + ran.stderr
 
 
-class MissingDocsDiagnostic(AssertionError):
+class MissingDocsDiagnosticError(AssertionError):
     """The chat succeeded, but the helper error was lost."""
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=MissingDocsDiagnostic,
+    raises=MissingDocsDiagnosticError,
     reason="bug #7166: the launcher drops the failure of `ragon-docs prompt-block` without a word",
 )
 def test_an_index_that_fails_to_describe_itself_is_named(index):
@@ -305,4 +305,4 @@ def test_an_index_that_fails_to_describe_itself_is_named(index):
     logs = [path.read_text("utf-8", "replace") for path in index.home.rglob("*.log")]
     lines = [line for text in (ran.stderr, *logs) for line in text.splitlines()]
     if not any("ragon-docs" in line and "prompt-block" in line for line in lines):
-        raise MissingDocsDiagnostic("The chat succeeded, but the helper error was lost.")
+        raise MissingDocsDiagnosticError("The chat succeeded, but the helper error was lost.")

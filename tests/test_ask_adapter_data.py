@@ -123,7 +123,8 @@ print(json.dumps(sorted(reads)))
     assert result.returncode == 0, result.stderr[-2000:]
     library = (Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve())
     read = {
-        path for path in json.loads(result.stdout)
+        path
+        for path in json.loads(result.stdout)
         if not any(Path(path).is_relative_to(prefix) for prefix in library)
     }
     root = os.path.realpath(ROOT)
