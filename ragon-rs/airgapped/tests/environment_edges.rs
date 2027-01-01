@@ -188,6 +188,7 @@ fn the_process_environment_is_read_as_the_command_would_see_it() {
 
 /// #6315: whoever changes the user's settings file waits for the one that is changing it.
 #[test]
+#[ignore = "bug #7092: the environment test can remove this test’s temporary home"]
 fn the_users_settings_file_is_held_by_one_at_a_time() {
     let home = std::env::temp_dir().join(format!("ragon-airgapped-hold-{}", std::process::id()));
     let file = home.join(".config/dreamference/config.toml");
