@@ -1597,6 +1597,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6645: empty client queue suggests a local add"]
+    fn empty_client_queue_suggests_sending_to_the_primary() {
+        let (repo, dir) = repo("empty-client");
+        assert!(!runner_present(), "the fixture must be a client without a runner");
+        let (lines, failed) = run_as_client(&dir, Request::List, &repo);
+        assert!(!failed, "{lines:?}");
+        assert!(lines[0].starts_with("No Night Shift tasks for this repository."), "{lines:?}");
+        assert!(lines[0].contains("ragon night add --on <primary>"), "{lines:?}");
+    }
+
+    #[test]
     fn add_list_show_drop_round_trip() {
         let (repo, dir) = repo("roundtrip");
         let added = run(&dir, Request::from_line("add --test \"true\" Rename a function"), &repo);
