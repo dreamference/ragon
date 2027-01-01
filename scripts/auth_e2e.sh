@@ -26,7 +26,8 @@
 #  - E11: a Discord test bot plays the phone (scripts/auth_e2e_discord.py, run here): it pairs
 #    with a code from `ragon pair discord` (the test user's session on the primary), gets an answer
 #    and declines one approval. Until the owner's one-time scripts/discord_gate_setup.sh is done,
-#    E11 is "not run" (a person's passing DIR/E11.env still counts) and does not hold the gate.
+#    E11 is "not run" and does not hold the gate. A person's passing DIR/E11.env still counts when it
+#    names the tested release: a line `VERSION=<release version>` beside `RESULT=pass`.
 # AUTH_E2E_FLEET_PRIMARY names the fleet's own primary: the script refuses to run E7 on it or
 # against it.
 # Node steps run `scripts/auth_e2e_node.py` (copied into a mode-700 run folder) or the CLIs
@@ -230,8 +231,10 @@ e11() {
     record E11 FAIL "$text (the owner step's files are wrong: $OUT)"; return
   fi
   if [ "$RC" = 4 ]; then
-    # A person's file only: one the bot's run wrote is of an earlier run, on another build maybe.
-    if grep -qx 'RESULT=pass' "$EVIDENCE/E11.env" 2>/dev/null && ! grep -q '^DRIVEN_BY=' "$EVIDENCE/E11.env"; then
+    # A person's file for this release only: one the bot's run wrote, or one that names no version or
+    # another, is of an earlier run.
+    if grep -qx 'RESULT=pass' "$EVIDENCE/E11.env" 2>/dev/null && ! grep -q '^DRIVEN_BY=' "$EVIDENCE/E11.env" \
+      && [ -n "$RELEASE_VERSION" ] && grep -qxF "VERSION=$RELEASE_VERSION" "$EVIDENCE/E11.env"; then
       record E11 pass "$text (by a person: E11.env)"
     else
       if [ "${AUTH_E2E_REQUIRE_E11:-0}" = 1 ]; then
