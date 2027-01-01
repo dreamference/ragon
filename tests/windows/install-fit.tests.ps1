@@ -63,7 +63,7 @@ function Invoke-TestInstall([string]$ExpectedError, [string[]]$ExpectedCalls,
 
 $Saved = @{}
 foreach ($Name in @("RAGON_FIT_FIXTURES", "RAGON_INSTALL_DIR", "RAGON_NODE_PROGRAM_FILES",
-                     "RAGON_NODE_PROGRAM_DATA", "RAGON_NODE_LINK_ROOT", "SystemRoot",
+                     "RAGON_NODE_PROGRAM_DATA", "RAGON_NODE_LINK_ROOT", "SystemRoot", "USERPROFILE",
                      "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432")) {
     $Saved[$Name] = [Environment]::GetEnvironmentVariable($Name)
 }
@@ -114,6 +114,7 @@ try {
     $env:RAGON_NODE_PROGRAM_FILES = $Temp
     $env:RAGON_NODE_PROGRAM_DATA = $Temp
     $env:RAGON_NODE_LINK_ROOT = $Temp
+    $env:USERPROFILE = $Temp
     if (-not $env:SystemRoot) { $env:SystemRoot = $Temp }
     $env:RAGON_FIT_FIXTURES = Join-Path $Fixtures "nvidia-pc-32"
     $Tag = "v9.9.9"

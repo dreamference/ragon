@@ -927,7 +927,6 @@ def test_the_whole_installer_puts_the_memory_back_after_the_uninstall(tmp_path: 
 
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
 @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="pwsh test: ssh-keygen is missing")
-@pytest.mark.xfail(strict=True, reason="bug #6965: the fit proof assumes USERPROFILE exists", raises=AssertionError)
 def test_the_installer_fit_proof_works_without_a_userprofile(tmp_path: Path) -> None:
     pwsh = _find_pwsh()
     assert pwsh is not None
