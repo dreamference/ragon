@@ -371,6 +371,40 @@ def test_a_refused_power_request_leaves_no_expected_reboot(
     assert NodeRebootRecord.expected(home) == before
 
 
+@pytest.mark.parametrize("action", ["reboot", "shutdown"])
+def test_a_power_helper_that_cannot_start_leaves_no_expected_reboot(
+    home: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """A missing helper command removes only the marker for this request."""
+    NodeRebootRecord.record(action, home, now=int(time.time()) - 60)
+    before = NodeRebootRecord.expected(home)
+    monkeypatch.setattr(RootTicket, "issue", staticmethod(lambda *_a: "ticket"))
+    monkeypatch.setattr(
+        RootTicket, "command", staticmethod(lambda *_a: [str(home / "missing-helper-command")])
+    )
+
+    act = Act.node_reboot if action == "reboot" else Act.node_shutdown
+    assert act({"name": OWN})["ok"] is False
+    assert NodeRebootRecord.expected(home) == before
+
+
+@pytest.mark.parametrize("action", ["reboot", "shutdown"])
+def test_a_power_helper_timeout_keeps_the_expected_reboot(
+    home: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """The helper may have scheduled the restart before the caller timed out."""
+    monkeypatch.setattr(RootTicket, "issue", staticmethod(lambda *_a: "ticket"))
+
+    def timeout(*_args: Any) -> Any:
+        raise subprocess.TimeoutExpired("power-helper", 1)
+
+    monkeypatch.setattr(RootTicket, "call", staticmethod(timeout))
+    act = Act.node_reboot if action == "reboot" else Act.node_shutdown
+    with pytest.raises(subprocess.TimeoutExpired):
+        act({"name": OWN})
+    assert len(NodeRebootRecord.expected(home)) == 1
+
+
 def _refuse_power(monkeypatch: pytest.MonkeyPatch, refusal: str) -> None:
     """Has every power request refused by the caller, the helper or a missing signing key."""
 
