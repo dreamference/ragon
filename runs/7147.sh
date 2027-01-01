@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=4 needs=none platform=linux,spark scope=shared tools=node,npm,python3.11
+# est_minutes=4 needs=none platform=linux,spark scope=shared tools=bwrap,node,npm,python3.11
 # Phone worker registration and truthful fallback when a delivery provider rejects the subscription.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
@@ -23,5 +23,9 @@ else
 fi
 export RAGON_E2E_RAGON RAGON_E2E_PLAYWRIGHT_DIR RAGON_E2E_REQUIRE=1
 cd "$RUN_REPO"
-run_pytest 2 tests/test_phone_page_browser.py::test_notify_registers_the_real_phone_worker
+# Chromium and the test node communicate over loopback. A synthetic subscription can never reach a provider.
+export fixture RUN_PYTHON RUN_EVIDENCE
+export -f run_pytest
+bwrap --unshare-net --bind / / --dev /dev --proc /proc bash -c \
+    'run_pytest 2 tests/test_phone_page_browser.py::test_notify_registers_the_real_phone_worker'
 finish_run

@@ -65,7 +65,7 @@ REFUSED_PROMPT = "fixture request that the model rejects"
 REFUSAL = "fixture model refused the turn"
 
 
-class FailedTurnNotShown(AssertionError):
+class FailedTurnNotShownError(AssertionError):
     """The node sent its failed turn to the phone without a visible error."""
 
 
@@ -304,7 +304,7 @@ def lines(file: Path) -> list[str]:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=FailedTurnNotShown,
+    raises=FailedTurnNotShownError,
     reason="bug #7145 P01: a failed turn's reason is missing from the conversation",
 )
 def test_a_failed_turn_shows_its_model_error(phone: Browser, tmp_path: Path) -> None:
@@ -313,7 +313,7 @@ def test_a_failed_turn_shows_its_model_error(phone: Browser, tmp_path: Path) -> 
     failure = phone("refuseTurn", text=REFUSED_PROMPT)
     assert REFUSAL in failure
     if not phone("hasText", at="#log", text=REFUSAL):
-        raise FailedTurnNotShown(failure)
+        raise FailedTurnNotShownError(failure)
 
 
 def test_an_approval_left_open_is_answered_once_after_the_phone_comes_back(
