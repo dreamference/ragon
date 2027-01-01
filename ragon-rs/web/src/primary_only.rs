@@ -428,6 +428,19 @@ impl Primary {
         }
     }
 
+    /// What [`NODE_ROLE`] answers. A node that waits for its primary counts as single, as in
+    /// `NodeSettings.role()`.
+    pub(crate) fn told_role(&self) -> Response {
+        let body = match self.role() {
+            Role::Single | Role::Unpaired => json!({ "role": "single" }),
+            Role::Primary => json!({ "role": "primary" }),
+            Role::Secondary(id) => json!({ "role": "secondary", "primary_id": short_id(&id) }),
+        };
+        let mut response = plain(StatusCode::OK, &body.to_string());
+        response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        response
+    }
+
     /// What a machine that waits for its primary answers.
     fn waits(&self) -> Response {
         let line = self.home.get().map_or_else(|| WAITS.to_string(), |home| unpaired_line(home));
@@ -460,6 +473,9 @@ fn plain(status: StatusCode, line: &str) -> Response {
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     response
 }
+
+/// This node's role, for the Signal bridge: its system account cannot read the home (BRIDGES_ON_PRIMARY §2.1).
+pub const NODE_ROLE: &str = "/api/node/role";
 
 /// The code of a refusal by a node that accepts only its primary, as its model port gives it
 /// (`PRIMARY_ONLY_CODE`, dreamference/vllm_server/model_gate_service.py).
@@ -539,6 +555,11 @@ pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server
         },
     };
     let path = request.uri().path();
+    // The accounts are on the primary, so a bridge of this machine is told without its credential what
+    // every refusal and redirect below says to anybody.
+    if path == NODE_ROLE && here && request.method() == Method::GET {
+        return primary.told_role();
+    }
     let closed = primary.closed().is_some();
     if kept(path) && (!closed || here) {
         return next.run(request).await;

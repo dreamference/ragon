@@ -764,7 +764,6 @@ const CALLS: [(&str, &str); 12] = [
 /// node is paired with a primary. Accounts are on the primary, so a paired node answers its own machine
 /// without a sign-in, and another machine as before.
 #[tokio::test]
-#[ignore = "bug #6932"]
 async fn the_bridge_on_this_machine_is_told_the_nodes_role() {
     let dir = scratch("role");
     let home = dir.join("home");

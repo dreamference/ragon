@@ -1138,6 +1138,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/healthz", get(healthz))
         .route("/api/airgapped", get(airgapped))
         .route("/api/chat/settings", get(chat_settings))
+        .route("/api/node/role", get(node_role))
         .route("/api/bridge/conversation", get(bridge_conversation_get).post(bridge_conversation_put))
         .route("/api/ask/files", get(ask_files))
         .route("/api/night/repos", get(night_repos))
@@ -1463,7 +1464,7 @@ pub(crate) const SESSION_CHANGED: &str = "The session changed while it was hande
 /// Signal and chat bridges ask `ragon web` besides their turns (signal/src/agent.rs,
 /// signal/src/serve.rs, chat/src/hub.rs). Run actions (`/api/automations/runs/…`) stay closed.
 pub fn bridge_only_path(path: &str) -> bool {
-    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION | BRIDGE_REPO_PATHS_CURRENT | BRIDGE_REPO_PATHS_STATE | BRIDGE_REPO_PATHS_PUSH | BRIDGE_REPO_PATHS_MERGE)
+    matches!(path, "/api/airgapped" | "/api/chat/settings" | crate::primary_only::NODE_ROLE | "/api/sync/notices" | BRIDGE_CONVERSATION | BRIDGE_REPO_PATHS_CURRENT | BRIDGE_REPO_PATHS_STATE | BRIDGE_REPO_PATHS_PUSH | BRIDGE_REPO_PATHS_MERGE)
         || path.starts_with("/api/night/")
 }
 
@@ -2435,6 +2436,11 @@ async fn airgapped(State(server): State<Arc<Server>>, Query(query): Query<HashMa
     let folder = ask::folder_of(&server.ask_root(), thread).or_else(|| crate::chat_repos::repo_thread_cwd(&server.config.codex_home, thread).map(PathBuf::from));
     let on = thread_airgapped_on(Some(thread), folder.as_deref()) || user_airgap_level().level == ragon_airgapped::Level::On;
     json_response(StatusCode::OK, json!({ "level": if on { "on" } else { "off" }, "thread": thread }))
+}
+
+/// This node's role. A secondary answers before the guard (`primary_only::before_routes`).
+async fn node_role(State(server): State<Arc<Server>>) -> Response {
+    server.primary.told_role()
 }
 
 /// How the phone bridges behave, from the `[chat]` table of the user's configuration

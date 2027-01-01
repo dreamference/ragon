@@ -602,6 +602,7 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
     for (method, path) in [
         ("GET", "/api/airgapped"),
         ("GET", "/api/chat/settings"),
+        ("GET", "/api/node/role"),
         ("GET", "/api/night/status"),
         ("GET", "/api/automations"),
         ("POST", "/api/automations"),
@@ -748,6 +749,7 @@ async fn a_session_jwt_is_not_refused_for_not_being_a_binding_and_an_unattested_
             ("GET", "/api/ask/files"),
             ("GET", "/api/airgapped"),
             ("GET", "/api/chat/settings"),
+            ("GET", "/api/node/role"),
             ("GET", "/api/night/status"),
             ("GET", "/api/automations"),
             ("GET", "/api/automations/reports"),
