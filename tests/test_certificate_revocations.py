@@ -37,6 +37,8 @@ def _restore_elsewhere(cluster: Cluster) -> str:
     ClusterAuthority.backup_key(made)
     sealed = ClusterAuthority.export()
     cluster.move("restored")
+    ClusterAuthority.ensure()  # its own, that no node knows; root marked it as copied
+    (cluster.made.ca / "ca.copied").touch()
     return ClusterAuthority.restore(opener.read_text(), sealed)
 
 
@@ -70,6 +72,21 @@ def test_the_list_is_made_again_before_its_end_and_keeps_every_revocation(cluste
         assert number > before and serials == {_serial(removed)}
         assert made.next_update_utc > cluster.clock.now + 1000 * DAY
         assert cluster.refusal(new, cluster.sign(NEW_KEY())) == ""
+
+
+def test_the_mark_of_a_copied_authority_goes_aside_with_it(cluster):
+    _restore_elsewhere(cluster)
+    assert [path.parent.parent for path in cluster.made.ca.rglob("ca.copied")] == [cluster.made.ca]
+
+
+def test_nothing_is_signed_while_a_revoked_certificate_is_missing(cluster):
+    """Its key can then not be told from a new one."""
+    ClusterAuthority.sign_node(NODE, REQUEST(NEW_KEY()))
+    (issued,) = (cluster.made.ca / "issued").iterdir()
+    ClusterAuthority.revoke_node(NODE)
+    issued.unlink()
+    with pytest.raises(ClusterAuthorityError, match="missing"):
+        cluster.sign(NEW_KEY())
 
 
 @pytest.mark.parametrize("where", ["here", "renewed", "restored"])
