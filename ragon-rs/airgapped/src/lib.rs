@@ -2378,6 +2378,23 @@ mod tests {
         })
     }
 
+    /// What `look` finds, made again when a folder above `home` changed meanwhile: such a look may stay
+    /// unsettled (#5092). A look that fails while nothing changed there is a fault.
+    fn open_beside_others(home: &Path, mut look: impl FnMut() -> Option<Open>) -> Open {
+        let above = || {
+            let state = |at: &Path| FileState::of(at).ok().flatten().map(|state| state.changed);
+            home.ancestors().map(state).collect::<Vec<_>>()
+        };
+        for _ in 0..50 {
+            let before = above();
+            if let Some(open) = look().filter(Open::still) {
+                return open;
+            }
+            assert!(above() != before, "nothing is air-gapped");
+        }
+        panic!("the folders above {} never came to rest", home.display());
+    }
+
     /// Runs the test `probe` in a child process with a new home folder; `case` is for the probe to read.
     fn in_a_home_of_its_own(probe: &str, case: &str) {
         let name = format!("ragon-open-user-{}-{case}", std::process::id());
@@ -2699,15 +2716,18 @@ mod tests {
                         open
                     };
                     // #5092: the first look is made while the folder above is busy.
-                    let open = if round == 0 { beside_a_busy_program(&home, &mut look) } else { look() };
-                    assert!(open.expect("nothing is air-gapped").still());
+                    let mut busy = round == 0;
+                    open_beside_others(&home, || match std::mem::take(&mut busy) {
+                        true => beside_a_busy_program(&home, &mut look),
+                        false => look(),
+                    });
                 }
                 took.sort();
-                println!("right after a change: median {:?}, longest {:?}", took[100], took[199]);
+                println!("right after a change: median {:?}, longest {:?}", took[took.len() / 2], took[took.len() - 1]);
                 tick();
                 let from = std::time::Instant::now();
                 for _ in 0..200 {
-                    assert!(Open::now(&[id], &[&home.join("work")]).is_some());
+                    open_beside_others(&home, || Open::now(&[id], &[&home.join("work")]));
                 }
                 println!("else: mean {:?}", from.elapsed() / 200);
                 let left = |at: &Path| {
