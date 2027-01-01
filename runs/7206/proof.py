@@ -270,7 +270,7 @@ class Fixture:
             f"FROM {SERVER_IMAGE}\nLABEL local.token-proof={self.name}\n"
             "RUN apt-get update && apt-get install -y --no-install-recommends "
             "qemu-user libfaketime && rm -rf /var/lib/apt/lists/*\n"
-            "COPY clock.sh /clock.sh\n"
+            "COPY --chmod=0555 clock.sh /clock.sh\n"
         )
         (context / "clock.sh").write_text(
             "#!/bin/sh\n"
