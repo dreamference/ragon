@@ -3876,3 +3876,4 @@
 /tests/test_desktop_accounts_gate.py @dreamference/desktop
 /runs/7217.sh @dreamference/desktop
 /runs/7057.sh                                     @dreamference/code-index
+/runs/7135.sh @dreamference/web

@@ -390,15 +390,22 @@ async fn conversation(client: &mut Client, question: &str) -> Result<String, Str
                 let _ = std::io::stdout().flush();
                 answer.push_str(delta);
             }
-            Some("turn/completed") if of_thread => break,
+            Some("turn/completed") if of_thread => {
+                // The text so far stays on its own line, apart from what is said about the turn.
+                println!();
+                let why = params.pointer("/turn/error/message").and_then(Value::as_str);
+                return match params.pointer("/turn/status").and_then(Value::as_str) {
+                    Some("completed") => Ok(answer),
+                    Some("interrupted") => Err("The turn was stopped before its answer was complete.".to_string()),
+                    _ => Err(format!("The turn failed: {}", why.unwrap_or("no reason was given"))),
+                };
+            }
             Some("error") if of_thread && params.get("willRetry") != Some(&Value::Bool(true)) => {
                 return Err(format!("the turn failed: {params}"));
             }
             _ => {}
         }
     }
-    println!();
-    Ok(answer)
 }
 
 #[cfg(test)]
@@ -557,7 +564,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #7135"]
     async fn an_ask_whose_turn_did_not_complete_fails() {
         let state = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();

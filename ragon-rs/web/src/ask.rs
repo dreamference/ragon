@@ -460,7 +460,10 @@ pub(crate) async fn answer_search(ragon: &Path, params: &serde_json::Value, acti
         return refused();
     }
     let program = ragon.with_file_name(format!("ragon-search{}", std::env::consts::EXE_SUFFIX));
-    search_rows(program, query, std::time::Duration::from_secs(12)).await.unwrap_or_else(|_| refused())
+    search_rows(program, query, std::time::Duration::from_secs(12)).await.unwrap_or_else(|why| {
+        eprintln!("The search of an answers turn gave nothing: {why}");
+        refused()
+    })
 }
 
 /// Runs the search program once and returns its rows as the tool's answer, or why there is none.
@@ -469,20 +472,46 @@ async fn search_rows(program: PathBuf, query: &str, limit: std::time::Duration) 
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
 
+    let unstarted = |why: String| format!("the search program could not be started: {why}");
     let search = async {
-        let mut child = tokio::process::Command::from(ragon_safegit::programs::given(program).ok()?.into_program().ok()?)
+        let program = ragon_safegit::programs::given(program).and_then(|found| found.into_program()).map_err(|err| unstarted(err.to_string()))?;
+        let mut child = tokio::process::Command::from(program)
             .args(["--json", "-n", "3", "--", query]).stdin(Stdio::null())
-            .stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn().ok()?;
-        let mut bytes = Vec::new();
-        child.stdout.take()?.take(16385).read_to_end(&mut bytes).await.ok()?;
-        if bytes.len() > 16384 || !child.wait().await.ok()?.success() {
-            return None;
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(|err| unstarted(err.to_string()))?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        // Each pipe is closed when its reader is done, so that a program that writes more ends.
+        let answer = async {
+            let mut bytes = Vec::new();
+            if let Some(stdout) = stdout {
+                stdout.take(16385).read_to_end(&mut bytes).await?;
+            }
+            Ok::<_, std::io::Error>(bytes)
+        };
+        let said = async {
+            let mut bytes = Vec::new();
+            if let Some(mut stderr) = stderr {
+                let _ = (&mut stderr).take(1024).read_to_end(&mut bytes).await;
+                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+            }
+            bytes
+        };
+        let (answer, said) = tokio::join!(answer, said);
+        let answer = answer.map_err(|err| format!("the search program's answer could not be read: {err}"))?;
+        if answer.len() > 16384 {
+            return Err("the search program's answer is too long".to_string());
         }
-        let result: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-        let rows = result.get("results")?.as_array()?;
-        (rows.len() <= 3).then(|| json!({"success":true, "contentItems":[{"type":"inputText","text":json!(rows).to_string()}]}))
+        let status = child.wait().await.map_err(|err| format!("the search program's end could not be read: {err}"))?;
+        if !status.success() {
+            let said = ragon_log::shown::field(String::from_utf8_lossy(&said).trim());
+            return Err(format!("the search program ended with {status}: {said}"));
+        }
+        let result: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_default();
+        match result.get("results").and_then(serde_json::Value::as_array) {
+            Some(rows) if rows.len() <= 3 => Ok(json!({"success":true, "contentItems":[{"type":"inputText","text":json!(rows).to_string()}]})),
+            _ => Err("the search program's answer is no search result".to_string()),
+        }
     };
-    tokio::time::timeout(limit, search).await.ok().flatten().ok_or_else(String::new)
+    tokio::time::timeout(limit, search).await.unwrap_or_else(|_| Err("the search program gave no answer in time".to_string()))
 }
 
 #[cfg(test)]
@@ -523,7 +552,6 @@ if [ "$5" = large ]; then head -c 17000 /dev/zero; else echo '{"results":[]}'; f
 
     #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "bug #7135"]
     async fn a_search_without_an_answer_says_why() {
         use std::os::unix::fs::PermissionsExt;
         let dir = scratch("search-reason");
