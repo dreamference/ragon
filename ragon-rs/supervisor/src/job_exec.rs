@@ -472,6 +472,7 @@ fn watches_runner() -> bool {
     RUNNER.load(std::sync::atomic::Ordering::SeqCst) != 0
 }
 
+const CANCELLED: &str = "the job was cancelled";
 const RUNNER_ENDED: &str = "the job was stopped without a result: its runner ended";
 
 fn runner_gone() -> bool {
@@ -493,7 +494,7 @@ fn stop_requested(stop_file: &Path) -> Option<String> {
 fn stop_written(stop_file: &Path) -> Option<String> {
     let text = std::fs::read_to_string(stop_file).ok()?;
     let note = text.trim();
-    Some(if note.is_empty() || note == "cancelled" { "the job was cancelled".into() } else { note.into() })
+    Some(if note.is_empty() || note == "cancelled" { CANCELLED.into() } else { note.into() })
 }
 
 pub fn unix_now() -> u64 {
@@ -767,9 +768,11 @@ fn steps(store: &Store, record: &mut Value, repo: &Path, tree: &Path, log: &File
         .unwrap_or_default();
     // On disk before the command starts: this process can be killed at any time from here on.
     let mut open = false;
+    let mut cancelled = false;
     let noted = store.update(&id, |r| {
         // A cancel or the next runner ended the job meanwhile: that record stays as it is.
         open = !jobs::is_final(jobs::status_of(r));
+        cancelled = jobs::status_of(r) == "cancelled";
         if open {
             r.set("result_unsaved", Value::Bool(true));
         }
@@ -779,7 +782,8 @@ fn steps(store: &Store, record: &mut Value, repo: &Path, tree: &Path, log: &File
         return 1;
     }
     if !open {
-        return stopped(record, "the job was ended before its command started".into());
+        let note = if cancelled { CANCELLED } else { "the job was ended before its command started" };
+        return stopped(record, note.into());
     }
     record.set("result_unsaved", Value::Bool(true));
     let mut code = match run_step("", command) {
