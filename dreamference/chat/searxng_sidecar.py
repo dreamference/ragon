@@ -28,6 +28,7 @@ SEARXNG_CONTAINER_NAME: Final[str] = "dreamference-searxng"
 SEARXNG_IMAGE: Final[str] = "docker.io/searxng/searxng:latest"
 SEARXNG_HOST_PORT: Final[int] = 8888
 RUNNING: Final[str] = "true"  # `docker inspect` of `.State.Running`
+WINDOWS: Final[str] = "win32"  # `sys.platform` there
 
 
 def _say(text: str) -> None:
@@ -239,7 +240,11 @@ class SearxngSidecar:
 
         Returns:
             str: The host address the existing container publishes its port on (`127.0.0.1`,
-            `0.0.0.0`), or "" when there is no Docker client, no container or no published port.
+            `0.0.0.0`), or "" when there is no container or no published port. Without a
+            Docker client that is known on Windows only, where no node runs the container.
+
+        Raises:
+            FileNotFoundError: There is no Docker client to ask, and the container may be running.
         """
         try:
             result = subprocess.run(
@@ -256,7 +261,9 @@ class SearxngSidecar:
                 check=False,
             )
         except FileNotFoundError:
-            return ""  # no Docker client: this machine has no search container
+            if sys.platform != WINDOWS:
+                raise
+            return ""
         if result.returncode != 0:
             return ""
         addresses = result.stdout.split()

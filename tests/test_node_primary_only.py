@@ -443,7 +443,6 @@ def test_a_fault_while_the_ports_close_does_not_undo_the_pairing(
     assert machine.published == LOOPBACK and "8888" in capsys.readouterr().err
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4726: a missing Docker client hides an open search")
 def test_an_open_search_that_cannot_be_looked_at_keeps_the_port_step_pending(
     paired, machine, monkeypatch, capsys
 ):

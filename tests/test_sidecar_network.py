@@ -252,7 +252,6 @@ def test_a_machine_without_a_docker_client_publishes_no_search(monkeypatch):
     assert SearxngSidecar.follow_bind_address()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4726: a missing Docker client hides an open search")
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
 def test_a_missing_docker_client_says_nothing_where_the_container_may_run(monkeypatch, platform):
     def missing(argv, **_kwargs):

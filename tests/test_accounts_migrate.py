@@ -104,7 +104,6 @@ def test_primary_self_and_pin():
     assert NodeSettings.load()["advertise"] is False  # the switches are untouched
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4726: a missing Docker client hides an open search")
 def test_a_pin_is_unfinished_while_the_search_port_cannot_be_looked_at(monkeypatch, capsys):
     """Where the search container may run, a missing Docker client does not say it is absent."""
     monkeypatch.setattr(searxng_sidecar, "sys", SimpleNamespace(platform="linux"))
