@@ -156,7 +156,9 @@ async function signInByPassword(page: Page, user: string, password: string): Pro
 async function startCompany(page: Page, n: number): Promise<{ address: string; code: string }> {
   const browsers = lines("RAGON_GATE_BROWSERS").length;
   await page.getByRole("button", { name: "Sign in with company account" }).click();
-  await expect(page.locator(".account-code")).toBeVisible({ timeout: 30_000 });
+  // The app shows the code once the system browser has opened, else says why it did not.
+  await expect(page.locator(".account-code, .account-error")).toBeVisible({ timeout: 30_000 });
+  expect(await page.locator(".account-error").allInnerTexts(), "the app says no error").toEqual([]);
   const code = (await page.locator(".account-code").innerText()).match(/\b[A-Z0-9]{4}-?[A-Z0-9]{4,5}\b/)?.[0];
   if (!code) throw new Error("the window shows no code");
   if (process.platform !== "linux") {

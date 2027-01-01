@@ -113,6 +113,15 @@ def test_the_app_is_told_of_no_primary(monkeypatch) -> None:
     assert "PATH" in env
 
 
+@pytest.mark.parametrize(("system", "kept"), [("win32", True), ("darwin", False), ("linux", False)])
+def test_only_windows_keeps_the_authority_out_of_the_accounts_store(
+    system, kept, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(first.sys, "platform", system)
+    told = {"RAGON_TEST_CASE_FILE": str(tmp_path / "first-sign-in")}
+    assert first.guard(tmp_path) == (told if kept else {})
+
+
 def test_every_row_of_the_specification_can_run_on_its_system() -> None:
     assert set(first.ROWS) == {
         f"desktop-{method}-{system}"

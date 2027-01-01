@@ -75,6 +75,9 @@ TURN_S: Final = 300
 # What would tell the app of a primary, or make it another program than the packaged one.
 TELLING: Final = ("DREAMFERENCE_", "CODEX_", "OPENAI_", "RAGON_")
 HARNESS: Final = ("RAGON_GATE_", "RAGON_E2E_APP_ARGS")
+# Keeps the fixture's authority out of the Root store of this Windows account. A launcher from before
+# #4699 does not know it: run none on a computer that is to stay as it is.
+ROOT_STORE_GUARD: Final = "RAGON_TEST_CASE_FILE"
 # Where `ragon web` finds its home's certificate.
 TLS_FOLDER: Final = Path(".local/share/dreamference/tls")
 
@@ -236,6 +239,14 @@ def app_env() -> dict[str, str]:
     }
 
 
+def guard(root: Path) -> dict[str, str]:
+    """What keeps the confirmed authority out of this Windows account's Root store.
+
+    That store is the account's own wherever the home points. The app asks, pins and trusts as always.
+    """
+    return {ROOT_STORE_GUARD: str(root / "first-sign-in")} if WINDOWS == sys.platform else {}
+
+
 def bundled_ragon(app: Path) -> Path:
     """The launcher inside the packaged app."""
     if SYSTEMS["darwin"] == SYSTEM:
@@ -336,6 +347,7 @@ async def check(method: str, app: Path, root: Path, seen: Secrets) -> bool:
         assert gate.server is not None
         env = {
             **app_env(),
+            **guard(root),
             "RAGON_GATE_FIRST_SIGNIN": method,
             "RAGON_GATE_E7_DIR": str(creds),
             "RAGON_GATE_PRIMARY": issuer,
