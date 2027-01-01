@@ -24,6 +24,7 @@ from tests.test_update_secondary_bridges import (
     MOVED_TO,
     SECONDARY,
     SIGNAL,
+    SYSTEMCTL,
     Node,
 )
 
@@ -43,7 +44,8 @@ DOCKER: Final = """#!/bin/sh
 state='{state}'
 [ ! -e "$state/docker-silent" ] || exit 1
 case "$1" in
-  stop) [ ! -e "$state/admin-fails" ] || {{ echo refused >&2; exit 1; }}; rm -f "$state/container" ;;
+  stop) [ ! -e "$state/docker-dies" ] || {{ touch "$state/docker-silent"; exit 1; }}
+    [ ! -e "$state/admin-fails" ] || {{ echo refused >&2; exit 1; }}; rm -f "$state/container" ;;
   inspect) [ -e "$state/container" ] || exit 1; echo true ;;
   *) [ ! -e "$state/container" ] || echo dreamference-matrix ;;
 esac
@@ -54,8 +56,25 @@ echo "$*" >>"$state/tailscale"
 case "$*" in
   *off*) [ -e "$state/serve-stuck" ] || rm -f "$state/served" ;;
   *) [ ! -e "$state/tailscale-silent" ] || exit 1
-    [ ! -e "$state/served" ] || echo '{{"Proxy": "http://127.0.0.1:6167"}}' ;;
+    port=6167
+    [ -e "$state/served" ] || port=8080
+    if [ -e "$state/served" ] || [ -e "$state/served-other" ]; then
+      echo '{{"TCP": {{"443": {{"HTTPS": true}}}}, "Web": {{"box.ts.net:443": {{"Handlers":'
+      echo "{{\"/\": {{\"Proxy\": \"http://127.0.0.1:$port\"}}}}}}}}}}"
+    else
+      echo '{{}}'
+    fi ;;
 esac
+"""
+# An enabled unit that does not run is in no `list-units`. As the real one, `list-unit-files` has only
+# the template of a named instance; what the next boot starts is in the target's `Wants`.
+SIGNAL_ENABLED: Final = """  *list-unit-files*|show*)
+    [ ! -e "$state/enabled-unknown" ] || {{ echo "Failed to connect to bus" >&2; exit 1; }}
+    [ -e "$state/signal-enabled" ] || exit 0
+    case "$*" in
+      show*) echo "cron.service {signal} ssh.service" ;;
+      *) echo "ragon-signal@.service enabled enabled" ;;
+    esac ;;
 """
 # A login without a user manager: only the system's units can be asked for.
 NO_USER_MANAGER: Final = """#!/bin/sh
@@ -71,6 +90,8 @@ class Secondary(Node):
 
     def __init__(self, folder: Path) -> None:
         super().__init__(folder, SECONDARY)
+        systemctl = SYSTEMCTL.replace("  *is-enabled*)", SIGNAL_ENABLED + "  *is-enabled*)")
+        self._program(folder / "tools/systemctl", systemctl.format(state=self.state, signal=SIGNAL))
         self._program(folder / "tools/docker", DOCKER.format(state=self.state))
         self._program(folder / "tools/tailscale", TAILSCALE.format(state=self.state))
 
@@ -125,7 +146,10 @@ def provisioned(role_fleet, monkeypatch: pytest.MonkeyPatch, node: Secondary) ->
         if line.startswith("systemctl disable --now"):
             if (node.state / "signal-stuck").exists():
                 return subprocess.CompletedProcess(line, 1, "", "refused")
-            (node.state / "signal").unlink()
+            for on in ("signal", "signal-enabled"):
+                (node.state / on).unlink(missing_ok=True)
+            if (node.state / "lost-after-disable").exists():
+                node.mark("enabled-unknown")
         return answer
 
     monkeypatch.setattr(RoleSession, "run_admin", remote)
@@ -176,6 +200,70 @@ def test_provisioning_names_the_command_when_the_signal_notice_was_not_written(
     node.mark("connection-lost")
     assert provision() != 0
     assert f"server migrate-secondary-bridges --signal-stopped {SIGNAL}" in capsys.readouterr().out
+
+
+def test_provisioning_disables_a_signal_service_that_is_only_enabled(
+    provisioned, node, capsys
+) -> None:
+    """It would run again after the next reboot."""
+    node.mark("signal-enabled")
+    assert provision() == 0
+    assert f"sudo systemctl disable --now -- {SIGNAL}" in provisioned.commands
+    for text in (capsys.readouterr().out, node.kept()):
+        assert SIGNAL_STOPPED in text
+
+
+@pytest.mark.parametrize("fault", ["enabled-unknown", "lost-after-disable"])
+def test_provisioning_fails_when_systemd_does_not_say_which_signal_is_enabled(
+    provisioned, node, capsys, fault
+) -> None:
+    """Before and after the stop; what is known to run is disabled all the same."""
+    node.mark("signal")
+    node.mark(fault)
+    assert provision() != 0
+    assert f"sudo systemctl disable --now -- {SIGNAL}" in provisioned.commands
+    assert "Could not ask systemd whether Signal is off here" in capsys.readouterr().out
+    assert "The Signal bridge was stopped" not in node.kept()
+
+
+def test_provisioning_fails_when_no_signal_is_known_and_systemd_does_not_say_what_is_enabled(
+    provisioned, node, capsys
+) -> None:
+    node.mark("enabled-unknown")
+    assert provision() != 0
+    out = capsys.readouterr().out
+    assert "Could not ask systemd whether Signal is on here" in out
+    assert "check secondary phone bridges" in out
+
+
+def test_provisioning_a_secondary_without_signal_succeeds(provisioned, node) -> None:
+    assert provision() == 0
+    assert not any("systemctl disable" in command for command in provisioned.commands)
+
+
+def test_provisioning_fails_until_the_signal_notice_is_kept(provisioned, node, capsys) -> None:
+    node.mark("signal")
+    node.moved.mkdir(parents=True)
+    assert provision() != 0
+    out = capsys.readouterr().out
+    assert "Could not write bridges-moved.txt" in out
+    assert f"server migrate-secondary-bridges --signal-stopped {SIGNAL}" in out
+    assert "disabled Signal on the secondary" not in out
+
+    node.moved.rmdir()
+    assert node.run(CLI, *MIGRATE, "--signal-stopped", SIGNAL).returncode == 0
+    assert SIGNAL_STOPPED in node.kept()
+
+
+def test_provisioning_fails_when_the_notice_of_a_user_bridge_is_not_kept(
+    provisioned, node, capsys
+) -> None:
+    node.moved.mkdir(parents=True)
+    assert provision() != 0
+    out = capsys.readouterr().out
+    assert "Could not write bridges-moved.txt" in out
+    assert "check secondary phone bridges" in out
+    assert "its notice was not kept" in out
 
 
 @pytest.mark.parametrize(
@@ -282,3 +370,28 @@ def test_the_way_in_to_a_homeserver_without_its_socket_file_is_stopped(node) -> 
     assert not (node.state / "served").exists(), said
     for text in (said, node.kept()):
         assert MATRIX_STOPPED in text
+
+
+def test_a_homeserver_seen_running_stays_unfinished_when_docker_falls_silent(node) -> None:
+    """Of an old installation only the container may be left: no socket file, no admin file."""
+    for gone in (node.home / ".config/systemd/user" / MATRIX, node.state / "on" / MATRIX):
+        gone.unlink()
+    dies = node.mark("docker-dies")
+    for _ in range(2):
+        said = node.start()
+        assert "Run `ragon-admin matrix stop`" in said
+        assert "The Matrix bridge was stopped" not in said + node.kept()
+    for fault in (dies, node.state / "docker-silent"):
+        fault.unlink()
+    said = node.start()
+    assert not (node.state / "container").exists()
+    for text in (said, node.kept()):
+        assert MATRIX_STOPPED in text
+
+
+def test_stopping_matrix_leaves_another_service_on_port_443_alone(node) -> None:
+    (node.state / "served").unlink()
+    node.mark("served-other")
+    said = node.start()
+    assert MATRIX_STOPPED in said
+    assert "off" not in (node.state / "tailscale").read_text()
