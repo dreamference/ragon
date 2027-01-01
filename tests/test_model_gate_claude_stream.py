@@ -392,6 +392,9 @@ def test_a_client_that_leaves_a_stream_ends_the_engines_request(gate):
     assert client.recv(64).startswith(b"HTTP/1.1 200")
     client.close()
     assert gate.engine.left.wait(1.0)  # within one second (CL-10)
+    _, _, counters = gate.call("GET", "/ragon/benchmark-counters")
+    assert counters["requests_started_total"] == counters["requests_failed_total"] == 1
+    assert counters["requests_succeeded_total"] == 0
 
 
 def test_a_streamed_requests_usage_is_logged(gate):

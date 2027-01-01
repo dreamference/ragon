@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
@@ -1459,6 +1460,38 @@ def test_a_routed_claude_message_reports_its_matched_stop(messages, stream):
     assert re.search(rb"I am [ab]", answer), answer
     assert re.search(rb'"stop_reason":\s*"stop_sequence"', answer), answer
     assert re.search(rb'"stop_sequence":\s*"END"', answer), answer
+
+
+def benchmark_counts(machine):
+    url = f"http://127.0.0.1:{machine.port}/ragon/benchmark-counters"
+    with urllib.request.urlopen(url, timeout=3) as response:
+        return json.load(response)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_messages_counters_record_the_routed_outcome(messages, stream):
+    front, *peers = messages
+    answered = answered_by(front, stream=stream)
+    for machine in (front, *(peer for peer in peers if peer.engine.model == answered)):
+        counters = benchmark_counts(machine)
+        assert counters["requests_started_total"] == counters["requests_succeeded_total"] == 1
+        assert counters["requests_failed_total"] == 0
+
+
+def test_messages_counters_record_a_routed_disconnect(messages):
+    front, *peers = messages
+    for peer in peers:
+        peer.engine.free.clear()
+    body, headers = ask(front, stream=True)
+    with front.send(body, *headers, path=MESSAGES) as client:
+        assert client.recv(64).startswith(b"HTTP/1.1 200")
+    front.until(lambda: any(peer.engine.left for peer in peers))
+    served = next(peer for peer in peers if peer.engine.left)
+    for machine in (front, served):
+        machine.until(lambda machine=machine: benchmark_counts(machine)["requests_failed_total"] == 1)
+        counters = benchmark_counts(machine)
+        assert counters["requests_started_total"] == 1
+        assert counters["requests_succeeded_total"] == 0
 
 
 NAMED = {

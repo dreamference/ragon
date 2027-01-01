@@ -1055,3 +1055,15 @@ def test_a_name_from_the_request_cannot_break_the_header():
     ((_, value),) = notes.header()
     assert value.startswith("ignored=other,n0,") and value.isascii() and len(value) < 400
     assert Claude.served_model("claude-x", {}) is None
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_messages_counters_record_the_local_outcome(gate, failed):
+    if failed:
+        gate.engine.queue({"error": {"message": "fixture"}}, 503)
+    assert gate.ask()[0] == (529 if failed else 200)
+    status, _, counters = gate.call("GET", "/ragon/benchmark-counters")
+    assert status == 200
+    assert counters["requests_started_total"] == 1
+    assert counters["requests_succeeded_total"] == int(not failed)
+    assert counters["requests_failed_total"] == int(failed)
