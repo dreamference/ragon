@@ -278,6 +278,20 @@ def test_fleet_round_trip_uses_default_for_invalid_stored_setting(cluster_home: 
     assert AdminSettings.value("sidecars", "searchGeneral", config) is False
 
 
+@pytest.mark.parametrize(("local", "kept"), [("", None), ("num_speculative_tokens = 5\n", 5)])
+def test_fleet_round_trip_leaves_an_unset_draft_depth_alone(
+    cluster_home: Path, local: str, kept: int | None
+) -> None:
+    exported = _run("fleet.export", {"passphrase": PASSPHRASE, "accounts": False})
+    assert exported["ok"] is True, exported["summary"]
+    config = ConfigPathResolver.user_path()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(local, encoding="utf-8")
+    imported = _run("fleet.import", {"file": exported["fields"]["file"], "passphrase": PASSPHRASE})
+    assert imported["ok"] is True, imported["summary"]
+    assert AdminSettings.value("server", "numSpeculativeTokens", config) == kept
+
+
 @pytest.fixture
 def fleet_accounts_backup(cluster_home: Path) -> tuple[dict[str, Any], str]:
     """Export a synthetic primary account through the Admin runner."""
