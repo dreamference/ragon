@@ -489,6 +489,15 @@ def machine(monkeypatch, ragon_web):
     return applied
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not run the search container")
+@pytest.mark.xfail(strict=True, reason="bug #7077: missing Docker aborts node status")
+def test_status_says_search_is_unknown_without_docker(tmp_path, monkeypatch):
+    empty_path = tmp_path / "bin"
+    empty_path.mkdir()
+    monkeypatch.setenv("PATH", str(empty_path))
+    assert "SearXNG published on: unknown (no Docker client)" in NodeAdvertiser.status()
+
+
 def test_enable_without_root_publishes_nothing_and_prints_the_file(machine, capsys):
     assert NodeAdvertiser.enable() is False  # sudo cannot prompt here: nothing is installed
     out = capsys.readouterr().out
