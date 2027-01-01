@@ -1,6 +1,7 @@
 """The reset command, with a stand-in web server on the seeded home's own account store."""
 
 import contextlib
+import http.client
 import json
 import os
 import random
@@ -67,10 +68,18 @@ def port_nobody_is_given() -> int:
     raise RuntimeError("no free port between 20000 and 30000")
 
 
-def arguments(tmp_path, name="askconf-a"):
+def arguments(tmp_path, name="askconf-a", *, disconnect_at_login=False):
     port = port_nobody_is_given()
     script = tmp_path / "server.py"
-    script.write_text(SERVER, encoding="utf-8")
+    source = SERVER
+    if disconnect_at_login:
+        source = source.replace(
+            "    def do_POST(self):",
+            '    def do_POST(self):\n        print("fixture closed the login connection", flush=True)\n'
+            "        self.close_connection = True\n        return",
+            1,
+        )
+    script.write_text(source, encoding="utf-8")
     serve = [sys.executable, str(script), str(port), name, str(ROOT)]
     joined = subprocess.list2cmdline(serve) if os.name == "nt" else shlex.join(serve)
     argv = ["--home", str(tmp_path / "home"), "--url", f"http://127.0.0.1:{port}"]
@@ -149,10 +158,27 @@ def test_a_server_that_windows_does_not_end_is_named_and_stays_on_record(tmp_pat
 
 def test_a_node_that_is_not_a_seeded_one_is_stopped_and_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    argv, home = arguments(tmp_path, "attic"), tmp_path / "home"
+    _assert_unseeded_node_refused(arguments(tmp_path, "attic"), tmp_path)
+
+
+def _assert_unseeded_node_refused(argv, tmp_path):
     with pytest.raises(RuntimeError, match="not a seeded test node"):
         NODE["main"](argv)
-    assert not NODE["pid_file"](home).exists()
+    assert not NODE["pid_file"](tmp_path / "home").exists()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6541: a fixture login disconnect loses the child log")
+def test_a_login_disconnect_includes_the_fixture_server_log(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("DREAMFERENCE_VLLM_HOST", raising=False)
+    argv = arguments(tmp_path, "attic", disconnect_at_login=True)
+    with pytest.raises(http.client.RemoteDisconnected) as disconnected:
+        _assert_unseeded_node_refused(argv, tmp_path)
+    assert not NODE["pid_file"](tmp_path / "home").exists()
+    assert any(
+        "fixture closed the login connection" in note
+        for note in getattr(disconnected.value, "__notes__", [])
+    )
 
 
 def test_a_failed_rebuild_ends_its_own_server_where_windows_refuses_the_id(tmp_path, monkeypatch):
