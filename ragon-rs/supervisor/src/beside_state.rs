@@ -2518,6 +2518,25 @@ mod tests {
     }
 
     #[test]
+    fn rule_a_cut_off_run_puts_back_the_source_even_after_the_copy_is_removed() {
+        for reach in BOTH {
+            let (node, old, new) = cut_off("rule-source-only");
+            node.remove(&new).unwrap();
+            let said = node.prepare(reach()).unwrap();
+            assert!(said.iter().any(|line| line.contains("was put back")));
+            assert_eq!(std::fs::read_to_string(node.deep()).unwrap(), "kept");
+            assert!(!old.exists());
+        }
+
+        let (node, old, new) = cut_off("rule-source-only-undo");
+        node.remove(&new).unwrap();
+        let said = node.roll_back().unwrap();
+        assert!(said.iter().any(|line| line.contains("was put back")));
+        assert_eq!(std::fs::read_to_string(node.deep()).unwrap(), "kept");
+        assert!(!old.exists());
+    }
+
+    #[test]
     fn rule_whatever_else_a_cut_off_run_left_is_for_a_person_who_is_told_where_the_data_is() {
         type Then = fn(&Drawn, &Path, &Path);
         let others: [Then; 5] = [
@@ -2528,7 +2547,10 @@ mod tests {
                 node.make(&other).unwrap();
                 node.make_in(&other.join("source")).unwrap();
             },
-            |node, _, new| node.remove(new).unwrap(),
+            |node, _, new| {
+                node.remove(new).unwrap();
+                node.make(&node.base.join("standin.new-7")).unwrap();
+            },
             |node, old, _| node.make_in(&old.join("more")).unwrap(),
             |node, old, _| {
                 node.lets(old, true, entry(3, USERS, MODIFY));
@@ -2594,7 +2616,10 @@ mod tests {
         // A person has to look: the node does not start, and is told where the data is.
         type Then = fn(&Drawn, &Path);
         let by_hand: [Then; 2] = [
-            |node, new| node.remove(new).unwrap(),
+            |node, new| {
+                node.remove(new).unwrap();
+                node.make(&node.base.join("standin.new-7")).unwrap();
+            },
             |node, _| node.make(&node.home).unwrap(),
         ];
         for then in by_hand {
