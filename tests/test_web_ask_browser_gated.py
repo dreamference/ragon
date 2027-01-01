@@ -201,3 +201,33 @@ def test_the_chat_driver_keeps_the_network_error_code_but_not_the_link(tmp_path:
     assert run.returncode == 1, run.stdout + run.stderr
     assert "ERR_CONNECTION_REFUSED" in run.stdout
     assert "SECRET-CODE" not in run.stdout + run.stderr
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6895: an unarmed candidate check skips")
+def test_an_unarmed_web_candidate_fails_instead_of_skipping(tmp_path: Path) -> None:
+    """An omitted real-node fixture must make a candidate run fail."""
+    receipt = tmp_path / "receipt.xml"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RAGON_ASK_")}
+    env["RAGON_RELEASE_GATE"] = "1"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "tests/test_web_ask_browser_gated.py::"
+            "test_the_web_composer_sends_and_shows_an_ask_turn_that_survives_a_reload",
+            "tests/test_web_ask_browser_gated.py::"
+            "test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node",
+            f"--junitxml={receipt}",
+        ],
+        env=env,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert receipt.is_file(), result.stdout
+    assert result.returncode == 1, result.stdout
+    assert "2 failed" in result.stdout, result.stdout

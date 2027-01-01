@@ -196,3 +196,16 @@ def test_built_session_resume_check_detects_missing_prior_turn_history(
         assert done.returncode == 0, done.stdout + done.stderr
     else:
         assert done.returncode != 0, done.stdout + done.stderr
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6895: release can use the in-process web server")
+def test_release_browser_proof_uses_the_installed_web_process() -> None:
+    """The release must exercise the installed launcher and web process."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    step = next(
+        step
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("name") == "Test the web pages in a real browser"
+    )
+    assert "RAGON_BROWSER_E2E_INSTALLED=1" in step["run"]
