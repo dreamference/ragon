@@ -110,6 +110,9 @@ def patch_turn(box: Path, patch: str, file_limit: int | None = None) -> tuple[Pa
 
     config = 'sandbox_mode = "workspace-write"\napproval_policy = "never"\n'
     project, _, env = ragon_home(box, config)
+    # The sandbox lets a command write its TMPDIR, so that folder must not hold `outside`.
+    env["TMPDIR"] = str(box / "tmp")
+    (box / "tmp").mkdir()
     command = f"apply_patch <<'PATCH'\n*** Begin Patch\n{patch}*** End Patch\nPATCH"
     with StandInModel() as model:
         env["DREAMFERENCE_VLLM_HOST"] = model.url
