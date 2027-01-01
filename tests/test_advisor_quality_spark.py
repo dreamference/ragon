@@ -605,7 +605,7 @@ def test_a_hung_worker_does_not_outlast_the_hold(pair: Spark) -> None:
 def test_a_lost_network(pair: Spark) -> None:
     """The link says nothing more, and nothing new gets through: both boxes end the hold by themselves."""
     silent = 10
-    pair.times(hold_s=60, silent_s=silent)
+    pair.times(hold_s=90, silent_s=silent)
     assert pair("ship")[0] == 0
     pending = ITEMS[20].split()[0]
     resume = pair.root / "resume"
@@ -627,7 +627,7 @@ def test_a_lost_network(pair: Spark) -> None:
     for pid in links:
         os.kill(pid, signal.SIGSTOP)
     resume.touch()
-    pair.back(silent + 20)  # before the hold's own end (60 s)
+    pair.back(silent + 20)  # before the hold's own end (90 s)
     before = set(pair.kept())
     made = {row["prompt_id"] for row in records.rows(pair.root / "spark0/quality/answers.jsonl")}
     assert before <= made
