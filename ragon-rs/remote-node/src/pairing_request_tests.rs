@@ -58,6 +58,9 @@ struct Machine {
     home: PathBuf,
     id: Option<String>,
     enabled: bool,
+    /// Turned off while the questions stand there: on for the first look only.
+    turned_off: bool,
+    looks: std::cell::Cell<u32>,
     terminal: bool,
     ssh: bool,
     primaries: Vec<Primary>,
@@ -75,7 +78,7 @@ impl Machine {
         let home = std::env::temp_dir().join(format!("ragon-request-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::SeqCst)));
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
         std::fs::write(home.join(".ssh/key"), key_file()).unwrap();
-        Machine { home, id: Some(NODE.into()), enabled: true, terminal: true, ssh: true, primaries: Vec::new(), service: None, steps: RefCell::default(), gone: false, full_disk: false }
+        Machine { home, id: Some(NODE.into()), enabled: true, turned_off: false, looks: std::cell::Cell::new(0), terminal: true, ssh: true, primaries: Vec::new(), service: None, steps: RefCell::default(), gone: false, full_disk: false }
     }
 
     fn steps(&self) -> Vec<String> {
@@ -111,7 +114,8 @@ impl Drop for Machine {
 
 impl ThisNode for Machine {
     fn enabled(&self) -> bool {
-        self.enabled
+        self.looks.set(self.looks.get() + 1);
+        self.enabled && !(self.turned_off && self.looks.get() > 1)
     }
     fn terminal(&self) -> bool {
         self.terminal
@@ -293,6 +297,19 @@ fn the_list_is_numbered_and_may_not_steer_the_terminal() {
     assert_eq!(said.matches("Choose a listed number or").count(), 3);
     assert_eq!(choose("primary.example\n").0, Ok(("primary.example".into(), vec![443, 8000], None)));
     assert_eq!(run(&machine, "\n", false).0, 0, "Enter cancels");
+}
+
+/// tracker #385: turned off while the list stood there, the primary that was chosen hears nothing.
+#[test]
+fn a_switch_turned_off_at_the_last_question_sends_nothing() {
+    for joining in [false, true] {
+        let mut machine = Machine::new();
+        machine.turned_off = true;
+        machine.primaries = vec![Primary { title: "lab".into(), address: "127.0.0.1".into(), port: 9, node: PRIMARY.into() }];
+        let (code, said) = part(&machine, "127.0.0.1:9\n", false, |flow| if joining { flow.joining() } else { flow }.run(false));
+        assert!(code == 1 && said.ends_with(&format!("{SWITCHED_OFF}\n")) && !said.contains("verify the primary"), "{code} {said}");
+        assert!(machine.saved().is_none());
+    }
 }
 
 /// FRONTDOOR R2: the installer's "Add to my cluster" takes 0 for a member and 4 for a first machine.

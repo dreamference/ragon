@@ -513,9 +513,11 @@ function Test-SshConsent {
                     else { "#!/bin/sh`n[ `"`$1 `$2`" = 'node features' ] || exit 9`necho '$($Case[2])'`nexit $($Case[3])`n" }
             [IO.File]::WriteAllText($Ragon, $Body)
             if (-not $OnWindows) { & chmod 755 $Ragon }
-            Check "the switch, where ragon says $($Case[0])" (Test-NodeSshConsentEnabled $Ragon) $Case[1]
+            $Said = Test-NodeSshConsentEnabled $Ragon
+            Check "the switch, where ragon says $($Case[0])" ([bool]$Said) $Case[1]
+            Check "no answer is told from a no, where ragon says $($Case[0])" ($null -eq $Said) ($Case[3] -ne 0)
         }
-        Check "the switch, where ragon does not start" (Test-NodeSshConsentEnabled (Join-Path $Temp "absent.exe")) $false
+        Check "the switch, where ragon does not start" ($null -eq (Test-NodeSshConsentEnabled (Join-Path $Temp "absent.exe"))) $true
 
         $Validation = @{}
         function Invoke-NodeNative($Tool, $Arguments) {
@@ -781,7 +783,7 @@ function Test-PairingRequest {
         $Control = @{
             CanAsk = { $State.CanAsk }.GetNewClosure()
             Tell = { param($Line) $Events.Add("tell $Line") }.GetNewClosure()
-            Ask = { param($Line) $Events.Add("ask"); $State.Answer }.GetNewClosure()
+            Ask = { param($Line) $Events.Add("ask"); if ($State.Off) { $State.Enabled = $false }; $State.Answer }.GetNewClosure()
             RunAs = {
                 param($Name, $Password, $Program, $Words)
                 if ($State.Fail) { throw "recorded logon failure" }
@@ -813,6 +815,12 @@ function Test-PairingRequest {
         Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
         Check "yes makes the request as the job account" ($Events -join "|") "ask|$Run"
         $Events.Clear()
+        # Turned off while the question stood there (tracker #385).
+        $State.Off = $true
+        Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
+        Check "switched off during the question: a yes makes no request" ($Events -join "|") "ask|tell No primary was asked: node pairing was switched off in $env:USERPROFILE\.config\dreamference\config.toml."
+        $State.Off = $false; $State.Enabled = $true
+        $Events.Clear()
         foreach ($Answer in @("", "y", "no")) {
             $State.Answer = $Answer
             Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
@@ -842,14 +850,14 @@ function Test-InstallKind {
         Look = {
             param($Program, $Words)
             if ($null -eq $State.Look) { throw "recorded start failure" }
-            $Said.Add("look $Program $Words"); $State.Look
+            $Said.Add("look $Program $Words"); if ($State.Off -eq "look") { $State.Enabled = $false }; $State.Look
         }.GetNewClosure()
         RunAs = {
             param($Name, $Password, $Program, $Words)
             if ($State.Fail) { throw "recorded logon failure" }
             $Said.Add("run $Name $Password $Program $Words"); $State.Code
         }.GetNewClosure()
-        AskSecret = { param($Text) $Said.Add("secret $Text"); $State.Typed }.GetNewClosure()
+        AskSecret = { param($Text) $Said.Add("secret $Text"); if ($State.Off -eq "password") { $State.Enabled = $false }; $State.Typed }.GetNewClosure()
         Paired = { $State.Paired }.GetNewClosure()
         Enabled = { param($Program) $Program -eq "C:\r\ragon.exe" -and $State.Enabled }.GetNewClosure()
     }
@@ -931,6 +939,27 @@ function Test-InstallKind {
         Invoke-NodeJoin "$Record.absent" "C:\r\ragon.exe" "fixture-word" $Control $Joining | Out-Null
         Check "switched off without SSH: names the way back" ($Said.Count -eq 1 -and $Said[0] -match "remove the node with install.ps1 -Role node -Uninstall") $true
         $State.Enabled = $true
+        # Turned off at the last question, the look's own or the password: no request goes out.
+        foreach ($Case in @(@("look", "fixture-word", 2), @("password", "", 4))) {
+            & $Reply @(); $State.Off = $Case[0]
+            Check "switched off at the $($Case[0]): still a join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" $Case[1] $Control $Joining) "join"
+            Check "switched off at the $($Case[0]): no request, and it says why" ("$($Said.Count) $(($Said -join '|') -match 'run RagonJob') $($Said[$Said.Count - 1] -match '^Not paired yet: node pairing is off in ')") "$($Case[2]) False True"
+            Check "switched off at the $($Case[0]): the answer stays" (Test-Path -LiteralPath $Joining) $true
+            $State.Off = ""; $State.Enabled = $true
+        }
+        # A node of an earlier release does not know `node features`: this release's ragon.exe is asked,
+        # and the node's own makes the request.
+        $Older = $Control.Clone()
+        $Older.Enabled = { param($Program) if ($Program -eq "C:\new\ragon.exe") { $State.Enabled } }.GetNewClosure()
+        & $Reply @()
+        Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Older $Joining "C:\new\ragon.exe" | Out-Null
+        Check "an older node: this release is asked, the request goes out" ($Said[0] -eq $Look -and $Said[1] -eq $Run) $true
+        $State.Enabled = $false; & $Reply @()
+        Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Older $Joining "C:\new\ragon.exe" | Out-Null
+        Check "an older node, switched off: names the file" ($Said.Count -eq 1 -and $Said[0] -match "node pairing is off in ") $true
+        $State.Enabled = $true; & $Reply @()
+        Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Older $Joining | Out-Null
+        Check "no answer is not called switched off" ($Said.Count -eq 1 -and $Said[0] -match "did not say whether node pairing is on" -and $Said[0] -notmatch "node_pairing_v2") $true
 
         & $Reply @(); $State.Code = 1
         Check "not approved: still a join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
@@ -1068,11 +1097,15 @@ function Test-LateSshModelRollback {
         $Reads = [Collections.Generic.Queue[string]]::new()
         $Reads.Enqueue("Stopped")
         $Reads.Enqueue("Running")
+        $Told = [Collections.Generic.List[string]]::new()
+        # After the yes, and before the change is made.
+        $Switch = [Collections.Generic.Queue[bool]]::new([bool[]]@($true, $true))
         $Hooks = @{
             UserExists = { $true }
             JobService = { $null }
             SshControl = @{
-                CanAsk = { $true }; Ask = { "yes" }; Tell = { }; Enabled = { $true }
+                CanAsk = { $true }; Ask = { "yes" }; Tell = { param($Text) $Told.Add($Text) }.GetNewClosure()
+                Enabled = { $Switch.Dequeue() }.GetNewClosure()
                 Read = { @{ Status = $Reads.Dequeue(); Startup = "Manual" } }.GetNewClosure()
             }
         }
@@ -1117,6 +1150,18 @@ function Test-LateSshModelRollback {
         $Restored = [IO.File]::ReadAllText($Model) -ceq "kept model" -and
             -not $Calls.Contains("sidecars commit-models") -and $Calls.Contains("sidecars rollback-models")
         Check "a late SSH failure puts the replaced models back" $Restored $true
+
+        # Turned off between the yes and the change (tracker #385): SSH stays as it is, the node is installed.
+        $Paths = Get-NodePaths (Join-Path $Temp "programs2") (Join-Path $Temp "data2")
+        New-Item -ItemType Directory -Path $Paths.Models -Force | Out-Null
+        $Model = Join-Path $Paths.Models "model.bin"
+        $Backup = Join-Path $Paths.Models "old-model.bin"
+        [IO.File]::WriteAllText($Model, "kept model")
+        $Calls.Clear(); $Told.Clear(); $Reads.Clear(); $Reads.Enqueue("Running")
+        $Switch.Clear(); $Switch.Enqueue($true); $Switch.Enqueue($false)
+        Check "switched off before the SSH change: the node is installed" (Install-RagonNode $Paths "v0.9.13" @() $Zip $Tools $Hooks @() @() $Config 8000 5 $Expect @() @{} $true) $true
+        Check "switched off before the SSH change: sshd and the receipt are untouched" "$([IO.File]::ReadAllText($Config)) $(Test-Path -LiteralPath $Paths.SshConsent)" "Port 22 False"
+        Check "switched off before the SSH change: it says so" ($Told[$Told.Count - 1]) "SSH was not set up: node pairing was switched off while the install ran."
     } finally { Remove-Item -LiteralPath $Temp -Recurse -Force }
 }
 

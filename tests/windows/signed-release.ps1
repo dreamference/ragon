@@ -80,7 +80,14 @@ using System.IO;
 class StandIn {
     static int Main(string[] args) {
         string log = Environment.GetEnvironmentVariable("RAGON_TEST_SETUP_RAN");
-        string name = Path.GetFileName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+        string self = System.Reflection.Assembly.GetExecutingAssembly().Location;
+        string name = Path.GetFileName(self);
+        // The installed client knows the command; a node's copy (current\bin) is of an earlier release.
+        if (String.Join(" ", args) == "node features") {
+            if (self.IndexOf("\\current\\", StringComparison.OrdinalIgnoreCase) >= 0) return 2;
+            Console.WriteLine("{\"node_pairing_v2\": " + (Environment.GetEnvironmentVariable("RAGON_TEST_PAIRING") ?? "true") + "}");
+            return 0;
+        }
         // NSIS takes the raw, unquoted text after /D= as the directory.
         string raw = System.Text.RegularExpressions.Regex.Replace(
             Environment.CommandLine, @"^(?:""[^""]*""|[^ \t]+)[ \t]*", "");

@@ -102,7 +102,9 @@ try {
             New-Item -ItemType Directory -Force -Path (Join-Path $NodeFiles "current\bin"), (Split-Path -Parent $Joining) | Out-Null
             Copy-Item -LiteralPath $Program -Destination (Join-Path $NodeFiles "current\bin\ragon.exe")
             foreach ($File in @($Consent, (Join-Path $NodeFiles "node-install"), $Joining)) { [IO.File]::WriteAllText($File, "kept`n") }
-            $Node = Get-Installed
+            # The node's own files: the client beside them is this release's.
+            function Get-NodeFiles { $Prefix = $NodeFiles; Get-Installed }
+            $Node = Get-NodeFiles
             # The node role needs the release's fit check: a stand-in that calls every PC a full node.
             Reset-Release
             $Fit = Join-Path $Release "fit.ps1"
@@ -115,17 +117,30 @@ try {
             Assert-True (Test-Said 'Going on with "Add to my cluster", as answered before') "it goes on with the answer"
             Assert-True (Test-Said "it is not paired. To ask again: runas /user:RagonJob") "it goes on with the pairing request"
             Assert-True (Test-Said "The node was installed before and stays as it is.") "it says that the node stays"
-            Assert-True ((Get-Installed) -ceq $Node) "the node was not changed"
+            Assert-True ((Get-NodeFiles) -ceq $Node) "the node was not changed"
+            # The node's own ragon.exe cannot say whether pairing is on (tracker #385).
+            Assert-Installed $Code
             Assert-True (Test-Path -LiteralPath $Joining) "not paired yet: the next run goes on too"
             Assert-True ([IO.File]::ReadAllText($Kind) -ceq "join`n") "the desktop app finds the answer"
+
+            Write-Host "The same with pairing switched off: nothing is asked for, and the answer stays"
+            Remove-Item -Recurse -Force -LiteralPath (Join-Path $Prefix "bin")
+            $env:RAGON_TEST_PAIRING = "false"
+            try { $Code = Invoke-Install "-Role node -NoPath" } finally { $env:RAGON_TEST_PAIRING = $null }
+            Assert-Installed $Code
+            Assert-True (Test-Said "Not paired yet: node pairing is off in") "it says that pairing is off"
+            Assert-True (-not (Test-Said "To ask again")) "it names no request"
+            Assert-True ((Get-NodeFiles) -ceq $Node -and (Test-Path -LiteralPath $Joining)) "the node and the answer stay"
 
             Write-Host "An installed node with nothing to go on with is still refused"
             $Installed = "ERROR: the node cannot be installed: a node is already installed in $NodeFiles"
             Remove-Item -LiteralPath $Joining
-            Assert-Refused (Invoke-Install "-Role node -NoPath") $Installed $Node
+            $Before = Get-Installed
+            Assert-Refused (Invoke-Install "-Role node -NoPath") $Installed $Before
             [IO.File]::WriteAllText($Joining, "join`n")
             Remove-Item -LiteralPath $Consent
-            Assert-Refused (Invoke-Install "-Role node -NoPath") $Installed (Get-Installed)
+            $Before = Get-Installed
+            Assert-Refused (Invoke-Install "-Role node -NoPath") $Installed $Before
 
             # -- a node release with a bad engine or sidecar archive (#691) ------------------------
 

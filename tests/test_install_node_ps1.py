@@ -526,17 +526,25 @@ def test_the_node_installer_asks_the_question_of_every_installer_in_the_same_wor
 def test_the_question_comes_after_the_checks_and_the_request_after_the_install() -> None:
     order = [
         "if ($Uninstall) {",
-        # Complete but for the pairing: goes on before the checks, which refuse an installed node (#1572).
-        'Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon "" $NodeHooks.SshControl',
+        # Complete but for the pairing: passes the checks, which refuse an installed node (#1572).
+        "$NodeResumes = $NodeWaits -and (Get-NodeInstallKind ",
+        "$Problems = @(if (-not $NodeResumes) { Test-NodePreflight ",
         '"the node cannot be installed: "',
-        "$NodeKind = Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile (",
+        '$NodeKind = if ($NodeResumes) { "join" } else { Get-NodeInstallKind ',
         '$Required = @("ragon", "codex-code-mode-host")',
+        # Its engine is not fetched again.
+        'if ($Role -eq "node" -and -not $NodeResumes) {\n        if ($null -eq $Signed)',
+        # This release's client is in place before it is asked for the switch (#385).
+        'Replace-ClientBinary (Join-Path $Work "$Name.exe")',
+        'Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon "" $NodeHooks.SshControl'
+        ' $NodeJoinFile (Join-Path $InstallDir "ragon.exe")',
         "$PairingV2 = Test-NodeSshConsentEnabled",
         "$Healthy = Install-RagonNode ",
         "$NodeKind = Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword",
         "try { Save-NodeInstallKind $NodeKindFile $NodeKind }",
     ]
-    places = [INSTALL.find(step) for step in order]
+    text = INSTALL.replace("\r\n", "\n")
+    places = [text.find(step) for step in order]
     assert -1 not in places and places == sorted(places)
     assert "Remove-Item -Force -LiteralPath $NodeKindFile, $NodeJoinFile" in INSTALL
 

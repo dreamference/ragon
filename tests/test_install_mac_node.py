@@ -2283,8 +2283,8 @@ ROOT_SEES = MAC_SUDO.replace(
 [ -d "$kept" ] || exec "$@"
 chmod 700 "$kept"; "$@"; code=$?; chmod 0 "$kept"; exit $code""",
 )
-REQUEST = "node request --join --switched-on"
-BY_HAND = "run `ragon node request --switched-on` here"
+REQUEST = "node request --join"
+BY_HAND = "run `ragon node request` here"
 
 
 def saved(home, name):
@@ -2389,13 +2389,43 @@ def test_a_mac_with_pairing_off_joins_nothing_until_it_is_on(
     assert saved(tmp_path, "joins-cluster") is None
 
 
+@pytest.mark.parametrize("joining", [True, False], ids=["join", "offer"])
+def test_a_yes_to_remote_login_changes_nothing_once_pairing_is_off(
+    tmp_path, release_server, remote_login, joining
+):
+    """Tracker #385: the switch is read again after the last question, before the change is made."""
+    state, changes = remote_login
+    installer = base.KEYS["installer"]
+    whole = installer.read_text()
+    # Somebody turns it off while the question stands there.
+    answered = "IFS= read -r answer && {"
+    off = 'printf "[features]\\nnode_pairing_v2 = false\\n" > "$NODE_CONFIG/config.toml" && {'
+    assert whole.count(answered) == 1
+    installer.write_text(whole.replace(answered, "IFS= read -r answer && " + off))
+    write_pairing_switch(tmp_path, "true")
+    if joining:
+        result = join(tmp_path, release_server, "y\n")
+    else:
+        set_up_before(tmp_path)
+        release = mac_release(launcher=PAIRING_LAUNCHER)
+        result = installed(
+            tmp_path, release_server, "--no-model", release=release, terminal_input="y\n"
+        )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Enable Remote Login (SSH)?" in result.stdout
+    assert "node_pairing_v2 = false" in saved(tmp_path, "config.toml")
+    assert state.read_text() == "off\n" and not changes.exists()
+    assert "Remote Login (SSH) was left off: node pairing was switched off" in result.stdout
+    assert pairing_calls(tmp_path) == []
+
+
 def test_a_mac_without_remote_login_goes_on_with_the_join_once_it_is_on(
     tmp_path, release_server, remote_login
 ):
     state, _ = remote_login
     result = join(tmp_path, release_server, "n\n", FAKE_REQUEST_EXIT="1")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "then run `ragon node request --switched-on` here" in result.stdout
+    assert "then run `ragon node request` here" in result.stdout
     assert pairing_calls(tmp_path) == [REQUEST] and saved(tmp_path, "joins-cluster") is not None
     state.write_text("on\n")
     # Nobody to ask: it stays as answered, with a command that works.
