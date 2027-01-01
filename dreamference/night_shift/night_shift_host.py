@@ -12,10 +12,11 @@ import json
 import os
 import re
 import subprocess
+import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from pathlib import Path, PureWindowsPath
-from typing import Final
+from typing import Any, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR
@@ -173,6 +174,39 @@ class NightShiftHost:
     # proxy; only the local server is in NO_PROXY (EGRESS §11), so the probes skip proxies.
     urlopen = staticmethod(urllib.request.build_opener(urllib.request.ProxyHandler({})).open)
 
+    @staticmethod
+    def first_listed(listing: object) -> dict[str, Any]:
+        """Return the first entry of a `/v1/models` answer.
+
+        Raises:
+            ValueError: There is none, or it has no name.
+        """
+        entries = listing.get("data") if isinstance(listing, dict) else None
+        first = entries[0] if isinstance(entries, list) and entries else None
+        if isinstance(first, dict) and isinstance(first.get("id"), str) and first["id"]:
+            return first
+        raise ValueError("lists no model")
+
+    @classmethod
+    def listed_model(cls, host: str, timeout: float = 3.0, key: str = "") -> tuple[str, int]:
+        """Like `served_model`, with the server's own key when given; raises with the reason.
+
+        Raises:
+            OSError: The server does not answer.
+            ValueError: It lists no model, or wants another key.
+        """
+        request = urllib.request.Request(f"{host.rstrip('/')}/v1/models")
+        if key:  # never sent on to where the server redirects
+            request.add_unredirected_header("Authorization", f"Bearer {key}")
+        try:
+            with cls.urlopen(request, timeout=timeout) as response:
+                model = cls.first_listed(json.load(response))
+        except urllib.error.HTTPError as error:
+            if error.code in (401, 403):
+                raise ValueError("wants a key for its model list") from error
+            raise
+        return model["id"], int(model.get("max_model_len") or 0)
+
     @classmethod
     def served_model(cls, host: str, timeout: float = 3.0) -> tuple[str, int] | None:
         """Asks the model server what it serves.
@@ -183,14 +217,11 @@ class NightShiftHost:
 
         Returns:
             Optional[Tuple[str, int]]: The model id and its context length, or None if the server
-            does not answer.
+            does not answer or lists none.
         """
         try:
-            with cls.urlopen(f"{host.rstrip('/')}/v1/models", timeout=timeout) as response:
-                data = json.load(response)
-            model = data["data"][0]
-            return str(model["id"]), int(model.get("max_model_len") or 0)
-        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            return cls.listed_model(host, timeout)
+        except (OSError, ValueError, TypeError):
             return None
 
     @classmethod
