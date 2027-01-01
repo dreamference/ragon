@@ -1,12 +1,13 @@
 //! Notifications for a phone page the browser has suspended or closed: standard Web Push (RFC 8030,
 //! 8291, 8292), off until the user switches it on in that browser. This node makes the keys and
-//! encrypts each message for the one browser that asked. A message holds the ids of the host and the
-//! thread and the kind of event, never a text, a project or a computer's name; the push service of
-//! the browser's maker sees its size and its time.
+//! encrypts each message for the one browser that asked. A message holds the ids of the host, the
+//! thread and the turn that ended, and the kind of event, never a text, a project or a computer's
+//! name; the push service of the browser's maker sees its size and its time.
 //!
 //! The listener hears `thread/status/changed` of this node's app-server and of each linked host's
-//! (phone_hosts.rs), and follows no thread. Whether a message may leave is asked again for every
-//! message: the switch, the page, `/airgapped`, the browser's sign-in, the opt-in and the host.
+//! (phone_hosts.rs), and follows no thread: that an approval waits is heard, not which one. Whether a
+//! message may leave is asked again for every message: the switch, the page, `/airgapped`, the
+//! browser's sign-in, the opt-in and the host.
 //!
 //! Subscriptions are kept in memory only: one is useless without the browser's sign-in, and a
 //! sandboxed command can read what is on disk (auth.rs). After a restart of the web server a page
@@ -296,12 +297,16 @@ async fn send_https(request: PushRequest) -> Result<u16, String> {
     tokio::time::timeout(WAIT, send).await.map_err(|_| "no answer in time".to_string())?
 }
 
-/// Tells every browser that asked about one event, after asking again whether it may be told.
-async fn deliver(server: Arc<Server>, host: Option<String>, thread: String, kind: Kind) {
+/// Tells every browser that asked about one event, after asking again whether it may be told. `turn`
+/// is the turn that ended, if known: a page that heard it end says so to the worker.
+async fn deliver(server: Arc<Server>, host: Option<String>, thread: String, kind: Kind, turn: Option<String>) {
     if !phone_hosts::id_ok(&thread) {
         return;
     }
-    let event = json!({ "v": 1, "host": host, "thread": thread, "kind": kind.name() });
+    let mut event = json!({ "v": 1, "host": host, "thread": thread, "kind": kind.name() });
+    if let Some(turn) = turn.filter(|turn| phone_hosts::id_ok(turn)) {
+        event["turn"] = json!(turn);
+    }
     let (server, host, event) = (&server, host.as_deref(), &event);
     let sends = server.push.cookies().into_iter().map(|cookie| async move {
         let signed_in = server.browser_device_status(&cookie).await;
@@ -406,7 +411,7 @@ where
             Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
             _ => continue,
         };
-        let tell = |thread: String, kind: Kind| drop(tokio::spawn(deliver(server.clone(), host.clone(), thread, kind)));
+        let tell = |thread: String, kind: Kind, turn: Option<String>| drop(tokio::spawn(deliver(server.clone(), host.clone(), thread, kind, turn)));
         if value.get("method").is_some_and(|method| method == "thread/status/changed") {
             let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str) else { continue };
             let now = Doing::read(&value["params"]["status"]);
@@ -448,7 +453,7 @@ where
                     continue;
                 }
                 match kind {
-                    Kind::Approval => tell(thread, kind),
+                    Kind::Approval => tell(thread, kind, None),
                     Kind::Turn => {
                         let params = json!({ "threadId": thread, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded" });
                         ask.push((Asked::Turn(thread), "thread/turns/list", params));
@@ -457,8 +462,12 @@ where
             }
             // The person who stopped a turn knows that it ended.
             Asked::Turn(thread) => {
-                if value.pointer("/result/data/0/status").is_none_or(|status| status != "interrupted") {
-                    tell(thread, Kind::Turn);
+                let status = value.pointer("/result/data/0/status").and_then(Value::as_str);
+                if status != Some("interrupted") {
+                    // The newest turn may already be the next one, which has not ended.
+                    let ended = matches!(status, Some("completed" | "failed"));
+                    let turn = value.pointer("/result/data/0/id").and_then(Value::as_str).filter(|_| ended).map(str::to_string);
+                    tell(thread, Kind::Turn, turn);
                 }
             }
         }
