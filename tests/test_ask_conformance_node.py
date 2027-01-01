@@ -1,7 +1,6 @@
 """The reset command, with a stand-in web server on the seeded home's own account store."""
 
 import contextlib
-import http.client
 import json
 import os
 import random
@@ -172,6 +171,7 @@ def test_a_server_that_windows_does_not_end_is_named_and_stays_on_record(tmp_pat
 
 def test_a_node_that_is_not_a_seeded_one_is_stopped_and_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    # The stand-in logs its model's address and a failure shows that log: not the machine's own.
     monkeypatch.setenv("RAGON_ASK_MODEL_URL", "fixture-model")
     _assert_unseeded_node_refused(arguments(tmp_path, "attic"), tmp_path)
 
@@ -180,7 +180,7 @@ def _assert_unseeded_node_refused(argv, tmp_path):
     try:
         with pytest.raises(RuntimeError, match="not a seeded test node"):
             NODE["main"](argv)
-    except http.client.RemoteDisconnected as error:
+    except OSError as error:  # a dropped connection has several names, by system and by moment
         # The stand-in's log is fixture output. Keep the original error and its traceback.
         with contextlib.suppress(OSError), (tmp_path / "node.log").open("rb") as log:
             log.seek(max(0, os.fstat(log.fileno()).st_size - 4096))

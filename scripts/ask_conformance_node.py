@@ -73,6 +73,7 @@ MEMBER_NAME = f"{evidence.PREFIX}second"
 SSHD = "/usr/sbin/sshd"
 # What an authorized_keys option value cannot hold.
 UNQUOTABLE = frozenset('"\n')
+SIGN_IN_TRIES = 3
 
 
 def pid_file(home: Path) -> Path:
@@ -245,10 +246,28 @@ def ask(url: str, path: str, token: str = "", body: dict[str, str] | None = None
         return json.load(response)
 
 
-def sign_in(url: str, name: str, password: str) -> str:
-    """A session token for a seeded account."""
+def sign_in(server: subprocess.Popen[bytes], url: str, name: str, password: str) -> str:
+    """A session token for a seeded account.
+
+    A loaded host can lose one connection of a server that is up (bug #6541): a login whose
+    connection was dropped is asked again, and said so. Any answer, also a refusal, is final.
+    """
     body = {"username": name, "password": password}
-    return ask(url, "/api/auth/login", body=body)["access_token"]
+    for left in reversed(range(SIGN_IN_TRIES)):
+        try:
+            return ask(url, "/api/auth/login", body=body)["access_token"]
+        except OSError as error:
+            # urllib wraps what fails while it connects or sends, not what fails on the answer.
+            dropped = isinstance(getattr(error, "reason", error), ConnectionError)
+            if not dropped or not left:
+                raise
+            sys.stderr.write(f"the node dropped a login ({error}); asking again\n")
+            time.sleep(0.5)
+            if server.poll() is not None:
+                raise RuntimeError(
+                    f"the server exited with {server.returncode}; see the log"
+                ) from error
+    raise AssertionError("unreachable")
 
 
 def wait_until_up(server: subprocess.Popen[bytes], url: str, seconds: float) -> None:
@@ -488,8 +507,9 @@ def rebuild(options: argparse.Namespace) -> dict[str, str]:
     try:
         wait_until_up(server, options.url, options.wait)
         password, admin = values["$step_up_password"], values["$admin_user"]
-        token = sign_in(options.url, f"{evidence.PREFIX}{READER}", password)
-        values |= {"token": token, "page_token": sign_in(options.url, admin, password)}
+        token = sign_in(server, options.url, f"{evidence.PREFIX}{READER}", password)
+        page_token = sign_in(server, options.url, admin, password)
+        values |= {"token": token, "page_token": page_token}
         node = primary(options.url, token)
         still_primary(home)
     except BaseException:
