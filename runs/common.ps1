@@ -167,6 +167,23 @@ function Require-Kit {
     $kit
 }
 
+# The ragon.exe of a kit, unpacked into the fixture when the kit holds it packed.
+function Get-KitLauncher([string]$kit) {
+    $ragon = @('bin', 'App/resources', 'desktop/App/resources', 'desktop/resources', 'resources', '.') |
+        ForEach-Object { Join-Path $kit "$_/ragon.exe" } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (!$ragon) {
+        # A kit that was not installed holds the launcher packed, as a release does.
+        $packed = Join-Path $kit 'ragon-x86_64-pc-windows-msvc.gz'
+        if (!(Test-Path -LiteralPath $packed -PathType Leaf)) { throw 'No ragon.exe in RUN_KIT' }
+        $ragon = Join-Path (New-Item -ItemType Directory -Path (Join-Path $fixture 'bin')).FullName 'ragon.exe'
+        $from = [IO.Compression.GZipStream]::new([IO.File]::OpenRead($packed), [IO.Compression.CompressionMode]::Decompress)
+        $to = [IO.File]::Create($ragon)
+        try { $from.CopyTo($to) } finally { $to.Dispose(); $from.Dispose() }
+    }
+    $ragon
+}
+
 function Restore-RunProtocol {
     # The committed restore record survives removal of a killed run's work folder.
     $restore = Join-Path $protocol.Journal 'restore.reg'

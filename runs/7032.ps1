@@ -2,7 +2,7 @@
 # Tracker #7032: on Windows the kit's launcher refuses `ragon sync`, and the sync lifecycle test is skipped.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 Invoke-IssueRun '7032' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
-    $env:RAGON_E2E_RAGON = (Get-Item -LiteralPath (Join-Path (Require-Kit) 'bin/ragon.exe') -ErrorAction Stop).FullName
+    $env:RAGON_E2E_RAGON = Get-KitLauncher (Require-Kit)
     $checkout = Copy-RunSource @('dreamference', 'scripts', 'tests', 'pyproject.toml')
     Set-Location $checkout
     try {

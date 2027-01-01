@@ -4,19 +4,7 @@
 # The sandbox is the unelevated one in a home of its own: no account and no policy of the machine is made.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 Invoke-IssueRun '6128' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
-    $kit = Require-Kit
-    $ragon = @('bin', 'App/resources', 'desktop/App/resources', 'desktop/resources', 'resources', '.') |
-        ForEach-Object { Join-Path $kit "$_/ragon.exe" } |
-        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-    if (!$ragon) {
-        # A kit that was not installed holds the launcher packed, as a release does.
-        $packed = Join-Path $kit 'ragon-x86_64-pc-windows-msvc.gz'
-        if (!(Test-Path -LiteralPath $packed -PathType Leaf)) { throw 'No ragon.exe in RUN_KIT' }
-        $ragon = Join-Path (New-Item -ItemType Directory -Path (Join-Path $fixture 'bin')).FullName 'ragon.exe'
-        $from = [IO.Compression.GZipStream]::new([IO.File]::OpenRead($packed), [IO.Compression.CompressionMode]::Decompress)
-        $to = [IO.File]::Create($ragon)
-        try { $from.CopyTo($to) } finally { $to.Dispose(); $from.Dispose() }
-    }
+    $ragon = Get-KitLauncher (Require-Kit)
 
     $checkout = Copy-RunSource @('ragon-rs')
     Remove-Item -LiteralPath (Join-Path $checkout 'ragon-rs/Cargo.toml')

@@ -3513,7 +3513,9 @@ pub(crate) mod tests {
         let of = |path: &str| ruff_baseline(&inside, &env, &w.wt, &ruff, path).unwrap();
         let found: Vec<String> = of("src/b.py").into_iter().map(|(key, _)| key).collect();
         assert_eq!(found, ["src/b.py:E501 caf\u{e9}"]);
-        assert!(inside.0.borrow().contains("check --output-format=concise --stdin-filename src/b.py -"));
+        // Windows quotes an argument with `=` for a `.cmd`, and `%*` keeps the quotes.
+        let asked = inside.0.borrow().replace('"', "");
+        assert!(asked.contains("check --output-format=concise --stdin-filename src/b.py -"), "{asked}");
         put(&w.wt, "src/new.py", "src/new.py:1:1: F401 of the edit\n");
         assert!(of("src/new.py").is_empty());
         assert!(!inside.0.borrow().contains("run sh\n"), "Windows has no `sh`");
