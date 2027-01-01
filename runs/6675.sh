@@ -28,6 +28,7 @@ names=(a_turn_keeps_its_bounds_when_the_last_page_following_it_closes
     pages_that_close_together_leave_the_watch_to_the_server
     a_failed_connection_keeps_the_watch
     repeated_connection_refusals_do_not_end_an_orphaned_watch
+    a_confirmed_app_server_exit_ends_an_orphaned_watch
     a_refused_turn_list_keeps_the_watch_of_a_loaded_thread
     a_turn_list_refused_every_time_still_holds_the_bounds
     both_lists_refused_every_time_still_hold_the_bounds

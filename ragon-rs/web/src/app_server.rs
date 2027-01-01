@@ -277,6 +277,14 @@ impl AppServer {
         })
     }
 
+    /// Tests: this process's app-server child, already exited.
+    #[cfg(all(test, unix))]
+    pub(crate) async fn adopt_exited_child(&self) {
+        let mut child = tokio::process::Command::new("/bin/true").spawn().expect("spawn /bin/true");
+        child.wait().await.expect("wait for /bin/true");
+        *self.child.lock().await = Some(Running { child, stderr: None });
+    }
+
     /// Connects, starting the server first when nothing answers. Returns the connection and
     /// whether this call started the server. Ends at once when [`Self::stop_child`] is called.
     pub async fn connect(&self) -> Result<(Upstream, bool), String> {

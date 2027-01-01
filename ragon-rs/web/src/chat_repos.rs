@@ -5893,9 +5893,6 @@ const RESET_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// The `owner_tab` of a turn watch whose last tab closed, until the sweep claims it.
 const NO_TAB: u64 = u64::MAX;
 
-/// How many sweeps in a row must find nothing listening before a turn counts as ended with its app-server:
-/// one refused connection can be a full queue (Windows) or an endpoint file being written.
-
 /// How often the server checks that every Full Access grant still stands (`sweep_full_access`).
 pub const FULL_ACCESS_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -12237,6 +12234,22 @@ mod tests {
         for _ in 0..3 {
             assert!(o.sweep_leaves_the_watch().await, "a refused connection was treated as a confirmed exit");
         }
+    }
+
+    /// Bug #6675: an app-server child of this process that exited took its turns with it: the watch ends and
+    /// the thread is no longer busy.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_confirmed_app_server_exit_ends_an_orphaned_watch() {
+        let mut o = Orphan::start("orphan-exited", "", json!([]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.server.forget_tab(101);
+        o.app_server.abort();
+        let _ = (&mut o.app_server).await;
+        o.server.app_server.adopt_exited_child().await;
+        assert!(!o.sweep_leaves_the_watch().await, "the watch of an exited app-server stays");
+        sweep_full_access(&o.server).await; // writes the busy marker from the watches left
+        assert!(!o.server.marker_path().exists(), "the thread stays busy");
     }
 
     /// Bug #6675: an error of the turn list does not show that the turn ended.
