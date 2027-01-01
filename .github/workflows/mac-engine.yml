@@ -6,7 +6,7 @@
 # repository pins as its submodule (or `engine_ref`), fetched without a token: the repository is
 # public. Built on the macOS runner (the MACOS_RUNNER variable's, else macos-26: the engine's
 # Metal 4 needs the macOS 26 SDK, which macos-15's default Xcode lacks) with Ninja and
-# Homebrew's ICU, PCRE2 and nlohmann-json.
+# Homebrew's ICU, PCRE2, nlohmann-json, libpng, WebP and JPEG.
 #
 # Signing follows the clients (docs/dev/macos-signing.md): when a release asks for it (`sign`) and
 # the Apple secrets are in the `release` environment, a job of its own signs the built serve and its
@@ -106,7 +106,7 @@ jobs:
       - name: Build tools
         run: |
           brew install --quiet ninja
-          for formula in cmake pkg-config nlohmann-json pcre2 icu4c; do
+          for formula in cmake pkg-config nlohmann-json pcre2 icu4c libpng webp jpeg-turbo; do
             brew list --formula "$formula" > /dev/null 2>&1 || brew install --quiet "$formula"
           done
       # The Metal build links XGrammar (structured output, the engine's cmake/grammar.cmake): the

@@ -209,7 +209,16 @@ def test_the_build_is_metal_ninja_and_the_tarball_script():
     assert build["env"]["CMAKE_GENERATOR"] == "Ninja"
     assert "scripts/mac_engine_tarball.py build --engine-src engine-src" in build["run"]
     tools = step("Build tools")["run"]
-    for formula in ("ninja", "cmake", "nlohmann-json", "pcre2", "icu4c"):
+    for formula in (
+        "ninja",
+        "cmake",
+        "nlohmann-json",
+        "pcre2",
+        "icu4c",
+        "libpng",
+        "webp",
+        "jpeg-turbo",
+    ):
         assert formula in tools
     # cmake/grammar.cmake stops the Metal configure without the XGrammar prebuilt.
     assert (
