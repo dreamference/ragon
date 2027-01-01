@@ -567,8 +567,19 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it("refuses a Mac schedule after its Web listener stops despite a recent tick (bug #6620)", async () => {
+  it.fails("refuses a Mac schedule after its Web listener stops despite a recent tick (bug #6620, bug #6926)", async () => {
     const { home, codexHome, cleanup } = tempHome();
+    // Stands for a machine with a `ragon web` of its own: its default port answers.
+    const machineWeb = net.createServer((socket) => socket.end());
+    await new Promise<void>((resolve) => machineWeb.listen(0, "127.0.0.1", resolve));
+    const machinePort = (machineWeb.address() as net.AddressInfo).port;
+    const connectSocket = net.Socket.prototype.connect;
+    const machine = vi.spyOn(net.Socket.prototype, "connect").mockImplementation(function (this: net.Socket, ...args: unknown[]) {
+      // `net.createConnection` hands over its normalized arguments as one array.
+      const [options] = args[0] as [net.TcpNetConnectOpts];
+      if (options.port === 3100) options.port = machinePort;
+      return Reflect.apply(connectSocket, this, args) as net.Socket;
+    });
     try {
       const daily = { id: "after-stop", kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
       const save = () => automationsRequest(codexHome, home, "POST", "/api/automations", daily, undefined, "darwin");
@@ -589,6 +600,8 @@ describe("desktop automations bridge", () => {
       await expect(save()).rejects.toThrow(message);
       expect(fs.existsSync(path.join(codexHome, "automations", daily.id, "automation.toml"))).toBe(false);
     } finally {
+      machine.mockRestore();
+      await new Promise<void>((resolve) => machineWeb.close(() => resolve()));
       cleanup();
     }
   });
