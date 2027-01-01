@@ -234,11 +234,12 @@ fn hold(home: &Path, stage: Stage) -> Option<File> {
     }
 }
 
-fn skipped(stage: Stage, limited: bool) {
+fn skipped(stage: Stage, limited: bool, stream: bool) {
     let home = tempfile::tempdir().unwrap();
     let held = hold(home.path(), stage);
     let (listener, url) = listener();
     let mut env = env(home.path(), &url, LONG, limited);
+    env.stream = stream;
     if stage == Stage::Probe {
         env.probe_timeout = SOON * 2;
     }
@@ -262,7 +263,7 @@ fn skipped(stage: Stage, limited: bool) {
 fn a_skip_ends_the_question_at_every_stage() {
     for stage in AFTER_THE_PROBE {
         for limited in [false, true] {
-            skipped(stage, limited);
+            skipped(stage, limited, true);
         }
     }
 }
@@ -270,13 +271,25 @@ fn a_skip_ends_the_question_at_every_stage() {
 #[test]
 #[ignore = "bug #1730"]
 fn a_skip_ends_a_silent_probe_with_the_time_limit() {
-    skipped(Stage::Probe, true);
+    skipped(Stage::Probe, true, true);
 }
 
 #[test]
 #[ignore = "bug #1730"]
 fn a_skip_ends_a_silent_probe_without_the_time_limit() {
-    skipped(Stage::Probe, false);
+    skipped(Stage::Probe, false, true);
+}
+
+#[test]
+#[ignore = "bug #1730"]
+fn a_skip_ends_a_silent_probe_for_a_whole_reply_with_the_time_limit() {
+    skipped(Stage::Probe, true, false);
+}
+
+#[test]
+#[ignore = "bug #1730"]
+fn a_skip_ends_a_silent_probe_for_a_whole_reply_without_the_time_limit() {
+    skipped(Stage::Probe, false, false);
 }
 
 #[test]
