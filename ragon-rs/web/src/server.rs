@@ -1255,8 +1255,9 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // The bridge's other calls (the air-gap level, its chat settings, Night Shift from the phone,
     // the sync notices) open to a binding key only, never to a person's JWT.
     let bridge_call = bridge_only_path(path) || bridge_automations_route(request.method(), path);
-    // The air-gap level stays readable: without it a bridge may not even say that it stopped.
-    let stopped = || path != "/api/airgapped" && crate::bound_sign_in::elsewhere(&server);
+    // The air-gap level and the node's role stay readable: without the one a bridge may not even say that
+    // it stopped, and without the other it does not connect to say it.
+    let stopped = || !matches!(path, "/api/airgapped" | crate::primary_only::NODE_ROLE) && crate::bound_sign_in::elsewhere(&server);
     if server.bridge_device(headers).is_some() && !server.owner_session(headers) && stopped() {
         return secured(bridge_stopped());
     }
@@ -1272,8 +1273,8 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         && let Some(identity) = server.login.verify(token).await
     {
         let served = served_if_known(&server.config.state_dir, &server.config.codex_home);
-        // Another account's bridge learns the level and nothing else: it needs it to say that it stopped.
-        let level = path == "/api/airgapped" && request.uri().query().is_none();
+        // Another account's bridge learns the level and the role and nothing else: it needs both to say that it stopped.
+        let level = matches!(path, "/api/airgapped" | crate::primary_only::NODE_ROLE) && request.uri().query().is_none();
         match served {
             Ok(served) if served.as_ref() == Some(&identity.user_id) || level && identity.is_binding() => {
                 if identity.is_binding() && stopped() {
