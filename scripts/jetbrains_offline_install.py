@@ -24,6 +24,11 @@ from jetbrains_package import PLUGIN_ID, PackagingError, sha256_of, verify_zip
 
 TOML_READER: Final = Path(__file__).resolve().parents[1] / "dreamference/toml_reader.py"
 SIGNER_LOCK: Final = Path(__file__).resolve().parents[1] / "ide/jetbrains/signer.lock"
+INSTALL_LOCK: Final = ".ragon-install.lock"
+INSTALL_LEASE: Final = ".ragon-install.lease"
+STAGE_PREFIX: Final = ".ragon-install-"
+ROLLBACK_DIR: Final = "rollback"
+WINDOWS: Final = "nt"
 MAX_ARCHIVE: Final = 128 << 20
 MAX_EXPANDED: Final = 256 << 20
 MAX_ENTRIES: Final = 8192
@@ -223,19 +228,49 @@ def plugin_directory(path: Path) -> Iterator[Path]:
 
 
 @contextmanager
-def installation_stage(plugins: Path) -> Iterator[Path]:
-    """Hold an exclusive install lock and keep the staging area if rollback fails."""
-    lock = plugins / ".ragon-install.lock"
-    lock.mkdir()
+def installation_lease(plugins: Path) -> Iterator[None]:
+    """Lock a stable file that remains available after an interrupted install."""
+    lease = plugins / INSTALL_LEASE
+    if os.path.lexists(lease) and not stat.S_ISREG(lease.lstat().st_mode):
+        raise PackagingError("unsafe installation lock file")
+    fd = os.open(lease, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
-        stage = Path(tempfile.mkdtemp(prefix=".ragon-install-", dir=plugins))
+        info = lease.lstat()
+        if not stat.S_ISREG(info.st_mode) or not os.path.samestat(info, os.fstat(fd)):
+            raise PackagingError("installation lock file changed")
+        if os.name == WINDOWS:
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock = plugins / INSTALL_LOCK
+        lock.mkdir(mode=0o700, exist_ok=True)
+        if lock.resolve() != plugins.resolve() / lock.name or any(lock.iterdir()):
+            raise PackagingError("unsafe installation lock directory")
+        try:
+            yield
+        finally:
+            # Remove the legacy marker so older installers can still run after this one.
+            lock.rmdir()
+    finally:
+        # Keep the lease file in place so every installer locks the same file.
+        os.close(fd)
+
+
+@contextmanager
+def installation_stage(plugins: Path) -> Iterator[Path]:
+    """Hold the install lock and keep the staging area if rollback fails."""
+    with installation_lease(plugins):
+        stage = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=plugins))
         try:
             yield stage
         finally:
-            if not os.path.lexists(stage / "previous"):
+            rollback = stage / ROLLBACK_DIR
+            if not os.path.lexists(rollback) or not any(rollback.iterdir()):
                 shutil.rmtree(stage)
-    finally:
-        lock.rmdir()
 
 
 def install_destination(plugins: Path) -> Path:
@@ -243,6 +278,8 @@ def install_destination(plugins: Path) -> Path:
     root = plugins.resolve()
     matches = []
     for child in plugins.iterdir():
+        if child.name in {INSTALL_LOCK, INSTALL_LEASE}:
+            continue
         ids = installed_plugin_ids(child)
         if PLUGIN_ID not in ids:
             continue
@@ -260,21 +297,68 @@ def install_destination(plugins: Path) -> Path:
     return dest
 
 
+def previous_plugins(plugins: Path, default: Path) -> list[tuple[Path, Path]]:
+    """Find rollback data in the installer's private staging directories."""
+    root = plugins.resolve()
+    backups = []
+    for stage in plugins.glob(f"{STAGE_PREFIX}*"):
+        legacy = stage / "previous"
+        rollback = stage / ROLLBACK_DIR
+        if not (os.path.lexists(legacy) or os.path.lexists(rollback)):
+            continue
+        if stage.resolve() != root / stage.name:
+            raise PackagingError("unsafe interrupted installation")
+        if hasattr(os, "geteuid"):
+            info = stage.stat()
+            if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                raise PackagingError("unsafe interrupted installation owner or permissions")
+        if os.path.lexists(legacy):
+            # Older installers stored the plugin directly and did not record its name.
+            backups.append((legacy, default))
+        if os.path.lexists(rollback):
+            if not rollback.is_dir() or rollback.resolve() != root / stage.name / rollback.name:
+                raise PackagingError("unsafe interrupted installation rollback directory")
+            backups.extend((backup, plugins / backup.name) for backup in rollback.iterdir())
+    return backups
+
+
+def restore_previous_plugin(plugins: Path) -> Path:
+    """Restore a single interrupted replacement before attempting another."""
+    dest = install_destination(plugins)
+    if os.path.lexists(dest):
+        return dest
+    backups = previous_plugins(plugins, dest)
+    if len(backups) > 1:
+        raise PackagingError("multiple interrupted installations need recovery")
+    if backups:
+        backup, dest = backups[0]
+        if (
+            os.path.lexists(dest)
+            or not backup.is_dir()
+            or backup.resolve() != plugins.resolve() / backup.relative_to(plugins)
+            or installed_plugin_ids(backup) != [PLUGIN_ID]
+        ):
+            raise PackagingError(f"cannot restore previous Ragon plugin at {dest.name!r}")
+        backup.rename(dest)
+    return dest
+
+
 def replace_plugin(plugins: Path, plugin: Path, top: str) -> str:
     """Stage extraction next to the destination and preserve the previous install on failure."""
     with installation_stage(plugins) as stage:
-        backup = stage / "previous"
         incoming = stage / "incoming"
         with zipfile.ZipFile(plugin) as archive:
             archive.extractall(incoming)
         if plugin_ids((incoming / top).resolve()) != [PLUGIN_ID]:
             raise PackagingError("archive must contain exactly one Ragon plugin descriptor")
-        dest = install_destination(plugins)
+        dest = restore_previous_plugin(plugins)
+        backup = stage / ROLLBACK_DIR / dest.name
         if os.path.lexists(dest):
             if dest.resolve() != plugins.resolve() / dest.name or installed_plugin_ids(dest) != [
                 PLUGIN_ID
             ]:
                 raise PackagingError(f"installation directory changed: {dest.name!r}")
+            backup.parent.mkdir()
             dest.rename(backup)
         try:
             (incoming / top).rename(dest)

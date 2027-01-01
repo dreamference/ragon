@@ -55,6 +55,10 @@ def run_install(installer, bundle, *, sha256=None):
     )
 
 
+def install_entries(plugins):
+    return [path for path in plugins.iterdir() if path.name != ".ragon-install.lease"]
+
+
 @pytest.mark.parametrize("config", [None, "[features]\njetbrains_plugin = false\n"])
 def test_default_and_explicit_off_refuse_before_verification(installer, bundle, tmp_path, config):
     path = tmp_path / "config.toml"
@@ -152,14 +156,14 @@ def test_replacement_preserves_foreign_plugin(installer, bundle):
     original = jar.read_bytes()
     assert run_install(installer, bundle) == 1
     assert jar.read_bytes() == original
-    assert list(plugins.iterdir()) == [plugins / "ragon"]
+    assert install_entries(plugins) == [plugins / "ragon"]
 
 
 def test_fresh_install_accepts_gradle_archive_root(installer, bundle):
     plugin, _, _, plugins = bundle
     make_zip(plugin, top="plugin")
     assert run_install(installer, bundle) == 0
-    assert list(plugins.iterdir()) == [plugins / "ragon"]
+    assert install_entries(plugins) == [plugins / "ragon"]
     assert (plugins / "ragon/lib/plugin.jar").is_file()
 
 
@@ -190,7 +194,7 @@ def test_install_tolerates_unrelated_jars(installer, bundle, monkeypatch, existi
 
     assert run_install(installer, bundle) == 0
     destination = plugins / ("plugin" if existing else "ragon")
-    assert set(plugins.iterdir()) == {destination, plugins / "foreign"}
+    assert set(install_entries(plugins)) == {destination, plugins / "foreign"}
     assert (destination / "lib/plugin.jar").read_bytes() == expected
     assert jar.read_bytes() == original
 
@@ -207,7 +211,7 @@ def test_refusal_names_plugin_with_oversized_descriptor(installer, bundle, monke
     assert "cannot inspect installed plugin 'foreign': oversized plugin descriptor" in (
         capsys.readouterr().err
     )
-    assert list(plugins.iterdir()) == [plugins / "foreign"]
+    assert install_entries(plugins) == [plugins / "foreign"]
 
 
 def test_install_does_not_require_pathlib_is_reserved(installer, bundle, monkeypatch):
@@ -228,7 +232,7 @@ def test_replaces_ide_installed_copy(installer, bundle, version, capsys):
         expected = archive.read("plugin/lib/plugin.jar")
 
     assert run_install(installer, bundle) == 0
-    assert list(plugins.iterdir()) == [plugins / "plugin"]
+    assert install_entries(plugins) == [plugins / "plugin"]
     assert not (plugins / "plugin/old.txt").exists()
     assert (plugins / "plugin/lib/plugin.jar").read_bytes() == expected
     assert f"Installed Ragon 0.9.11 to {plugins / 'plugin'}" in capsys.readouterr().out
@@ -243,7 +247,7 @@ def test_refuses_standalone_ragon_jar(installer, bundle, capsys):
 
     assert run_install(installer, bundle) == 1
     assert jar.name in capsys.readouterr().err
-    assert list(plugins.iterdir()) == [jar]
+    assert install_entries(plugins) == [jar]
     assert jar.read_bytes() == original
 
 
@@ -257,7 +261,7 @@ def test_refuses_linked_ragon_directory(installer, bundle, capsys):
 
     assert run_install(installer, bundle) == 1
     assert link.name in capsys.readouterr().err
-    assert list(plugins.iterdir()) == [link]
+    assert install_entries(plugins) == [link]
     assert link.is_symlink() and link.samefile(original)
     assert (original / "lib/plugin.jar").is_file()
 
@@ -278,7 +282,7 @@ def test_replaces_ragon_in_other_ide_supported_layouts(installer, bundle, layout
         descriptor.write_text(xml)
 
     assert run_install(installer, bundle) == 0
-    assert list(plugins.iterdir()) == [old]
+    assert install_entries(plugins) == [old]
     assert not descriptor.exists()
     assert (old / "lib/plugin.jar").is_file()
 
@@ -294,7 +298,7 @@ def test_refuses_multiple_existing_ragon_copies(installer, bundle, capsys):
     assert run_install(installer, bundle) == 1
     error = capsys.readouterr().err
     assert "multiple Ragon plugins found: plugin, ragon" in error
-    assert {path.name for path in plugins.iterdir()} == set(copies)
+    assert {path.name for path in install_entries(plugins)} == set(copies)
     for top in copies:
         assert (plugins / top / "old.txt").read_text() == top
 
@@ -319,32 +323,34 @@ def test_replacement_restores_previous_version_on_rename_error(installer, bundle
         patch.setattr(Path, "rename", fail_install)
         assert run_install(installer, bundle) == 1
     assert jar.read_bytes() == original
-    assert list(plugins.iterdir()) == [plugins / top]
+    assert install_entries(plugins) == [plugins / top]
     assert run_install(installer, bundle) == 0
     assert jar.read_bytes() != original
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6351: stale install lock")
 def test_a_lock_left_by_a_killed_run_does_not_block_the_next(installer, bundle):
     _, _, _, plugins = bundle
     (plugins / ".ragon-install.lock").mkdir()
 
     assert run_install(installer, bundle) == 0
     assert (plugins / "ragon/lib/plugin.jar").is_file()
+    assert not (plugins / ".ragon-install.lock").exists()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6351: stranded previous plugin")
-def test_retry_restores_the_stranded_plugin_before_replacing_it(installer, bundle, monkeypatch):
+@pytest.mark.parametrize("top", ["ragon", "previous-ragon"])
+def test_retry_restores_the_stranded_plugin_before_replacing_it(
+    installer, bundle, monkeypatch, top
+):
     plugin, _, _, plugins = bundle
-    make_zip(plugin, extra={"ragon/old.txt": "previous version"})
+    make_zip(plugin, top=top, extra={f"{top}/old.txt": "previous version"})
     with zipfile.ZipFile(plugin) as archive:
         archive.extractall(plugins)
-    destination = plugins / "ragon"
+    destination = plugins / top
     make_zip(plugin, version="0.9.12")
     real_rename = Path.rename
 
     def interrupt_install(self, target):
-        if self.parent.name == "incoming" or self.name == "previous":
+        if self.parent.name in {"incoming", "rollback"}:
             raise OSError("fixture: installation and immediate rollback were interrupted")
         return real_rename(self, target)
 
@@ -362,3 +368,26 @@ def test_retry_restores_the_stranded_plugin_before_replacing_it(installer, bundl
         patch.setattr(Path, "rename", fail_install)
         assert run_install(installer, bundle) == 1
     assert (destination / "old.txt").is_file()
+
+
+def test_a_live_installer_keeps_the_lock(installer, bundle):
+    _, _, _, plugins = bundle
+    with installer.installation_stage(plugins):
+        assert run_install(installer, bundle) == 1
+        assert not (plugins / "ragon").exists()
+    assert run_install(installer, bundle) == 0
+
+
+def test_restores_a_backup_from_the_old_installer_layout(installer, bundle):
+    plugin, _, _, plugins = bundle
+    stage = plugins / ".ragon-install-interrupted"
+    stage.mkdir(mode=0o700)
+    make_zip(plugin, extra={"ragon/old.txt": "previous version"})
+    with zipfile.ZipFile(plugin) as archive:
+        archive.extractall(stage)
+    (stage / "ragon").rename(stage / "previous")
+    (plugins / ".ragon-install.lock").mkdir()
+
+    assert run_install(installer, bundle) == 0
+    assert (plugins / "ragon/lib/plugin.jar").is_file()
+    assert not (stage / "previous").exists()
