@@ -915,6 +915,47 @@ async fn after_a_reconnection_a_turn_that_ended_meanwhile_is_still_delivered() {
     assert_eq!(rig.log.params("thread/turns/list")[0], json!({ "threadId": "th1", "limit": 1, "sortDirection": "desc" }));
 }
 
+/// The end of an answer that was read back after a reconnection still comes as an event. By then the
+/// next question may run on the thread.
+#[tokio::test]
+#[ignore = "bug #6933"]
+async fn a_late_end_of_an_answer_already_read_back_does_not_end_the_next_question() {
+    let item = |text: &str| json!({ "type": "agentMessage", "id": text, "text": text, "phase": "final_answer" });
+    let ended = |id: &str, text: &str| json!({ "id": id, "status": "completed", "items": [item(text)] });
+    let turns = Arc::new(Mutex::new(0));
+    let script: Script = {
+        let (base, first) = (default_script(), ended("tu1", "Paris."));
+        Arc::new(move |method, params| match method {
+            "turn/start" => {
+                let mut turns = turns.lock().unwrap();
+                *turns += 1;
+                Ok(json!({ "turn": { "id": format!("tu{turns}") } }))
+            }
+            "thread/turns/list" => Ok(json!({ "data": [first] })),
+            _ => base(method, params),
+        })
+    };
+    let mut rig = rig("late-end", script, false, |_| {});
+    rig.inbound.send(text(CHAT, "The capital of France?")).unwrap();
+    settle().await;
+    rig.events.send(json!({ "method": CONNECTED })).unwrap();
+    settle().await;
+    rig.inbound.send(text(CHAT, "And of Spain?")).unwrap();
+    settle().await;
+    for turn in [ended("tu1", "Paris."), ended("tu2", "Madrid.")] {
+        rig.events.send(json!({ "method": "turn/completed", "params": { "threadId": "th1", "turn": turn } })).unwrap();
+    }
+    settle().await;
+    let mut answers = Vec::new();
+    while let Ok(out) = rig.telegram.try_recv() {
+        if let Outbound::Message { markdown, .. } = out {
+            answers.push(markdown);
+        }
+    }
+    assert_eq!(rig.log.params("turn/start").len(), 2);
+    assert_eq!(answers, ["Paris.", "Madrid."]);
+}
+
 /// `thread/turns/list` as the app-server answers it one look after another; the last one stays.
 fn looks(answers: Vec<Value>) -> Script {
     let base = default_script();
