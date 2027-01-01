@@ -534,7 +534,7 @@ Night Shift's known gap is that the runner's own test run executes agent-written
 A worktree on another machine has no virtualenv, and Night Shift's fallback (the main checkout's `.venv`) does not exist there.
 
 - **Nothing is installed implicitly.** A job that needs an environment says how to build it: `--setup "<command>"`, or `[night] setup` in the repository's `dreamference.toml`.
-- **The setup command runs once per repository and per content of its lock files**, inside the sandbox, with the network unless the level is `on`, and its result is kept under `~/.ragon/jobs/envs/` on the node and bound into later jobs read-only.
+- **The setup command runs once per repository and per content of its lock files**, inside the sandbox, with the network unless the level is `on`, and its result is kept under `~/.ragon/jobs/envs/` on the node and bound into later jobs read-only. A setup that leaves files in the worktree is refused, also build leftovers such as `build/` or `__pycache__`: a later job gets a fresh worktree without them.
 - **With no setup command** the job runs with the node's system interpreter, and the report says so; a test run that fails on imports is reported as an environment failure, not as a failing test.
 - **Data a job needs** is named by a path on the node and bound read-only with `--bind <path>`; the node's config lists which paths may be bound.
 
