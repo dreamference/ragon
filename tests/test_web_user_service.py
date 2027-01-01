@@ -33,6 +33,7 @@ from test_night_shift import night_release_model as night_release_model
 from test_night_shift import night_release_repo as night_release_repo
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
+from dreamference.night_shift import NightShiftSettings
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 
 RAGON = os.environ.get("RAGON_E2E_RAGON", "")
@@ -400,3 +401,107 @@ def test_the_enabled_night_runs_through_the_release_web_scheduler(
         assert run("git", "rev-parse", "HEAD").strip() == base
     finally:
         run(night_release_binary, "web", "stop")
+
+
+@pytest.mark.skipif(
+    os.environ.get("RAGON_NIGHT_DEFAULT_SYSTEMD") != "1",
+    reason="set RAGON_NIGHT_DEFAULT_SYSTEMD=1 to run a full default idle window",
+)
+def test_a_release_night_uses_three_attempts_and_the_default_systemd_limit(
+    private_systemd, night_release_binary, night_release_repo
+):
+    repo, base, night = night_release_repo
+    installed = Path(CodexBrandedBuilder.executable_path(Path.home()))
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    installed.symlink_to(night_release_binary)
+    stub = Path(__file__).resolve().parents[1] / ".github/scripts/stub_model_server.py"
+    make_server = runpy.run_path(str(stub))["make_server"]
+    command = (
+        "group=$(cut -d: -f3 /proc/self/cgroup); "
+        'cat "/sys/fs/cgroup${group}/memory.max" > scope-limit.txt'
+    )
+
+    with make_server(
+        0,
+        command=command,
+        metrics=True,
+        judge_reply="Both solutions work.\nRATING_A: 8\nRATING_B: 8",
+    ) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            env = {
+                **os.environ,
+                "DREAMFERENCE_VLLM_HOST": f"http://{LOOPBACK}:{server.server_port}",
+                "XDG_RUNTIME_DIR": private_systemd["XDG_RUNTIME_DIR"],
+            }
+            env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+            added = subprocess.run(
+                [
+                    night_release_binary,
+                    "night",
+                    "add",
+                    "--test",
+                    "test -s scope-limit.txt",
+                    "Record the agent scope memory limit",
+                ],
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            assert added.returncode == 0, (added.stdout, added.stderr)
+            # Run the real runner in a fresh process with the fixture's private systemd manager.
+            result = subprocess.run(
+                [sys.executable, "-c", _RUN_DEFAULT_NIGHT, night_release_binary, str(night)],
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=900,
+                check=False,
+            )
+        finally:
+            server.shutdown()
+            thread.join()
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    (task_file,) = (night / "tasks").glob("*.json")
+    finished = json.loads(task_file.read_text(encoding="utf-8"))
+    logs = "\n".join(
+        log.read_text(encoding="utf-8", errors="replace")[-2000:]
+        for log in sorted((night / "logs").glob("*.log"))
+    )
+    assert finished["status"] == "done", (finished, logs, result.stdout, result.stderr)
+    choice = finished["result"]["best_of"]
+    assert choice["ran"] == NightShiftSettings({}).best_of == 3 and choice["chosen"] in {1, 2, 3}
+    assert choice["judge_calls"] > 0 and choice["judge_errors"] == 0, choice
+    branch = finished["result"]["branch"]
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    assert git("rev-parse", f"{branch}^") == base
+    assert git("show", f"{branch}:scope-limit.txt") == str(8 * 1024**3)
+    assert git("rev-parse", "HEAD") == base
+
+
+_RUN_DEFAULT_NIGHT = """
+import os
+import sys
+from pathlib import Path
+
+from dreamference.night_shift import NightShiftRunner, NightShiftSettings
+from dreamference.night_shift.night_shift_host import NightShiftHost
+
+NightShiftHost.mem_available_bytes = classmethod(lambda cls: 40 * 1024**3)
+raise SystemExit(NightShiftRunner.run(
+    minutes=14,
+    night_dir=Path(sys.argv[2]),
+    ragon_bin=sys.argv[1],
+    vllm_host=os.environ["DREAMFERENCE_VLLM_HOST"],
+    settings=NightShiftSettings({}),
+))
+"""
