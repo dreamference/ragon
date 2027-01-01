@@ -191,6 +191,8 @@ TOO_LONG: Final[str] = "prompt is too long"
 UNREADABLE_CALL: Final[str] = "The model made a tool call the node cannot read."
 FINISH_LENGTH: Final[str] = "length"
 FINISH_STOP: Final[str] = "stop"
+# The engine dropped a tool call that the model did not finish.
+FINISH_BROKEN_CALL: Final[str] = "malformed_tool_call"
 # The engines' sentences for a prompt that does not fit: the window, then the prompt's tokens.
 OVERFLOW_WINDOW_FIRST: Final[re.Pattern[str]] = re.compile(
     r"maximum context length is (\d+) tokens\..*?(\d+) input tokens", re.DOTALL
@@ -1114,7 +1116,12 @@ class ModelGateClaude:
         """The stop reason and the stop sequence that matched (CL-12).
 
         An engine that does not say which sequence matched gives `end_turn` for it.
+
+        Raises:
+            ClaudeError: When the engine dropped a tool call the model did not finish.
         """
+        if choice.get("finish_reason") == FINISH_BROKEN_CALL:
+            raise ClaudeError(API, UNREADABLE_CALL)
         if choice.get("finish_reason") == FINISH_LENGTH:
             reached = output_tokens >= chat["max_tokens"]
             return (MAX_TOKENS if reached else WINDOW_FULL), None
