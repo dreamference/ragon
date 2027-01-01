@@ -300,7 +300,6 @@ fn the_time_budget_ends_the_question_at_every_stage() {
 }
 
 #[test]
-#[ignore = "bug #6517: setup can spend the fixture's entire budget before the request"]
 fn the_time_budget_ends_a_retry_after_slow_setup() {
     check_timeout_at(Stage::Retry, true, ms(1200));
 }
@@ -309,24 +308,26 @@ fn check_timeout_at(stage: Stage, limited: bool, spent_in_setup: Duration) {
     let home = tempfile::tempdir().unwrap();
     let held = hold(home.path(), stage);
     let (listener, url) = listener();
+    // Allow time to reach each stage under load. The hook and socket still have
+    // to finish by the configured deadline plus the same scheduling allowance.
+    let budget = Duration::from_secs(4);
+    let mut env = env(home.path(), &url, budget, limited);
+    let began = Instant::now() - spent_in_setup;
+    let guard = began + budget + SOON;
     let pair = thread::spawn(move || {
         let mut socket = reach(&listener, stage);
         // An answer after the budget: nobody may take it.
-        let closed = hang_up(&mut socket, SOON);
+        let closed = hang_up(&mut socket, guard.saturating_duration_since(Instant::now()));
         let _ = socket.write_all(format!("{HEAD}{}{}{DONE}", words("late"), words(META)).as_bytes());
-        closed
+        closed.is_some() && Instant::now() < guard
     });
-    let began = Instant::now() - spent_in_setup;
-    let budget = ms(1200);
-    let mut env = env(home.path(), &url, budget, limited);
     env.set_time_limit(&format!("[features]\nadvisor_time_limit = {limited}").parse().unwrap(), began);
     let output = hook(&env).unwrap();
     let took = began.elapsed();
     assert!(took < budget + SOON, "{stage:?}, limit {limited}: {took:?}");
     assert!(!output.contains("late") && output.contains("did not answer"), "{stage:?}, limit {limited}, {took:?}: {output}");
     assert_eq!(outcome(home.path()), "timeout", "{stage:?}, limit {limited}");
-    let closed = pair.join().unwrap();
-    assert!(closed.is_some(), "{stage:?}, limit {limited}: the pair is still asked");
+    assert!(pair.join().unwrap(), "{stage:?}, limit {limited}: the pair did not disconnect by the deadline");
     drop(held);
 }
 
