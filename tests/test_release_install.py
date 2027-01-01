@@ -4745,10 +4745,11 @@ def test_a_node_install_stops_on_short_disk_before_the_model_and_no_model_only_w
 @pytest.mark.parametrize(
     "cache,free,needed",
     [
-        ("complete", 40, 0),
-        ("old-revision", 20, 22),
-        ("short-drafter", 1, 2),
-        ("complete", 1, 0),
+        ("complete", 40, 20),
+        ("complete", 20, 20),
+        ("complete", 19, 20),
+        ("old-revision", 20, 42),
+        ("short-drafter", 20, 22),
     ],
 )
 def test_node_update_budgets_only_for_missing_default_model_downloads(
