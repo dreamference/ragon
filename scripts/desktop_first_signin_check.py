@@ -244,7 +244,7 @@ def guard(root: Path) -> dict[str, str]:
 
     That store is the account's own wherever the home points. The app asks, pins and trusts as always.
     """
-    return {ROOT_STORE_GUARD: str(root / "first-sign-in")} if WINDOWS == sys.platform else {}
+    return {ROOT_STORE_GUARD: str(root / "first-sign-in")} if sys.platform == WINDOWS else {}
 
 
 def bundled_ragon(app: Path) -> Path:
