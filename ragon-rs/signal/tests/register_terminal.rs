@@ -121,7 +121,10 @@ fn signal(node: &Rc<Home>, args: &[&str], typed: &str, live: Option<u16>) -> Out
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(typed.as_bytes()).unwrap();
+    // A command that refuses before it asks ends without reading what was typed.
+    if let Err(error) = child.stdin.take().unwrap().write_all(typed.as_bytes()) {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
     let done = child.wait_with_output().unwrap();
     let output = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
     Outcome { code: done.status.code(), output, calls: calls(home), home: node.clone() }
