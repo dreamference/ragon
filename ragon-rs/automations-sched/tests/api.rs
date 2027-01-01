@@ -899,6 +899,54 @@ fn staged_run(run: &str, on_disk: &str) -> (Rig, TempDir, std::path::PathBuf, st
     (rig, work, repo, wt)
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+#[ignore = "bug #5975"]
+fn discard_retries_after_worktree_removal_fails() {
+    let (rig, _work, repo, wt) = staged_run("run-retry", "edited before discard\n");
+    let blocked = wt.join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    let file = blocked.join("held.txt");
+    std::fs::write(&file, "held edit\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    }
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(3).open(file).unwrap()
+    };
+
+    let discard = || call(&rig, "POST", "/api/automations/runs/run-retry/discard", &[], Value::Null);
+    let first = discard();
+    #[cfg(unix)]
+    std::fs::set_permissions(&blocked, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    #[cfg(windows)]
+    drop(held);
+
+    assert_eq!(first.status, 500, "{:?}", first.body);
+    assert_eq!(first.body["error"], "could not remove the run's worktree");
+    assert!(wt.is_dir());
+    let branch = "automation/fix-answer/run-retry";
+    assert!(
+        git_cmd(&repo, &["worktree", "list", "--porcelain"]).contains(&format!("branch refs/heads/{branch}")),
+        "a failed removal must leave the worktree registered"
+    );
+    let snapshot = "refs/ragon/snapshots/run-retry";
+    let saved = git_cmd(&repo, &["rev-parse", snapshot]);
+    assert_eq!(git_cmd(&repo, &["show", &format!("{saved}:lib.rs")]), "edited before discard");
+    assert_eq!(git_cmd(&repo, &["show", &format!("{saved}:blocked/held.txt")]), "held edit");
+    let retry = discard();
+    assert_eq!(retry.status, 200, "{:?}", retry.body);
+    assert_eq!(retry.body["discarded"], true);
+    assert!(!wt.exists());
+    assert!(git_cmd(&repo, &["branch", "--list", branch]).is_empty());
+    assert_eq!(git_cmd(&repo, &["rev-parse", snapshot]), saved);
+}
+
 #[test]
 fn discard_keeps_a_staged_version_that_differs_from_the_file_on_disk() {
     for (run, on_disk) in [("run-staged-1", "one\n"), ("run-staged-2", "edited again\n")] {
