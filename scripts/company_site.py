@@ -25,7 +25,8 @@ allowed and refuses the others; a program must trust /run/site/company-ca.pem to
 /run/site/proxy.jsonl. There is no name server: a program gives the proxy the name.
 
 If the program that logs the drops, the proxy or the web server outside ends while COMMAND runs, the
-site is taken down at once, COMMAND with it, and the exit code is 1.
+site is taken down at once, COMMAND with it, and the exit code is 1. So it is when one of them has
+ended before COMMAND starts, or is not ready in time.
 
 COMMAND itself has no network. It starts a program in a part with `ip netns exec PART PROGRAM`. It
 runs as user 0 of its own user namespace, which is the calling user outside: files it writes stay,
@@ -40,6 +41,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -84,6 +86,7 @@ FLOWS = (
     ("proxy", "outside", WEB_PORT),
 )
 LOG_GROUP = 5
+READY_SECONDS = 60
 SANDBOX = (
     *("bwrap", "--unshare-user", "--uid", "0", "--gid", "0", "--cap-add", "ALL"),
     *("--unshare-net", "--unshare-pid", "--die-with-parent"),
@@ -228,13 +231,24 @@ def log_drops() -> None:
 
 
 def start(part: str, program: str | Path, *args: str) -> subprocess.Popen[str]:
-    """Start one of the site's own programs in a part, and wait until it is ready."""
+    """Start one of the site's own programs in a part, and wait until it is ready, for READY_SECONDS at most."""
     command = [*inside(part), sys.executable, str(program), *args]
     process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
     assert process.stdout is not None
-    if process.stdout.readline() != "ready\n":
+    limit = threading.Timer(READY_SECONDS, process.kill)
+    limit.start()
+    line = process.stdout.readline()
+    limit.cancel()
+    if line != "ready\n":
         raise SystemExit(f"company_site: {' '.join(args)} did not start")
     return process
+
+
+def require(programs: dict[str, subprocess.Popen[str]], when: str) -> None:
+    """Fail when one of the site's own programs has ended."""
+    lost = [name for name, process in programs.items() if process.poll() is not None]
+    if lost:
+        raise SystemExit(f"company_site: {', '.join(lost)} ended {when}")
 
 
 def build_and_run(command: list[str]) -> int:
@@ -251,13 +265,14 @@ def build_and_run(command: list[str]) -> int:
     programs["outside"] = start("outside", PROXY_PROGRAM, "outside", str(STATE))
     outside = PARTS["outside"][1]
     programs["proxy"] = start("proxy", PROXY_PROGRAM, "proxy", str(STATE), outside)
-    # Every process object is kept until here: one that is let go may collect its exit before os.wait.
+    require(programs, "before the command started")
     running = subprocess.Popen(command)
-    ended, status = os.wait()
-    if ended == running.pid:
-        return os.waitstatus_to_exitcode(status)
-    lost = [name for name, process in programs.items() if process.pid == ended]
-    raise SystemExit(f"company_site: {', '.join(lost)} ended while the command ran")
+    # When several have ended, os.wait collects any one of them: a lost program counts before the command.
+    # A process that os.wait has collected is an ended one for poll too.
+    _, status = os.wait()
+    require(programs, "while the command ran")
+    running.returncode = os.waitstatus_to_exitcode(status)
+    return running.returncode
 
 
 def run(command: list[str]) -> int:

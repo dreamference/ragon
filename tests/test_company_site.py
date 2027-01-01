@@ -23,8 +23,6 @@ PROBE = ROOT / "tests" / "company_site_probe.py"
 REQUIRED = os.environ.get("RAGON_REQUIRE_NETNS") == "1"
 CANNOT_BUILD = 75
 
-XFAIL = pytest.mark.xfail(strict=True, reason="bug #5515: a lost or late program goes unseen")
-
 pytestmark = pytest.mark.skipif(sys.platform != "linux" and not REQUIRED, reason="Linux namespaces")
 
 
@@ -202,7 +200,6 @@ os.wait = newest_first
 """
 
 
-@XFAIL
 def test_the_site_fails_when_the_command_and_a_program_have_both_ended(tmp_path: Path) -> None:
     # The command ends with 0, and only after the log's program is a zombie.
     command = (
@@ -228,7 +225,6 @@ company_site.start = start_and_end
 """
 
 
-@XFAIL
 def test_the_command_does_not_start_when_a_program_has_ended_by_then(tmp_path: Path) -> None:
     done = in_site("sh", "-c", "echo started", site=site_with(ENDS_ONCE_READY, tmp_path))
 
@@ -237,7 +233,6 @@ def test_the_command_does_not_start_when_a_program_has_ended_by_then(tmp_path: P
     assert "started" not in done.stdout
 
 
-@XFAIL
 @pytest.mark.parametrize("written", ["", "rea"], ids=["silent", "half-a-line"])
 def test_a_program_that_is_not_ready_in_time_fails_the_site(tmp_path: Path, written: str) -> None:
     # It is ready after all, much later than the limit: a site without a limit goes on then.
