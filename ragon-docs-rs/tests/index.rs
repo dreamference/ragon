@@ -4609,7 +4609,15 @@ fn a_waiter_leaves_an_interrupted_pdf_index_to_the_lock_holder() {
                 started: Mutex::new(Vec::new()),
             };
             let env = env(&host, &home, exe());
-            index::index_file(&env, name, "a.pdf", "a", &home.join("none"), None, Duration::ZERO)
+            index::index_file(
+                &env,
+                name,
+                "a.pdf",
+                "a",
+                &home.join("none"),
+                None,
+                Duration::ZERO,
+            )
         });
         std::thread::sleep(Duration::from_millis(500));
         let kept = journal.is_file();
