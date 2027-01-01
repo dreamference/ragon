@@ -3,12 +3,9 @@
 import re
 from pathlib import Path
 
-import pytest
-
 SPEC = Path(__file__).resolve().parents[1] / "specs" / "DREAMFERENCE_USAGE_LIMITS.md"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5102: hard-stop headers apply to WebSocket frames")
 def test_hard_stop_distinguishes_http_headers_from_websocket_frames():
     text = SPEC.read_text(encoding="utf-8")
     hard_stop = text.split("### 5.3 The hard stop\n", 1)[1].split("\n### ", 1)[0]
@@ -19,7 +16,6 @@ def test_hard_stop_distinguishes_http_headers_from_websocket_frames():
     assert "does not repeat" in frame
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5102: the path rule contradicts anonymous admission")
 def test_listed_model_paths_use_the_account_policy():
     text = SPEC.read_text(encoding="utf-8")
     path_rule = next(line for line in text.splitlines() if line.startswith("- **UL-38.**"))

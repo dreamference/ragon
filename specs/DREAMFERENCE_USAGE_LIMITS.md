@@ -67,7 +67,7 @@ The proportions also follow the custom of hosted APIs, which charge several time
 The primary's gate counts, at the end of every model request, for every client and every way a request can take. Nodes count nothing: they do not know the user (FRONTDOOR R17).
 
 - **UL-3.** Every model request on `/v1/responses`, `/v1/chat/completions`, `/v1/completions` and `/v1/messages` MUST be charged exactly once, whether it goes through the FrontDoor or straight to the primary's own engine, and on a primary with no nodes. On a WebSocket each `response.create` is one request: it is admitted, given its lane and charged by itself, also when one connection stays open over midnight. A `/v1/messages` request that needs several calls of the model is one request with the sum of the calls that were answered; a call the engine refused for its length counts nothing.
-- **UL-38.** The gate MUST pass on only the paths of a closed list, compared after the path is normalised (a slash at the end, letters written as `%xx`). Every path that makes the model work is on it, behind the sign-in check and the meter; any other is refused.
+- **UL-38.** The gate MUST pass on only the paths of a closed list, compared after the path is normalised (a slash at the end, letters written as `%xx`). Every path that makes the model work is on it and subject to the access policy and the meter, including UL-15 for requests without an account where FRONTDOOR OP23 permits them; any other is refused.
 - **UL-4.** The numbers MUST come from the engine's own usage report. An estimate, made as `ModelGateKeyMeter` does today, is used only where the person stopped the answer or a complete answer has no report, and the ledger counts the request as estimated. Embedded files and images count nothing in an estimate, in whatever field they stand.
 
 Search, image search, speech, embeddings and files are not counted in the first version, and no budget slows them.
@@ -183,10 +183,10 @@ An admin may set "At the limit: stop" on a group. It then holds for every member
 | Route | Answer |
 |---|---|
 | `/v1/responses`, `/v1/chat/completions`, `/v1/completions` | 429, `{"error": {"type": "usage_limit_reached", "code": "usage_limit_reached", "message", "resets_at"}}`, `resets_at` in Unix seconds; Codex reads this type as a used-up limit and does not repeat the request |
-| the WebSocket of `/v1/responses` | the same answer before the connection is upgraded; after that `{"type": "error", "error": {…}}` with the same `error`, and the connection stays open |
+| the WebSocket of `/v1/responses` | the same answer before the connection is upgraded; after that `{"type": "error", "error": {…}}` with the same `error` (including `usage_limit_reached` and `resets_at`). The client shows the reset time and does not repeat the request. The connection stays open |
 | `/v1/messages` | 429, `rate_limit_error`, with the same message |
 
-All carry `Retry-After` with the seconds to the reset and `x-should-retry: false`. Signing in, reading old conversations and the own usage page keep working.
+HTTP replies carry `Retry-After` with the seconds to the reset and `x-should-retry: false`. Signing in, reading old conversations and the own usage page keep working.
 
 ### 5.4 Requests without an account
 
