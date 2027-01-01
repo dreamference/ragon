@@ -1215,6 +1215,26 @@ mod tests {
     }
 
     #[test]
+    fn a_staged_pairing_that_cannot_publish_its_primary_restores_the_bindings() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("chat");
+        set_up_by_an_earlier_release(&dir);
+        let mut bindings = Bindings::default();
+        bindings.bind("matrix", "room", bound("a"));
+        bindings.save(&dir).unwrap();
+        let mut staged = PrimaryWrite::prepare(&dir, "https://b.test", "b", authority("b")).unwrap();
+        // Fail the final rename after the former bindings have been set aside.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        staged.primary.target = blocked;
+        staged.commit().unwrap_err();
+        assert_eq!(Bindings::load(&dir).get("matrix", "room"), Some(&bound("a")));
+        assert_eq!(address_and_authority(&dir, home.path()), ("https://a.test:8000".into(), Some(b"a".to_vec())));
+        assert!(!dir.join(FORMER_BINDINGS).exists());
+        assert!(!dir.join(FORMER_PRIMARY).exists());
+    }
+
+    #[test]
     fn interrupted_primary_replacement_recovers_only_the_active_primarys_bindings() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("chat");
