@@ -119,7 +119,7 @@ def _homeserver_is_on(home: Path, *, known: bool) -> bool | None:
         or (Path(MatrixHomeserver.chat_dir()) / "matrix-admin.json").exists()
     )
 
-    runs = False
+    runs: bool | None = False
     if shutil.which("docker"):
         said = _answer(
             "docker", "ps", "--format", "{{.Names}}", "--filter", f"name=^{MATRIX_CONTAINER}$"
@@ -127,7 +127,7 @@ def _homeserver_is_on(home: Path, *, known: bool) -> bool | None:
         runs = None if said is None else MATRIX_CONTAINER in said.splitlines()
     if not set_up:
         return runs is True
-    offered = False
+    offered: bool | None = False
     if shutil.which("tailscale"):
         served = _answer("tailscale", "serve", "status", "--json")
         try:
