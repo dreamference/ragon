@@ -1222,7 +1222,6 @@ async fn status_json_of_an_unreachable_gate_is_still_a_document() {
 
 /// A confirmed node can serve without accounts. Plain status must give a usable explanation.
 #[test]
-#[ignore = "bug #6969"]
 async fn test_the_status_of_a_node_without_accounts_does_not_ask_for_a_sign_in() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::{method, path}};
 

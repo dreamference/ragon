@@ -852,7 +852,12 @@ pub async fn status_line(primary: &Primary) -> (String, i32) {
     let key_only = entry.as_ref().map_or(true, |e| e.pointer("/tokens/access_token").and_then(Value::as_str).is_none_or(str::is_empty))
         && primary.bearer().is_some();
     if entry.is_none() && primary.bearer().is_none() {
-        return ("Not signed in. Run ragon login.".to_string(), 1);
+        let line = if primary.info.as_ref().is_some_and(|info| !info.accounts) {
+            strings::t(Key::NoAccounts)
+        } else {
+            "Not signed in. Run ragon login."
+        };
+        return (line.to_string(), 1);
     }
     let me = primary.me().await;
     let offline = entry.as_ref().and_then(claims_of);
