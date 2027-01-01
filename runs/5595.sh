@@ -21,7 +21,7 @@ for test in a_mac_without_a_primary_offers_no_sign_in a_mac_without_a_primary_re
     expect_cargo_pass "$RUN_EVIDENCE/mac-sign-in.log" "cli::tests::$test"
 done
 login=auth::commands::login::tests::a_mac_without_a_primary_says_that_it_keeps_no_accounts
-(cd "$fixture/src/codex-rs" && cargo test -p ragon-launcher --lib -j 4 --target-dir "$fixture/target" "$login" -- --exact) 2>&1 |
+(cd "$fixture/src/codex-rs" && cargo test --release -p ragon-launcher --lib -j 4 --target-dir "$fixture/target" "$login" -- --exact) 2>&1 |
     tee "$RUN_EVIDENCE/mac-login.log"
 expect_cargo_pass "$RUN_EVIDENCE/mac-login.log" "$login"
 finish_run
