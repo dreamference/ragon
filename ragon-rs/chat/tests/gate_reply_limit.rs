@@ -111,3 +111,29 @@ async fn pages_of_bindings_without_an_end_are_left_after_the_time_limit() {
     let read = tokio::time::timeout(std::time::Duration::from_secs(20), primary.sessions("sk-ragon-fresh")).await;
     assert_eq!(read.expect("the reading ends"), Err(Refused::Unreachable));
 }
+
+/// A malformed page after a good one refuses the whole list. The gate always sends the array, and
+/// leaves `next` out on the last page.
+#[tokio::test]
+async fn a_malformed_later_page_of_bindings_is_refused() {
+    let mut shown = Vec::new();
+    for later in [
+        json!({}),
+        json!({ "bindings": null }),
+        json!({ "bindings": { "id": "b2" } }),
+        json!({ "bindings": [binding(2)], "next": 2 }),
+        json!({ "bindings": [binding(2)], "next": null }),
+    ] {
+        let page = later.to_string();
+        let app = Router::new().route("/ragon/v1/bindings", get(move |Query(asked): Query<HashMap<String, String>>| {
+            let first = json!({ "bindings": [binding(1)], "next": "1" }).to_string();
+            let answer = if asked.contains_key("after") { page.clone() } else { first };
+            async move { answer }
+        }));
+        match serve(app).await.sessions("sk-ragon-fresh").await {
+            Ok(listed) => shown.push((later.to_string().chars().take(40).collect::<String>(), listed.len())),
+            Err(refused) => assert_eq!(refused, Refused::Unreachable),
+        }
+    }
+    assert!(shown.is_empty(), "shown as the whole list: {shown:?}");
+}
