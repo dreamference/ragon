@@ -341,8 +341,8 @@ class AccountsThreadMove:
             dict[str, Any]: `before`/`after` manifests of both homes and the moved items.
 
         Raises:
-            AccountsError: The root is the owner's home, or the move did not verify and the
-                owner's home was restored.
+            AccountsError: The root is the owner's home, or the move did not verify; it says
+                whether the owner's home was restored.
         """
         cls.refuse_shared(home, root)
         if not dry_run:
@@ -363,14 +363,16 @@ class AccountsThreadMove:
             return result
         cls._checkpoint_databases(home)
         cls._backup(home, backup, items)
+        stopped: dict[str, Any] | None = None
         try:
             for thread, item in items.items():
                 cls._copy(home, root, thread, item)
             cls._verify_copies(root, items)
+            rows = cls._content(root)
+            cls._checkpoint_databases(root)
+            stopped = {**result, ROOT_CONTENT: {"rows": rows, "files": cls._file_digests(root)}}
             if copied is not None:
-                rows = cls._content(root)
-                cls._checkpoint_databases(root)
-                copied({**result, ROOT_CONTENT: {"rows": rows, "files": cls._file_digests(root)}})
+                copied(stopped)
             cls._remove(home, items)
             after = {"home": cls.manifest(home), "root": cls.manifest(root)}
             cls._verify_after(before, after, items)
@@ -378,7 +380,17 @@ class AccountsThreadMove:
             cls._checkpoint_databases(root)
             after_content = cls._restore_state(home, root)
         except BaseException as error:  # Ctrl-C too: the threads must not stay half moved
-            cls._restore(home, root, backup, items)
+            try:
+                if stopped is None:  # the owner's home is still whole: only the copy goes
+                    cls._remove_copy(root, items)
+                else:  # as --restore does it, which can go on from here when this is cut off
+                    cls._restore_locked(stopped, home, root, backup)
+            except Exception as failed:
+                raise AccountsError(
+                    f"the move did not verify ({error}) and could not be undone ({failed})."
+                    f" Keep both homes and the backup at {backup}; undo the move with --restore"
+                    " and its manifest"
+                ) from failed
             if not isinstance(error, Exception):
                 raise
             message = f"the move did not verify ({error}); the owner's home was restored"
@@ -1195,19 +1207,19 @@ class AccountsThreadMove:
         backup: Path,
         items: dict[str, dict[str, Any]],
     ) -> None:
-        """Puts the owner's home back from the backup and removes the partial copy in the root."""
+        """Puts what the backup holds into a stage of the home; takes the copy out of the root's."""
         for name in (*DATABASES, *dict(INDEX_FILES)):
-            source, target = backup / name, home / name
-            if not source.exists():
-                continue
-            if name in DATABASES and target.exists():  # rolling back a failed live move
-                cls._copy_database(source, target)
-            else:
-                shutil.copy2(source, target)
+            if (backup / name).exists():
+                shutil.copy2(backup / name, home / name)
         for rel in {rel for item in items.values() for rel in item["files"]}:
             saved = backup / "files" / rel
             if saved.is_symlink() or saved.exists():
                 cls._put(saved, home / rel)
+        cls._remove_copy(root, items)
+
+    @classmethod
+    def _remove_copy(cls, root: Path, items: dict[str, dict[str, Any]]) -> None:
+        """Removes the moved threads' files, rows and index lines from a root, or its stage."""
         cls._unlink(root, items)
         cls._delete_rows(root, list(items))
         cls._remove_index_lines(root, list(items))
@@ -1424,15 +1436,6 @@ class AccountsThreadMove:
         """Deletes the threads' rows from every database of a home, one transaction each."""
         for path in cls._databases(home):
             cls._remove_from(path, threads)
-
-    @classmethod
-    def _copy_database(cls, source: Path, target: Path) -> None:
-        """Copies a database consistently (SQLite's backup), over the target's content if any."""
-        with (
-            contextlib.closing(sqlite3.connect(source)) as src,
-            contextlib.closing(sqlite3.connect(target)) as dst,
-        ):
-            src.backup(dst)
 
     @classmethod
     def _create_like(cls, source: Path, target: Path) -> None:

@@ -1432,7 +1432,6 @@ def _stopped_rollback(base, number, fails, *, wal):
     return home, root, manifest, before, digests, bool(cut[0])
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6753: a rollback writes the live files in place")
 @pytest.mark.parametrize("wal", [False, True])
 def test_a_rollback_cut_off_at_any_file_can_be_undone_with_restore(tmp_path, wal):
     for number in itertools.count(1):
@@ -1451,7 +1450,6 @@ def test_a_rollback_cut_off_at_any_file_can_be_undone_with_restore(tmp_path, wal
     assert number > 10
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6753: a rollback writes a home that is still whole")
 def test_a_move_that_fails_before_the_removal_writes_nothing_into_the_owners_home(tmp_path):
     for number in itertools.count(1):
         base = tmp_path / str(number)
@@ -1471,7 +1469,6 @@ def test_a_move_that_fails_before_the_removal_writes_nothing_into_the_owners_hom
     assert number > 2
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6753: a rollback overwrites what the owner wrote")
 def test_a_rollback_keeps_what_the_owner_wrote_during_the_move(tmp_path):
     home, root = _home(tmp_path), tmp_path / "root"
     AccountsThreadMove.prepare_root(home, root, "7")
