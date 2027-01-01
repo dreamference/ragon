@@ -593,6 +593,7 @@ jobs:
           "$RUNNER_TEMP/night-admin/bin/pip" install -e .
           test -x "$RUNNER_TEMP/night-admin/bin/ragon-admin"
       - name: Electron e2e specs
+        id: desktop_chromium
         working-directory: desktop/electron
         shell: bash -eo pipefail {0}
         run: |
@@ -616,6 +617,20 @@ jobs:
           export RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs"
           # debug-port.e2e.ts skips without a Chrome: hand it the one Playwright just installed.
           export RAGON_E2E_CHROME="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
+          browser="$(realpath -e "$RAGON_E2E_CHROME")"
+          test -x "$browser"
+          # The packaged Work browser test uses the same binary under its Chromium sandbox.
+          userns=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -f "$userns" && "$(< "$userns")" == 1 ]]; then
+            sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile ragon-desktop-chromium "$browser" flags=(unconfined) {
+            userns,
+          }
+          EOF
+          fi
+          echo "executable=$browser" >> "$GITHUB_OUTPUT"
           # night-shift-real.e2e.ts skips without both, and the guard below refuses that skip.
           export RAGON_E2E_NIGHT_LAUNCHER="$PWD/resources/ragon"
           export RAGON_E2E_NIGHT_ADMIN="$RUNNER_TEMP/night-admin/bin/ragon-admin"
@@ -638,6 +653,8 @@ jobs:
       - name: Packaged app against the real ragon
         working-directory: desktop/electron
         shell: bash -eo pipefail {0}
+        env:
+          RAGON_BROWSER_EXECUTABLE: ${{ steps.desktop_chromium.outputs.executable }}
         run: |
           app_dir=$(ls -d out/Ragon-linux-* | head -1)
           test -x "$app_dir/Ragon" && test -x "$app_dir/resources/ragon" || { echo "no packaged app with a bundled ragon in out/"; exit 1; }
