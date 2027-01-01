@@ -433,6 +433,10 @@ jobs:
       desktop_runner: ${{ inputs.desktop_runner }}
       build_ragon: ${{ inputs.build_ragon }}
       ragon_runner: ${{ inputs.ragon_runner }}
+      check_no_codex_signin: true
+      check_airgapped_sandbox_network: true
+      check_sandbox_host_sockets: true
+      audit_egress: true
       build_windows: ${{ inputs.build_windows }}
       windows_x64_runner: ${{ inputs.windows_x64_runner }}
       windows_engine_runner: ${{ inputs.windows_engine_runner }}
