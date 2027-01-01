@@ -31,6 +31,7 @@ FAMILY_KEY: Final = "family"
 RELEASE_RE: Final = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z.]+)?")
 
 SH_BLOCK = re.compile(r"(# --- fit-table begin ---\n).*?(\n# --- fit-table end ---)", re.S)
+CACHE_BLOCK = re.compile(r"(# --- cache-check begin ---\n).*?(\n# --- cache-check end ---)", re.S)
 PS1_BLOCK = re.compile(
     r"(# ---- fit-table begin ----\n\$FitTableJson = @'\n).*?(\n'@\n# ---- fit-table end ----)",
     re.S,
@@ -100,6 +101,43 @@ def embed(source: str, block: re.Pattern[str], text: str) -> str:
     return block.sub(lambda m: m.group(1) + text + m.group(2), source)
 
 
+def cache_check() -> str:
+    """Embed the release's default download pins and the loader's offline checkpoint check."""
+    sys.path.insert(0, str(REPO_ROOT))
+    from dreamference.hardware.model_matrix_registry import (
+        DEFAULT_MODEL_ALIAS,
+        ModelMatrixRegistry,
+    )
+    from scripts.fit_table import HEADROOM_GB, HOSTED_ASSET_BYTES, TARGET_MODEL_GB
+
+    registry = ModelMatrixRegistry
+    alias = DEFAULT_MODEL_ALIAS
+    repo = registry.resolve_hf_repo(alias)
+    revision = registry.pinned_revision(alias)
+    if not revision:
+        return "MODEL = None"
+    recipe = registry.get_launch_overrides(alias)
+    draft = recipe.get("speculative_config") or {}
+    companions = [
+        (asset["repo"], asset.get("revision")) for asset in registry.get_engine_assets(alias)
+    ]
+    if draft.get("model"):
+        companions.append((draft["model"], draft.get("revision")))
+    assets = []
+    for name, pin in dict.fromkeys(companions):
+        source = registry.get_release_source(name)
+        if source is None or (pin and source["revision"] != pin):
+            return "MODEL = None"
+        for asset in source["files"].values():
+            filename = asset["url"].rsplit("/", 1)[-1]
+            assets.append(
+                (registry.resolve_hf_repo(name), asset["sha256"], HOSTED_ASSET_BYTES[filename])
+            )
+    model = (alias, repo, revision, int(TARGET_MODEL_GB * 1e9), int(HEADROOM_GB * 1e9), assets)
+    check = REPO_ROOT / "dreamference" / "hardware" / "checkpoint_files.py"
+    return f"{check.read_text(encoding='utf-8')}\nMODEL = {model!r}"
+
+
 def build_assets(table_path: Path, release: str, out: Path) -> list[Path]:
     """Write fit.sh and fit.ps1 with the release table embedded.
 
@@ -130,8 +168,9 @@ def build_assets(table_path: Path, release: str, out: Path) -> list[Path]:
         raise ValueError("the table holds a line that ends fit.ps1's here-string")
     out.mkdir(parents=True, exist_ok=True)
     sh_out, ps1_out = out / "fit.sh", out / "fit.ps1"
+    sh_source = embed(SH_SOURCE.read_text(encoding="utf-8"), SH_BLOCK, sh_text)
     sh_out.write_text(
-        embed(SH_SOURCE.read_text(encoding="utf-8"), SH_BLOCK, sh_text),
+        embed(sh_source, CACHE_BLOCK, cache_check()),
         encoding="utf-8",
         newline="\n",
     )

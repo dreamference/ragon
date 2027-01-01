@@ -4742,8 +4742,18 @@ def test_a_node_install_stops_on_short_disk_before_the_model_and_no_model_only_w
     assert "more free disk" in warned.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7007: an update budgets for the cached model again")
-def test_node_update_budgets_only_for_missing_default_model_downloads(tmp_path, release_server):
+@pytest.mark.parametrize(
+    "cache,free,needed",
+    [
+        ("complete", 40, 0),
+        ("old-revision", 20, 22),
+        ("short-drafter", 1, 2),
+        ("complete", 1, 0),
+    ],
+)
+def test_node_update_budgets_only_for_missing_default_model_downloads(
+    tmp_path, release_server, monkeypatch, cache, free, needed
+):
     from dreamference.hardware.model_matrix_registry import (
         DEFAULT_MODEL_ALIAS,
         RELEASE_HOSTED_MODELS,
@@ -4751,6 +4761,12 @@ def test_node_update_budgets_only_for_missing_default_model_downloads(tmp_path, 
     )
     from scripts import fit_embed, fit_table
 
+    monkeypatch.setitem(
+        FAKE_TOOLS,
+        "python3",
+        f'if [ "$1 $2" = "-I -" ]; then exec {shlex.quote(sys.executable)} "$@"; fi\n'
+        + FAKE_TOOLS["python3"],
+    )
     registry = ModelMatrixRegistry
     install_dir = tmp_path / "install"
     install_dir.mkdir()
@@ -4759,6 +4775,8 @@ def test_node_update_budgets_only_for_missing_default_model_downloads(tmp_path, 
     repo = registry.resolve_hf_repo(DEFAULT_MODEL_ALIAS)
     revision = registry.pinned_revision(DEFAULT_MODEL_ALIAS)
     assert revision is not None
+    if cache == "old-revision":
+        revision = "0" * 40
     snapshot = hub / ("models--" + repo.replace("/", "--")) / "snapshots" / revision
     snapshot.mkdir(parents=True)
     for name in ("config.json", "tokenizer.json", "model.safetensors"):
@@ -4770,14 +4788,15 @@ def test_node_update_budgets_only_for_missing_default_model_downloads(tmp_path, 
         (repo_dir / "blobs").mkdir()
         for name, pin in source["files"].items():
             blob = repo_dir / "blobs" / pin["sha256"]
+            size = fit_table.HOSTED_ASSET_BYTES[pin["url"].rsplit("/", 1)[-1]]
             with blob.open("wb") as stream:
-                stream.truncate(fit_table.HOSTED_ASSET_BYTES[pin["url"].rsplit("/", 1)[-1]])
+                stream.truncate(1 if cache == "short-drafter" and size > 1_000_000_000 else size)
             (folder / name).symlink_to(Path("../../blobs") / blob.name)
     fixtures = tmp_path / "disk"
     shutil.copytree(FIT_FIXTURES / "gb10-linux", fixtures)
     (fixtures / "df").write_text(
         "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
-        "fixture 976490576 934547536 41943040 95% /\n",
+        f"fixture 976490576 934547536 {free * 1048576} 95% /\n",
         encoding="utf-8",
     )
     fit, _ = fit_embed.build_assets(fit_embed.TABLE_PATH, "9.9.9", tmp_path / "dist")
@@ -4799,7 +4818,16 @@ def test_node_update_budgets_only_for_missing_default_model_downloads(tmp_path, 
             "RAGON_INSTALL_DIR": str(install_dir),
         },
     )
+    if free < needed:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert f"About {needed} GB needed, {free} GB free." in result.stderr
+        assert "The installed release is untouched." in result.stderr
+        assert "ragon-admin server start" in result.stderr
+        assert (install_dir / "VERSION").read_text(encoding="utf-8").strip() == "v9.9.8"
+        assert "model download" not in admin_calls(tmp_path)
+        return
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "more free disk" not in result.stdout
     assert (install_dir / "VERSION").read_text(encoding="utf-8").strip() == "v9.9.9"
     assert "model download" in admin_calls(tmp_path)
     assert "server start" in admin_calls(tmp_path)

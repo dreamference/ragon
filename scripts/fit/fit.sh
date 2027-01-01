@@ -349,7 +349,65 @@ print_json() {
     printf '            "first_token_2k_s": %s, "conversations": %s},\n' "$(json_cell "$E_FIRST")" "$(json_cell "$E_CONV")"
     if [ "$TIER" != client ] && [ -n "$SPEED" ]; then printf ' "speed": "%s",\n' "$SPEED"; fi
     if [ -n "$WARNING" ]; then printf ' "warning": "%s",\n' "$WARNING"; fi
-    printf ' "next_key": "%s", "disk_short_gb": %s}\n' "$NEXT_KEY" "$DISK_SHORT"
+    printf ' "next_key": "%s", "disk_needed_gb": %s, "disk_short_gb": %s}\n' "$NEXT_KEY" "$DISK_NEEDED" "$DISK_SHORT"
+}
+
+# The release embeds its model pins and the same checkpoint check the loader uses.
+# Standalone fit checks still need only the shell tools, and older assets keep the full budget.
+cached_disk_needed() {
+    python3 -I - "$DISK_NEEDED" <<'PYTHON'
+# --- cache-check begin ---
+MODEL = None
+# --- cache-check end ---
+import json
+import os
+import sys
+from pathlib import Path
+
+if MODEL is None:
+    sys.exit(1)
+
+alias, repo, revision, target_bytes, headroom_bytes, assets = MODEL
+home = Path.home()
+config_path = os.getenv("DREAMFERENCE_CONFIG_PATH")
+paths = [Path(config_path)] if config_path else [
+    Path("dreamference.toml"), Path("dreamference.json"), home / ".config/dreamference/config.toml"
+]
+config = {}
+for path in paths:
+    if path.exists():
+        if path.suffix == ".toml":
+            import tomllib
+
+            config = tomllib.loads(path.read_text())
+        else:
+            config = json.loads(path.read_text())
+        break
+if os.getenv("DREAMFERENCE_MODEL", config.get("model", alias)) not in (alias, repo):
+    sys.exit(1)
+if os.getenv("DREAMFERENCE_DRAFT_MODEL", config.get("draft_model")):
+    sys.exit(1)
+
+def whole_gb(size):
+    return (size + 999_999_999) // 1_000_000_000
+
+remaining = target_bytes + sum(size for _, _, size in assets)
+# Match the signed fit table's first-install estimate before replacing it with the download budget.
+if whole_gb(remaining + headroom_bytes) != int(sys.argv[1]):
+    sys.exit(1)
+hf_home = os.getenv("HF_HOME") or Path(os.getenv("XDG_CACHE_HOME") or home / ".cache") / "huggingface"
+hub = Path(os.getenv("HF_HUB_CACHE") or os.getenv("HUGGINGFACE_HUB_CACHE")
+           or Path(hf_home).expanduser() / "hub").expanduser()
+if CheckpointFiles.is_complete(hub, repo, revision):
+    remaining -= target_bytes
+for asset_repo, pin, size in assets:
+    blob = hub / ("models--" + asset_repo.replace("/", "--")) / "blobs" / pin
+    # The downloader stores a blob at its SHA-256 name only after verification. A snapshot link
+    # can be re-created offline. Incomplete files and short blobs don't earn a disk credit.
+    if blob.is_file() and blob.stat().st_size == size:
+        remaining -= size
+print(whole_gb(remaining))
+PYTHON
 }
 
 kind_word() { case "$1" in M) echo measured ;; E) echo estimated ;; *) echo "not measured yet" ;; esac; }
@@ -497,6 +555,12 @@ if [ -n "$ROW" ]; then
 fi
 
 DISK_SHORT=0
+if [ "${RAGON_FIT_USE_CACHE:-}" = 1 ] && [ "$OS" = linux ] && [ "$TIER" != client ] &&
+    [ -n "$DISK_FREE" ] && [ "$DISK_FREE" -lt "$DISK_NEEDED" ]; then
+    if needed=$(cached_disk_needed 2>/dev/null); then
+        case "$needed" in ''|*[!0-9]*) ;; *) DISK_NEEDED=$needed ;; esac
+    fi
+fi
 if [ "$TIER" != client ] && [ -n "$DISK_FREE" ] && [ "$DISK_FREE" -lt "$DISK_NEEDED" ]; then DISK_SHORT=$((DISK_NEEDED - DISK_FREE)); fi
 MEM_JSON=
 if [ -n "$MEM_BYTES" ]; then MEM_JSON=$MEM_GB; fi

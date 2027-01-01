@@ -1262,9 +1262,13 @@ fit_unavailable() {
     fi
 }
 DISK_SHORT=0   # GB of disk missing for the default model
+DISK_CAPACITY=""
 fit_check() {
-    local FIT_JSON tier chip mem short sentence word
-    FIT_JSON="$(sh "$1" --json 2>/dev/null < /dev/null)" || return 1
+    local FIT_JSON tier chip mem short need free use_cache=0 sentence word
+    if [ "$ROLE" = node ] && [ "$MAC_NODE" = 0 ] && [ "$MODEL" = 1 ] && [ -s "$INSTALL_DIR/VERSION" ]; then
+        use_cache=1
+    fi
+    FIT_JSON="$(RAGON_FIT_USE_CACHE=$use_cache sh "$1" --json 2>/dev/null < /dev/null)" || return 1
     case "$FIT_JSON" in '{'*'}') ;; *) return 1 ;; esac
     tier="$(fit_json_str tier)"
     case "$tier" in full|entry|client) ;; *) return 1 ;; esac
@@ -1286,6 +1290,11 @@ fit_check() {
         ROLE="client"
     fi
     if [ "$short" -gt 0 ] 2>/dev/null && [ "$MAC_NODE" = 0 ]; then
+        need="$(fit_json_num disk_needed_gb)"
+        free="$(fit_json_num disk_free_gb)"
+        if [ -n "$need" ] && [ -n "$free" ]; then
+            DISK_CAPACITY="About $need GB needed, $free GB free. "
+        fi
         step off "⚠️  disk: free $short GB more before the node's model download"
         say "⚠️  The default model needs about $short GB more free disk than this machine has."
         DISK_SHORT="$short"
@@ -1746,7 +1755,11 @@ ask_install_kind() {
 if [ "$ROLE" = "node" ]; then ask_install_kind; fi
 # Only a machine that downloads the model now needs the disk for it now.
 if [ "$DISK_SHORT" -gt 0 ] && [ "$ROLE" = "node" ] && [ "$MODEL" = 1 ] && [ "$INSTALL_KIND" = first ]; then
-    fail "free at least $DISK_SHORT GB and run this again, or pass --no-model to install the node without the model. Nothing was installed."
+    disk_recovery="Nothing was installed."
+    if [ -s "$INSTALL_DIR/VERSION" ]; then
+        disk_recovery="The installed release is untouched. Run 'ragon-admin server start' to restart its model server."
+    fi
+    fail "${DISK_CAPACITY}free at least $DISK_SHORT GB and run this again, or pass --no-model to install the node without the model. $disk_recovery"
 fi
 
 # -- root, asked for once --------------------------------------------------------------------

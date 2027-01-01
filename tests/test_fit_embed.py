@@ -67,9 +67,12 @@ def test_the_text_outside_the_markers_is_unchanged(tmp_path: Path) -> None:
         (sh_path, fit_embed.SH_SOURCE, fit_embed.SH_BLOCK),
         (ps1_path, fit_embed.PS1_SOURCE, fit_embed.PS1_BLOCK),
     ):
-        assert _stripped(block, out.read_text(encoding="utf-8")) == _stripped(
-            block, source.read_text(encoding="utf-8")
-        )
+        generated = out.read_text(encoding="utf-8")
+        original = source.read_text(encoding="utf-8")
+        if source == fit_embed.SH_SOURCE:
+            generated = _stripped(fit_embed.CACHE_BLOCK, generated)
+            original = _stripped(fit_embed.CACHE_BLOCK, original)
+        assert _stripped(block, generated) == _stripped(block, original)
 
 
 def test_the_release_is_stamped_into_the_table(tmp_path: Path) -> None:
