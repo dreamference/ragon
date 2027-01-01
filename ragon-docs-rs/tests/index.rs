@@ -344,12 +344,13 @@ fn a_name_that_is_not_utf8_does_not_stop_the_other_files() {
 
     host.started.lock().unwrap().clear();
     assert_eq!(run_index(&env, &docs, None, false).unwrap(), expected);
-    assert!(host
-        .started
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|(unit, _)| !unit.contains("-x")));
+    assert!(
+        host.started
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(unit, _)| !unit.contains("-x"))
+    );
 }
 
 #[test]
@@ -413,9 +414,11 @@ fn a_collection_is_indexed_searched_read_and_kept_current() {
     // Two scopes, each named for `server start` to stop, the extractor capped at the PDF cap.
     let started = host.started.lock().unwrap().clone();
     assert_eq!(started.len(), 2, "{started:?}");
-    assert!(started
-        .iter()
-        .all(|(unit, _)| unit.starts_with("ragon-index-docs-documents-")));
+    assert!(
+        started
+            .iter()
+            .all(|(unit, _)| unit.starts_with("ragon-index-docs-documents-"))
+    );
     assert_eq!(started[0].1, 1 << 30);
 
     let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
@@ -521,18 +524,20 @@ fn a_collection_is_indexed_searched_read_and_kept_current() {
         .search("glaciers", 3, &Filters::default(), Some(&embedder), 0.25)
         .unwrap();
     assert_eq!(answer.hits[0].rel, "plain.txt");
-    assert!(searcher
-        .search(
-            "烘焙过的咖啡豆",
-            3,
-            &Filters::default(),
-            Some(&embedder),
-            0.25
-        )
-        .unwrap()
-        .hits
-        .iter()
-        .all(|h| h.rel != "coffee.md"));
+    assert!(
+        searcher
+            .search(
+                "烘焙过的咖啡豆",
+                3,
+                &Filters::default(),
+                Some(&embedder),
+                0.25
+            )
+            .unwrap()
+            .hits
+            .iter()
+            .all(|h| h.rel != "coffee.md")
+    );
 
     // The MCP server answers both tools, wrapped as untrusted text.
     let mut server = Command::new(exe())
@@ -580,10 +585,12 @@ fn a_collection_is_indexed_searched_read_and_kept_current() {
     let read = ask(
         serde_json::json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "docs_read", "arguments": {"doc_id": id}}}),
     );
-    assert!(read["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("Invoices are due"));
+    assert!(
+        read["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Invoices are due")
+    );
     drop(stdin);
     let _ = server.wait();
 }
@@ -729,10 +736,12 @@ fn office_files_pages_mail_and_tables_are_indexed_searched_and_read() {
     {
         std::fs::rename(root.join("design.docx"), home.join("moved.docx")).unwrap();
         std::os::unix::fs::symlink(home.join("moved.docx"), root.join("design.docx")).unwrap();
-        assert!(ragon_docs::locate::locate(&collections, &link)
-            .unwrap_err()
-            .to_string()
-            .contains("leads out"));
+        assert!(
+            ragon_docs::locate::locate(&collections, &link)
+                .unwrap_err()
+                .to_string()
+                .contains("leads out")
+        );
     }
     let hit = top("Gothenburg lease");
     assert_eq!(
@@ -824,11 +833,13 @@ fn office_files_pages_mail_and_tables_are_indexed_searched_and_read() {
         kind: Some("eml".into()),
         ..Filters::default()
     };
-    assert!(searcher
-        .search("gripper", 3, &only, Some(&embedder), 0.25)
-        .unwrap()
-        .hits
-        .is_empty());
+    assert!(
+        searcher
+            .search("gripper", 3, &only, Some(&embedder), 0.25)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
     let only = Filters {
         kind: Some("mbox".into()),
         ..Filters::default()
@@ -1196,12 +1207,13 @@ fn scanned_pages_and_images_are_read_by_ocr_once_and_again_when_they_change() {
     std::thread::sleep(Duration::from_millis(20));
     std::fs::write(root.join("receipt.png"), png(100)).unwrap();
     run_index(&env, &docs, None, false).unwrap();
-    assert!(host
-        .started
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|(unit, _)| unit.contains("-o")));
+    assert!(
+        host.started
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(unit, _)| unit.contains("-o"))
+    );
 
     // With OCR switched off, images are not even kept.
     let off = Env {
@@ -1212,10 +1224,12 @@ fn scanned_pages_and_images_are_read_by_ocr_once_and_again_when_they_change() {
         ..env
     };
     let found = ragon_docs::discover::walk(&docs.collections[0], &home, false);
-    assert!(found
-        .candidates
-        .iter()
-        .all(|c| c.kind != ragon_docs::discover::Kind::Image));
+    assert!(
+        found
+            .candidates
+            .iter()
+            .all(|c| c.kind != ragon_docs::discover::Kind::Image)
+    );
     assert!(index::ocr_ready(&off).is_some());
     unsafe { std::env::remove_var("RAGON_DOCS_TEST_OCR") };
 }
@@ -1855,26 +1869,34 @@ fn pdf_search_finds_the_page_reads_it_back_and_keeps_to_the_session() {
         assert_eq!(answer["result"]["isError"], true, "{answer}");
         text(&answer)
     };
-    assert!(refuse(ask(call(
-        "pdf_search",
-        serde_json::json!({ "source": "../elsewhere/ash.pdf", "query": "x" })
-    )))
-    .contains("outside this session's workspace"));
-    assert!(refuse(ask(call(
-        "pdf_search",
-        serde_json::json!({ "source": "notes.pdf", "query": "x" })
-    )))
-    .contains("not a PDF"));
-    assert!(refuse(ask(call(
-        "pdf_search",
-        serde_json::json!({ "source": "drive:1AbC", "query": "x" })
-    )))
-    .contains("Drive PDFs cannot be searched yet"));
-    assert!(refuse(ask(call(
-        "pdf_search",
-        serde_json::json!({ "source": "papers/ash.pdf" })
-    )))
-    .contains("needs a query"));
+    assert!(
+        refuse(ask(call(
+            "pdf_search",
+            serde_json::json!({ "source": "../elsewhere/ash.pdf", "query": "x" })
+        )))
+        .contains("outside this session's workspace")
+    );
+    assert!(
+        refuse(ask(call(
+            "pdf_search",
+            serde_json::json!({ "source": "notes.pdf", "query": "x" })
+        )))
+        .contains("not a PDF")
+    );
+    assert!(
+        refuse(ask(call(
+            "pdf_search",
+            serde_json::json!({ "source": "drive:1AbC", "query": "x" })
+        )))
+        .contains("Drive PDFs cannot be searched yet")
+    );
+    assert!(
+        refuse(ask(call(
+            "pdf_search",
+            serde_json::json!({ "source": "papers/ash.pdf" })
+        )))
+        .contains("needs a query")
+    );
 
     // A URL goes through ragon-fetch; at /airgapped on (a seal written by the session, this test)
     // a new one is refused before anything is started, and a local PDF is still searched.
@@ -1910,11 +1932,13 @@ fn pdf_search_finds_the_page_reads_it_back_and_keeps_to_the_session() {
         ["https://example.org/files/remote.pdf"],
         "{fetched}"
     );
-    assert!(refuse(ask(call(
-        "pdf_search",
-        serde_json::json!({ "source": "https://example.org/files/missing.pdf", "query": "x" })
-    )))
-    .contains("HTTP 404"));
+    assert!(
+        refuse(ask(call(
+            "pdf_search",
+            serde_json::json!({ "source": "https://example.org/files/missing.pdf", "query": "x" })
+        )))
+        .contains("HTTP 404")
+    );
     std::fs::create_dir_all(home.join("run/ragon-airgapped")).unwrap();
     std::fs::write(
         home.join("run/ragon-airgapped/thread-1"),
@@ -1922,16 +1946,20 @@ fn pdf_search_finds_the_page_reads_it_back_and_keeps_to_the_session() {
     )
     .unwrap();
     std::fs::write(home.join("web/other.pdf"), pdf_pages(&[&["Other"]], None)).unwrap();
-    assert!(refuse(ask(call(
-        "pdf_search",
-        serde_json::json!({ "source": "https://example.org/other.pdf", "query": "x" })
-    )))
-    .contains("/airgapped on"));
-    assert!(text(&ask(call(
-        "pdf_search",
-        serde_json::json!({ "source": "papers/ash.pdf", "query": "plume height" })
-    )))
-    .contains("p.1"));
+    assert!(
+        refuse(ask(call(
+            "pdf_search",
+            serde_json::json!({ "source": "https://example.org/other.pdf", "query": "x" })
+        )))
+        .contains("/airgapped on")
+    );
+    assert!(
+        text(&ask(call(
+            "pdf_search",
+            serde_json::json!({ "source": "papers/ash.pdf", "query": "plume height" })
+        )))
+        .contains("p.1")
+    );
     drop(ask);
     let _ = server.wait();
 
@@ -2765,9 +2793,11 @@ fn a_new_binary_with_the_same_model_embeds_nothing_again() {
         ragon_docs::store::get_meta(&conn, "chunking").unwrap(),
         Some(ragon_docs::config::chunking_key())
     );
-    assert!(ragon_docs::store::get_meta(&conn, "extractors")
-        .unwrap()
-        .is_some());
+    assert!(
+        ragon_docs::store::get_meta(&conn, "extractors")
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -3296,6 +3326,89 @@ fn a_removal_left_by_a_killed_run_is_finished_by_the_next_run_or_removal() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_removal_save_preserves_the_index_through_a_sweep() {
+    use std::os::unix::process::CommandExt;
+
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let mut docs = DocsToml::default();
+    add_note(&mut docs, &home, "kept", "kept", "The walrus is indexed.");
+    add_note(&mut docs, &home, "other", "other", "The heron is indexed.");
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    run_index(&env(&host, &home, exe()), &docs, None, false).unwrap();
+    let db = ragon_docs::config::db_path("kept");
+    let before = std::fs::read(&db).unwrap();
+
+    let mut remove = cli_command(&home, &["remove", "kept"]);
+    // The limit allows an empty marker, while writing docs.toml fails in this child only.
+    unsafe {
+        remove.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 1,
+                rlim_max: 1,
+            };
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let output = remove.output().unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && error.contains("File too large"),
+        "{error}"
+    );
+    let configured = DocsToml::load().unwrap();
+    assert_eq!(configured.get("kept"), docs.get("kept"));
+    let visible = search_finds(&home, "walrus", "note.txt", "walrus");
+
+    // Index only the other collection, so a deleted database cannot be silently rebuilt.
+    index::run(&env(&host, &home, exe()), &configured, Some("other"), false).unwrap();
+    assert!(db.is_file(), "the sweep deleted a still-configured index");
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    assert!(visible, "the failed removal hid a still-configured index");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_search_requests_an_index_for_a_readded_collection() {
+    use ragon_docs::requests::{Request, drain};
+
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let mut docs = DocsToml::default();
+    add_note(&mut docs, &home, "notes", "old", "The walrus is indexed.");
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    run_index(&env(&host, &home, exe()), &docs, None, false).unwrap();
+
+    let db = ragon_docs::config::db_path("notes");
+    let lock = std::fs::File::create(db.with_extension("db.lock")).unwrap();
+    ragon_docs::host::flock(&lock, true).unwrap();
+    assert!(cli_within(&home, &["remove", "notes"], 10).is_some());
+    DocsToml::update(|docs| {
+        add_note(docs, &home, "notes", "new", "The heron is new.");
+        Ok(())
+    })
+    .unwrap();
+    assert!(db.is_file());
+    assert!(!search_finds(&home, "walrus", "note.txt", "walrus"));
+    assert_eq!(
+        drain(&ragon_docs::config::docs_dir()),
+        [Request::One("notes".into())],
+        "CLI search did not request the missing index"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_collection_that_cannot_be_indexed_does_not_end_the_run() {
@@ -3365,9 +3478,11 @@ fn a_docs_toml_broken_during_a_run_fails_the_later_collections_one_by_one() {
     let outcomes = result.expect("the run ended without saying what was indexed");
     assert_eq!(outcomes[0], ("active".to_string(), Outcome::Ok));
     assert_eq!(outcomes.len(), 3, "{outcomes:?}");
-    assert!(outcomes[1..]
-        .iter()
-        .all(|(_, outcome)| matches!(outcome, Outcome::Failed(_))));
+    assert!(
+        outcomes[1..]
+            .iter()
+            .all(|(_, outcome)| matches!(outcome, Outcome::Failed(_)))
+    );
 }
 
 // The budget comes from /proc/meminfo; ragon-docs ships on Linux only.
@@ -3428,10 +3543,12 @@ fn removing_a_collection_deletes_only_its_index_and_leaves_the_files() {
         String::from_utf8_lossy(&located.stderr)
     );
     let located_json: serde_json::Value = serde_json::from_slice(&located.stdout).unwrap();
-    assert!(located_json["path"]
-        .as_str()
-        .unwrap()
-        .starts_with(notes.to_str().unwrap()));
+    assert!(
+        located_json["path"]
+            .as_str()
+            .unwrap()
+            .starts_with(notes.to_str().unwrap())
+    );
 
     let removed = run(&["remove", "probe"]);
     assert!(
