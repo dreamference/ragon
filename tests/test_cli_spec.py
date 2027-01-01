@@ -464,6 +464,15 @@ def test_benchmark_server_is_retired_and_points_at_profile(capsys):
     assert "benchmark_server" not in action.choices and "profile" in action.choices
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5673: bare profile help is rejected")
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_profile_bare_help_prints_usage(flag, capsys):
+    with pytest.raises(SystemExit) as info:
+        DreamferenceCLIController.run_cli(["profile", flag])
+    assert info.value.code == 0
+    assert "usage: ragon-admin profile" in capsys.readouterr().out
+
+
 def test_profile_forwards_its_arguments_to_the_ragon_profile_binary(monkeypatch):
     import subprocess
 
