@@ -120,6 +120,17 @@ mod tests {
     }
 
     #[test]
+    fn a_metal_node_only_advertises_images_when_the_engine_says_yes() {
+        for (info, expected) in [
+            (json!({"backend": "metal"}), json!(["text"])),
+            (json!({"backend": "metal", "has_image_understanding": false}), json!(["text"])),
+            (json!({"backend": "metal", "has_image_understanding": true}), json!(["text", "image"])),
+        ] {
+            assert_eq!(input_modalities(image_input_from_info(&info)), Some(expected));
+        }
+    }
+
+    #[test]
     fn the_image_tool_goes_off_only_when_the_server_has_no_vision() {
         assert_eq!(features_after("", Some(false)).1, Some(false));
         assert_eq!(features_after("", Some(true)).1, None);
