@@ -2,9 +2,10 @@
 # Run the reported legacy-path cases under separate pytest worker roots.
 $tempRoot = [IO.Path]::GetTempPath()
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
+if (!$env:RUN_PYTHON) { $env:RUN_PYTHON = 'python' }
 
 Invoke-IssueRun '4675' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
-    $python = if ($env:RUN_PYTHON) { $env:RUN_PYTHON } else { 'python' }
+    $python = $env:RUN_PYTHON
     $longPaths = Get-ItemPropertyValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'LongPathsEnabled' -ErrorAction SilentlyContinue
     if ($longPaths -eq 1) { throw 'Use a Windows runner with legacy path limits' }
     # In the failing run the worker's root lay below 74 characters. Six more, and each of the three
@@ -18,6 +19,7 @@ Invoke-IssueRun '4675' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
     $report = Join-Path $evidence 'pytest.xml'
     try {
         Set-Location $env:RUN_REPO
+        Invoke-Logged 'pytest-preflight.log' $python @('-c', 'import pytest, xdist')
         Invoke-Logged 'pytest.log' $python @('-m', 'pytest', '-q', '-n', '2',
             '--basetemp', $baseTemp, '--junitxml', $report, '-p', 'no:cacheprovider',
             'tests/test_swe_bench.py::test_grading_fixture_leaves_room_for_windows_report_paths',
