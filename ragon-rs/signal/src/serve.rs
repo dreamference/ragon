@@ -1588,7 +1588,7 @@ impl Daemon {
                 let input = agent::turn_input(&text, &images);
                 self.start_turn(None, thread, input).await;
             }
-            Action::Interrupt { thread, turn } => self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Interrupt { thread, turn }).await,
+            Action::Interrupt { thread, turn, owner_stop } => self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Interrupt { thread, turn, owner_stop }).await,
             Action::EndCommands { thread, items } => self.list_terminals(thread, items, None).await,
             Action::AnswerApproval { id, result } => {
                 if let Some(agent) = self.agent.as_mut()
@@ -1964,7 +1964,7 @@ mod tests {
         daemon.group_turns.message("room", "member", "question", 1);
         daemon.group_turns.opened("room", Ok("t-room".into()));
         // The turn ends with nothing waiting; the thread stays the group's.
-        let done = AgentEvent::TurnCompleted { thread: "t-room".into(), error: None };
+        let done = AgentEvent::TurnCompleted { thread: "t-room".into(), outcome: crate::bridge::TurnOutcome::Completed };
         daemon.group_turns.event(&done);
         for event in [
             AgentEvent::Approval { id: json!(7), thread: "t-room".into(), turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: None, cwd: None, host: None, reason: None, item: "i".into(), files: Vec::new() },
@@ -2509,7 +2509,7 @@ done
             daemon.time_event(&AgentEvent::Delta { thread: thread(), text: "more".into() });
             assert_eq!(daemon.timing.as_ref().unwrap().first_output_ms, Some(first_at), "later output does not move it");
             assert!(daemon.timing.as_ref().unwrap().answered_ms.is_none());
-            daemon.time_event(&AgentEvent::TurnCompleted { thread: thread(), error: None });
+            daemon.time_event(&AgentEvent::TurnCompleted { thread: thread(), outcome: crate::bridge::TurnOutcome::Completed });
             let t = daemon.timing.clone().unwrap();
             assert!(t.answered_ms.unwrap() >= first_at);
             let line = timing::answered_line(&t, now_ms());
@@ -2769,7 +2769,7 @@ done
             for n in [1, 2] {
                 // The next one starts a turn of its own: what the conversation makes of the refusal is
                 // not this test's subject.
-                daemon.bridge.on_agent(AgentEvent::TurnCompleted { thread: "th-1".to_string(), error: None }, now_ms());
+                daemon.bridge.on_agent(AgentEvent::TurnCompleted { thread: "th-1".to_string(), outcome: crate::bridge::TurnOutcome::Completed }, now_ms());
                 envelopes.push(owners_turn(&mut daemon, &mut turns, n).await);
             }
             // The third turn ends with its connection, which may be later than its envelope.

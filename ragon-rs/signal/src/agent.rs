@@ -24,6 +24,7 @@ use tokio_tungstenite::tungstenite::http::header;
 
 use crate::bridge::AgentEvent;
 use crate::bridge::ApprovalKind;
+use crate::bridge::TurnOutcome;
 
 /// How a binding key travels in the credential string the bridge passes around: the whole
 /// `Authorization` value. Anything else is the device cookie (`ragon_device=…`).
@@ -61,7 +62,7 @@ pub enum Pending {
     /// A page of the thread's background terminals, asked for to end those `items` started.
     Terminals { thread: String, items: Vec<String> },
     /// The owner's or the bounds' `turn/interrupt`: whether it was taken.
-    Interrupt { thread: String, turn: String },
+    Interrupt { thread: String, turn: String, owner_stop: Option<u64> },
     Other,
 }
 
@@ -135,7 +136,7 @@ impl Translator {
                         };
                         vec![Translated::GroupThread { group, result }]
                     }
-                    (Pending::StartTurn { thread }, Some(error)) => vec![Translated::Event(AgentEvent::TurnCompleted { thread, error: Some(error) })],
+                    (Pending::StartTurn { thread }, Some(error)) => vec![Translated::Event(AgentEvent::TurnCompleted { thread, outcome: TurnOutcome::Failed(error) })],
                     (Pending::Steer { thread, text }, Some(_)) => vec![Translated::Event(AgentEvent::SteerFailed { thread, text })],
                     (Pending::Terminals { thread, items }, None) => {
                         let processes = message
@@ -149,8 +150,8 @@ impl Translator {
                         let cursor = message.pointer("/result/nextCursor").and_then(Value::as_str).map(str::to_string);
                         vec![Translated::EndTerminals { thread, items, processes, cursor }]
                     }
-                    (Pending::Interrupt { thread, turn }, None) => vec![Translated::Event(AgentEvent::Interrupted { thread, turn })],
-                    (Pending::Interrupt { thread, turn }, Some(error)) => vec![Translated::Event(AgentEvent::InterruptFailed { thread, turn, error })],
+                    (Pending::Interrupt { thread, turn, owner_stop }, None) => vec![Translated::Event(AgentEvent::Interrupted { thread, turn, owner_stop })],
+                    (Pending::Interrupt { thread, turn, owner_stop }, Some(error)) => vec![Translated::Event(AgentEvent::InterruptFailed { thread, turn, owner_stop, error })],
                     _ => Vec::new(),
                 }
             }
@@ -266,14 +267,12 @@ impl Translator {
                         let status = params.pointer("/turn/status").and_then(Value::as_str).unwrap_or("completed");
                         let stashed = self.errors.remove(&thread);
                         self.files.remove(&thread);
-                        let error = match status {
-                            // `interrupted` is the status's word: a failure that only reads so is told apart.
-                            "failed" => Some(params.pointer("/turn/error/message").and_then(Value::as_str).map(str::to_string).or(stashed).unwrap_or_else(|| "the turn failed".to_string()))
-                                .map(|error| if error == "interrupted" { format!("the turn failed: {error}") } else { error }),
-                            "interrupted" => Some("interrupted".to_string()),
-                            _ => None,
+                        let outcome = match status {
+                            "failed" => TurnOutcome::Failed(params.pointer("/turn/error/message").and_then(Value::as_str).map(str::to_string).or(stashed).unwrap_or_else(|| "the turn failed".to_string())),
+                            "interrupted" => TurnOutcome::Interrupted,
+                            _ => TurnOutcome::Completed,
                         };
-                        vec![Translated::Event(AgentEvent::TurnCompleted { thread, error })]
+                        vec![Translated::Event(AgentEvent::TurnCompleted { thread, outcome })]
                     }
                     _ => Vec::new(),
                 }
@@ -866,9 +865,13 @@ async fn answer_on(
                     let room = ANSWER_KEEP.saturating_sub(answer.chars().count());
                     answer.extend(text.chars().take(room));
                 }
-                Translated::Event(AgentEvent::TurnCompleted { thread: of, error }) if of == thread => {
+                Translated::Event(AgentEvent::TurnCompleted { thread: of, outcome }) if of == thread => {
                     *running = None;
-                    return error.map_or(Ok((thread, answer)), |error| Err(NoAnswer::Failed(error)));
+                    return match outcome {
+                        TurnOutcome::Completed => Ok((thread, answer)),
+                        TurnOutcome::Interrupted => Err(NoAnswer::Failed("interrupted".to_string())),
+                        TurnOutcome::Failed(error) => Err(NoAnswer::Failed(error)),
+                    };
                 }
                 // The link approves nothing and answers no request: `ragon web` would refuse it.
                 _ => {}
@@ -962,7 +965,7 @@ mod tests {
         t.expect(&json!(103), Pending::StartTurn { thread: "th-1".to_string() });
         assert_eq!(
             events(&mut t, json!({"id": 103, "error": {"message": "busy"}})),
-            vec![AgentEvent::TurnCompleted { thread: "th-1".to_string(), error: Some("busy".to_string()) }]
+            vec![AgentEvent::TurnCompleted { thread: "th-1".to_string(), outcome: TurnOutcome::Failed("busy".to_string()) }]
         );
     }
 
@@ -982,7 +985,7 @@ mod tests {
             vec![AgentEvent::ToolCompleted { thread: "a".to_string(), item: "c1".to_string() }]
         );
         assert_eq!(events(&mut t, json!({"method": "item/agentMessage/delta", "params": {"threadId": "a", "delta": "Hi"}})), vec![AgentEvent::Delta { thread: "a".to_string(), text: "Hi".to_string() }]);
-        assert_eq!(events(&mut t, json!({"method": "turn/completed", "params": {"threadId": "a", "turn": {"status": "completed"}}})), vec![AgentEvent::TurnCompleted { thread: "a".to_string(), error: None }]);
+        assert_eq!(events(&mut t, json!({"method": "turn/completed", "params": {"threadId": "a", "turn": {"status": "completed"}}})), vec![AgentEvent::TurnCompleted { thread: "a".to_string(), outcome: TurnOutcome::Completed }]);
     }
 
     #[test]
@@ -1011,11 +1014,11 @@ mod tests {
         events(&mut t, json!({"method": "error", "params": {"threadId": "a", "willRetry": false, "error": {"message": "connection refused"}}}));
         assert_eq!(
             events(&mut t, json!({"method": "turn/completed", "params": {"threadId": "a", "turn": {"status": "failed"}}})),
-            vec![AgentEvent::TurnCompleted { thread: "a".to_string(), error: Some("connection refused".to_string()) }]
+            vec![AgentEvent::TurnCompleted { thread: "a".to_string(), outcome: TurnOutcome::Failed("connection refused".to_string()) }]
         );
         assert_eq!(
             events(&mut t, json!({"method": "turn/completed", "params": {"threadId": "a", "turn": {"status": "interrupted"}}})),
-            vec![AgentEvent::TurnCompleted { thread: "a".to_string(), error: Some("interrupted".to_string()) }]
+            vec![AgentEvent::TurnCompleted { thread: "a".to_string(), outcome: TurnOutcome::Interrupted }]
         );
     }
 
@@ -1024,7 +1027,7 @@ mod tests {
     fn a_failure_that_reads_interrupted_is_not_an_interrupted_turn() {
         let mut t = Translator::default();
         let done = events(&mut t, json!({"method": "turn/completed", "params": {"threadId": "a", "turn": {"status": "failed", "error": {"message": "interrupted"}}}}));
-        assert_eq!(done, vec![AgentEvent::TurnCompleted { thread: "a".to_string(), error: Some("the turn failed: interrupted".to_string()) }]);
+        assert_eq!(done, vec![AgentEvent::TurnCompleted { thread: "a".to_string(), outcome: TurnOutcome::Failed("interrupted".to_string()) }]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=15 needs=none platform=linux,spark,mac scope=shared tools=cargo
-# covers: Signal says that a /stop was refused and does not call the turn stopped.
+# covers: Signal stop replies, withheld turns and failed turn starts.
 set -euo pipefail
 export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 export RUN_ISSUE="${RUN_ISSUE:-6217}"
@@ -23,7 +23,10 @@ test=a_refused_stop_says_so_and_never_says_stopped
 CARGO_INCREMENTAL=0 cargo test --release -j "${CARGO_BUILD_JOBS:-4}" --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" \
     -p ragon-signal --test daemon -- --exact "$test" 2>&1 | tee "$RUN_EVIDENCE/cargo.log"
 expect_cargo_pass "$RUN_EVIDENCE/cargo.log" "$test"
-for name in a_stop_dropped_with_its_turn_is_not_told_with_the_next_one \
+for name in only_the_owners_interrupt_reply_answers_the_stop \
+    interrupt_refusals_do_not_resume_a_withheld_stream \
+    an_interrupted_start_error_is_reported_as_a_failure \
+    a_stop_dropped_with_its_turn_is_not_told_with_the_next_one \
     a_late_success_for_a_finished_turn_does_not_answer_the_next_stop \
     a_late_refusal_for_a_finished_turn_does_not_clear_the_next_stop \
     a_turn_that_ends_by_itself_before_the_interrupt_is_answered_is_not_called_stopped \

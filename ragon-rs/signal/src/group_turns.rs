@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 
 use crate::bridge::AgentEvent;
+use crate::bridge::TurnOutcome;
 use crate::format;
 use crate::format::Styled;
 use crate::groups::PREFIX;
@@ -257,7 +258,7 @@ impl GroupTurns {
                     result: crate::automation_tool::tool_reply(false, "Automation changes are not available in a group chat."),
                 },
             ],
-            AgentEvent::TurnCompleted { error, .. } => {
+            AgentEvent::TurnCompleted { outcome, .. } => {
                 let state = self.groups.get_mut(&group).expect("group owning this thread");
                 let Some(sender) = state.running.take() else { return Vec::new() };
                 state.turn = None;
@@ -265,9 +266,9 @@ impl GroupTurns {
                 let items = std::mem::take(&mut state.commands);
                 let answer = std::mem::take(&mut state.answer);
                 let reply_to = state.reply_to.take();
-                let mut done = match error {
-                    Some(_) => vec![notice(&group, &sender, "I could not answer that.", reply_to)],
-                    None => vec![Do::Send { group: group.clone(), sender, parts: answer_parts(answer.trim()), reply_to }],
+                let mut done = match outcome {
+                    TurnOutcome::Failed(_) | TurnOutcome::Interrupted => vec![notice(&group, &sender, "I could not answer that.", reply_to)],
+                    TurnOutcome::Completed => vec![Do::Send { group: group.clone(), sender, parts: answer_parts(answer.trim()), reply_to }],
                 };
                 if stopped && !items.is_empty() {
                     done.insert(0, Do::EndCommands { thread: thread.to_owned(), items });
@@ -305,9 +306,9 @@ mod tests {
         let actions = turns.event(&started);
         assert_eq!(actions, [Do::Interrupt { thread: thread.clone(), turn: "turn".into() }]);
         assert!(turns.event(&started).is_empty());
-        assert!(!turns.event(&AgentEvent::TurnCompleted { thread, error: None }).iter()
+        assert!(!turns.event(&AgentEvent::TurnCompleted { thread, outcome: TurnOutcome::Completed }).iter()
             .any(|action| matches!(action, Do::StartTurn { .. })));
-        assert!(turns.event(&AgentEvent::TurnCompleted { thread: other, error: None }).iter()
+        assert!(turns.event(&AgentEvent::TurnCompleted { thread: other, outcome: TurnOutcome::Completed }).iter()
             .any(|action| matches!(action, Do::StartTurn { text, .. } if text == "keep this")));
     }
 
@@ -318,7 +319,7 @@ mod tests {
         turns.message("g1", "other", "queued", 2);
         turns.event(&AgentEvent::Delta { thread:thread.clone(), text:"x".repeat(ANSWER_KEEP + 1) });
         assert_eq!(turns.groups["g1"].answer.len(), ANSWER_KEEP);
-        let actions = turns.event(&AgentEvent::TurnCompleted { thread, error:None });
+        let actions = turns.event(&AgentEvent::TurnCompleted { thread, outcome: TurnOutcome::Completed });
         assert!(matches!(actions.as_slice(), [Do::Send { sender:a, .. }, Do::StartTurn { sender:b, .. }] if a == "member" && b == "other"));
     }
 
@@ -328,7 +329,7 @@ mod tests {
         let thread = open(&mut turns, "g1");
         assert!(turns.owns(&thread));
         turns.event(&AgentEvent::Delta { thread: thread.clone(), text: "four".to_string() });
-        let done = turns.event(&AgentEvent::TurnCompleted { thread: thread.clone(), error: None });
+        let done = turns.event(&AgentEvent::TurnCompleted { thread: thread.clone(), outcome: TurnOutcome::Completed });
         let [Do::Send { group, parts, .. }] = done.as_slice() else { panic!("{done:?}") };
         assert_eq!(group, "g1");
         assert!(parts.iter().all(|p| p.text.starts_with(PREFIX)) && parts[0].text == "Ragon: four");
@@ -354,7 +355,7 @@ mod tests {
                 if group == "g1" && sender == "other" && parts[0].text.contains("Queued")),
             "the accepted waiting question gets one notice: {waiting:?}"
         );
-        let finished = || AgentEvent::TurnCompleted { thread: thread.clone(), error: None };
+        let finished = || AgentEvent::TurnCompleted { thread: thread.clone(), outcome: TurnOutcome::Completed };
         let next = turns.event(&finished());
         assert!(matches!(next.as_slice(), [
             Do::Send { sender: first, reply_to: Some(1), .. }, Do::StartTurn { sender: second, text, .. }
@@ -371,7 +372,7 @@ mod tests {
         }
         let refused = turns.message("g1", "member", "too many", 10);
         assert!(matches!(refused.as_slice(), [Do::Refused { kind: "refused-queue-full", .. }, Do::Send { .. }]));
-        let done = turns.event(&AgentEvent::TurnCompleted { thread: thread.clone(), error: None });
+        let done = turns.event(&AgentEvent::TurnCompleted { thread: thread.clone(), outcome: TurnOutcome::Completed });
         assert!(matches!(done.as_slice(), [Do::Send { .. }, Do::StartTurn { text, .. }] if text == "m0"));
     }
 
@@ -383,7 +384,7 @@ mod tests {
         assert_ne!(one, two);
         turns.event(&AgentEvent::Delta { thread: one.clone(), text: "for one".to_string() });
         turns.event(&AgentEvent::Delta { thread: two.clone(), text: "for two".to_string() });
-        let done = turns.event(&AgentEvent::TurnCompleted { thread: two, error: None });
+        let done = turns.event(&AgentEvent::TurnCompleted { thread: two, outcome: TurnOutcome::Completed });
         assert!(matches!(done.as_slice(), [Do::Send { group, parts, .. }] if group == "g2" && parts[0].text == "Ragon: for two"));
     }
 
@@ -432,7 +433,7 @@ mod tests {
         let failed = turns.opened("g1", Err("boom".to_string()));
         assert!(matches!(failed.as_slice(), [Do::Send { parts, .. }] if parts[0].text.starts_with(PREFIX)));
         let thread = open(&mut turns, "g1");
-        let done = turns.event(&AgentEvent::TurnCompleted { thread: thread.clone(), error: Some("x".to_string()) });
+        let done = turns.event(&AgentEvent::TurnCompleted { thread: thread.clone(), outcome: TurnOutcome::Failed("x".to_string()) });
         assert!(matches!(done.as_slice(), [Do::Send { .. }]));
         assert!(matches!(turns.message("g1", "member", "again", 2).as_slice(), [Do::StartTurn { .. }]));
     }

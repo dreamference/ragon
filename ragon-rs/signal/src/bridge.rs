@@ -343,6 +343,13 @@ struct Status {
     streamed: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TurnOutcome {
+    Completed,
+    Interrupted,
+    Failed(String),
+}
+
 /// What the agent side reports, read from `ragon web`'s relay.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AgentEvent {
@@ -358,11 +365,11 @@ pub enum AgentEvent {
     Activity { thread: String, text: String },
     QueuePosition { thread: String, turn: String, position: Option<u64> },
     Delta { thread: String, text: String },
-    TurnCompleted { thread: String, error: Option<String> },
+    TurnCompleted { thread: String, outcome: TurnOutcome },
     /// The server took the `turn/interrupt` for this thread.
-    Interrupted { thread: String, turn: String },
+    Interrupted { thread: String, turn: String, owner_stop: Option<u64> },
     /// The server refused it: the turn runs on.
-    InterruptFailed { thread: String, turn: String, error: String },
+    InterruptFailed { thread: String, turn: String, owner_stop: Option<u64>, error: String },
     Approval { id: Value, thread: String, turn: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, host: Option<String>, reason: Option<String>, item: String, files: Vec<FileChange> },
     /// The files the change `item` is about are others than before; its approval carries them.
     FilesProposed { thread: String, item: String },
@@ -529,7 +536,7 @@ pub enum Action {
     Upload { thread: String, attachments: Vec<Attachment> },
     /// Start a turn: the text, and each image the model is shown (`localImage`).
     StartTurn { thread: String, text: String, images: Vec<String> },
-    Interrupt { thread: String, turn: String },
+    Interrupt { thread: String, turn: String, owner_stop: Option<u64> },
     /// End the thread's background terminals that a stopped turn's command `items` started.
     EndCommands { thread: String, items: Vec<String> },
     /// A JSON-RPC response to a server request: `{decision: accept|decline}` or `DynamicToolResponse`.
@@ -735,7 +742,8 @@ pub struct Bridge {
     /// The items of the commands the running turn started: what Stop and a bound end with it.
     commands: Vec<String>,
     /// The owner said /stop to a running turn and has not been told how it went.
-    stop_unsaid: bool,
+    stop_unsaid: Option<u64>,
+    stop_sequence: u64,
 }
 
 /// Appends a follow-up's text to a question's, a blank line between.
@@ -827,7 +835,8 @@ impl Bridge {
             down_notified: false,
             commands: Vec::new(),
             lost_answer: false,
-            stop_unsaid: false,
+            stop_unsaid: None,
+            stop_sequence: 0,
         }
     }
 
@@ -1166,7 +1175,7 @@ impl Bridge {
         }
         let with_attachments = !message.attachments.is_empty();
         // A turn that was dropped unanswered takes its /stop with it.
-        self.stop_unsaid = false;
+        self.stop_unsaid = None;
         self.phase = Phase::Running {
             thread: thread.clone(),
             turn: None,
@@ -1276,13 +1285,14 @@ impl Bridge {
         match &mut self.phase {
             Phase::Running { thread, turn, stopping, .. } => {
                 *stopping = true;
+                // "Stopped." waits for the answer to this specific owner request.
+                self.stop_sequence += 1;
+                self.stop_unsaid = Some(self.stop_sequence);
                 if let Some(turn) = turn {
-                    actions.push(Action::Interrupt { thread: thread.clone(), turn: turn.clone() });
+                    actions.push(Action::Interrupt { thread: thread.clone(), turn: turn.clone(), owner_stop: self.stop_unsaid });
                 }
                 actions.push(Action::Typing(false));
                 self.close_status(&mut actions);
-                // "Stopped." waits for the server: it may refuse, or never hear of it.
-                self.stop_unsaid = true;
             }
             Phase::Opening { .. } => {
                 self.phase = Phase::Idle;
@@ -1308,7 +1318,7 @@ impl Bridge {
         };
         if ours {
             if let Phase::Running { turn: Some(turn), stopping: false, .. } = &self.phase {
-                actions.push(Action::Interrupt { thread: thread.clone(), turn: turn.clone() });
+                actions.push(Action::Interrupt { thread: thread.clone(), turn: turn.clone(), owner_stop: None });
             }
             self.phase = Phase::Idle;
             self.queue.clear();
@@ -1378,7 +1388,7 @@ impl Bridge {
                 match std::mem::replace(&mut self.phase, Phase::Idle) {
                     // Not started yet: ask again once the server is back.
                     Phase::Opening { message, .. } => self.queue.push_front(message),
-                    Phase::Running { stopping: true, .. } if std::mem::take(&mut self.stop_unsaid) && !self.airgapped() => {
+                    Phase::Running { stopping: true, .. } if self.stop_unsaid.take().is_some() && !self.airgapped() => {
                         actions.push(Action::Notice("Could not stop it: the connection to Ragon's web server was lost.".to_string()));
                     }
                     Phase::Running { stopping: false, .. } => {
@@ -1436,7 +1446,7 @@ impl Bridge {
                 {
                     *slot = Some(turn.clone());
                     if *stopping {
-                        actions.push(Action::Interrupt { thread, turn });
+                        actions.push(Action::Interrupt { thread, turn, owner_stop: self.stop_unsaid });
                     } else if !added.is_empty() {
                         let text = std::mem::take(added).join("\n\n");
                         actions.push(Action::AddToTurn { thread, turn, text });
@@ -1467,31 +1477,33 @@ impl Bridge {
                     answer.push_str(&text);
                 }
             }
-            // An answer about an earlier turn of the thread says nothing of the one running now.
-            AgentEvent::Interrupted { thread, turn } => {
-                if matches!(&self.phase, Phase::Running { thread: t, turn: Some(u), .. } if *t == thread && *u == turn) && std::mem::take(&mut self.stop_unsaid) {
+            // Only the matching owner request may answer a pending /stop.
+            AgentEvent::Interrupted { thread, turn, owner_stop } => {
+                if owner_stop.is_some()
+                    && self.stop_unsaid == owner_stop
+                    && matches!(&self.phase, Phase::Running { thread: t, turn: Some(u), .. } if *t == thread && *u == turn)
+                {
+                    self.stop_unsaid = None;
                     actions.push(Action::Notice("Stopped.".to_string()));
                 }
             }
-            AgentEvent::InterruptFailed { thread, turn, error } => {
-                if let Phase::Running { thread: running, turn: Some(active), stopping, .. } = &mut self.phase
+            AgentEvent::InterruptFailed { thread, turn, owner_stop, error } => {
+                if owner_stop.is_some()
+                    && self.stop_unsaid == owner_stop
+                    && let Phase::Running { thread: running, turn: Some(active), stopping, withheld, .. } = &mut self.phase
                     && *running == thread
                     && *active == turn
-                    && std::mem::take(&mut self.stop_unsaid)
                 {
-                    *stopping = false;
+                    self.stop_unsaid = None;
+                    *stopping = *withheld;
                     actions.push(Action::Notice(format!("Could not stop it: {error}")));
                 }
             }
-            AgentEvent::TurnCompleted { thread, error } => {
+            AgentEvent::TurnCompleted { thread, outcome } => {
                 let running = matches!(&self.phase, Phase::Running { thread: t, .. } if *t == thread);
-                // The turn ended before the server answered the interrupt: its end says whether it was
-                // stopped, or finished or failed by itself.
-                let unanswered = running && std::mem::take(&mut self.stop_unsaid);
-                let interrupted = error.as_deref() == Some("interrupted");
-                if unanswered && interrupted && !self.airgapped() {
-                    actions.push(Action::Notice("Stopped.".to_string()));
-                }
+                // The completion can arrive before the reply to the interrupt.
+                let unanswered = running && self.stop_unsaid.take().is_some();
+                let interrupted = outcome == TurnOutcome::Interrupted;
                 if running && let Phase::Running { answer, stopping, watch, limit_reason, started_ms, asked, withheld, .. } = std::mem::replace(&mut self.phase, Phase::Idle) {
                     // The agent's requests end with its turn; the bridge's own offers stay.
                     self.withdrawn(|a| a.local.is_none());
@@ -1500,16 +1512,19 @@ impl Bridge {
                     // Stopped by the owner or by a bound: the commands it started end too (the server's
                     // interrupt leaves them running).
                     let items = std::mem::take(&mut self.commands);
-                    if (stopping || (limit_reason.is_some() && error.is_some())) && !items.is_empty() {
+                    if (stopping || (limit_reason.is_some() && outcome != TurnOutcome::Completed)) && !items.is_empty() {
                         actions.push(Action::EndCommands { thread: thread.clone(), items });
                     }
                     if withheld {
                         actions.extend(self.next(now));
                         return actions;
                     }
+                    if unanswered && interrupted && !self.airgapped() {
+                        actions.push(Action::Notice("Stopped.".to_string()));
+                    }
                     // Interrupted by its bounds (limits.rs): a final turn asks for the answer from what
                     // was found; the final turn out of time too ends with what it wrote.
-                    if let Some(reason) = limit_reason.filter(|_| error.is_some() && !stopping && !self.airgapped()) {
+                    if let Some(reason) = limit_reason.filter(|_| outcome != TurnOutcome::Completed && !stopping && !self.airgapped()) {
                         if !watch.final_turn {
                             // What it wrote so far is kept, marked, before the final turn (MOONSHOT D9).
                             if !answer.trim().is_empty() {
@@ -1552,21 +1567,22 @@ impl Bridge {
                     if !self.airgapped() && !stopped {
                         actions.push(Action::Typing(false));
                         self.close_status(&mut actions);
-                        match error {
+                        match outcome {
                             // A benchmark run holds the model: the question is refused, not let through
                             // the gate (the owner's decision), and the owner is told when to
                             // ask again. The gate's own hint (`night pause`) is not passed on.
-                            Some(error) if let Some(details) = benchmark_holds_model(&error) => actions.push(Action::Notice(format!(
+                            TurnOutcome::Failed(error) if let Some(details) = benchmark_holds_model(&error) => actions.push(Action::Notice(format!(
                                 "The model on {} is busy with a benchmark run ({details}), so this question was not answered. Ask again when the run has finished.",
                                 self.node()
                             ))),
-                            Some(error) if model_server_down(&error) => actions.push(Action::Notice(format!(
+                            TurnOutcome::Failed(error) if model_server_down(&error) => actions.push(Action::Notice(format!(
                                 "The model server on {} isn't answering (`ragon-admin server start` on the node).",
                                 self.node()
                             ))),
-                            Some(error) => actions.push(Action::Notice(format!("The answer failed: {error}"))),
-                            None if answer.trim().is_empty() => actions.push(Action::Notice("(Ragon finished without writing an answer.)".to_string())),
-                            None => {
+                            TurnOutcome::Failed(error) => actions.push(Action::Notice(format!("The answer failed: {error}"))),
+                            TurnOutcome::Interrupted => actions.push(Action::Notice("The answer failed: interrupted".to_string())),
+                            TurnOutcome::Completed if answer.trim().is_empty() => actions.push(Action::Notice("(Ragon finished without writing an answer.)".to_string())),
+                            TurnOutcome::Completed => {
                                 self.last_exchange = Some((asked.clone(), answer.trim().to_string()));
                                 actions.push(Action::Reply(format::reply(answer.trim())));
                                 // Files it made and named are looked for, to offer back (§19.6).
@@ -1834,7 +1850,7 @@ impl Bridge {
                 // Nothing is sent at `on`, not even the line's last edit; the next question opens a new one.
                 self.status = None;
                 // What the air gap stops stays unrelayed, however its turn ends.
-                self.stop_unsaid = false;
+                self.stop_unsaid = None;
                 self.withdrawn(|_| true);
                 while let Some(approval) = self.approvals.pop_front() {
                     if approval.local.is_none() {
@@ -1846,7 +1862,7 @@ impl Bridge {
                     *stopping = true;
                     *withheld = true;
                     if let Some(turn) = turn {
-                        actions.push(Action::Interrupt { thread: thread.clone(), turn: turn.clone() });
+                        actions.push(Action::Interrupt { thread: thread.clone(), turn: turn.clone(), owner_stop: None });
                     }
                 }
                 if matches!(self.phase, Phase::Opening { .. }) {
@@ -1874,7 +1890,7 @@ impl Bridge {
         if self.airgapped() {
             return actions;
         }
-        if let Phase::Running { thread, turn: Some(turn), watch, limit_reason, stopping: false, .. } = &mut self.phase {
+        if let Phase::Running { thread, turn: Some(turn), watch, limit_reason, stopping: false, withheld: false, .. } = &mut self.phase {
             match watch.check(now, &self.limits) {
                 Some(Verdict::Steer(text)) => actions.push(Action::Steer { thread: thread.clone(), turn: turn.clone(), text }),
                 Some(Verdict::Interrupt(reason)) => {
@@ -1882,12 +1898,12 @@ impl Bridge {
                         actions.push(Action::Notice(limits::interrupted_notice(&reason)));
                     }
                     *limit_reason = Some(reason);
-                    actions.push(Action::Interrupt { thread: thread.clone(), turn: turn.clone() });
+                    actions.push(Action::Interrupt { thread: thread.clone(), turn: turn.clone(), owner_stop: None });
                 }
                 None => {}
             }
         }
-        if let Phase::Running { started_ms, last_typing_ms, next_progress_ms, activity, queue_position, answer, stopping: false, .. } = &mut self.phase {
+        if let Phase::Running { started_ms, last_typing_ms, next_progress_ms, activity, queue_position, answer, stopping: false, withheld: false, .. } = &mut self.phase {
             // Typing until the answer's message is open (dedicated mode; Note to Self shows none).
             if self.status.is_none() && now >= *last_typing_ms + TYPING_EVERY_MS {
                 *last_typing_ms = now;
@@ -2070,7 +2086,7 @@ mod tests {
         all.extend(b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, ts));
         all.extend(b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, ts));
         all.extend(b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: answer.to_string() }, ts));
-        all.extend(b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, ts));
+        all.extend(b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, ts));
         all
     }
 
@@ -2089,7 +2105,7 @@ mod tests {
         b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "It is ".to_string() }, 0);
         b.on_agent(AgentEvent::Delta { thread: "other".to_string(), text: "noise".to_string() }, 0);
         b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "**4**.".to_string() }, 0);
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 0);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 0);
         assert_eq!(replies(&done), vec!["It is 4."]);
         assert!(done.contains(&Action::Typing(false)));
         assert!(!b.is_busy());
@@ -2120,7 +2136,7 @@ mod tests {
         assert_eq!(running, vec![Action::Receipt(4), Action::AddToTurn { thread: "t1".to_string(), turn: "u1".to_string(), text: "in Portugal".to_string() }]);
         // Refused (the turn was ending): it is the next question.
         assert!(b.on_agent(AgentEvent::SteerFailed { thread: "t1".to_string(), text: "in Portugal".to_string() }, 3_100).is_empty());
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 4_000);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 4_000);
         assert!(done.iter().any(|a| matches!(a, Action::StartTurn { text, .. } if text == "in Portugal")), "{done:?}");
     }
 
@@ -2147,7 +2163,7 @@ mod tests {
         let full = b.on_message(msg("too many", 99), 0);
         assert!(notices(&full)[0].contains("already waiting"), "{full:?}");
         // The answer ends: everything that waited is one question.
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 0);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 0);
         let Some(Action::Upload { .. }) = done.iter().find(|a| matches!(a, Action::Upload { .. })) else { panic!("{done:?}") };
         let uploaded = b.on_agent(AgentEvent::Uploaded { thread: "t1".to_string(), uploads: vec![] }, 0);
         let Some(Action::StartTurn { text, .. }) = uploaded.iter().find(|a| matches!(a, Action::StartTurn { .. })) else { panic!("{uploaded:?}") };
@@ -2165,10 +2181,10 @@ mod tests {
         assert!(notices(&stop).is_empty());
         assert!(!stop.iter().any(|a| matches!(a, Action::Interrupt { .. })));
         let started = b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
-        assert_eq!(started, vec![Action::Interrupt { thread: "t1".to_string(), turn: "u1".to_string() }]);
-        assert_eq!(notices(&b.on_agent(AgentEvent::Interrupted { thread: "t1".to_string(), turn: "u1".to_string() }, 0)), vec!["Stopped."]);
+        assert_eq!(started, vec![Action::Interrupt { thread: "t1".to_string(), turn: "u1".to_string(), owner_stop: Some(1) }]);
+        assert_eq!(notices(&b.on_agent(AgentEvent::Interrupted { thread: "t1".to_string(), turn: "u1".to_string(), owner_stop: Some(1) }, 0)), vec!["Stopped."]);
         b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "partial".to_string() }, 0);
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: Some("interrupted".to_string()) }, 0);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Interrupted }, 0);
         // What was written is kept, marked (MOONSHOT D9); no error line.
         assert_eq!(replies(&done), vec!["partial\n\n(stopped)"]);
         assert!(notices(&done).is_empty(), "{done:?}");
@@ -2185,7 +2201,7 @@ mod tests {
         assert!(b.current.is_none());
         assert_eq!(b.on_message(msg("second", 3), 0)[2], Action::StartThread);
         b.on_agent(AgentEvent::ThreadReady { thread: "t2".to_string() }, 0);
-        b.on_agent(AgentEvent::TurnCompleted { thread: "t2".to_string(), error: None }, 0);
+        b.on_agent(AgentEvent::TurnCompleted { thread: "t2".to_string(), outcome: TurnOutcome::Completed }, 0);
         let list = notices(&b.on_message(msg("/threads", 4), 0)).remove(0);
         assert!(list.contains("1. second ←") && list.contains("2. first question"), "{list}");
         let using = b.on_message(msg("/use 2", 5), 0);
@@ -2206,7 +2222,7 @@ mod tests {
         b.on_message(msg("/new", 2), 0);
         b.on_message(msg("second", 3), 0);
         b.on_agent(AgentEvent::ThreadReady { thread: "t2".to_string() }, 0);
-        b.on_agent(AgentEvent::TurnCompleted { thread: "t2".to_string(), error: None }, 0);
+        b.on_agent(AgentEvent::TurnCompleted { thread: "t2".to_string(), outcome: TurnOutcome::Completed }, 0);
         let using = b.on_message(msg("/use 2", 5), 0);
         assert!(notices(&using).is_empty(), "nothing is said before the level is known: {using:?}");
         assert_eq!(b.current.as_deref(), Some("t2"));
@@ -2249,12 +2265,12 @@ mod tests {
         b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u2".to_string() }, 0);
         assert_eq!(b.running_thread(), Some("t1"));
         let sealed = b.on_agent(AgentEvent::ThreadSealed { thread: "t1".to_string(), known: false }, 0);
-        assert!(sealed.contains(&Action::Interrupt { thread: "t1".to_string(), turn: "u2".to_string() }), "{sealed:?}");
+        assert!(sealed.contains(&Action::Interrupt { thread: "t1".to_string(), turn: "u2".to_string(), owner_stop: None }), "{sealed:?}");
         assert!(notices(&sealed)[0].contains("nothing was sent"), "{sealed:?}");
         assert_eq!(b.running_thread(), None);
         assert_eq!(b.current.as_deref(), Some("t1"));
         b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "secret".to_string() }, 0);
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 0);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 0);
         assert!(replies(&done).is_empty() && notices(&done).is_empty(), "{done:?}");
     }
 
@@ -2272,7 +2288,7 @@ mod tests {
         ] {
             assert_eq!(action.relays_to(), Some("t"), "{action:?}");
         }
-        for action in [Action::StartThread, Action::StartAskThread, Action::Interrupt { thread: t(), turn: t() }, Action::Save] {
+        for action in [Action::StartThread, Action::StartAskThread, Action::Interrupt { thread: t(), turn: t(), owner_stop: None }, Action::Save] {
             assert_eq!(action.relays_to(), None, "{action:?}");
         }
     }
@@ -2297,13 +2313,13 @@ mod tests {
         // Within the gap: the same thread.
         let soon = b.on_message(msg("and the chorus?", 2), 3 * hour);
         assert!(notices(&soon).is_empty() && soon.iter().any(|a| matches!(a, Action::StartTurn { thread, .. } if thread == "t1")), "{soon:?}");
-        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 3 * hour);
+        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 3 * hour);
         // Sixteen hours later: a new thread, in one line.
         let later = b.on_message(msg("compare it with a Dyson", 3), 19 * hour);
         assert_eq!(notices(&later), vec!["New thread (the last message was 16h00m ago); /use 2 to go back."]);
         assert!(later.contains(&Action::StartThread) && later.contains(&Action::Save), "{later:?}");
         b.on_agent(AgentEvent::ThreadReady { thread: "t2".to_string() }, 19 * hour);
-        b.on_agent(AgentEvent::TurnCompleted { thread: "t2".to_string(), error: None }, 19 * hour);
+        b.on_agent(AgentEvent::TurnCompleted { thread: "t2".to_string(), outcome: TurnOutcome::Completed }, 19 * hour);
         // /use 2 goes back, and is not undone by the next question.
         b.on_message(msg("/use 2", 4), 19 * hour + 1);
         b.on_agent(AgentEvent::UseChecked { thread: "t1".to_string(), title: "a song".to_string(), on: Some(false) }, 19 * hour + 1);
@@ -2311,7 +2327,7 @@ mod tests {
         let back = b.on_message(msg("more about the song", 5), 19 * hour + 2);
         assert!(notices(&back).is_empty() && back.iter().any(|a| matches!(a, Action::StartTurn { thread, .. } if thread == "t1")), "{back:?}");
         // Switched off: never.
-        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 19 * hour + 2);
+        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 19 * hour + 2);
         b.new_thread_after_ms = None;
         assert!(notices(&b.on_message(msg("a week later", 6), 200 * hour)).is_empty());
     }
@@ -2590,7 +2606,7 @@ mod tests {
         let shown = b.on_agent(ask("t1", "u1"), 1);
         assert!(notices(&shown).iter().any(|line| line.contains("change files")));
         assert!(b.approval_pending());
-        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".into(), error: None }, 2);
+        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".into(), outcome: TurnOutcome::Completed }, 2);
         assert!(!b.approval_pending());
         assert_eq!(b.on_agent(ask("t1", "u1"), 3), declined);
     }
@@ -2657,7 +2673,7 @@ mod tests {
         // The answer streams into the same message as it is written.
         b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "Guimarães.".to_string() }, 12_000);
         assert_eq!(statuses(&b.on_tick(14_000)), vec![StatusLine::Stream("Guimarães.".to_string())]);
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 15_000);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 15_000);
         let close = done.iter().position(|a| *a == Action::Status(StatusLine::Close)).expect("the line closes");
         let reply = done.iter().position(|a| matches!(a, Action::Reply(_))).expect("an answer");
         assert!(close < reply, "the answer takes the line's place: {done:?}");
@@ -2713,7 +2729,7 @@ mod tests {
             edits += statuses(&b.on_tick(now)).len();
         }
         assert_eq!(edits as u32, STATUS_UPDATES - 1, "{STATUS_UPDATES} edits in all");
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, now + 1);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, now + 1);
         let close = done.iter().position(|a| *a == Action::Status(StatusLine::Close)).expect("the message closes");
         let reply = done.iter().position(|a| matches!(a, Action::Reply(_))).expect("the whole answer");
         assert!(close < reply, "{done:?}");
@@ -2747,7 +2763,7 @@ mod tests {
         let ready = b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, t + DISPATCH_DELAY_MS);
         assert!(ready.iter().any(|a| matches!(a, Action::StartTurn { .. })), "{ready:?}");
         b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, t);
-        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, t + 1);
+        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, t + 1);
         // Follow-up on the loaded thread: the turn starts in the same call.
         let again = b.on_message(msg("and 3+3?", t + 10), t + 10);
         assert_eq!(started_turns(&again), 1, "{again:?}");
@@ -2796,7 +2812,7 @@ mod tests {
             b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
             b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "done".to_string() }, 100);
             let end = 100_000;
-            let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, end + ANSWER_DELAY_MS);
+            let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, end + ANSWER_DELAY_MS);
             assert_eq!(replies(&done), vec!["done"], "no tick between the turn's end and the send: {done:?}");
             assert!(!b.is_busy());
         }
@@ -2823,7 +2839,7 @@ mod tests {
             for now in (41_000..120_000).step_by(1_000) {
                 all.extend(b.on_tick(now));
             }
-            let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 121_000);
+            let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 121_000);
             all.extend(done.clone());
             assert!(no_edit_actions(&all), "no status line, no stream, no edit: {all:?}");
             assert_eq!(replies(&done), vec!["Guimarães."], "the whole answer, once");
@@ -2888,7 +2904,7 @@ mod tests {
             later.extend(b.on_tick(now));
         }
         assert!(notices(&later).is_empty(), "never a second one: {later:?}");
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 2 * 60_000 + 1);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 2 * 60_000 + 1);
         assert!(no_edit_actions(&done));
     }
 
@@ -2908,7 +2924,7 @@ mod tests {
         b.status_line = true;
         b.on_message(msg("hi", 1), 0);
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: Some("boom".to_string()) }, 1);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Failed("boom".to_string()) }, 1);
         assert!(no_edit_actions(&done), "{done:?}");
         assert!(!notices(&done).is_empty() || !replies(&done).is_empty(), "{done:?}");
     }
@@ -2929,7 +2945,7 @@ mod tests {
             assert_eq!(notices(&all).len(), 1, "turn {turn}: one progress message, not a stream: {all:?}");
             assert!(no_edit_actions(&all));
             at += 90_000;
-            let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, at);
+            let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, at);
             assert!(no_edit_actions(&done));
             at += 1_000;
         }
@@ -2943,7 +2959,7 @@ mod tests {
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
         b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "partial".to_string() }, 1_000);
         assert!(statuses(&b.on_tick(5_000)).is_empty());
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 6_000);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 6_000);
         assert!(statuses(&done).is_empty() && replies(&done) == vec!["partial"], "{done:?}");
     }
 
@@ -2979,7 +2995,7 @@ mod tests {
         let mut b = connected();
         b.on_message(msg("hi", 1), 0);
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: Some("error sending request for url (http://127.0.0.1:8000/v1/responses)".to_string()) }, 0);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Failed("error sending request for url (http://127.0.0.1:8000/v1/responses)".to_string()) }, 0);
         assert!(notices(&done)[0].contains("model server on gx10 isn't answering"));
     }
 
@@ -2990,7 +3006,7 @@ mod tests {
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
         // What Codex reports after its retries when the model gate answers 503 (`benchmark_running`).
         let gate = "unexpected status 503 Service Unavailable: The model is running a benchmark (run-a, 37/100 done, about 9 h left). Try later or run `ragon-admin night pause`., url: http://127.0.0.1:8000/v1/responses";
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: Some(gate.to_string()) }, 0);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Failed(gate.to_string()) }, 0);
         let notice = &notices(&done)[0];
         assert_eq!(
             notice,
@@ -3011,10 +3027,10 @@ mod tests {
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
         b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
         let on = b.on_airgap(true, 1_000);
-        assert_eq!(on, vec![Action::Interrupt { thread: "t1".to_string(), turn: "u1".to_string() }]);
+        assert_eq!(on, vec![Action::Interrupt { thread: "t1".to_string(), turn: "u1".to_string(), owner_stop: None }]);
         assert!(b.on_message(msg("hello?", 2), 2_000).is_empty(), "not even a receipt");
         assert!(b.on_tick(100_000).is_empty());
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 3_000);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 3_000);
         assert!(done.is_empty(), "{done:?}");
         let off = b.on_airgap(false, 1_000 + 3_600_000);
         let text = notices(&off).remove(0);
@@ -3066,7 +3082,7 @@ mod tests {
         b.on_message(msg("next", 3), 2);
         b.on_agent(AgentEvent::ThreadReady { thread: "t2".to_string() }, 2);
         b.on_agent(AgentEvent::TurnStarted { thread: "t2".into(), turn: "u2".into() }, 2);
-        let done = notices(&b.on_agent(AgentEvent::TurnCompleted { thread: "t2".to_string(), error: None }, 3));
+        let done = notices(&b.on_agent(AgentEvent::TurnCompleted { thread: "t2".to_string(), outcome: TurnOutcome::Completed }, 3));
         assert!(!done.iter().any(|n| n.contains("Stopped")), "{done:?}");
     }
 
@@ -3078,7 +3094,7 @@ mod tests {
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
         b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
         b.on_message(msg("/stop", 2), 1);
-        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: Some("interrupted".to_string()) }, 2);
+        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Interrupted }, 2);
         b.on_message(msg("second", 3), 3);
         assert_eq!(b.running_thread(), Some("t1"));
         b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u2".into() }, 3);
@@ -3089,33 +3105,33 @@ mod tests {
     #[test]
     fn a_late_success_for_a_finished_turn_does_not_answer_the_next_stop() {
         let mut b = two_stopped_turns();
-        let late = b.on_agent(AgentEvent::Interrupted { thread: "t1".into(), turn: "u1".into() }, 5);
+        let late = b.on_agent(AgentEvent::Interrupted { thread: "t1".into(), turn: "u1".into(), owner_stop: Some(1) }, 5);
         assert!(notices(&late).is_empty(), "{late:?}");
-        let refused = b.on_agent(AgentEvent::InterruptFailed { thread: "t1".into(), turn: "u2".into(), error: "refused".into() }, 6);
+        let refused = b.on_agent(AgentEvent::InterruptFailed { thread: "t1".into(), turn: "u2".into(), owner_stop: Some(2), error: "refused".into() }, 6);
         assert_eq!(notices(&refused), ["Could not stop it: refused"]);
     }
 
     #[test]
     fn a_late_refusal_for_a_finished_turn_does_not_clear_the_next_stop() {
         let mut b = two_stopped_turns();
-        let late = b.on_agent(AgentEvent::InterruptFailed { thread: "t1".into(), turn: "u1".into(), error: "no such turn".into() }, 5);
+        let late = b.on_agent(AgentEvent::InterruptFailed { thread: "t1".into(), turn: "u1".into(), owner_stop: Some(1), error: "no such turn".into() }, 5);
         assert!(notices(&late).is_empty(), "{late:?}");
-        let taken = b.on_agent(AgentEvent::Interrupted { thread: "t1".into(), turn: "u2".into() }, 6);
+        let taken = b.on_agent(AgentEvent::Interrupted { thread: "t1".into(), turn: "u2".into(), owner_stop: Some(2) }, 6);
         assert_eq!(notices(&taken), ["Stopped."]);
     }
 
     /// As in the chat bridge: only an end that reads as interrupted was stopped.
     #[test]
     fn a_turn_that_ends_by_itself_before_the_interrupt_is_answered_is_not_called_stopped() {
-        for (error, told) in [(None, Vec::new()), (Some("boom".to_string()), vec!["The answer failed: boom".to_string()])] {
+        for (outcome, told) in [(TurnOutcome::Completed, Vec::new()), (TurnOutcome::Failed("boom".to_string()), vec!["The answer failed: boom".to_string()])] {
             let mut b = connected();
             b.on_message(msg("go", 1), 0);
             b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
             b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
             b.on_agent(AgentEvent::Delta { thread: "t1".into(), text: "done".into() }, 0);
             b.on_message(msg("/stop", 2), 1);
-            let answered = error.is_none();
-            let end = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error }, 2);
+            let answered = outcome == TurnOutcome::Completed;
+            let end = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome }, 2);
             assert_eq!(notices(&end), told, "{end:?}");
             assert_eq!(replies(&end), if answered { vec!["done".to_string()] } else { Vec::new() }, "{end:?}");
         }
@@ -3133,7 +3149,7 @@ mod tests {
         b.on_message(msg("/stop", 2), 1);
         b.on_airgap(true, 2);
         b.on_airgap(false, 3);
-        let end = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 4);
+        let end = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 4);
         assert!(replies(&end).is_empty() && notices(&end).is_empty(), "{end:?}");
     }
 
@@ -3153,7 +3169,7 @@ mod tests {
             if stop_again {
                 b.on_message(msg("/stop", 2), 3);
             }
-            let end = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 4);
+            let end = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 4);
             assert!(replies(&end).is_empty(), "stop again: {stop_again}: {end:?}");
             assert!(!b.is_busy());
         }
@@ -3167,8 +3183,8 @@ mod tests {
 
     fn expect_interrupt(translator: &mut crate::agent::Translator, id: u64, actions: Vec<Action>) {
         let interrupt = actions.into_iter().find(|action| matches!(action, Action::Interrupt { .. })).unwrap();
-        let Action::Interrupt { thread, turn } = interrupt else { unreachable!() };
-        translator.expect(&serde_json::json!(id), crate::agent::Pending::Interrupt { thread, turn });
+        let Action::Interrupt { thread, turn, owner_stop } = interrupt else { unreachable!() };
+        translator.expect(&serde_json::json!(id), crate::agent::Pending::Interrupt { thread, turn, owner_stop });
     }
 
     fn two_interrupts_of_one_turn() -> (Bridge, crate::agent::Translator) {
@@ -3278,7 +3294,7 @@ mod tests {
         let done = b.on_agent(AgentEvent::Uploaded { thread: "t1".to_string(), uploads: vec![voice_note(Ok("which one is quieter"))] }, 0);
         assert_eq!(notices(&done), vec!["Heard: which one is quieter"]);
         assert!(done.contains(&Action::StartTurn { thread: "t1".to_string(), text: "which one is quieter".to_string(), images: vec![] }), "{done:?}");
-        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 0);
+        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 0);
         b.on_message(OwnerMessage { text: String::new(), attachments: vec![note], timestamp: 2 }, 0);
         let failed = b.on_agent(AgentEvent::Uploaded { thread: "t1".to_string(), uploads: vec![voice_note(Err("Speech-to-text is not running"))] }, 0);
         assert!(notices(&failed)[0].starts_with("I couldn't transcribe the voice message (Speech-to-text is not running)"), "{failed:?}");
@@ -3361,10 +3377,10 @@ mod tests {
         let steer = b.on_tick(budget);
         assert!(steer.iter().any(|a| matches!(a, Action::Steer { text, .. } if text.contains("Stop now: run no more tools"))), "{steer:?}");
         let interrupt = b.on_tick(budget + limits::GRACE_MS);
-        assert!(interrupt.contains(&Action::Interrupt { thread: "t1".to_string(), turn: "u1".to_string() }));
+        assert!(interrupt.contains(&Action::Interrupt { thread: "t1".to_string(), turn: "u1".to_string(), owner_stop: None }));
         assert!(notices(&interrupt)[0].starts_with("This is taking too long (this answer has taken 3 min)"), "{interrupt:?}");
         b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "half a sent".to_string() }, budget + limits::GRACE_MS);
-        let ended = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: Some("interrupted".to_string()) }, budget + limits::GRACE_MS + 1);
+        let ended = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Interrupted }, budget + limits::GRACE_MS + 1);
         assert_eq!(replies(&ended), vec!["half a sent\n\n(cut off: this answer has taken 3 min)"], "the partial is kept: {ended:?}");
         assert!(notices(&ended).is_empty(), "no error: {ended:?}");
         let Some(Action::StartTurn { text, .. }) = ended.iter().find(|a| matches!(a, Action::StartTurn { .. })) else { panic!("{ended:?}") };
@@ -3373,9 +3389,9 @@ mod tests {
         b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u2".to_string() }, start);
         b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "The first one is quieter".to_string() }, start);
         let late = b.on_tick(start + limits::FINAL_BUDGET_MS);
-        assert!(late.contains(&Action::Interrupt { thread: "t1".to_string(), turn: "u2".to_string() }), "{late:?}");
+        assert!(late.contains(&Action::Interrupt { thread: "t1".to_string(), turn: "u2".to_string(), owner_stop: None }), "{late:?}");
         assert!(!notices(&late).iter().any(|n| n.contains("taking too long")), "said once: {late:?}");
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: Some("interrupted".to_string()) }, start + limits::FINAL_BUDGET_MS);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Interrupted }, start + limits::FINAL_BUDGET_MS);
         assert_eq!(replies(&done), vec!["The first one is quieter"]);
         assert_eq!(notices(&done), vec![limits::GAVE_UP]);
         assert!(!b.is_busy());
@@ -3392,7 +3408,7 @@ mod tests {
             b.on_tick(budget);
             b.on_tick(budget + limits::GRACE_MS);
             let start = budget + limits::GRACE_MS + 1;
-            b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: Some("interrupted".to_string()) }, start);
+            b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Interrupted }, start);
             b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u2".to_string() }, start);
             let place = |position| AgentEvent::QueuePosition { thread: "t1".to_string(), turn: "u2".to_string(), position };
             b.on_agent(place(Some(3)), start + 2_000);
@@ -3420,7 +3436,7 @@ mod tests {
         assert!(steer.iter().any(|a| matches!(a, Action::Steer { text, .. } if text.contains("the command `sleep 60; curl"))), "{steer:?}");
         // The owner's /stop: no final turn.
         b.on_message(msg("/stop", 2), 62_000);
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: Some("interrupted".to_string()) }, 63_000);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Interrupted }, 63_000);
         assert!(!done.iter().any(|a| matches!(a, Action::StartTurn { .. })), "{done:?}");
     }
 
@@ -3442,7 +3458,7 @@ mod tests {
         b.on_message(msg("compare them in a table", 1), 0);
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 5);
         b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "The table is in report.md.".to_string() }, 5);
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 9);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), outcome: TurnOutcome::Completed }, 9);
         assert!(done.contains(&Action::FindFiles { thread: "t1".to_string(), since_ms: 5, answer: "The table is in report.md.".to_string() }), "{done:?}");
         let files = vec![("report.md".to_string(), 2048), ("scratch.py".to_string(), 10), ("huge.bin".to_string(), FILE_LIMIT + 1)];
         let offered = b.on_agent(AgentEvent::Made { thread: "t1".to_string(), files, answer: "The table is in report.md.".to_string() }, 10);
@@ -3474,7 +3490,7 @@ mod tests {
         let ready = b.on_agent(AgentEvent::ThreadReady { thread: "d1".to_string() }, 1);
         assert!(ready.iter().any(|a| matches!(a, Action::StartTurn { thread, text, .. } if thread == "d1" && text == "summarise notes.docx")), "{ready:?}");
         b.on_agent(AgentEvent::Delta { thread: "d1".to_string(), text: "The summary is in report.docx.".to_string() }, 5);
-        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "d1".to_string(), error: None }, 9);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "d1".to_string(), outcome: TurnOutcome::Completed }, 9);
         assert!(done.iter().any(|a| matches!(a, Action::FindFiles { thread, .. } if thread == "d1")), "{done:?}");
         let offered = b.on_agent(AgentEvent::Made { thread: "d1".to_string(), files: vec![("report.docx".to_string(), 4096)], answer: "The summary is in report.docx.".to_string() }, 10);
         assert_eq!(notices(&offered), vec!["Ragon made report.docx (4 KB). Reply YES to get it here, or NO."]);
