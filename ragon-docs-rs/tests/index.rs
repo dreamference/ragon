@@ -3758,6 +3758,30 @@ fn the_ocr_timeout_setting_stops_a_hung_ocr_worker_and_the_other_scans_are_read(
 }
 
 #[test]
+#[ignore = "bug #6269: a held index lock is reported as a successful start"]
+fn add_and_reindex_do_not_report_an_index_that_never_starts() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let folder = home.join("notes");
+    std::fs::create_dir(&folder).unwrap();
+    let docs_dir = ragon_docs::config::docs_dir();
+    std::fs::create_dir_all(&docs_dir).unwrap();
+    let lock = std::fs::File::create(docs_dir.join("index.lock")).unwrap();
+    lock.lock().unwrap();
+
+    let added = cli(&home, &["add", folder.to_str().unwrap(), "--name", "notes"]);
+    assert!(added.contains("Added `notes`"), "{added}");
+    let rebuilt = cli(&home, &["reindex", "notes"]);
+    for response in [added, rebuilt] {
+        assert!(
+            response.contains("another index run is in progress; indexing was not started"),
+            "{response}"
+        );
+    }
+    assert!(!docs_dir.join("index.log").exists());
+}
+
+#[test]
 // The two commands are what is under test, and they are admitted against the host's memory.
 #[cfg(target_os = "linux")]
 fn reindex_and_index_rebuild_drop_the_old_database_and_index_the_files_again() {
