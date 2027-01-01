@@ -2021,6 +2021,8 @@ mod tests {
                 .unwrap();
             assert!(params.get("_meta").is_none());
             let hint = if step == HandoffStep::Done { HANDOFF_DONE_HINT } else { "" };
+            // Both questions that can wait behind Done are named (bug #6137).
+            assert!(hint.is_empty() || (hint.contains("a form") && hint.contains("a new site")), "{hint}");
             assert_eq!(
                 params["message"],
                 format!("The agent asks you to sign in to https://login.example: enter password in window{hint}")

@@ -4203,6 +4203,8 @@ pub(crate) mod tests {
         /// The document request (method, url) the user starts once the tab is brought forward.
         user_request: Option<(String, String)>,
         user_due: Option<(String, String)>,
+        /// What the browser reports about the user's page just before that request.
+        user_events: Vec<Value>,
         /// Pop-ups a click opens: (target id, session id, method, url of its first request).
         click_popups: HashMap<u32, Vec<(String, String, String, String)>>,
         /// First request of an attached pop-up, paused when it is resumed: session -> (method, url).
@@ -4251,6 +4253,7 @@ pub(crate) mod tests {
                 commit_due: None,
                 user_request: None,
                 user_due: None,
+                user_events: Vec::new(),
                 click_popups: HashMap::new(),
                 popup_requests: HashMap::new(),
                 refuse_auto_attach: HashSet::new(),
@@ -4317,7 +4320,10 @@ pub(crate) mod tests {
                     std::thread::spawn(move || {
                         // A person is slower than the reply to `Target.activateTarget`.
                         std::thread::sleep(Duration::from_millis(300));
-                        let guard = state.lock().unwrap();
+                        let mut guard = state.lock().unwrap();
+                        for event in std::mem::take(&mut guard.user_events) {
+                            let _ = write!(writer, "{event}\0");
+                        }
                         let request = json!({"url": url, "method": method});
                         for event in [
                             json!({"method": "Network.requestWillBeSent", "sessionId": guard.session_id,
@@ -4433,6 +4439,12 @@ pub(crate) mod tests {
                         self.user_due = self.user_request.take();
                     }
                     json!({"id": id, "result": {"success": true}})
+                }
+                (Some(sid), "Page.handleJavaScriptDialog") => {
+                    let closed = json!({"method": "Page.javascriptDialogClosed", "sessionId": sid,
+                        "params": {"result": params["accept"], "userInput": ""}});
+                    let _ = write!(writer, "{closed}\0");
+                    json!({"id": id, "sessionId": sid, "result": {}})
                 }
                 (None, "Target.autoAttachRelated") => {
                     let target = params["targetId"].as_str().unwrap_or_default();
@@ -6274,6 +6286,11 @@ pub(crate) mod tests {
         /// The sign-in page is open, the user answered Go and then starts `method` `url` in the tab.
         /// Returns the open Done question too.
         fn start(method: &str, url: &str) -> (Self, Value) {
+            Self::start_after(&[], method, url)
+        }
+
+        /// As [`Self::start`], with `events` of the tab, by name, just before the user's request.
+        fn start_after(events: &[&str], method: &str, url: &str) -> (Self, Value) {
             let page = |url: &str, heading: &str| {
                 let mut root = ax_root(heading);
                 root["childIds"] = json!(["10"]);
@@ -6305,6 +6322,11 @@ pub(crate) mod tests {
             {
                 let mut state = state.lock().unwrap();
                 state.user_request = Some((method.to_owned(), url.to_owned()));
+                state.user_events = events
+                    .iter()
+                    .map(|name| json!({"method": name, "sessionId": state.session_id,
+                        "params": {"type": "confirm", "message": "Stay signed in?"}}))
+                    .collect();
                 state.late_commit.insert(
                     "user-req".to_owned(),
                     (Duration::from_millis(50), "http://127.0.0.1:8080/dashboard".to_owned()),
@@ -6424,6 +6446,56 @@ pub(crate) mod tests {
         assert_eq!(result["isError"], false, "{result}");
         assert!(result["content"][0]["text"].as_str().unwrap().contains("Welcome back"), "{result}");
         assert!(calls(&recorded, "Fetch.failRequest").is_empty());
+    }
+
+    /// The link comes after the dialog on the wire: once it was let go, the dialog was read too.
+    #[test]
+    fn a_dialog_during_a_handoff_is_the_users_until_it_ends() {
+        for decision in ["done", "cancel"] {
+            let (mut handoff, done) = Handoff::start_after(
+                &["Page.javascriptDialogOpening"],
+                "GET",
+                "http://127.0.0.1:8080/dashboard",
+            );
+            assert!(handoff.told("Fetch.continueRequest"));
+            assert!(
+                calls(&handoff.recorded, "Page.handleJavaScriptDialog").is_empty(),
+                "bug #6137: the user's dialog was dismissed during the hand-off"
+            );
+            // A dialog left open would hold the tab for the agent: it is dismissed, never accepted.
+            handoff.answer(&done, decision);
+            let (_, recorded) = handoff.finish();
+            assert_eq!(
+                calls(&recorded, "Page.handleJavaScriptDialog"),
+                [json!({"accept": false})],
+                "{decision}"
+            );
+            if decision == "done" {
+                let recorded = recorded.lock().unwrap();
+                let last = |method: &str| recorded.iter().rposition(|(_, m, _)| m == method).unwrap();
+                assert!(
+                    last("Page.handleJavaScriptDialog") < last("Accessibility.getFullAXTree"),
+                    "the page was read behind its dialog"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_dialog_the_user_answered_during_a_handoff_is_not_dismissed_after_it() {
+        let (mut handoff, done) = Handoff::start_after(
+            &["Page.javascriptDialogOpening", "Page.javascriptDialogClosed"],
+            "GET",
+            "http://127.0.0.1:8080/dashboard",
+        );
+        assert!(handoff.told("Fetch.continueRequest"));
+        handoff.answer(&done, "done");
+        let (result, recorded) = handoff.finish();
+        assert_eq!(result["isError"], false, "{result}");
+        assert!(
+            calls(&recorded, "Page.handleJavaScriptDialog").is_empty(),
+            "bug #6137: a dialog the user had answered was dismissed"
+        );
     }
 
     #[test]

@@ -7668,6 +7668,41 @@ mod tests {
     }
 
     #[test]
+    fn a_page_the_user_loads_during_a_handoff_asks_for_its_embedded_frames_once() {
+        let (_dir, dispatcher, _recorded, mut injector, _channel, _turn) = bu18_dispatcher(true);
+        let gate = CountingGate::default();
+        let input = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "browser_open", "arguments": {}, "_meta": {"threadId": "thr-1"}}});
+        // The frames' requests arrive one by one, between two looks at the browser.
+        let ticks = Mutex::new(vec![
+            paused_document("r1", "ad-1", "https://one.example/frame?u=secret"),
+            paused_document("r2", "ad-2", "https://two.example/frame?u=secret"),
+            paused_document("r3", "main-frame", "http://127.0.0.1:8080/shop"),
+            paused_document("r4", "ad-3", "https://three.example/frame?u=secret"),
+        ]);
+        let injector = Mutex::new(&mut injector);
+        let mut out = Vec::new();
+        crate::mcp::run_unattended(format!("{input}\n").as_bytes(), &mut out, |_, _, call| {
+            let mut session = dispatcher.session().lock().unwrap();
+            session.browser_user_rules = true;
+            session.carry_handle().unwrap().lock().unwrap().record_read(Some("thr-1"), "https://mail.example/inbox");
+            session.begin_user_control();
+            let mut permitted = Some("http://127.0.0.1:8080".to_owned());
+            for event in ticks.lock().unwrap().drain(..) {
+                write!(injector.lock().unwrap(), "{event}\0").unwrap();
+                session.serve_user_control(&gate, call, &mut permitted, &mut |_| Ok(()));
+            }
+            ToolOutput::ok("done")
+        })
+        .unwrap();
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        let denials = reply["result"]["_meta"]["ragon/browserDenials"].as_array().cloned().unwrap_or_default();
+        let asked: Vec<_> = denials.iter().filter(|line| line.as_str().unwrap().contains("carry-over")).collect();
+        // Once for the page that was open and once for the page the user loaded next.
+        assert_eq!(asked.len(), 2, "bug #6137: {denials:?}");
+    }
+
+    #[test]
     fn a_command_the_browser_never_answers_is_named_in_the_error() {
         // The ends stay open: the browser is there and says nothing.
         let (_from_client, writer) = io::pipe().unwrap();
