@@ -1040,6 +1040,18 @@ def test_an_address_or_a_name_of_the_home_network_is_not_kept(typed, paired_by):
     assert not AccountsSecondary.ca_path(PRIMARY_ID).exists()
 
 
+@pytest.mark.xfail(strict=True, reason="bug #7116: address pairing does not pin the accounts CA")
+def test_pairing_by_address_pins_the_approved_accounts_authority(paired_by, certified):
+    _, approved = certified
+    paired_by("127.0.0.1")
+    pin = AccountsSecondary.ca_path(PRIMARY_ID)
+    assert pin.is_file()
+    assert pin.read_bytes() == approved
+    service = AccountsService.build_secondary(f"https://127.0.0.1:{paired_by.port}")
+    status, _, answer = service.handle("GET", "/ragon/v1/nodes", {}, b"")
+    assert (status, answer["node_id"]) == (HTTPStatus.OK, PRIMARY_ID)
+
+
 def test_an_authority_the_admin_did_not_approve_is_not_pinned(paired_by):
     """The pairing stands; the name is not kept, because another machine answers at it."""
     paired_by("primary.example", FINGERPRINT)
