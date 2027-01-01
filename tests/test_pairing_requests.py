@@ -22,7 +22,8 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 
-from dreamference.accounts.accounts_oauth import AccountsOauth
+from dreamference.accounts.accounts_migrate import AccountsMigrate
+from dreamference.accounts.accounts_oauth import NODES_PATH, AccountsOauth
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import ROLE_ADMIN, ROLE_USER, AccountsStore
 from dreamference.config import config_path_resolver
@@ -55,6 +56,7 @@ from dreamference.node.pairing_requests import GRANT_TTL_S, PairingRequests
 from dreamference.node.removed_nodes import RemovedNodes
 from dreamference.node.secondary_pairing import SecondaryPairing
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
+from dreamference.node.service_key import ServiceKey
 from dreamference.vllm_server import model_gate
 
 ADMIN_COMMAND = rf"\"{A_RAGON_ADMIN}\"" if sys.platform == "win32" else A_RAGON_ADMIN
@@ -1058,6 +1060,52 @@ def test_completion_retries_with_one_locked_pairing(
     assert replies == {"probe": [409, 200], "record": [200], "reply": [200]}[interruption]
     assert len(writes) == 1
     _assert_primary_membership(pair, clock, audit)
+
+
+def _finish_on_the_secondary(pair, monkeypatch):
+    """The secondary finishes its approved request; its SSH check is not what these tests are about."""
+    monkeypatch.setattr(NodePairing, "verify_approved_peer", lambda *_: True)
+    monkeypatch.setattr(NodeServe, "admin_executable", lambda: A_RAGON_ADMIN)
+
+    def post(path, fields):
+        with _node_home(monkeypatch, pair.primary_home):
+            return _request(pair.service, path, dict(fields))
+
+    with _node_home(monkeypatch, pair.secondary_home):
+        assert PairingCompletion(pair.primary_id, post).complete(
+            request_id=pair.fields["id"],
+            receipt=pair.fields["receipt"],
+            public_key=pair.fields["public_key"],
+            host_key=pair.fields["host_key"],
+            ssh_user=pair.fields["ssh_user"],
+        )
+        return ServiceKey.read()
+
+
+def _migrated(pair, monkeypatch):
+    """`node migrate` on the primary, then `node primary` on the secondary."""
+    monkeypatch.setattr(AccountsMigrate, "advertise", classmethod(lambda cls: None))
+    AccountsMigrate.migrate(pair.service.store, pair.primary_id, [pair.secondary_id])
+    answer = _request(pair.service, NODES_PATH, {"node_id": pair.secondary_id})
+    with _node_home(monkeypatch, pair.secondary_home):
+        NodeSettings.set_pinned_primary(pair.primary_id)
+    return answer
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug #6457: a migrated secondary never receives a service key"
+)
+def test_an_approved_pairing_gives_a_migrated_secondary_its_service_key(
+    completion_pair, monkeypatch
+):
+    pair = completion_pair
+    _migrated(pair, monkeypatch)
+    _approve(pair)
+    key = _finish_on_the_secondary(pair, monkeypatch)
+    assert key is not None, "the secondary holds no service key"
+    holder = pair.service.store.verify_key(key)
+    assert holder is not None and holder["service"] and holder["key_name"] == "node"
+    assert holder["username"] == AccountsStore.service_name(pair.secondary_id)
 
 
 def _commit_record_only(pair, monkeypatch):

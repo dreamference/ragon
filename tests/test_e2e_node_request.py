@@ -27,6 +27,7 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
+from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.config.config_path_resolver import ConfigPathResolver
@@ -416,6 +417,29 @@ def test_a_reply_lost_until_the_grant_ran_out_still_ends_in_one_membership(world
     code, text = command.end()
     assert code == 0 and MEMBER in text, text
     _assert_one_member(world)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug #6457: a migrated secondary never receives a service key"
+)
+def test_a_migrated_secondary_gets_its_service_key_with_the_admins_approval(world, monkeypatch):
+    monkeypatch.setattr(AccountsMigrate, "advertise", classmethod(lambda cls: None))
+    store, primary_id = world.service.store, world.node["primary"]
+    AccountsMigrate.migrate(store, primary_id, [NODE_ID])
+    config = world.home / ".config/dreamference"
+    (config / "node-advertise.json").write_text(json.dumps({"primary": primary_id}))
+
+    command = _request(world)
+    command.code()
+    assert not (config / "service-key").exists(), "nothing comes before the approval"
+    world.approve()
+    code, text = command.end()
+    assert code == 0 and MEMBER in text, text
+    _assert_one_member(world)
+    key = config / "service-key"
+    assert key.stat().st_mode & 0o077 == 0
+    holder = store.verify_key(key.read_text().strip())
+    assert holder is not None and holder["username"] == store.service_name(NODE_ID)
 
 
 @pytest.mark.parametrize("member", [False, True], ids=["reply-lost", "member"])
