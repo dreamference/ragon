@@ -496,6 +496,16 @@ mod guard {
             unsafe { libc::getppid() == self.runner }
         }
 
+        fn asked(&mut self) -> bool {
+            let mut word = [0u8; 1];
+            // SAFETY: the buffer is as long as said. The line is the guard's only open file.
+            unsafe { libc::recv(0, word.as_mut_ptr().cast(), 1, libc::MSG_DONTWAIT) == 1 }
+        }
+
+        fn now(&mut self, pid: i32) -> Option<u64> {
+            unique(pid).map(|found| found.id)
+        }
+
         fn look(&mut self, seen: &mut [Seen]) -> Option<usize> {
             let bytes = size_of_val(self.pids.as_slice()) as c_int;
             // SAFETY: the buffer is as long as said.
@@ -547,6 +557,10 @@ mod kin {
 
     pub trait System {
         fn runner_lives(&mut self) -> bool;
+        /// The runner wants the family ended now, and waits for it.
+        fn asked(&mut self) -> bool;
+        /// The number of the process that has this pid now.
+        fn now(&mut self, pid: i32) -> Option<u64>;
         /// Writes what runs to `seen` and says how many; `None` when the system did not tell it all.
         fn look(&mut self, seen: &mut [Seen]) -> Option<usize>;
         fn kill(&mut self, pid: i32);
@@ -829,14 +843,18 @@ impl Contained {
 
 #[cfg(windows)]
 impl Contained {
-    pub fn spawn(cmd: &mut Given) -> io::Result<Self> {
+    /// The command, which runs nothing before it is in its job.
+    fn suspended(cmd: &mut Given) -> io::Result<Started> {
         use std::os::windows::process::CommandExt;
-        // It runs nothing before it is in its job.
         const CREATE_SUSPENDED: u32 = 0x4;
         cmd.configure(|cmd| {
             cmd.creation_flags(CREATE_SUSPENDED);
         });
-        let mut child = cmd.spawn()?;
+        cmd.spawn()
+    }
+
+    pub fn spawn(cmd: &mut Given) -> io::Result<Self> {
+        let mut child = Self::suspended(cmd)?;
         match job::Job::around(&child) {
             Ok(job) => Ok(Self { child, job }),
             Err(e) => {
@@ -1046,6 +1064,10 @@ mod tests {
         processes: Vec<Runs>,
         now: u32,
         runner_ends: u32,
+        /// When the runner asks for the end of the family, if it does.
+        asks: Option<u32>,
+        /// A process that has ended since it was looked at, and the one that has its pid now.
+        taken: Option<(u64, u64)>,
         /// When the system tells nothing.
         silent: Range<u32>,
         /// A process that one look misses, and when.
@@ -1069,6 +1091,13 @@ mod tests {
         fn runner_lives(&mut self) -> bool {
             self.now < self.runner_ends
         }
+        fn asked(&mut self) -> bool {
+            self.asks.is_some_and(|at| self.now >= at)
+        }
+        fn now(&mut self, pid: i32) -> Option<u64> {
+            let id = pid as u64;
+            Some(self.taken.filter(|(gone, _)| *gone == id).map_or(id, |(_, now)| now))
+        }
         fn look(&mut self, seen: &mut [Seen]) -> Option<usize> {
             if self.silent.contains(&self.now) {
                 return None;
@@ -1079,7 +1108,8 @@ mod tests {
             Some(met.zip(seen).map(|(from, to)| *to = from).count())
         }
         fn kill(&mut self, pid: i32) {
-            self.ended.push(pid as u64);
+            let id = System::now(self, pid).unwrap();
+            self.ended.push(id);
         }
         fn pause(&mut self, _milliseconds: u64) {
             self.now += 1;
@@ -1099,7 +1129,89 @@ mod tests {
         contained.end(None).unwrap();
     }
 
+    /// The runner has not looked at what runs while the middle process was there; the guard has.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_run_ends_with_one_that_the_guard_alone_knows() {
+        let leaf = "if (!fork) { POSIX::setsid(); sleep 30; exit }";
+        let middle = format!("if (!fork) {{ {leaf} select(undef, undef, undef, 0.5); exit }}");
+        let mut cmd = ragon_safegit::programs::given("/usr/bin/perl").unwrap();
+        cmd.args(["-MPOSIX", "-e", &format!("{middle} wait; sleep 30")]);
+        let mut contained = super::Contained::spawn(&mut cmd).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert_eq!(contained.end(None), Ok(()));
+    }
+
+    /// The runner is killed when it has started the command and not yet put it in its job.
+    #[cfg(windows)]
+    #[test]
+    fn a_command_outside_its_job_ends_with_its_runner() {
+        use std::io::{BufRead, BufReader, Read};
+        use std::process::{Command, Stdio};
+        use std::time::Duration;
+
+        const TEST: &str = "contain::tests::a_command_outside_its_job_ends_with_its_runner";
+        const ROLE: &str = "RAGON_TEST_OUTSIDE_ITS_JOB";
+        let exe = std::env::current_exe().unwrap();
+        if std::env::var_os(ROLE).is_some() {
+            let mut cmd = ragon_safegit::programs::given(&exe).unwrap();
+            let child = super::Contained::suspended(&mut cmd).unwrap();
+            println!("\nstarted {}", child.id());
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        let mut runner = Command::new(exe)
+            .args(["--exact", TEST, "--nocapture"])
+            .env(ROLE, "runner")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = BufReader::new(runner.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.starts_with("started ") {
+            line.clear();
+            assert_ne!(said.read_line(&mut line).unwrap(), 0, "the runner started nothing");
+        }
+        runner.kill().unwrap();
+        runner.wait().unwrap();
+        // The command has the runner's output too: it is closed when both are gone.
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(said.read_to_end(&mut Vec::new()).is_ok()));
+        let gone = told.recv_timeout(Duration::from_secs(10)).is_ok();
+        if !gone {
+            let pid = line["started ".len()..].trim();
+            let _ = Command::new("taskkill").args(["/f", "/pid", pid]).status();
+        }
+        assert!(gone, "the command outlived its runner");
+    }
+
     const ALWAYS: Range<u32> = 0..u32::MAX;
+
+    #[test]
+    fn the_guard_ends_the_family_when_the_runner_asks() {
+        // The parent of 102 ended long before, and the runner lives on.
+        let processes = vec![runs(COMMAND, 1, ALWAYS), runs(101, COMMAND, 1..4), runs(102, 101, 3..u32::MAX)];
+        let mut played = Played { processes, runner_ends: 1000, asks: Some(9), ..Played::default() };
+        Kin::with_room(16).guard(COMMAND, &mut played);
+        assert!(played.now < 100, "it waited for the runner's end");
+        assert_eq!(played.ended, [COMMAND, 102]);
+    }
+
+    #[test]
+    fn the_guard_leaves_one_alone_that_has_the_pid_of_an_ended_one() {
+        let processes = vec![runs(COMMAND, 1, 0..3), runs(101, COMMAND, 1..4), runs(500, 7, ALWAYS)];
+        let played = Played { processes, runner_ends: 3, taken: Some((101, 500)), ..Played::default() };
+        assert_eq!(played.left(16), [500]);
+    }
+
+    /// The limit the guard has: nothing says that 102 came from the command, so it is not ended.
+    /// When the runner lives, [`super::Contained::settle`] meets it and gives an error.
+    #[test]
+    fn one_whose_parent_no_look_met_is_taken_for_a_stranger() {
+        let processes = vec![runs(COMMAND, 1, ALWAYS), runs(102, 101, 2..u32::MAX)];
+        let played = Played { processes, runner_ends: 9, ..Played::default() };
+        assert_eq!(played.left(16), [102]);
+    }
 
     #[test]
     fn the_guard_knows_one_whose_parent_ended_before_the_runner() {
