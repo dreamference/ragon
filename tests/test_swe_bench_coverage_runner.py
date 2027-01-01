@@ -1,6 +1,6 @@
 """Runner decisions: what stops a run before it starts, and what an unpullable image costs."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -73,3 +73,9 @@ def test_until_time_is_the_next_such_time_never_one_already_past():
     past = (now - timedelta(minutes=5)).strftime("%H:%M")
     got = SweBenchRunner.until_time(past)
     assert got > now and got - now <= timedelta(days=1)
+
+
+@pytest.mark.xfail(strict=True, raises=ValueError, reason="bug #6513: --until drops the date")
+def test_until_preserves_an_absolute_deadline_past_the_next_clock_time():
+    deadline = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(hours=26)
+    assert SweBenchRunner.until_time(deadline.isoformat()) == deadline
