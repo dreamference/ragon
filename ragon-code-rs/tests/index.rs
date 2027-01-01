@@ -2084,6 +2084,23 @@ fn lifecycle_wait(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
     true
 }
 
+/// Runs a lifecycle case that fails on a fault still in the product. It must fail with exactly
+/// `expected`: another failure, or none, is red. The fix removes this call and keeps the case.
+/// Not `#[should_panic]`: that is also red where the tools are missing and the case is skipped.
+#[cfg(target_os = "linux")]
+fn known_fault(expected: &str, case: impl FnOnce()) {
+    let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case)) else {
+        panic!("the fault is gone, remove its known_fault(): {expected}");
+    };
+    let text = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(text.contains(expected), "not `{expected}`: {text}");
+    eprintln!("KNOWN-FAULT {expected}");
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn index_lifecycle_reopens_after_the_fixture_supervisor_is_killed() {
@@ -2155,7 +2172,6 @@ fn index_lifecycle_reopens_after_the_fixture_supervisor_is_killed() {
 
 #[test]
 #[cfg(target_os = "linux")]
-#[should_panic(expected = "#7163 C12: early supervisor failure looks like progress")]
 fn index_lifecycle_telemetry_reports_supervisor_failure_before_execution() {
     let _env = env();
     if plan::Tools::find().codebase_memory.is_none() {
@@ -2163,29 +2179,34 @@ fn index_lifecycle_telemetry_reports_supervisor_failure_before_execution() {
         return;
     }
     let Some(cli) = Cli::new() else { return };
-    cli.write("geom.c", "int square(int x) { return x * x; }\n");
-    let repo = git_repo(&cli.repo);
-    std::fs::create_dir_all(repo.state_dir().join("supervisor.lock")).unwrap();
-    let codex = cli.home.join(".ragon");
-    std::fs::create_dir_all(&codex).unwrap();
-    std::fs::write(codex.join("config.toml"), "[features]\ntelemetry = true\n").unwrap();
-    let _session = LifecycleSession::start(&cli, &[]);
-    assert!(lifecycle_wait(12, || cli
-        .asked
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|line| line.starts_with("GET /metrics "))));
-    let building = repo.state_dir().join("code_index.building");
-    let reported = lifecycle_wait(6, || !building.exists() && cli.log().contains("failed"));
-    let log = cli.log();
-    assert!(
-        !log.contains(&cli.repo.to_string_lossy()[..]) && !log.contains("int square"),
-        "{log}"
-    );
-    assert!(
-        reported && !repo.state_dir().join("code_index.running").exists(),
-        "#7163 C12: early supervisor failure looks like progress: {log}"
+    known_fault(
+        "#7163 C12: early supervisor failure looks like progress",
+        || {
+            cli.write("geom.c", "int square(int x) { return x * x; }\n");
+            let repo = git_repo(&cli.repo);
+            std::fs::create_dir_all(repo.state_dir().join("supervisor.lock")).unwrap();
+            let codex = cli.home.join(".ragon");
+            std::fs::create_dir_all(&codex).unwrap();
+            std::fs::write(codex.join("config.toml"), "[features]\ntelemetry = true\n").unwrap();
+            let _session = LifecycleSession::start(&cli, &[]);
+            assert!(lifecycle_wait(12, || cli
+                .asked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.starts_with("GET /metrics "))));
+            let building = repo.state_dir().join("code_index.building");
+            let reported = lifecycle_wait(6, || !building.exists() && cli.log().contains("failed"));
+            let log = cli.log();
+            assert!(
+                !log.contains(&cli.repo.to_string_lossy()[..]) && !log.contains("int square"),
+                "{log}"
+            );
+            assert!(
+                reported && !repo.state_dir().join("code_index.running").exists(),
+                "#7163 C12: early supervisor failure looks like progress: {log}"
+            );
+        },
     );
 }
 
@@ -2205,9 +2226,6 @@ fn lifecycle_rust_project(cli: &Cli) {
 
 #[test]
 #[cfg(target_os = "linux")]
-#[should_panic(
-    expected = "#7163 C14: ordinary session did not rebuild the incompatible store at the same commit"
-)]
 fn index_lifecycle_same_commit_rebuilds_an_old_exact_store_layout() {
     let _env = env();
     let tools = plan::Tools::find();
@@ -2216,46 +2234,49 @@ fn index_lifecycle_same_commit_rebuilds_an_old_exact_store_layout() {
         return;
     }
     let Some(cli) = Cli::new() else { return };
-    lifecycle_rust_project(&cli);
-    cli.index(&["--exact"], "rust-analyzer");
-    cli.answers("def", "retired_projection", "exact src/lib.rs:1");
-    let scip = cli.repo.join(".dreamference/scip");
-    let previous = ragon_code::manifest::Manifest::load(&scip)
-        .runs
-        .into_values()
-        .find(|entry| entry.indexer == "rust-analyzer")
-        .unwrap();
-    // Model an older converter layout: the base SCIP tables and an unchanged
-    // commit are present, but not the current reader's post-processing tables.
-    rusqlite::Connection::open(scip.join(&previous.store))
+    known_fault(
+        "#7163 C14: ordinary session did not rebuild the incompatible store at the same commit",
+        || {
+            lifecycle_rust_project(&cli);
+            cli.index(&["--exact"], "rust-analyzer");
+            cli.answers("def", "retired_projection", "exact src/lib.rs:1");
+            let scip = cli.repo.join(".dreamference/scip");
+            let previous = ragon_code::manifest::Manifest::load(&scip)
+                .runs
+                .into_values()
+                .find(|entry| entry.indexer == "rust-analyzer")
+                .unwrap();
+            // Model an older converter layout: the base SCIP tables and an unchanged
+            // commit are present, but not the current reader's post-processing tables.
+            rusqlite::Connection::open(scip.join(&previous.store))
         .unwrap()
         .execute_batch(
             "DROP TABLE ragon_names; DROP TABLE ragon_relationships; DROP TABLE ragon_meta;",
         )
         .unwrap();
-    let query = || cli.run(&["def", "retired_projection"]);
-    let old = query();
-    assert!(
-        old.contains("has not been post-processed") && !old.contains("exact src/lib.rs:1"),
-        "{old}"
-    );
-    assert_eq!(
-        previous.commit.as_deref(),
-        Some(common::git(&cli.repo, &["rev-parse", "HEAD"]).as_str())
-    );
-    let _session = LifecycleSession::start(&cli, &[]);
-    assert!(
+            let query = || cli.run(&["def", "retired_projection"]);
+            let old = query();
+            assert!(
+                old.contains("has not been post-processed") && !old.contains("exact src/lib.rs:1"),
+                "{old}"
+            );
+            assert_eq!(
+                previous.commit.as_deref(),
+                Some(common::git(&cli.repo, &["rev-parse", "HEAD"]).as_str())
+            );
+            let _session = LifecycleSession::start(&cli, &[]);
+            assert!(
         lifecycle_wait(25, || query().contains("exact src/lib.rs:1")),
         "#7163 C14: ordinary session did not rebuild the incompatible store at the same commit: {}",
         cli.log()
+    );
+        },
     );
 }
 
 #[test]
 #[cfg(target_os = "linux")]
 fn index_lifecycle_stopped_model_refreshes_a_live_sessions_exact_store() {
-    use std::os::unix::fs::PermissionsExt;
-    use std::sync::atomic::Ordering;
     let _env = env();
     let tools = plan::Tools::find();
     if tools.rust_analyzer.is_none() || tools.scip.is_none() || tools.codebase_memory.is_none() {
@@ -2263,7 +2284,30 @@ fn index_lifecycle_stopped_model_refreshes_a_live_sessions_exact_store() {
         return;
     }
     let Some(cli) = Cli::new() else { return };
-    lifecycle_rust_project(&cli);
+    refreshes_after_the_model_stops(&cli, false);
+}
+
+/// The same, while the user keeps asking for the changed symbol (tracker #7223).
+#[test]
+#[cfg(target_os = "linux")]
+fn index_lifecycle_stopped_model_refreshes_while_queries_keep_coming() {
+    let _env = env();
+    let tools = plan::Tools::find();
+    if tools.rust_analyzer.is_none() || tools.scip.is_none() || tools.codebase_memory.is_none() {
+        missing("rust-analyzer, scip or codebase-memory");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    known_fault("#7223: no exact refresh while queries keep coming", || {
+        refreshes_after_the_model_stops(&cli, true)
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn refreshes_after_the_model_stops(cli: &Cli, keep_asking: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::Ordering;
+    lifecycle_rust_project(cli);
     cli.index(&["--exact"], "rust-analyzer");
     cli.answers("def", "retired_projection", "exact src/lib.rs:1");
     let config = cli.home.join(".config/dreamference/config.toml");
@@ -2281,7 +2325,7 @@ fn index_lifecycle_stopped_model_refreshes_a_live_sessions_exact_store() {
     .unwrap();
     let running = cli.repo.join(".dreamference/code_index.running");
     cli.model_state.store(1, Ordering::Relaxed);
-    let _session = LifecycleSession::start(&cli, &[("PATH", path.into())]);
+    let _session = LifecycleSession::start(cli, &[("PATH", path.into())]);
     assert!(
         lifecycle_wait(20, || running.is_file()),
         "no first session run: {}",
@@ -2318,12 +2362,22 @@ fn index_lifecycle_stopped_model_refreshes_a_live_sessions_exact_store() {
             })
     };
     cli.model_state.store(2, Ordering::Relaxed);
-    // Watch the manifest, not `def`: a query over a changed file asks the session for a run of its
-    // own, and the stopped model is acted on only while no such request waits. The session asks
-    // the server every 30 s and believes it stopped the second time.
+    // A query over a changed file asks the session for a run of its own, so the quiet case only
+    // watches the manifest. The session asks the server every 30 s and believes it stopped the
+    // second time.
     assert!(
-        lifecycle_wait(120, refreshed),
-        "#7163 C10: no exact refresh after the stopped transition: {}",
+        lifecycle_wait(120, || {
+            if keep_asking {
+                exact("current_projection");
+            }
+            refreshed()
+        }),
+        "{}: {}",
+        if keep_asking {
+            "#7223: no exact refresh while queries keep coming"
+        } else {
+            "#7163 C10: no exact refresh after the stopped transition"
+        },
         cli.log()
     );
     let current = exact("current_projection");
@@ -2337,7 +2391,6 @@ fn index_lifecycle_stopped_model_refreshes_a_live_sessions_exact_store() {
 /// Wait for the session's first graph, while keeping the parent PID under this fixture's control.
 #[test]
 #[cfg(target_os = "linux")]
-#[should_panic(expected = "#7163 C17: the deferred index did not explain quiet hours")]
 fn index_lifecycle_session_publishes_the_first_graph_after_quiet_hours() {
     let _env = env();
     if plan::Tools::find().codebase_memory.is_none() {
@@ -2345,85 +2398,95 @@ fn index_lifecycle_session_publishes_the_first_graph_after_quiet_hours() {
         return;
     }
     let Some(cli) = Cli::new() else { return };
-    cli.write("geom.c", "int square(int x) { return x * x; }\n");
-    let repo = git_repo(&cli.repo);
-    let config = cli.home.join(".config/dreamference/config.toml");
-    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    // Open a three-minute quiet period beginning in the current UTC minute.
-    let minute = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        / 60
-        % 1440;
-    let clock = |minute| format!("{:02}:{:02}", minute / 60, minute % 60);
-    std::fs::write(
-        &config,
-        format!(
-            "[background]\nquiet_hours = '{}'\n",
-            format_args!("{}-{}", clock(minute), clock((minute + 3) % 1440))
-        ),
-    )
-    .unwrap();
+    known_fault(
+        "#7163 C17: the deferred index did not explain quiet hours",
+        || {
+            cli.write("geom.c", "int square(int x) { return x * x; }\n");
+            let repo = git_repo(&cli.repo);
+            let config = cli.home.join(".config/dreamference/config.toml");
+            std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+            // Open a three-minute quiet period beginning in the current UTC minute.
+            let minute = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                / 60
+                % 1440;
+            let clock = |minute| format!("{:02}:{:02}", minute / 60, minute % 60);
+            std::fs::write(
+                &config,
+                format!(
+                    "[background]\nquiet_hours = '{}'\n",
+                    format_args!("{}-{}", clock(minute), clock((minute + 3) % 1440))
+                ),
+            )
+            .unwrap();
 
-    let _session = LifecycleSession::start(&cli, &[]);
-    let marker = repo.state_dir().join("session.lock");
-    assert!(
-        lifecycle_wait(20, || marker.is_file()),
-        "the session never took its lock"
-    );
-    let during_quiet = cli.command(&["def", "square"]).output().unwrap();
-    let running = repo.state_dir().join("code_index.running").exists();
-    std::fs::remove_file(config).unwrap();
-    assert!(
-        lifecycle_wait(30, || {
-            let out = cli.command(&["def", "square"]).output().unwrap();
-            out.status.success()
-                && String::from_utf8_lossy(&out.stdout).contains("heuristic geom.c:1")
-        }),
-        "the first graph was never published: {}",
-        cli.log()
-    );
+            let _session = LifecycleSession::start(&cli, &[]);
+            let marker = repo.state_dir().join("session.lock");
+            assert!(
+                lifecycle_wait(20, || marker.is_file()),
+                "the session never took its lock"
+            );
+            let during_quiet = cli.command(&["def", "square"]).output().unwrap();
+            let running = repo.state_dir().join("code_index.running").exists();
+            std::fs::remove_file(config).unwrap();
+            assert!(
+                lifecycle_wait(30, || {
+                    let out = cli.command(&["def", "square"]).output().unwrap();
+                    out.status.success()
+                        && String::from_utf8_lossy(&out.stdout).contains("heuristic geom.c:1")
+                }),
+                "the first graph was never published: {}",
+                cli.log()
+            );
 
-    assert!(
-        !running && !during_quiet.status.success(),
-        "index started in quiet hours"
-    );
-    let deferred = String::from_utf8_lossy(&during_quiet.stdout);
-    assert!(
-        deferred.contains("quiet hours"),
-        "#7163 C17: the deferred index did not explain quiet hours: {deferred}"
+            assert!(
+                !running && !during_quiet.status.success(),
+                "index started in quiet hours"
+            );
+            let deferred = String::from_utf8_lossy(&during_quiet.stdout);
+            assert!(
+                deferred.contains("quiet hours"),
+                "#7163 C17: the deferred index did not explain quiet hours: {deferred}"
+            );
+        },
     );
 }
 
 #[test]
 #[cfg(target_os = "linux")]
-#[should_panic(expected = "#7163 C02: failed session start left a building marker")]
 fn index_lifecycle_start_failure_does_not_leave_a_building_marker() {
     let _env = env();
     if plan::Tools::find().codebase_memory.is_none() {
         missing("codebase-memory");
         return;
     }
-    let f = common::fixture();
-    std::fs::remove_dir_all(f.repo.scip_dir()).unwrap();
-    std::fs::remove_file(&f.graph_db).unwrap();
-    std::fs::create_dir_all(f.home.join(".local/state/dreamference/logs/code-index.log")).unwrap();
-    let tools = ragon_code::paths::install_bin_dir();
-    let out = f
-        .command(&["session"])
-        .env("RAGON_CODE_TOOLS_DIR", tools)
-        .env_remove("XDG_STATE_HOME")
-        .output()
-        .unwrap();
-    let diagnostic = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success() && diagnostic.contains("directory"),
-        "{diagnostic}"
-    );
-    assert!(
-        !f.repo.state_dir().join("code_index.building").exists(),
-        "#7163 C02: failed session start left a building marker: {diagnostic}"
+    known_fault(
+        "#7163 C02: failed session start left a building marker",
+        || {
+            let f = common::fixture();
+            std::fs::remove_dir_all(f.repo.scip_dir()).unwrap();
+            std::fs::remove_file(&f.graph_db).unwrap();
+            std::fs::create_dir_all(f.home.join(".local/state/dreamference/logs/code-index.log"))
+                .unwrap();
+            let tools = ragon_code::paths::install_bin_dir();
+            let out = f
+                .command(&["session"])
+                .env("RAGON_CODE_TOOLS_DIR", tools)
+                .env_remove("XDG_STATE_HOME")
+                .output()
+                .unwrap();
+            let diagnostic = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success() && diagnostic.contains("directory"),
+                "{diagnostic}"
+            );
+            assert!(
+                !f.repo.state_dir().join("code_index.building").exists(),
+                "#7163 C02: failed session start left a building marker: {diagnostic}"
+            );
+        },
     );
 }
 
