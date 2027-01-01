@@ -2097,6 +2097,55 @@ fn changed_and_recreated_documents_keep_private_permissions() {
 }
 
 #[test]
+#[ignore = "bug #5482"]
+fn undo_restores_or_explains_read_only_protection() {
+    let fx = Fixture::new();
+    let deleted = fx.folder.join("deleted.txt");
+    let changed = fx.folder.join("changed.txt");
+    fs::write(&deleted, b"document").unwrap();
+    fs::write(&changed, b"document").unwrap();
+
+    let writable = fs::metadata(&changed).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    for path in [&deleted, &changed] {
+        fs::set_permissions(path, read_only.clone()).unwrap();
+    }
+    let saved = fx.store().snapshot(None).unwrap().snapshot;
+
+    fs::set_permissions(&changed, writable.clone()).unwrap();
+    let (change_code, _, change_err) = fx.cli(&[]);
+    let changed_read_only = fs::metadata(&changed).unwrap().permissions().readonly();
+    assert!(
+        change_code == 0 || change_err.contains("There is no saved change to undo."),
+        "unexpected result for a read-only-only change: {change_err}"
+    );
+
+    #[cfg(windows)]
+    fs::set_permissions(&deleted, writable).unwrap();
+    fs::remove_file(&deleted).unwrap();
+    let (delete_code, _, delete_err) = fx.cli(&["--change", &saved.id.to_string()]);
+    assert_eq!(delete_code, 0, "stderr={delete_err}");
+    for path in [&deleted, &changed] {
+        assert_eq!(fs::read(path).unwrap(), b"document");
+    }
+    let deleted_read_only = fs::metadata(&deleted).unwrap().permissions().readonly();
+
+    #[cfg(windows)]
+    for path in [&deleted, &changed] {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    let notice = "Read-only protection is not stored for Undo.";
+    assert!(
+        (changed_read_only || change_err.contains(notice)) && (deleted_read_only || delete_err.contains(notice)),
+        "Undo must restore or explain read-only protection. Attribute change: {change_err:?}. Deleted file: {delete_err:?}"
+    );
+}
+
+#[test]
 fn root_selection_refuses_git_admin_components_before_store_creation() {
     let fx = Fixture::new();
     for name in [".git", ".GiT", "git~1", ".git. "] {
