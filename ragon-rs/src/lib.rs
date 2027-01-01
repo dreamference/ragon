@@ -1583,6 +1583,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     } else {
         args
     };
+    // A project is known only where the session's folder is: an app-server's threads name their own.
+    let folder = (!app_server).then(|| code_index::session_dir(&user_args));
+    let unsaved = without_overridden_defaults(unsaved, &codex_home, folder, &user_args).await;
     // Last, so that they come first on the command line and every other setting there wins over them.
     let args = compat_tui::with_settings(args, &unsaved);
     Ok(if app_server { with_configured_model(args, &session_model) } else { args })
@@ -1724,14 +1727,42 @@ fn browser_declaration(binary: &str, enabled: bool) -> Vec<String> {
     settings
 }
 
+/// Codex's settings for a session in `cwd`, layer by layer, with the profile that `user_args` select.
+async fn config_layers(
+    codex_home: &Path,
+    cwd: Option<PathBuf>,
+    user_args: &[String],
+    overrides: &[(String, toml::Value)],
+    mut loader: codex_config::LoaderOverrides,
+) -> anyhow::Result<codex_config::ConfigLayerStack> {
+    use codex_config::{NoopThreadConfigLoader, ProfileV2Name, loader::load_config_layers_state};
+    use codex_utils_absolute_path::AbsolutePathBuf;
+
+    if let Some(name) = option_values(user_args, &["-p", "--profile"]).last() {
+        let profile: ProfileV2Name = name.parse()?;
+        loader.user_config_path = Some(AbsolutePathBuf::resolve_path_against_base(
+            format!("{profile}.config.toml"),
+            codex_home,
+        ));
+        loader.user_config_profile = Some(profile);
+    }
+    Ok(load_config_layers_state(
+        codex_exec_server::LOCAL_FS.as_ref(),
+        codex_home,
+        cwd.map(AbsolutePathBuf::from_absolute_path).transpose()?,
+        overrides,
+        loader,
+        &NoopThreadConfigLoader,
+    )
+    .await?)
+}
+
 async fn browser_use_state(
     codex_home: &Path,
     cwd: Option<PathBuf>,
     user_args: &[String],
-    mut loader: codex_config::LoaderOverrides,
+    loader: codex_config::LoaderOverrides,
 ) -> anyhow::Result<(BrowserUse, bool)> {
-    use codex_config::{NoopThreadConfigLoader, ProfileV2Name, loader::load_config_layers_state};
-    use codex_utils_absolute_path::AbsolutePathBuf;
     use codex_utils_cli::CliConfigOverrides;
 
     let mut raw_overrides: Vec<String> = option_values(user_args, &["-c", "--config"]).map(str::to_string).collect();
@@ -1746,23 +1777,7 @@ async fn browser_use_state(
         .get("features")
         .and_then(|features| features.get("browser_use"))
         .is_some();
-    if let Some(name) = option_values(user_args, &["-p", "--profile"]).last() {
-        let profile: ProfileV2Name = name.parse()?;
-        loader.user_config_path = Some(AbsolutePathBuf::resolve_path_against_base(
-            format!("{profile}.config.toml"),
-            codex_home,
-        ));
-        loader.user_config_profile = Some(profile);
-    }
-    let stack = load_config_layers_state(
-        codex_exec_server::LOCAL_FS.as_ref(),
-        codex_home,
-        cwd.map(AbsolutePathBuf::from_absolute_path).transpose()?,
-        &overrides,
-        loader,
-        &NoopThreadConfigLoader,
-    )
-    .await?;
+    let stack = config_layers(codex_home, cwd, user_args, &overrides, loader).await?;
     let config = stack.effective_config();
     let composer = config.get("features").and_then(|features| features.get("browser_composer"))
         .and_then(toml::Value::as_bool) == Some(true);
@@ -2681,8 +2696,10 @@ pub fn configure_codex_home(
         let refused = matches!(error.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem);
         if refused && let Some((settings, withheld)) = settings_for_this_run(&existing, &updated) {
             let without = if withheld.is_empty() { String::new() } else { format!(" Not set: {}.", withheld.join(", ")) };
+            let kept = kept_off(&existing, &updated);
+            let kept = if kept.is_empty() { String::new() } else { format!(" Still off, as the file says: {}.", kept.join(", ")) };
             notice::say(&format!(
-                "ragon: {path} cannot be written, so Ragon's settings hold for this run only; hooks that are not in the file are off.{without}"
+                "ragon: {path} cannot be written, so Ragon's settings hold for this run only; hooks that are not in the file are off.{without}{kept}"
             ));
             return Ok((chosen_catalog, settings));
         }
@@ -2713,7 +2730,7 @@ fn settings_for_this_run(existing: &str, updated: &str) -> Option<(Vec<String>, 
     fn compare(old: &toml::Table, new: &toml::Table, prefix: &str, set: &mut Vec<String>, withheld: &mut Vec<String>) -> Option<()> {
         for key in old.keys().filter(|key| !new.contains_key(*key)) {
             match format!("{prefix}{key}").as_str() {
-                // Unknown to Codex; overridden on every command line (plugins.rs); off, the stricter value.
+                // Unknown to Codex; overridden on every command line (plugins.rs); off, the stricter value (`kept_off`).
                 "ragon_issuer" | "tui.pet" | "features.remote_plugin" | "features.view_image" => {}
                 name @ "model_providers.ragon.requires_openai_auth" => set.push(format!("{name}=false")),
                 _ => return None,
@@ -2746,6 +2763,66 @@ fn settings_for_this_run(existing: &str, updated: &str) -> Option<(Vec<String>, 
     let (mut set, mut withheld) = (Vec::new(), Vec::new());
     compare(&existing.parse().ok()?, &updated.parse().ok()?, "", &mut set, &mut withheld)?;
     Some((set, withheld))
+}
+
+/// The features an earlier launcher switched off in `existing` and `updated` no longer does. They stay
+/// off in a file that cannot be written: a `true` on the command line would win over a profile's and a
+/// project's own `false`.
+fn kept_off(existing: &str, updated: &str) -> Vec<String> {
+    let [old, new] = [existing, updated].map(|text| text.parse::<toml::Table>().unwrap_or_default());
+    let names = |config: &toml::Table, name: &str| config.get("features").is_some_and(|features| features.get(name).is_some());
+    ["remote_plugin", "view_image"]
+        .into_iter()
+        .filter(|name| names(&old, name) && !names(&new, name))
+        .map(|name| format!("features.{name}"))
+        .collect()
+}
+
+/// What [`updated_config_for`] adds to a file that does not name it, and never changes in one that does.
+/// `windows.sandbox` is not here: it stays on the command line, where no project can loosen it.
+const ABSENT_ONLY_DEFAULTS: [&str; 7] = [
+    "suppress_unstable_features_warning",
+    "model_providers.ragon.stream_idle_timeout_ms",
+    "mcp_servers.codex_apps.url",
+    "features.code_mode",
+    "features.enable_mcp_apps",
+    "features.guardian_approval",
+    "features.view_image",
+];
+
+/// `unsaved` ([`settings_for_this_run`]) without the defaults that the selected profile or a trusted
+/// project sets itself. Those files win over `config.toml`, but not over the command line. Settings
+/// that Codex cannot load are left as they are: Codex says what is wrong with them.
+async fn without_overridden_defaults(
+    mut unsaved: Vec<String>,
+    codex_home: &Path,
+    folder: Option<PathBuf>,
+    user_args: &[String],
+) -> Vec<String> {
+    use codex_config::ConfigLayerSource;
+
+    if unsaved.is_empty() {
+        return unsaved;
+    }
+    let user_args = user_args.split(|arg| arg == "--").next().unwrap_or_default();
+    let raw_overrides = option_values(user_args, &["-c", "--config"]).map(str::to_string).collect();
+    let Ok(overrides) = codex_utils_cli::CliConfigOverrides { raw_overrides }.parse_overrides() else {
+        return unsaved;
+    };
+    let Ok(stack) = config_layers(codex_home, folder, user_args, &overrides, Default::default()).await else {
+        return unsaved;
+    };
+    let origins = stack.origins();
+    unsaved.retain(|setting| {
+        let name = setting.split_once('=').map_or(setting.as_str(), |(name, _)| name);
+        !ABSENT_ONLY_DEFAULTS.contains(&name)
+            || !origins.iter().any(|(path, origin)| {
+                // A feature's switch may be recorded as `features.NAME.enabled`.
+                path.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                    && matches!(origin.name, ConfigLayerSource::User { profile: Some(_), .. } | ConfigLayerSource::Project { .. })
+            })
+    });
+    unsaved
 }
 
 /// Drops `features.remote_plugin = false` left by pre-0.9.11 launchers so Codex's default (`true`)
