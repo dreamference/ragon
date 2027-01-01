@@ -830,6 +830,22 @@ enum AppProbe {
     Failed,
 }
 
+impl AppProbe {
+    /// Why the app stays as it is and what to do; `None` when it may be replaced.
+    fn kept(self) -> Option<&'static str> {
+        match self {
+            Self::NotRunning => None,
+            Self::Running => Some("⚠️  The desktop app is running, so it was not updated: quit Ragon, then run `ragon update` again"),
+            Self::Failed if cfg!(windows) => Some(
+                "⚠️  The desktop app could not be looked for, so it was not updated: quit Ragon, then run `ragon update` in a terminal on the machine itself",
+            ),
+            Self::Failed => Some(
+                "⚠️  The desktop app could not be looked for, so it was not updated: quit Ragon, see that `pgrep -x Ragon` works here, then run `ragon update` again",
+            ),
+        }
+    }
+}
+
 /// Whether the desktop app is running: it is then not replaced under itself (and on Windows the
 /// installer would close it, with any `ragon update` running in one of its terminals).
 fn app_is_running() -> AppProbe {
@@ -857,8 +873,9 @@ fn said_running(windows: bool, answer: Option<(Option<i32>, String)>) -> AppProb
     match answer {
         Some((Some(0), text)) if windows && !text.contains("Ragon.exe") => AppProbe::NotRunning,
         Some((Some(0), _)) => AppProbe::Running,
-        _ if windows => AppProbe::Failed,
-        _ => AppProbe::NotRunning,
+        // `pgrep` ends with 1 when it finds nothing; with 2 or more it did not look.
+        Some((Some(1), _)) if !windows => AppProbe::NotRunning,
+        _ => AppProbe::Failed,
     }
 }
 
@@ -1925,18 +1942,13 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             may_start_setup(place, administrator, ragon_update_rollback::only_administrators_write).err()
         });
         let refused = refused.map(|why| format!("{why:#}"));
-        let probed = asset.as_ref().filter(|_| refused.is_none()).map(|_| (source.app_running)());
+        let kept = asset.as_ref().filter(|_| refused.is_none()).and_then(|_| (source.app_running)().kept());
         match asset {
             None => println!("ℹ️  release {tag} carries no desktop app for this machine; keeping the installed one"),
             Some(_) if refused.is_some() => {
                 println!("⚠️  The desktop app was not updated: {}", refused.unwrap_or_default());
             }
-            Some(_) if probed == Some(AppProbe::Running) => {
-                println!("⚠️  The desktop app is running, so it was not updated: quit Ragon, then run `ragon update` again");
-            }
-            Some(_) if probed == Some(AppProbe::Failed) => println!(
-                "⚠️  The desktop app could not be looked for, so it was not updated: quit Ragon, then run `ragon update` in a terminal on the machine itself"
-            ),
+            Some(_) if kept.is_some() => println!("{}", kept.unwrap_or_default()),
             Some(asset) => {
                 let expected = parse_sums(&String::from_utf8_lossy(&all_sums))
                     .remove(&asset)
@@ -2204,9 +2216,6 @@ fn place_plugin_mirror(staged: Option<StagedPluginMirror>) {
     }
 }
 
-const APP_UPDATE_DEFERRED: &str =
-    "⚠️  The desktop app is running or could not be looked for, so it was not updated: quit Ragon, then run `ragon update` again";
-
 /// Installs the staged desktop app, if any, records its release, and removes the work folder.
 fn finish_app(
     staged: Option<(PathBuf, PathBuf, AppRecord)>,
@@ -2242,8 +2251,10 @@ fn finish_app_with(
         }
     };
     // Silent Setup can close Desktop, including a session opened during the download.
-    if staged.extension() == Some(OsStr::new("exe")) && app_running() != AppProbe::NotRunning {
-        println!("{APP_UPDATE_DEFERRED}");
+    if staged.extension() == Some(OsStr::new("exe"))
+        && let Some(kept) = app_running().kept()
+    {
+        println!("{kept}");
         let _ = std::fs::remove_dir_all(work);
         return Ok(());
     }
@@ -3947,6 +3958,8 @@ pub(crate) mod tests {
         // `pgrep` ends with 1 when it finds nothing.
         assert_eq!(said_running(false, said(0, "4242")), AppProbe::Running);
         assert_eq!(said_running(false, said(1, "")), AppProbe::NotRunning);
+        assert_eq!(said_running(false, said(2, "")), AppProbe::Failed);
+        assert_eq!(said_running(false, None), AppProbe::Failed);
     }
 
     /// A program of this test that stands in for `pgrep` or `tasklist`.
