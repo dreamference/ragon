@@ -1005,9 +1005,17 @@ def test_behind_the_gate_the_engine_listens_on_loopback_at_the_internal_port(mon
 
 
 def _quiet_start(monkeypatch, mgr, gate_starts):
+    from dreamference.advisor.windows_service_manager import SERVICE_NAME, WindowsServiceManager
     from dreamference.hardware.hardware_telemetry import HardwareTelemetry
     from dreamference.vllm_server import psi_watchdog
 
+    def query_service(operation, tool, *args, missing_ok=False):
+        assert (operation, tool, args) == ("query", "sc.exe", ("query", SERVICE_NAME))
+        assert missing_ok
+        # The Windows Service Control Manager reports 1060 for an unregistered service.
+        return subprocess.CompletedProcess([tool, *args], 1060, "", "")
+
+    monkeypatch.setattr(WindowsServiceManager, "_run", staticmethod(query_service))
     monkeypatch.setattr(mgr, "is_docker_available", lambda: True)
     monkeypatch.setattr(mgr, "ensure_docker_image", lambda image: True)
     monkeypatch.setattr(mgr, "check_host_safety", lambda: None)
@@ -1067,7 +1075,6 @@ def _quiet_start(monkeypatch, mgr, gate_starts):
     return built, events
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4727: the fixture sees a phantom Advisor service")
 def test_server_start_starts_the_gate_before_the_engine(monkeypatch, tmp_path):
     from dreamference.advisor import serve_only
 
