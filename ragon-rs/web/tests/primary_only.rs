@@ -1419,7 +1419,6 @@ async fn an_open_socket_ends_after(name: &str, change: fn(&Path)) {
 /// A tab visiting the machine's LAN name stays open across the pairing and its periodic role check.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "bug #4690: the fixture briefly publishes a secondary role"]
 async fn an_own_interface_tab_stays_open_after_node_add() {
     use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
@@ -1446,10 +1445,13 @@ async fn an_own_interface_tab_stays_open_after_node_add() {
     let stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
     let (mut socket, _) = tokio_tungstenite::client_async(request, stream).await.unwrap();
     assert!(!server.primary.ends_tabs(true), "the local tab starts open");
-    pair(&home);
+    // Node add records the pairing without publishing a secondary role.
+    let folder = cluster_certificate::directory(&home);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(TRUST_FILE), "x").unwrap();
+    std::fs::write(folder.join(NODE_FILE), "x").unwrap();
     assert!(!server.primary.ends_tabs(true), "the pairing fixture must keep the local tab open throughout");
-    std::fs::write(home.join(".config/dreamference/node-advertise.json"), "{}").unwrap();
-    std::fs::write(cluster_certificate::directory(&home).join("paired"), "").unwrap();
+    std::fs::write(folder.join("paired"), "").unwrap();
     assert!(server.primary.closed().is_some(), "pairing is visible to the server");
     assert!(!server.primary.ends_tabs(true), "the local tab stays open on the paired machine");
     // Give the socket's periodic role check a chance to observe the completed pairing.
