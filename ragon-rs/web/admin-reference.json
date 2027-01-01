@@ -5723,6 +5723,13 @@
      "help": "",
      "helpKey": "node.group.set.members"
     },
+    "expectedMembers": {
+     "kind": "text:17501",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "node.group.set.expectedMembers"
+    },
     "sessions": {
      "kind": "int:0..64",
      "optional": true,
