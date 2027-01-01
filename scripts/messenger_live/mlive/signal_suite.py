@@ -184,7 +184,9 @@ class SignalRpc:
             if str(device.get("name") or "").startswith("Ragon")
         ]
         if len(devices) > 1:
-            raise ValueError("multiple linked devices named Ragon; cannot tell which bridge to check")
+            raise ValueError(
+                "multiple linked devices named Ragon; cannot tell which bridge to check"
+            )
         if devices:
             (device,) = devices
             self.bridge_name = str(device["name"])
