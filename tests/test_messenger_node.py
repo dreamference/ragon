@@ -262,6 +262,8 @@ def test_the_tap_waits_for_the_app_server_and_closes_its_loop():
         late = Timer(0.3, listen)
         late.start()
         with listener, AppServerTap(Path(folder) / "ragon" / "front", upstream) as tap:
+            with socket.socket(socket.AF_UNIX) as web:
+                web.connect(str(upstream))  # refused when the tap did not wait
             late.join()
             with socket.socket(socket.AF_UNIX) as client:
                 client.connect(str(tap.front))
