@@ -317,9 +317,18 @@ def test_the_stop_and_revert_receipts_find_their_release_steps(script):
         assert literal in runs[0], (job, name, literal)
 
 
+def test_the_approval_spec_gives_its_scratch_home_the_windows_sandbox():
+    # Without it every command of the spec runs with no sandbox on Windows and Read only blocks nothing.
+    spec = (E2E / "real-gate-approval.e2e.ts").read_text(encoding="utf-8")
+    launches = [rest.split("return app;")[0] for rest in spec.split("launchOverCdp(")[1:]]
+    assert len(launches) == 1
+    assert "withWindowsSandbox(home);" in launches[0]
+
+
 def test_the_windows_release_job_leaves_the_approval_spec_to_its_run_script():
-    # It has not passed on Windows yet: a fresh home there has no sandbox set up (airgapped.rs), so
-    # `Read only blocks a shell write` may be red. Add it to the job after runs/6896.ps1 has passed.
+    # It has not passed on Windows yet. Its scratch home now gets the PC's sandbox setup
+    # (e2e/windows-sandbox.ts), so a hosted runner needs `ragon sandbox setup --elevated` first.
+    # Add both to the job after runs/6896.ps1 has passed.
     steps = release_jobs()["desktop-stop-revert-windows"]["steps"]
     assert not [s for s in steps if "gate-approval" in s.get("run", "")]
     script = (ROOT / "runs" / "6896.ps1").read_text(encoding="utf-8")
