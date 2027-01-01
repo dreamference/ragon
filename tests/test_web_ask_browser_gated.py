@@ -17,12 +17,15 @@ when the release check sets the variables below; without them they skip.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import shlex
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -210,36 +213,86 @@ def test_the_chat_driver_accepts_only_a_completed_exact_answer(
         assert "did not complete with the exact answer" in run.stdout, said
 
 
-def _served_by(binary: Path, port: int) -> bool:
-    """Whether a process that runs exactly `binary` listens on `port` (Linux).
+class _AdminNode:
+    """Who listens at the Admin node's address while the browser is on it (Linux).
 
-    Read from the process, not asked of the node: its version comes from the `ragon-admin` it was
-    given. Each process's own socket table is read, so a node in a network namespace counts too.
+    Read from the processes, not asked of the node: its version comes from the `ragon-admin` it was
+    given. The run's own --reset starts the node and may start it again between two rows, so the
+    address is free before the run and is looked at all through it: whatever listens there, in this
+    test's own network namespace, must be a process that runs exactly `binary`.
     """
-    wanted = hashlib.sha256(binary.read_bytes()).digest()
-    size = binary.stat().st_size
-    for process in Path("/proc").glob("[0-9]*"):
-        try:
-            program = process / "exe"
-            if program.stat().st_size != size:
+
+    def __init__(self, binary: Path, url: str) -> None:
+        self.url, parts = url, urlsplit(url)
+        self.port = parts.port or 80
+        hosts = {item[4][0] for item in socket.getaddrinfo(parts.hostname, self.port)}
+        self.hosts = {ipaddress.ip_address(host) for host in hosts}
+        self.wanted = hashlib.sha256(binary.read_bytes()).digest()
+        self.known: dict[tuple[int, int, int, int], bool] = {}
+        self.foreign = self.watched = False
+        self.ended = threading.Event()
+        self.watch = threading.Thread(target=self._watch, daemon=True)
+
+    def _sockets(self) -> set[str]:
+        """The sockets that listen at the node's address."""
+        found = set()
+        for table in ("tcp", "tcp6"):
+            for line in Path("/proc/self/net", table).read_text().splitlines()[1:]:
+                # column 1 is address:port in hexadecimal, 3 the state (0A: listening), 9 the socket
+                row = line.split()
+                packed, _, port = row[1].rpartition(":")
+                if row[3] != "0A" or int(port, 16) != self.port:
+                    continue
+                words = (int(packed[at : at + 8], 16) for at in range(0, len(packed), 8))
+                address = ipaddress.ip_address(b"".join(struct.pack("=I", w) for w in words))
+                address = getattr(address, "ipv4_mapped", None) or address
+                if address.is_unspecified or address in self.hosts:
+                    found.add(f"socket:[{row[9]}]")
+        return found
+
+    def _is_candidate(self, program: Path) -> bool:
+        file = program.stat()
+        key = (file.st_dev, file.st_ino, file.st_size, file.st_mtime_ns)
+        if key not in self.known:
+            self.known[key] = hashlib.sha256(program.read_bytes()).digest() == self.wanted
+        return self.known[key]
+
+    def look(self) -> bool:
+        """Whether the candidate listens there now; anything else that does is remembered."""
+        listening = self._sockets()
+        ours = set()
+        for process in Path("/proc").glob("[0-9]*") if listening else ():
+            try:
+                held = listening & {str(handle.readlink()) for handle in (process / "fd").iterdir()}
+                if held and self._is_candidate(process / "exe"):
+                    ours |= held
+            except OSError:  # it ended, or belongs to another account
                 continue
-            rows = [
-                line.split()
-                for table in ("tcp", "tcp6")
-                for line in (process / "net" / table).read_text().splitlines()[1:]
-            ]
-            # column 1 is address:port in hexadecimal, 3 the state (0A: listening), 9 the socket
-            listening = {
-                f"socket:[{row[9]}]"
-                for row in rows
-                if row[3] == "0A" and int(row[1].rpartition(":")[2], 16) == port
-            }
-            held = {str(handle.readlink()) for handle in (process / "fd").iterdir()}
-            if listening & held and hashlib.sha256(program.read_bytes()).digest() == wanted:
-                return True
-        except OSError:  # it ended, or belongs to another account
-            continue
-    return False
+        # one that closed while it was looked for is nobody's
+        if listening - ours and (listening - ours) & self._sockets():
+            self.foreign = True
+        return bool(ours)
+
+    def _watch(self) -> None:
+        while not self.ended.wait(0.2):
+            self.look()
+        self.watched = True  # to the end: a look that broke off proves nothing
+
+    def __enter__(self) -> _AdminNode:
+        if self._sockets():
+            pytest.fail(f"the Admin node at {self.url} was already served before the run: stop it")
+        self.watch.start()
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        self.ended.set()
+        self.watch.join()
+
+    def require_candidate(self) -> None:
+        if not self.look() or self.foreign or not self.watched:
+            pytest.fail(
+                f"the Admin node at {self.url} is not served by the candidate RAGON_E2E_RAGON"
+            )
 
 
 @pytest.mark.installed_binary
@@ -251,23 +304,29 @@ def test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path: P
         )
     assert given
     out = tmp_path / "browser.jsonl"
-    run = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "scripts/ask_conformance_run.py"),
-            *shlex.split(given),
-            "--platform",
-            "linux",
-            "--surface",
-            "browser",
-            "--out",
-            str(out),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=7200,
-        cwd=ROOT,
-    )
+    node = None
+    if os.environ.get("RAGON_RELEASE_GATE") == "1":
+        words = shlex.split(given)
+        url = words[words.index("--url") + 1]
+        node = _AdminNode(Path(os.environ["RAGON_E2E_RAGON"]), url)
+    with node or contextlib.nullcontext():
+        run = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/ask_conformance_run.py"),
+                *shlex.split(given),
+                "--platform",
+                "linux",
+                "--surface",
+                "browser",
+                "--out",
+                str(out),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=7200,
+            cwd=ROOT,
+        )
     assert out.is_file(), run.stdout[-600:] + run.stderr[-600:]
     judged = subprocess.run(
         [
@@ -283,11 +342,8 @@ def test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path: P
         cwd=ROOT,
     )
     assert judged.returncode == 0, judged.stdout[-1500:] + judged.stderr[-500:]
-    if os.environ.get("RAGON_RELEASE_GATE") == "1":
-        words = shlex.split(given)
-        url = words[words.index("--url") + 1]
-        if not _served_by(Path(os.environ["RAGON_E2E_RAGON"]), urlsplit(url).port or 80):
-            pytest.fail(f"the Admin node at {url} is not served by the candidate RAGON_E2E_RAGON")
+    if node:
+        node.require_candidate()
 
 
 @pytest.mark.installed_binary
