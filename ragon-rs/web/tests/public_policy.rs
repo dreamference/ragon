@@ -1096,3 +1096,42 @@ impl ragon_web_server::public::TurnSlots for FreeTurns {
         false
     }
 }
+
+/// The access log of the public page names what a change through the Admin REST API was: its id in the
+/// registry, never the caller's path (bug #5400).
+#[tokio::test]
+#[ignore = "bug #5400"]
+async fn the_access_log_names_every_change_of_the_admin_rest_api() {
+    let env = env("log-names", &[NAME]).await;
+    let folder = env._dir.0.join("web-public-log");
+    let calls = [
+        ("DELETE", "account/sessions", Some("clearSessions")),
+        ("POST", "access/pairings", Some("newPair")),
+        ("PATCH", "access/devices/secret-device", Some("deviceScope")),
+        ("POST", "session/step-ups", Some("stepUp")),
+        ("DELETE", "no-such/secret-device", None),
+        ("GET", "session", None),
+    ];
+    for (method, path, _) in calls {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/api/admin/v1/{path}"))
+            .header(header::HOST, NAME)
+            .header(header::ORIGIN, format!("https://{NAME}"))
+            .header(header::COOKIE, PUBLIC_COOKIE)
+            .header(header::CONTENT_TYPE, "application/json")
+            .extension(ClientAddr("203.0.113.9:40000".parse().unwrap()))
+            .body(Body::from("{}"))
+            .unwrap();
+        let app = ragon_web_server::public_log::logged(public_app(&env), folder.clone(), None, Default::default());
+        app.oneshot(request).await.unwrap();
+    }
+    let mut rows: Vec<Value> = Vec::new();
+    for entry in std::fs::read_dir(&folder).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        assert!(!text.contains("secret-device"), "{text}");
+        rows.extend(text.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()));
+    }
+    let named: Vec<Option<&str>> = rows.iter().map(|row| row["action"].as_str()).collect();
+    assert_eq!(named, calls.map(|(_, _, name)| name), "{rows:?}");
+}

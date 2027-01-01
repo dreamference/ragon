@@ -867,6 +867,105 @@ mod tests {
         assert_eq!(counts.recent(now), [1, 1]);
     }
 
+    /// The rows of one file of the log's folder.
+    fn rows_of(folder: &std::path::Path, name: &str) -> Vec<Event> {
+        fs::read_to_string(folder.join(name))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect(line))
+            .collect()
+    }
+
+    fn private_home() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        home
+    }
+
+    #[test]
+    #[ignore = "bug #5400"]
+    fn a_row_after_a_cut_one_starts_on_its_own_line() {
+        let home = private_home();
+        let time = 42 * 86400;
+        let cut = |name: &str| {
+            let mut file = fs::OpenOptions::new().append(true).open(home.path().join(name)).unwrap();
+            file.write_all(b"{\"time\":36288").unwrap();
+        };
+        let append = |event: &Event| AccessFile::open(home.path(), 42).unwrap().append(event).unwrap();
+        let mut lockout = event(time);
+        lockout.lockout = true;
+
+        append(&lockout);
+        cut("access-42.jsonl");
+        append(&lockout);
+        assert_eq!(rows_of(home.path(), "access-42.jsonl").len(), 2);
+
+        // The day's own file is full: the segment of the security events takes over.
+        let log = AccessFile::open(home.path(), 42).unwrap();
+        log.file.set_len(SEGMENT_BYTES).unwrap();
+        append(&lockout);
+        cut("access-42.recent.jsonl");
+        append(&lockout);
+        assert_eq!(rows_of(home.path(), "access-42.recent.jsonl").len(), 2);
+
+        // So is the one of the refused sign-ins: they are only counted.
+        log.directory.file("access-42.failed.jsonl").unwrap().set_len(ROUTINE_DAY_BYTES).unwrap();
+        append(&event(time));
+        cut("access-42.counts-00.recent.jsonl");
+        append(&event(time));
+        append(&event(time + 60));
+        let counted = rows_of(home.path(), "access-42.counts-00.recent.jsonl");
+        assert_eq!(counted.iter().map(|row| row.count).collect::<Vec<_>>(), [2, 1]);
+    }
+
+    #[test]
+    #[ignore = "bug #5400"]
+    fn repeated_refusals_of_a_session_share_one_row() {
+        let home = private_home();
+        let mut log = AccessFile::open(home.path(), 42).unwrap();
+        let mut row = event(42 * 86400);
+        row.account = "member".into();
+        let routes = [
+            ("/api/admin/*", "RequestRefused"),
+            ("/api/admin/run", "RequestRefused"),
+            ("/auth/logout", "RequestRefused"),
+            ("/auth/password", "WrongPassword"),
+            ("/auth/sessions/{handle}", "RequestRefused"),
+            ("/ws", "RelayRefused"),
+        ];
+        for (route, reason) in routes {
+            (row.route, row.reason, row.status) = (route.into(), Some(reason.into()), 403);
+            (0..3).for_each(|_| log.append(&row).unwrap());
+        }
+        // Another person's refusal, a lockout and what was done keep a row each.
+        row.account = "other".into();
+        log.append(&row).unwrap();
+        row.lockout = true;
+        (0..2).for_each(|_| log.append(&row).unwrap());
+        (row.lockout, row.status) = (false, 200);
+        row.route = "/auth/logout".into();
+        (0..2).for_each(|_| log.append(&row).unwrap());
+        let counts: Vec<u64> = rows_of(home.path(), "access-42.jsonl").iter().map(|row| row.count).collect();
+        assert_eq!(counts, [3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    #[ignore = "bug #5400"]
+    fn the_address_limit_keeps_its_row_after_the_failed_details_are_full() {
+        let home = private_home();
+        let mut log = AccessFile::open(home.path(), 42).unwrap();
+        log.directory.file("access-42.failed.jsonl").unwrap().set_len(ROUTINE_DAY_BYTES).unwrap();
+        let mut limit = event(42 * 86400);
+        limit.burst = true;
+        limit.account = "member".into();
+        log.append(&limit).unwrap();
+        log.append(&event(42 * 86400)).unwrap();
+        let rows = rows_of(home.path(), "access-42.jsonl");
+        assert_eq!(rows.len(), 1, "only the mark has a row of its own");
+        assert!(rows[0].burst && rows[0].account == "member");
+        assert_eq!(rows_of(home.path(), "access-42.counts-00.recent.jsonl").len(), 1);
+    }
+
     #[test]
     fn rotated_history_preserves_counts_and_distinct_actions() {
         let home = tempfile::tempdir().unwrap();

@@ -80,6 +80,31 @@ def test_log_shows_the_newest_lines_of_the_access_log_in_order(capsys) -> None:
     assert "No refused request from the internet has been logged." in capsys.readouterr().out
 
 
+CUT_ROWS = [b'{"time":', '{"time": 1, "account": "é'.encode()[:-1]]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5400: a cut last line fails the whole log")
+@NEEDS_PAGE
+@pytest.mark.parametrize("cut", CUT_ROWS)
+def test_log_shows_the_rows_before_a_cut_last_line(capsys, cut: bytes) -> None:
+    with access_log(0, "before").open("ab") as log:
+        log.write(cut)
+    access_log(1, "day-before")
+    assert run("log") == 0
+    assert shown(capsys) == ["day-before", "before"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5400: a cut last line fails the whole log")
+@pytest.mark.parametrize("cut", CUT_ROWS)
+def test_the_windows_reader_leaves_out_a_cut_last_line(monkeypatch, cut: bytes) -> None:
+    path = access_log(0, "before")
+    with path.open("ab") as log:
+        log.write(cut)
+    monkeypatch.setattr("dreamference.node.service_key.is_private_path", lambda _: True)
+    rows = remote_public_web_admin.PublicWebAdmin._windows_events(path.parent, 0)
+    assert [row["route"] for row in rows] == ["before"]
+
+
 @NEEDS_PAGE
 def test_log_removes_what_is_past_its_30_days_and_never_shows_it(capsys) -> None:
     expired = [
