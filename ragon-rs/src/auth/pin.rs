@@ -599,7 +599,7 @@ impl<'a> Authority<'a> {
         fields.is_empty().then_some(dates)
     }
 
-    fn signed_by(&self, old: &Self) -> bool {
+    fn verifies_with(&self, old: &Self) -> bool {
         rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms.all.iter().any(|algorithm| {
             algorithm.public_key_alg_id().as_ref() == old.key_algorithm
                 && algorithm.signature_alg_id().as_ref() == self.signature_algorithm
@@ -641,7 +641,7 @@ fn successor(held: &str, presented: &str) -> Option<bool> {
     Some(old.issuer_and_algorithm == new.issuer_and_algorithm
         && old.subject_key_and_extensions == new.subject_key_and_extensions
         && starts <= now && now < ends
-        && new.signed_by(&old))
+        && new.verifies_with(&old))
 }
 
 /// Whether what a node answers as its authority is one whole certificate.
