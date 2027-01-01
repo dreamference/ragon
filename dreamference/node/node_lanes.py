@@ -206,8 +206,10 @@ class NodeLanes:
                 f"{name}: serves {theirs[0]}, not {served[0]}; a run measures one model, "
                 f"so it was not used."
             )
-        their_metrics = host.metrics(url) or {}
-        their_pool = their_metrics.get("kv_pool", 0.0)
+        their_status = host.node_status(url) or {}
+        their_pool = their_status.get("kv_pool_tokens")
+        if their_pool is None:
+            return None, f"{name}: its KV capacity is unavailable, so its model server was not used."
         their_parallel, their_limit = budget(their_pool)
         return (
             {

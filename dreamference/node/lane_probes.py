@@ -13,3 +13,7 @@ class LaneProbes(Protocol):
     def metrics(self, host: str) -> dict[str, float] | None:
         """Reads the server's metrics."""
         ...
+
+    def node_status(self, host: str) -> dict[str, int] | None:
+        """Read the peer's public node status."""
+        ...
