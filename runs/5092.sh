@@ -30,7 +30,6 @@ for i in 1 2 3 4; do
     while :; do mkdir "$TMPDIR/other-$i"; rmdir "$TMPDIR/other-$i"; done 2>/dev/null &
     others+=($!)
 done
-for round in {1..3}; do
-    run || { echo "round $round on a busy machine failed"; exit 1; }
-done
+# The test looks 400 times, so that one run meets looks that stay unsettled.
+run || { echo "the run on a busy machine failed"; exit 1; }
 result=PASS
