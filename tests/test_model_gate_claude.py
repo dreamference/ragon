@@ -280,6 +280,14 @@ def test_a_tool_call_the_limit_cut_is_left_out_and_an_unreadable_one_is_an_error
     assert (status, body["error"]["type"]) == (500, "api_error")
 
 
+@pytest.mark.parametrize("message", [{"content": "Let me look."}, {"content": None}])
+def test_a_call_the_engine_dropped_as_malformed_is_an_error(gate, message):
+    gate.engine.queue(completion(message, "malformed_tool_call"))
+    status, _, body = gate.ask(tools=[TOOL])
+    assert (status, body["error"]["type"]) == (500, "api_error")
+    assert "a tool call the node cannot read" in body["error"]["message"]
+
+
 # -- the request (§3.1) ----------------------------------------------------------------------------
 
 
