@@ -463,12 +463,12 @@ fn consult_packet(
     env: &Env,
     items: &[Item],
     question: &str,
-    full: impl FnOnce() -> Option<String>,
+    full: impl FnOnce() -> Option<packet::Packet>,
     display: &mut impl FnMut(&str) -> io::Result<()>,
-) -> (Result<(Answer, String), Ended>, u128) {
+) -> (Result<(Answer, Vec<String>), Ended>, u128) {
     let (system, user) = if env.short_context {
         let system = if env.stream { crate::stream::PROMPT } else { packet::SHORT_SYSTEM_PROMPT };
-        match packet::short(system, items, question) {
+        match packet::short_packet(system, items, question) {
             Ok(user) => (system, Some(user)),
             Err(why) => return (Err(ended("skipped", why)), 0),
         }
@@ -476,8 +476,8 @@ fn consult_packet(
         (packet::SYSTEM_PROMPT, full())
     };
     let started = Instant::now();
-    let sent = user.clone().unwrap_or_default();
-    let mut result = consult(env, system, user, gate::reasoning_effort(env.effort_rule, question), display).map(|answer| (answer, sent));
+    let (user, excerpts) = user.map(|packet| (Some(packet.text), packet.excerpts)).unwrap_or_default();
+    let mut result = consult(env, system, user, gate::reasoning_effort(env.effort_rule, question), display).map(|answer| (answer, excerpts));
     // A skip counts whatever came of the question, also one pressed just before its last reply.
     if env.take_skip() {
         result = Err(skipped_by_user());
@@ -1068,7 +1068,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         let failure = if env.take_skip() { skipped_by_user() } else { Ended { in_git, ..ended("timeout", "git did not finish the diff and the ledger within the wait limit") } };
         (Err(failure), started.elapsed().as_millis())
     } else {
-        consult_packet(env, items, &question, || packet::build(&Inputs {
+        consult_packet(env, items, &question, || packet::full_packet(&Inputs {
             items, ledger: &ledger_text, diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
         }), &mut display)
     };
@@ -1082,14 +1082,15 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             let general = || (env.says_failures && !failure.user_skipped).then_some(NO_ANSWER);
             failure.notice(env).or_else(general).map(|message| json!({"systemMessage": message}).to_string())
         }
-        Ok((mut answer, sent)) => {
-            let prior = match &consult_kind {
-                Consult::Stuck { prior, .. } => prior.as_deref(),
-                _ => None,
-            };
-            // The short packet holds neither the ledger nor the diff.
+        Ok((mut answer, mut excerpts)) => {
+            if let Consult::Stuck { key, prior, .. } = &consult_kind {
+                let (command, advice) = packet::question_quotes(key, prior.as_deref(), env.short_context);
+                excerpts.push(command.into_owned());
+                excerpts.extend(advice.map(|text| text.into_owned()));
+            }
+            // Only a full packet includes the ledger and the diff.
             let (ledger, file_lines) = if env.short_context { ("", "") } else { (ledger_text.as_str(), current_diff.file_lines.as_str()) };
-            related(&mut answer, &Shown { packet: &sent, items, prior, ledger, file_lines, cwd: &cwd });
+            related(&mut answer, &Shown { excerpts: &excerpts, ledger, file_lines, cwd: &cwd });
             let advice = answer.render();
             store.record_call(&session, kind, round, "answered", millis);
             match &consult_kind {
@@ -1161,7 +1162,7 @@ pub fn ask_answer(env: &Env, question: &str, cwd: &Path, mut display: impl FnMut
     env.collect_by = env.deadline;
     let env = &env;
     let store = Store::new(&env.home);
-    let (result, millis) = consult_packet(env, &[], question, || packet::build(&Inputs {
+    let (result, millis) = consult_packet(env, &[], question, || packet::full_packet(&Inputs {
         items: &[Item::Parts { task: question.to_owned(), context: String::new() }], ledger: "", diff: &git_diff(cwd, "HEAD", env.deadline, &[&env.home], None, None).text, question, cap_chars: env.cap_chars,
     }), &mut display);
     match result {

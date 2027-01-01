@@ -63,9 +63,25 @@ fn assemble(users: &str, items: &[String], ledger: &str, diff: &str, question: &
     )
 }
 
+/// Keep the content excerpts chosen by the packet budget alongside the wire text. The labels,
+/// question template and discarded items supply no evidence for a finding.
+pub(crate) struct Packet {
+    pub text: String,
+    pub excerpts: Vec<String>,
+}
+
+fn step_content(step: &str) -> &str {
+    ["assistant: ", "context: ", "patch:\n", "$ "].iter()
+        .find_map(|prefix| step.strip_prefix(*prefix)).unwrap_or(step)
+}
+
 /// The packet: over the cap, the oldest tool outputs are cut from the middle first, then the oldest
 /// items dropped. Skip the consult if the mandatory sections alone exceed the packet budget.
 pub fn build(input: &Inputs) -> Option<String> {
+    full_packet(input).map(|packet| packet.text)
+}
+
+pub(crate) fn full_packet(input: &Inputs) -> Option<Packet> {
     use std::fmt::Write as _;
 
     let mut users = String::new();
@@ -84,16 +100,22 @@ pub fn build(input: &Inputs) -> Option<String> {
     }
     let fixed = assemble(&users, &[], input.ledger, input.diff, input.question);
     let budget = input.cap_chars.checked_sub(fixed.chars().count())?;
+    let finish = |rendered: &[String]| {
+        let text = assemble(&users, rendered, input.ledger, input.diff, input.question);
+        let excerpts = input.items.iter().filter_map(Item::task)
+            .chain(rendered.iter().map(|step| step_content(step))).map(str::to_owned).collect();
+        Packet { text, excerpts }
+    };
     let rest = || input.items.iter().filter(|item| !item.is_task() || item.context().is_some());
     for clip_to in [2_000usize, 800, 300, 100, 0] {
         if let Some(rendered) = render_within(rest().map(|item| render(item, clip_to)), budget, false) {
-            return Some(assemble(&users, &rendered, input.ledger, input.diff, input.question));
+            return Some(finish(&rendered));
         }
     }
     // Drop the oldest items in one pass by taking the longest suffix that fits.
     let mut rendered = render_within(rest().rev().map(|item| render(item, 0)), budget, true).unwrap();
     rendered.reverse();
-    Some(assemble(&users, &rendered, input.ledger, input.diff, input.question))
+    Some(finish(&rendered))
 }
 
 fn render_within(items: impl Iterator<Item = String>, mut budget: usize, allow_partial: bool) -> Option<Vec<String>> {
@@ -135,18 +157,14 @@ fn short_step(item: &Item, budget: usize) -> String {
     excerpt(&line, budget)
 }
 
+pub(crate) fn question_quotes<'a>(key: &'a str, prior: Option<&'a str>, short: bool) -> (std::borrow::Cow<'a, str>, Option<std::borrow::Cow<'a, str>>) {
+    let quote = |text, cap| if short { std::borrow::Cow::Owned(excerpt(text, cap)) } else { std::borrow::Cow::Borrowed(text) };
+    (quote(key, 320), prior.map(|text| quote(text, 640)))
+}
+
 /// Keep the generated stuck question bounded as well. Only its quoted evidence is clipped.
 pub fn stuck_question(key: &str, prior: Option<&str>, short: bool) -> String {
-    use std::borrow::Cow;
-    let quoted = |text, cap| {
-        if short {
-            Cow::Owned(excerpt(text, cap))
-        } else {
-            Cow::Borrowed(text)
-        }
-    };
-    let key = quoted(key, 320);
-    let prior = prior.map(|text| quoted(text, 640));
+    let (key, prior) = question_quotes(key, prior, short);
     match prior {
         Some(advice) => format!(
             "{QUESTION_STUCK} Your earlier advice was followed and the command `{key}` still fails. Your earlier advice was:\n{advice}\nWhat did it miss?"
@@ -158,6 +176,10 @@ pub fn stuck_question(key: &str, prior: Option<&str>, short: bool) -> String {
 /// Keep the last actual task and its last four steps. Reserve the question verbatim and a
 /// useful excerpt of every nonempty field before sharing the remaining bytes.
 pub fn short(system: &str, items: &[Item], question: &str) -> Result<String, &'static str> {
+    short_packet(system, items, question).map(|packet| packet.text)
+}
+
+pub(crate) fn short_packet(system: &str, items: &[Item], question: &str) -> Result<Packet, &'static str> {
     const TASK: &str = "## Task\n";
     const STEPS: &str = "\n\n## Last steps\n";
     const QUESTION: &str = "## Question\n";
@@ -168,7 +190,7 @@ pub fn short(system: &str, items: &[Item], question: &str) -> Result<String, &'s
         .ok_or("question exceeds short advisor packet budget")?;
     let question_block = format!("{QUESTION}{question}\n");
     if items.is_empty() {
-        return Ok(question_block);
+        return Ok(Packet { text: question_block, excerpts: Vec::new() });
     }
 
     let mut task = "";
@@ -197,16 +219,18 @@ pub fn short(system: &str, items: &[Item], question: &str) -> Result<String, &'s
     let task = excerpt(task, task_min + if steps.is_empty() { spare } else { spare / 2 });
     spare -= task.len().saturating_sub(task_min);
     let mut packet = format!("{TASK}{task}{STEPS}");
+    let mut excerpts = vec![task];
     for (i, step) in steps.iter().enumerate() {
         let minimum = step.len().min(MIN_EXCERPT);
         let line = excerpt(step, minimum + spare / (steps.len() - i));
+        excerpts.push(step_content(&line).to_owned());
         packet.push_str(&line);
         packet.push('\n');
         spare -= line.len().saturating_sub(minimum);
     }
     packet.push_str("\n\n");
     packet.push_str(&question_block);
-    Ok(packet)
+    Ok(Packet { text: packet, excerpts })
 }
 
 #[cfg(test)]
