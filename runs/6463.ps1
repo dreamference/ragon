@@ -4,8 +4,8 @@
 Invoke-IssueRun '6463' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
     $checkout = Copy-RunSource @('desktop', 'ragon-rs/web/policy.json', 'ragon-rs/web/admin-rest.json')
     foreach ($part in @(
-            @{ Folder = 'electron'; Passed = 16; Files = @('src/worktree.test.ts', 'src/worktree-start.test.ts', 'src/main-router.test.ts') },
-            @{ Folder = 'ui'; Passed = 6; Files = @('src/appWorktreeHandoff.test.tsx', 'src/appWorktreeStart.test.tsx') })) {
+            @{ Folder = 'electron'; Passed = 17; Files = @('src/worktree.test.ts', 'src/worktree-start.test.ts', 'src/main-router.test.ts') },
+            @{ Folder = 'ui'; Passed = 9; Files = @('src/appWorktreeHandoff.test.tsx', 'src/appWorktreeStart.test.tsx') })) {
         Push-Location (Join-Path $checkout "desktop/$($part.Folder)")
         try {
             Install-Js "$($part.Folder)-deps.log"

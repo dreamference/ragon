@@ -2079,9 +2079,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       notice(error);
       return false;
     });
+    if (!bound) return { linked: Promise.resolve(false) };
     const { checkout, cwd, source, sourceCwd } = start;
-    const saved = setLink(threadId, { checkout, cwd, source, sourceCwd, location: "worktree", snapshot: null });
-    return { linked: saved.then((done) => bound && done) };
+    const saved = prefsRef.current.worktreeThreads;
+    const existing = saved[threadId]?.checkout === checkout ? saved[threadId] : undefined;
+    const links = Object.fromEntries(Object.entries(saved).filter(([id, link]) => id === threadId || link.checkout !== checkout));
+    if (existing && Object.keys(links).length === Object.keys(saved).length) return { linked: Promise.resolve(true) };
+    links[threadId] = existing ?? { checkout, cwd, source, sourceCwd, location: "worktree", snapshot: null };
+    return { linked: updatePrefs({ worktreeThreads: links }) };
   };
 
   /** The chat of a start that was cut off: the one its checkout was given to, or the first one started there. Null when the server has none. */
@@ -2106,19 +2111,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const left: bridge.CutOffStart[] = [];
       for (const start of await bridge.worktrees.starts(wtSettingsRef.current.root) ?? []) {
+        let reserved = false;
+        let linked = false;
         try {
-          const known = Object.entries(prefsRef.current.worktreeThreads).find(([, link]) => link.checkout === start.checkout)?.[0];
+          await bridge.worktrees.start("resume", start.checkout);
+          reserved = true;
+          const saved = start.owner && prefsRef.current.worktreeThreads[start.owner];
+          const known = saved && saved.checkout === start.checkout ? start.owner : null;
           const chat = known ?? (await chatOfStart(start))?.id;
-          if (!chat) {
-            left.push(start);
-            continue;
-          }
-          if (known) await bridge.worktrees.bind(start.checkout, known);
-          else if (!await (await linkStart(start, chat, start.owner ?? undefined)).linked) continue;
-          await bridge.worktrees.start("linked", start.checkout);
+          if (chat) linked = await (await linkStart(start, chat, start.owner ?? undefined)).linked;
+          if (!linked) left.push(start);
         } catch (error) {
-          left.push(start);
+          if (reserved) left.push(start);
           notice(error);
+        } finally {
+          if (reserved) await bridge.worktrees.start(linked ? "linked" : "left", start.checkout).catch(notice);
         }
       }
       setCutOffStarts(left);

@@ -321,9 +321,14 @@ async function isPermanent(checkout: string): Promise<boolean | "unknown"> {
   }
 }
 
+const ownerFile = async (checkout: string) => path.resolve(checkout, printedPath(await git(checkout, ["rev-parse", "--git-path", OWNER_FILE])));
+
 /** The thread a worktree belongs to, from `codex-thread.json` (the crate's `owner`). */
 export async function owner(checkout: string): Promise<string | null> {
-  const file = path.resolve(checkout, printedPath(await git(checkout, ["rev-parse", "--git-path", OWNER_FILE])));
+  return readOwner(await ownerFile(checkout));
+}
+
+async function readOwner(file: string): Promise<string | null> {
   let record: { version?: unknown; ownerThreadId?: unknown };
   try {
     record = JSON.parse(await userFs.readText(file));
@@ -338,11 +343,31 @@ export async function owner(checkout: string): Promise<string | null> {
 /** Binds a worktree to its thread once (the crate's `bind_thread`): the same thread again is a no-op, another is refused, unless the owner is `gone`, a chat the server no longer has. */
 export async function bindThread(checkout: string, threadId: string, gone: string | null = null): Promise<void> {
   if (!threadId) throw new GitError("worktree owner thread ID cannot be empty");
-  const existing = await owner(checkout);
+  const file = await ownerFile(checkout);
+  const existing = await readOwner(file);
   if (existing === threadId) return;
-  if (existing && existing !== gone) throw new GitError(`worktree already belongs to thread ${existing}`);
-  const file = path.resolve(checkout, printedPath(await git(checkout, ["rev-parse", "--git-path", OWNER_FILE])));
-  if (existing) await userFs.removeFile(file);
+  if (existing) {
+    if (existing !== gone) throw new GitError(`worktree already belongs to thread ${existing}`);
+    const lockPath = file + ".lock";
+    await recoverWorktreeLock(lockPath, "ragon-owner");
+    const { lock, marker } = await worktreeLock(lockPath, "ragon-owner");
+    let installed = false;
+    try {
+      const current = await readOwner(file);
+      if (current === threadId) return;
+      if (current !== gone) throw new GitError("worktree was concurrently assigned to another thread");
+      await lock.writeFile(JSON.stringify({ version: 1, ownerThreadId: threadId }));
+      await lock.sync();
+      await lock.close();
+      await fs.rename(lockPath, file);
+      installed = true;
+    } finally {
+      await lock.close();
+      if (!installed) await fs.rm(lockPath, { force: true });
+      await fs.rm(marker, { force: true });
+    }
+    return;
+  }
   // One name per bind, not per process: two binds at once (two windows) must not write each other's file.
   const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
   await userFs.writeText(temporary, JSON.stringify({ version: 1, ownerThreadId: threadId }));
@@ -351,7 +376,7 @@ export async function bindThread(checkout: string, threadId: string, gone: strin
   } catch (error) {
     // No answer says nothing of another thread.
     if (error instanceof userFs.UserFsTimeout) throw error;
-    if ((error as NodeJS.ErrnoException).code === "EEXIST" && (await owner(checkout)) === threadId) return;
+    if ((error as NodeJS.ErrnoException).code === "EEXIST" && (await readOwner(file)) === threadId) return;
     throw new GitError("worktree was concurrently assigned to another thread");
   } finally {
     await userFs.removeFile(temporary);
@@ -829,11 +854,14 @@ export async function ignoredCount(checkout: string) {
   return (await ignoredNames(checkout, "--exclude-standard")).length;
 }
 
-// A hard link proves ownership even if Git has since replaced index.lock.
-async function recoverHandoffLock(checkout: string, admin: string) {
-  const lockPath = path.join(admin, "index.lock");
+type WorktreeLockPrefix = "ragon-index" | "ragon-owner";
+
+// The hard link proves that an interrupted operation still owns the lock file.
+async function recoverWorktreeLock(lockPath: string, prefix: WorktreeLockPrefix, checkout?: string) {
+  const admin = path.dirname(lockPath);
+  const pattern = new RegExp(String.raw`^(${prefix}-(\d+)-[a-f0-9-]+)(?:\.recover-(\d+))?$`);
   for (const file of await fs.readdir(admin)) {
-    const match = /^(ragon-index-(\d+)-[a-f0-9-]+)(?:\.recover-(\d+))?$/.exec(file);
+    const match = pattern.exec(file);
     if (!match) continue;
     try { process.kill(Number(match[3] ?? match[2]), 0); continue; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue; }
@@ -849,7 +877,7 @@ async function recoverHandoffLock(checkout: string, admin: string) {
     });
     if (old.isFile() && old.ino !== 0n && old.ino === lock?.ino && old.dev === lock.dev) {
       const receipt = marker + ".path";
-      if (await userFs.lstatOrNull(receipt)) {
+      if (checkout && await userFs.lstatOrNull(receipt)) {
         const relative = await fs.readFile(receipt, "utf8");
         if (path.basename(relative) !== "." + name || path.isAbsolute(relative) || relative.split(path.sep).some(p => !p || p === ".." || p === "." || p.toLowerCase() === ".git"))
           throw new GitError("Cannot read the interrupted handoff’s temporary path.");
@@ -859,15 +887,16 @@ async function recoverHandoffLock(checkout: string, admin: string) {
       }
       await fs.unlink(lockPath);
     }
-    await fs.rm(marker + ".path", { force: true });
-    await fs.rm(marker + ".next", { force: true });
+    if (checkout) {
+      await fs.rm(marker + ".path", { force: true });
+      await fs.rm(marker + ".next", { force: true });
+    }
     await fs.unlink(claim);
   }
 }
 
-async function handoffIndexLock(admin: string) {
-  const lockPath = path.join(admin, "index.lock");
-  const marker = path.join(admin, `ragon-index-${process.pid}-${crypto.randomUUID()}`);
+async function worktreeLock(lockPath: string, prefix: WorktreeLockPrefix) {
+  const marker = path.join(path.dirname(lockPath), `${prefix}-${process.pid}-${crypto.randomUUID()}`);
   const lock = await fs.open(marker, "wx", 0o600);
   try { await fs.link(marker, lockPath); }
   catch (error) { await lock.close(); await fs.unlink(marker); throw error; }
@@ -923,7 +952,8 @@ export async function handOff(direction: "toLocal" | "toWorktree", worktree: str
   }
   const relative = path.relative(source, sourceCwd);
   if (target) {
-    await recoverHandoffLock(target, printedPath(await git(target, ["rev-parse", "--absolute-git-dir"])));
+    const admin = printedPath(await git(target, ["rev-parse", "--absolute-git-dir"]));
+    await recoverWorktreeLock(path.join(admin, "index.lock"), "ragon-index", target);
     await checkFolder(target, relative);
   }
   const included = await includedIgnoredFiles(from, true);
@@ -946,7 +976,7 @@ export async function handOff(direction: "toLocal" | "toWorktree", worktree: str
     const destIndex = path.join(destAdmin, "index");
     const prepared = destIndex + "." + crypto.randomUUID();
     const lockPath = destIndex + ".lock";
-    const { lock, marker } = await handoffIndexLock(destAdmin);
+    const { lock, marker } = await worktreeLock(lockPath, "ragon-index");
     let keptFolder: string | null = null;
     let installed = false;
     try {
