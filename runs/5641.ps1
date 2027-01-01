@@ -1,15 +1,35 @@
 # est_minutes=3 needs=none platform=windows scope=platform-specific kit=none tools=npm.cmd,tar
-# RUN_5641_MAPPED_ROOT names a writable fixture directory on a mapped SMB drive.
+# RUN_5641_MAPPED_ROOT may name a writable directory on a mapped SMB drive. Without it the run maps
+# a free letter to this machine's own administrative share and removes it. That needs an elevated account:
+# without one and without the variable the run says TOOLS-MISSING and exits 75.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
+# A box that cannot make the fixture is not a fault of the product: exit 75, not FAIL.
+if (!$env:RUN_5641_MAPPED_ROOT -and
+    !([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Output 'TOOLS-MISSING elevated-account-or-RUN_5641_MAPPED_ROOT'
+    exit 75
+}
 Invoke-IssueRun '5641' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
-    $mappedRoot = $env:RUN_5641_MAPPED_ROOT
-    if ($mappedRoot -notmatch '^[A-Za-z]:\\' -or
-        !(Test-Path -LiteralPath $mappedRoot -PathType Container)) {
-        throw 'RUN_5641_MAPPED_ROOT must be a writable directory on a mapped drive'
-    }
     $checkout = Copy-RunSource @('desktop', 'ragon-rs/web/policy.json', 'ragon-rs/web/admin-rest.json')
-    $mappedFixture = New-Item -ItemType Directory -Path (Join-Path $mappedRoot "ragon-5641-$([guid]::NewGuid())")
+    $mappedRoot = $env:RUN_5641_MAPPED_ROOT
+    $ownDrive = $null
+    $mappedFixture = $null
     try {
+        if (!$mappedRoot) {
+            $used = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1) })
+            $letter = 'Z', 'Y', 'X', 'W', 'V' | Where-Object { $used -notcontains $_ } | Select-Object -First 1
+            if (!$letter) { throw 'No free drive letter for the mapped-share fixture' }
+            $share = '\\localhost\' + $fixture.Substring(0, 1) + '$'
+            Invoke-Logged 'map-drive.log' net.exe @('use', "${letter}:", $share, '/persistent:no')
+            $ownDrive = "${letter}:"
+            $mappedRoot = $ownDrive + $fixture.Substring(2)
+        }
+        if ($mappedRoot -notmatch '^[A-Za-z]:\\' -or
+            !(Test-Path -LiteralPath $mappedRoot -PathType Container)) {
+            throw 'The mapped-share fixture must be a writable directory on a mapped drive'
+        }
+        $mappedFixture = New-Item -ItemType Directory -Path (Join-Path $mappedRoot "ragon-5641-$([guid]::NewGuid())")
         $env:RUN_5641_MAPPED_FILE = Join-Path $mappedFixture.FullName 'notes.txt'
         Set-Content -LiteralPath $env:RUN_5641_MAPPED_FILE -Value 'before'
         Push-Location (Join-Path $checkout 'desktop/electron')
@@ -24,6 +44,10 @@ Invoke-IssueRun '5641' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
             Pop-Location
         }
     } finally {
-        Remove-Item -LiteralPath $mappedFixture.FullName -Recurse -Force
+        try {
+            if ($mappedFixture) { Remove-Item -LiteralPath $mappedFixture.FullName -Recurse -Force }
+        } finally {
+            if ($ownDrive) { Invoke-Logged 'unmap-drive.log' net.exe @('use', $ownDrive, '/delete', '/y') }
+        }
     }
 }
