@@ -1392,7 +1392,7 @@ pub fn execute(
             let out = tri!(runner.run(&spec));
             let mut ok = out.exit == Some(0) && !out.timed_out;
             let mut tail = tail_of(&out.output, 15, 1500).0;
-            if !ok && sub == "check" && !out.timed_out && !parse_findings(&out.output).is_empty() {
+            if sub == "check" && out.exit == Some(1) && !out.timed_out && !parse_findings(&out.output).is_empty() {
                 // Only findings the edit introduced fail the gate: compare with the files at HEAD.
                 let base: Result<Vec<_>, String> = py.iter().map(|p| ruff_baseline(runner, env, dir, &ruff, p)).collect();
                 match base.map(|base| introduced_findings(&out.output, &base.concat())) {
@@ -2550,7 +2550,8 @@ pub(crate) mod tests {
     #[test]
     fn pytest_prompt_uses_the_acceptance_interpreter() {
         let (world, _, _) = repository("pytest prompt", &[], |main| {
-            put(main, ".venv/bin/python", "");
+            let python = if cfg!(windows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" };
+            put(main, python, "");
         });
         let req = request(&world.wt, "T1");
         let accept = RunTestRequest {
@@ -3632,21 +3633,35 @@ pub(crate) mod tests {
     #[ignore = "needs a built ragon: runs/6128.sh and runs/6128.ps1 name one"]
     fn the_findings_at_head_come_through_the_real_sandbox() {
         let (w, mut env, _) = repository("sandbox", &[], |main| {
-            put(main, "src/b.py", "src/b.py:3:1: E501 of head\n");
+            let committed = if cfg!(windows) { "import os\n" } else { "src/b.py:3:1: E501 of head\n" };
+            put(main, "src/b.py", committed);
         });
-        put(&w.wt, "src/b.py", "src/b.py:3:1: F401 of the edit\n");
+        let edited = if cfg!(windows) { "import sys\n" } else { "src/b.py:3:1: F401 of the edit\n" };
+        put(&w.wt, "src/b.py", edited);
         env.ragon_bin = std::env::var("DREAMFERENCE_DELEGATE_RAGON").expect("a built ragon");
         sandbox_check(&crate::exec::SystemRunner, &env.ragon_bin, &w.wt).unwrap();
         let ruff = if cfg!(windows) {
-            put(&w.wt, "ruff.cmd", "@findstr \"^\"\r\n");
-            w.wt.join("ruff.cmd").display().to_string().replace(r"\\?\", "")
+            let main = crate::exec::main_checkout(&w.wt).unwrap();
+            let scripts = main.join(".venv/Scripts");
+            std::fs::create_dir_all(&scripts).unwrap();
+            let installed = std::env::var_os("RUN_6128_RUFF").expect("a native Ruff executable");
+            let project_ruff = scripts.join("ruff.exe");
+            std::fs::copy(installed, &project_ruff).unwrap();
+            let chosen = venv_tool(&w.wt, "ruff");
+            assert_eq!(chosen, crate::copy::plain(&project_ruff));
+            chosen
         } else {
             put(&w.wt, "check", "cat\n");
             "/bin/sh".to_string()
         };
         let found = ruff_baseline(&crate::exec::SystemRunner, &env, &w.wt, &ruff, "src/b.py").unwrap();
         let found: Vec<String> = found.into_iter().map(|(key, _)| key).collect();
-        assert_eq!(found, ["src/b.py:E501 of head"]);
+        if cfg!(windows) {
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains("F401") && found[0].contains("`os`"), "{found:?}");
+        } else {
+            assert_eq!(found, ["src/b.py:E501 of head"]);
+        }
     }
 
     #[cfg(unix)]

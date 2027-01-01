@@ -658,10 +658,10 @@ pub(crate) mod tests {
     #[test]
     fn the_tools_never_take_the_worktrees_own_interpreter() {
         let dir = scratch_worktree("rt-venv");
-        std::fs::create_dir_all(dir.join(".venv/bin")).unwrap();
-        std::fs::write(dir.join(".venv/bin/python"), "#!/bin/sh\n").unwrap();
-        std::fs::write(dir.join(".venv/bin/ruff"), "#!/bin/sh\n").unwrap();
+        let (bin, suffix) = if cfg!(windows) { (".venv/Scripts", ".exe") } else { (".venv/bin", "") };
+        std::fs::create_dir_all(dir.join(bin)).unwrap();
         for tool in ["python", "ruff"] {
+            std::fs::write(dir.join(bin).join(format!("{tool}{suffix}")), "").unwrap();
             assert!(!venv_tool(&dir, tool).starts_with(&dir.display().to_string()), "{tool}");
         }
     }

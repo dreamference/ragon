@@ -17,6 +17,8 @@ for test_name in exec::tests::on_windows_the_sandbox_is_asked_for_windows_own_pr
     task::tests::a_file_at_head_that_cannot_be_read_is_no_new_file \
     task::tests::a_ruff_that_did_not_check_the_file_at_head_gives_no_findings \
     task::tests::the_gate_does_not_pass_on_a_ruff_that_failed_at_head \
+    task::tests::the_gate_rejects_an_error_from_working_tree_ruff \
+    task::tests::venv_tool_finds_the_windows_environment \
     task::tests::the_findings_at_head_come_through_the_real_sandbox; do
     log="$RUN_EVIDENCE/6128-${test_name##*::}.log"
     cargo test --manifest-path "$fixture/source/ragon-rs/delegate/Cargo.toml" --lib -- \

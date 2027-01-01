@@ -349,18 +349,22 @@ pub fn main_checkout(worktree: &Path) -> Option<PathBuf> {
     folders.main().map(Path::to_path_buf)
 }
 
-/// The tool `name` for a worktree: the main checkout's `.venv/bin`, else the absolute path on
+/// The tool `name` for a worktree: the main checkout's virtual environment, else the absolute path on
 /// `PATH`. Never the worktree's own `.venv`: the model writes the worktree, so an interpreter
 /// there is the model's program.
 pub fn venv_tool(worktree: &Path, name: &str) -> String {
     venv_tool_for_platform(worktree, name, cfg!(windows))
 }
 
-pub(super) fn venv_tool_for_platform(worktree: &Path, name: &str, _windows: bool) -> String {
+pub(super) fn venv_tool_for_platform(worktree: &Path, name: &str, windows: bool) -> String {
     if let Some(main) = main_checkout(worktree) {
-        let path = main.join(".venv/bin").join(name);
+        let path = if windows {
+            main.join(".venv/Scripts").join(format!("{name}.exe"))
+        } else {
+            main.join(".venv/bin").join(name)
+        };
         if path.is_file() {
-            return path.display().to_string();
+            return if windows { plain(&path) } else { path.display().to_string() };
         }
     }
     // The venv folder names its interpreter `python`; on PATH it is `python3`.
