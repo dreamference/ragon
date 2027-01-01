@@ -17,7 +17,7 @@
 #
 # An engine with vision links libpng, libwebp and libjpeg-turbo (image input), so the image carries
 # libpng16-16t64, libwebpdecoder3 and libjpeg-turbo8. The HIP build has no proxygen (its HTTP front is
-# built in) and no grammar library, so it needs none of the GB10 image's proxygen libraries.
+# built in), so it needs none of the GB10 image's proxygen libraries. XGrammar is linked statically.
 #
 # python3 is here for the model gate, which runs its stdlib-only proxy in the engine's image
 # (ModelGate.run_command), as in docker/ragon-serve/Dockerfile.

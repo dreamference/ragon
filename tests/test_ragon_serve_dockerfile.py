@@ -2,8 +2,6 @@
 
 from pathlib import Path
 
-import pytest
-
 DOCKERFILE = Path(__file__).resolve().parents[1] / "docker" / "ragon-serve" / "Dockerfile"
 
 
@@ -13,7 +11,6 @@ def test_image_installs_the_vision_decoder_libraries():
         assert f"        {package} \\\n" in text
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5503: the HIP Dockerfile denies its grammar library")
 def test_hip_image_documents_its_statically_linked_grammar():
     hip = DOCKERFILE.parent.parent / "ragon-serve-hip" / "Dockerfile"
     text = hip.read_text(encoding="utf-8")
