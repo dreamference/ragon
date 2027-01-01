@@ -1,13 +1,9 @@
-#!/bin/bash
-# est_minutes=1 needs=none
-set -u
-cd "$(dirname "$0")/.." || exit 1
-python="${PYTHON:-.venv/bin/python}"
-[ -x "$python" ] || python=python3
-platform="$(uname -s | tr '[:upper:]' '[:lower:]')"
-[ "$platform" != darwin ] || platform=mac
-head="$(git rev-parse HEAD 2>/dev/null || echo "${RAGON_RUN_HEAD:-unknown}")"
-result=PASS
-"$python" -m pytest -q -p no:cacheprovider tests/test_swe_bench.py::test_stale_swe_bench_pass_is_validated_again || result=FAIL
-echo "RUN-RESULT issue=6515 result=$result platform=$platform head=$head needs=none"
-[ "$result" = PASS ]
+#!/usr/bin/env bash
+# est_minutes=3 needs=none platform=linux scope=shared kit=none tools=python3.11
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 6515 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+prepare_run_python || exit 1
+cd "$RUN_REPO"
+run_pytest 1 tests/test_swe_bench.py::test_stale_swe_bench_pass_is_validated_again
+finish_run

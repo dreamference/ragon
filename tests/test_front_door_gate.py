@@ -365,8 +365,10 @@ def silent_at_first(port):
         server.daemon_threads = True
         server.block_on_close = False
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        yield server.server_address[1]
-        server.shutdown()
+        try:
+            yield server.server_address[1]
+        finally:
+            server.shutdown()
 
 
 def test_the_gate_of_a_primary_uses_a_node_that_answers_late(
