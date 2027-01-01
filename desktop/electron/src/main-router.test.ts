@@ -14,6 +14,7 @@ import { binName } from "../e2e/node-bin";
 import { AdminForwarder, type AdminTransport } from "./admin-forward";
 import { AdminSession } from "./admin-connection";
 import { closeLocalWebSession } from "./automations";
+import { recordFlushes } from "./flush-record.testkit";
 import { SPEECH_URL } from "./voice";
 import { INCOGNITO_MARK } from "./ask";
 import { hardenedArgs } from "./git";
@@ -1412,6 +1413,26 @@ const cases = {
     })];
   },
 } satisfies Cases;
+
+it.fails.each(["a new file", "a file that is there"])("dialog/save-text over %s is on the disk, and what was there is never half written (#6353)", async (over) => {
+  const f = fixture();
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  desktop.execFile.mockImplementation(actual.execFile);
+  const file = path.join(f.home, "exported.md");
+  const other = path.join(f.home, "the same file.md");
+  if (over === "a file that is there") {
+    fs.writeFileSync(file, "the earlier export");
+    fs.linkSync(file, other);
+  }
+  desktop.saveDialog.mockResolvedValue({ canceled: false, filePath: file });
+  const watch = recordFlushes();
+  await f.handle({ type: "dialog/save-text", name: "exported.md", text: "exported" }, f.own);
+  expect(fs.readFileSync(file, "utf8")).toBe("exported");
+  watch.expectDurable(file);
+  // The old bytes were not written over.
+  if (fs.existsSync(other)) expect(fs.readFileSync(other, "utf8")).toBe("the earlier export");
+  expect(fs.readdirSync(f.home).filter((name) => name.startsWith("."))).toEqual([".ragon"]);
+});
 
 it.each(Object.entries(cases))("routes %s", async (type, scenario) => {
   const f = fixture();
