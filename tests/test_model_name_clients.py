@@ -4,7 +4,7 @@ import json
 import re
 import threading
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -193,6 +193,9 @@ class Backend:
     def __init__(self):
         self.listing = {"data": [{"id": f"catalogue/model-{uuid4().hex}"}]}
         self.delay = self.pause = 0.0
+        # What comes in pieces when there is a pause: "list" or "reply", or the "head" of one.
+        self.paused, self.step = "list", 2
+        self.moved = ""
         self.key = ""
         self.sent, self.lists = [], []
         backend = self
@@ -207,16 +210,13 @@ class Backend:
                 if backend.key and given != f"Bearer {backend.key}":
                     self.send_error(401)
                     return
+                if backend.moved:
+                    self.send_response(302)
+                    self.send_header("Location", backend.moved)
+                    self.end_headers()
+                    return
                 time.sleep(backend.delay)
-                body = json.dumps(backend.listing).encode()
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                # A paused list comes in pieces, so that no single read of it is slow.
-                step = 2 if backend.pause else len(body)
-                for at in range(0, len(body), step):
-                    self.wfile.write(body[at : at + step])
-                    time.sleep(backend.pause)
+                backend.write(self.wfile, "list", json.dumps(backend.listing).encode())
 
             def do_POST(self):
                 asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -229,10 +229,7 @@ class Backend:
                 else:
                     choice = {"message": {"content": text}, "finish_reason": "stop"}
                     body = json.dumps({"choices": [choice]}).encode()
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                backend.write(self.wfile, "reply", body)
 
             def log_message(self, *args):
                 pass
@@ -244,13 +241,23 @@ class Backend:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
 
+    def write(self, out, name, body):
+        """Answer with a body; a paused part comes in pieces, so that no single read of it is slow."""
+        head = f"HTTP/1.0 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+        for part, data in ((f"{name} head", head), (name, body)):
+            paused = self.pause and part == self.paused
+            step = self.step if paused else len(data)
+            for at in range(0, len(data), step):
+                out.write(data[at : at + step])
+                time.sleep(self.pause if paused else 0)
+
     @property
     def listed(self):
         return self.listing["data"][0]["id"]
 
 
-@pytest.fixture
-def backend():
+@contextmanager
+def _serving():
     made = Backend()
     thread = threading.Thread(target=made.server.serve_forever)
     thread.start()
@@ -258,6 +265,18 @@ def backend():
     made.server.shutdown()
     thread.join()
     made.server.server_close()
+
+
+@pytest.fixture
+def backend():
+    with _serving() as made:
+        yield made
+
+
+@pytest.fixture
+def elsewhere():
+    with _serving() as made:
+        yield made
 
 
 NAMELESS = ([None], [{}], [{"id": None}], [{"id": ""}])
@@ -295,13 +314,14 @@ def assistant(backend, monkeypatch, tmp_path):
 def test_the_assistant_asks_a_slow_model_list_once_for_each_answer(backend, assistant, monkeypatch):
     service, ask = assistant
     waits = []
-    urlopen = service.urllib.request.urlopen
+    opener = service.urllib.request.OpenerDirector
+    plain = opener.open
 
-    def recorded(request, timeout):
+    def recorded(self, request, data=None, timeout=None):
         waits.append(timeout)
-        return urlopen(request, timeout=timeout)
+        return plain(self, request, data, timeout)
 
-    monkeypatch.setattr(service.urllib.request, "urlopen", recorded)
+    monkeypatch.setattr(opener, "open", recorded)
     backend.delay = 2.2
     events = ask("de")
     assert events[-1]["type"] == "done" and "unknown" not in events[-1]
@@ -325,6 +345,44 @@ def test_the_assistant_gives_up_on_a_model_list_that_comes_in_small_pieces(
     events = ask()
     assert backend.sent == []
     assert events[-1]["type"] == "done" and events[-1]["unknown"]
+
+
+@pytest.mark.parametrize("paused", ["list head", "list", "reply head", "reply"])
+def test_the_assistant_ends_at_its_deadline_when_an_answer_comes_in_pieces(
+    backend, assistant, paused
+):
+    service, _ = assistant
+    model = service.ModelServer(f"{backend.url}/v1", "", "", "")
+    # Each piece is in time by itself; the second one after the first is not.
+    backend.paused, backend.step, backend.pause = paused, 16, 1.4
+    in_list = paused.startswith("list")
+    # What the list takes comes off the time of the reply.
+    backend.delay = 0.0 if in_list else 0.5
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        model.complete("system", "question", 5, 2.0)
+    assert 1.9 < time.monotonic() - started < 2.4
+    assert backend.sent == ([] if in_list else [backend.listed])
+
+
+def test_the_assistant_sends_no_generation_when_no_time_is_left(backend, assistant):
+    service, _ = assistant
+    model = service.ModelServer(f"{backend.url}/v1", backend.listed, "", "")
+    with pytest.raises(TimeoutError):
+        model.complete("system", "question", 5, 0.0)
+    assert backend.sent == []
+
+
+def test_the_assistant_says_so_when_the_model_server_is_gone(assistant, monkeypatch):
+    service, ask = assistant
+    served = service.ModelServer.served
+
+    def gone(self, left):
+        self.url = "http://127.0.0.1:1/v1"
+        return served(self, left)
+
+    monkeypatch.setattr(service.ModelServer, "served", gone)
+    assert ask()[-1] == {"type": "error"}
 
 
 def test_the_assistant_ends_its_stream_when_the_list_names_no_model(backend, assistant, capfd):
@@ -380,6 +438,15 @@ def test_inspect_says_why_it_probes_nothing(backend, monkeypatch, capsys):
         backend.listing = {"data": entries}
         assert "lists no model" in _inspect(backend, monkeypatch, capsys), entries
     assert backend.sent == []
+
+
+def test_inspect_does_not_follow_a_moved_model_list(backend, elsewhere, monkeypatch, capsys):
+    backend.key = "sk-ragon-example"
+    backend.moved = f"{elsewhere.url}/v1/models"
+    out = _inspect(backend, monkeypatch, capsys, key=backend.key)
+    assert backend.lists == [f"Bearer {backend.key}"]
+    assert elsewhere.lists == [] and elsewhere.sent == [] and backend.sent == []
+    assert "does not answer with a model list" in out
 
 
 def _engine(backend, key=""):
