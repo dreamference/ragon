@@ -332,6 +332,7 @@ class WeChatApi(Phone):
     def __init__(self):
         super().__init__(WeChatHandler)
         self.waiting = []
+        self.contexts = set()
 
     def say(self, text, *, user=PHONE):
         number = self.next_number()
@@ -339,6 +340,7 @@ class WeChatApi(Phone):
         message = {"message_id": number, "message_type": 1, "from_user_id": user}
         message |= {"to_user_id": self.BOT, "context_token": f"c{number}", "item_list": [item]}
         with self.changed:
+            self.contexts.add((user, message["context_token"]))
             self.waiting.append(message)
             self.changed.notify_all()
 
@@ -357,6 +359,9 @@ class WeChatHandler(PhoneHandler):
             answer = {"ret": 0, "msgs": said, "get_updates_buf": str(server.number)}
             return self.reply(200, answer)
         if self.path == "/ilink/bot/sendmessage":
+            # A message reaches the phone only in a conversation which that phone opened.
+            if (body["msg"]["to_user_id"], body["msg"]["context_token"]) not in server.contexts:
+                return self.reply(200, {"ret": -2, "errmsg": "no such conversation"})
             for item in body["msg"]["item_list"]:
                 server.got(body["msg"]["to_user_id"], item["text_item"]["text"])
         return self.reply(200, {"ret": 0})
