@@ -611,7 +611,8 @@ fn held_by(session: &Session) -> Option<HeldBy> {
         Err(err) => {
             return Some(HeldBy {
                 reason: format!("could not look for other git repositories in session {} ({err}).", session.id),
-                steps: vec![moved_hint(session).unwrap_or_else(|| "Repair what the message in brackets names.".to_string()), last],
+                steps: moved_hint(session)
+                    .map_or_else(|| vec!["Repair what the message in brackets names.".to_string(), last], |hint| vec![hint]),
             });
         }
     };
@@ -947,20 +948,24 @@ fn repository_of(session: &Session) -> PathBuf {
     session.source.clone()
 }
 
-/// What to do about a checkout git cannot read because its repository is not where it was.
+/// What to do about a checkout git cannot read because its repository is not where it was. Ends with
+/// the way out when it is nowhere: no command removes a session whose commits cannot be looked for.
 fn moved_hint(session: &Session) -> Option<String> {
     (!session.source.exists()).then(|| {
         let source = session.source.display();
-        let checkout = session.checkout.display();
-        let steps = if session.checkout.is_dir() {
-            format!("If you moved it, run git worktree repair in its new folder. If it was deleted, copy any remaining files you need from {checkout} and restore the repository from a backup before retrying")
+        let (id, checkout, home) = (&session.id, session.checkout.display(), session.home.display());
+        let (steps, copy) = if session.checkout.is_dir() {
+            (
+                format!("If you moved it, run git worktree repair in its new folder; if you have a backup, restore it at that path. Then apply the session, or remove it: ragon worktree discard {id}"),
+                format!("copy any files you need from {checkout} and "),
+            )
         } else {
-            format!(
-                "Move the original repository back to that path, or restore it there from a backup. Then run ragon worktree discard {} to keep its commits and clear the session record",
-                session.id
+            (
+                format!("Move the original repository back to that path, or restore it there from a backup. Then run ragon worktree discard {id} to keep its commits and clear the session record"),
+                String::new(),
             )
         };
-        format!("Its repository is no longer at {source}. {steps}")
+        format!("Its repository is no longer at {source}. {steps}. If the repository is gone for good, {copy}delete the folder {home}: this drops the session")
     })
 }
 
