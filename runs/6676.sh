@@ -6,7 +6,7 @@ source "${RUN_REPO:?}/runs/common.bash"
 start_run 6676 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 if [[ -n ${RUN_EXPORT:-} ]]; then
     workspace=$RUN_EXPORT/codex-rs
-    cmp "$RUN_REPO/ragon-rs/src/worktree.rs" "$workspace/ragon/src/worktree.rs"
+    diff -r "$RUN_REPO/ragon-rs/src" "$workspace/ragon/src"
 else
     export_codex
     workspace=$fixture/src/codex-rs
