@@ -106,6 +106,11 @@ of the installer.
   a box that holds nothing of a node (containers, user services, ports, advertisement); otherwise it
   refuses first and names what to remove. Last come the quick node checks. It prints one
   `AMD_LINUX_RELEASE_CHECK PASS|FAIL` line.
+  For a release, build the draft from the intended head and add `--release-version V --release-head SHA`
+  to the install check. It verifies the installed launcher's candidate stamp and prints an
+  `AMD_LINUX_RELEASE_RECEIPT` after the install, answer, and cleanup succeed. Set the repository
+  variable `AMD_LINUX_RELEASE_RECEIPT` to that line before running the publishing workflow for that
+  version and commit.
 - `scripts/amd_linux_node_gate.sh` is the node acceptance and platform quality gate, G1 to G20. Run it
   on the node after install. `--stage full` requires all twenty checks. `--stage preview` skips the
   engine and quality checks (G4-G6, G8, G15, G19, G20) and runs the node plumbing. Live checks probe
