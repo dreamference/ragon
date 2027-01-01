@@ -63,6 +63,7 @@ class Asked(NamedTuple):
     bearer: str
     status: int
     user_id: str | None
+    error: str | None
 
 
 class Primary:
@@ -81,7 +82,14 @@ class Primary:
             bearer = headers.get("authorization", "").removeprefix("Bearer ")
             said = answer[2] if isinstance(answer[2], dict) else {}
             self.asked.append(
-                Asked(method, path, bearer, answer[0], said.get("user_id") or said.get("sub"))
+                Asked(
+                    method,
+                    path,
+                    bearer,
+                    answer[0],
+                    said.get("user_id") or said.get("sub"),
+                    said.get("error"),
+                )
             )
             return answer
 
@@ -426,12 +434,28 @@ def test_a_code_that_is_denied_or_runs_out_signs_nobody_in(primary, computer, en
         primary.asked.clear()
         if end == "denied":
             drive(primary.web, "device-deny", USER_CODE=code)
+            terminal.wait_for(
+                lambda: any(
+                    poll.status == 400 and poll.error == "access_denied" for poll in polls(primary)
+                ),
+                "device denial",
+                40,
+            )
         else:
+            terminal.wait_for(
+                lambda: any(poll.status == 403 for poll in polls(primary)),
+                "pending code",
+                40,
+            )
             later = time.time() + 24 * 3600
             primary.oauth.device.clock = lambda: later
-            # The terminal asks on, as for a code still open, until its person gives up.
-            terminal.wait_for(lambda: len(polls(primary)) >= 2, "answer to the terminal", 40)
-            terminal.child.send("\x1b")
+            terminal.wait_for(
+                lambda: any(poll.status == 404 for poll in polls(primary)),
+                "expired code",
+                40,
+            )
+            if PICKER not in terminal.text():
+                terminal.child.send("\x1b")
         computer.see(terminal, PICKER)
     assert polls(primary) and all(each.status != 200 for each in polls(primary))
     assert computer.credential() is None
