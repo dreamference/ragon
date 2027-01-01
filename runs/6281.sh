@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # est_minutes=3 needs=none platform=linux,mac,spark scope=shared kit=none tools=cargo,tar
-set -eu
+set -euo pipefail
+
+for tool in cargo tar; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        printf 'BLOCKED: %s is required\n' "$tool"
+        exit 75
+    fi
+done
 
 platform=${RUN_PLATFORM:-unknown}
 head=${RUN_HEAD:-unknown}
