@@ -305,7 +305,9 @@ def test_the_paired_node_that_holds_the_backup_restores_and_stays_the_forge(
 
     def host_docker(cls, arguments, timeout):
         assert arguments[:3] == ["inspect", "--type", "container"]
-        return subprocess.CompletedProcess(arguments, 0, "host-container\ntrue\n/foreign/data\n", "")
+        return subprocess.CompletedProcess(
+            arguments, 0, "host-container\ntrue\n/foreign/data\n", ""
+        )
 
     monkeypatch.setattr(ForgeContainer, "docker", classmethod(host_docker))
     ForgeService.rebind()

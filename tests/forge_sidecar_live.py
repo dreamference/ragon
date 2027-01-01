@@ -28,8 +28,8 @@ import psutil
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
-import sidecar_conformance as sc
-from port_claims import claim_port
+import sidecar_conformance as sc  # noqa: E402
+from port_claims import claim_port  # noqa: E402
 
 SUITE = "tests/test_sidecar_conformance.py"
 READY_SECONDS = 150

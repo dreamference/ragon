@@ -17,9 +17,7 @@ LIMIT_S = 120
 def _stop_tree(process):
     """Ends the shell and the ssh-keygen that hangs under it."""
     if sys.platform == "win32":
-        subprocess.run(
-            ["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False, timeout=5
-        )
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False, timeout=5)
     else:
         os.killpg(process.pid, signal.SIGKILL)
     process.wait(timeout=5)
