@@ -628,6 +628,22 @@ mod tests {
         assert!(folders(None).is_empty());
     }
 
+    /// An empty search path would mean the folder the command runs in.
+    #[ignore = "bug #5221"]
+    #[test]
+    fn a_search_path_that_names_no_folder_in_full_is_refused() {
+        let said = |path: Option<&OsStr>| format!("{:?}", full_path_only(path));
+        for path in ["", ".", "bin"] {
+            let said = said(Some(OsStr::new(path)));
+            assert!(said.contains("PATH names no folder in full"), "{path:?}: {said}");
+        }
+        let full = std::env::temp_dir();
+        let mixed = said(Some(&std::env::join_paths([Path::new("bin"), &full]).unwrap()));
+        assert_eq!(mixed, format!("Ok({:?})", std::env::join_paths([&full]).unwrap()));
+        #[cfg(unix)]
+        assert_eq!(said(None), r#"Ok("/bin:/usr/bin")"#, "no search path at all is the system's own");
+    }
+
     #[test]
     fn a_chosen_path_is_read_where_the_program_starts() {
         let folder = std::env::temp_dir();

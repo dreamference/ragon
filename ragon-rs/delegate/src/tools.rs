@@ -655,6 +655,47 @@ pub(crate) mod tests {
         assert_eq!(none.seen.borrow().len(), 1);
     }
 
+    /// The sandbox has a search path of its own, so a bare name would be looked up again in there.
+    /// The case runs again in a process whose search path holds no program
+    /// but the git that pytest's target is checked with.
+    #[ignore = "bug #5221"]
+    #[test]
+    fn a_test_program_that_is_not_installed_is_named_and_nothing_is_started() {
+        const CASE: &str = "RAGON_MISSING_PROGRAM_CASE";
+        if let Some(dir) = std::env::var_os(CASE) {
+            let dir = Path::new(&dir);
+            let mut missing = vec![("cargo", "cargo"), ("npm", "npm")];
+            if cfg!(unix) {
+                missing.push(("pytest", "python3"));
+            }
+            for (runner, program) in missing {
+                let s = Script::new(vec![("-- true", 0, String::new()), ("-- sh", 0, "1 passed\n".into())]);
+                let said = run_test(&req(dir, runner, "a_test"), &s, "ragon").map(|ran| ran.summary);
+                let missing = format!("{program} was not found");
+                assert!(said.as_ref().is_err_and(|error| error.contains(&missing)), "{runner}: {said:?}");
+                assert_eq!(s.seen.borrow().len(), 1, "{runner}: only the sandbox was checked");
+            }
+            let no_sandbox = Script::new(vec![]);
+            let said = run_test(&req(dir, "cargo", "a_test"), &no_sandbox, "ragon").map(|ran| ran.summary);
+            assert!(said.as_ref().is_err_and(|error| error.contains("sandbox does not start")), "{said:?}");
+            return;
+        }
+        let dir = scratch_worktree("rt-missing");
+        let empty = dir.join("no-programs");
+        std::fs::create_dir(&empty).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(ragon_safegit::programs::find("git").unwrap(), empty.join("git")).unwrap();
+        let case = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--include-ignored"])
+            .arg("tools::tests::a_test_program_that_is_not_installed_is_named_and_nothing_is_started")
+            .env(CASE, &dir)
+            .env("PATH", &empty)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&case.stdout).into_owned() + &String::from_utf8_lossy(&case.stderr);
+        assert!(case.status.success() && said.contains("1 passed"), "{said}");
+    }
+
     #[test]
     fn the_tools_never_take_the_worktrees_own_interpreter() {
         let dir = scratch_worktree("rt-venv");

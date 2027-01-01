@@ -14,6 +14,8 @@
 4867 tests/test_native_service_port_conflicts.py::test_netbird_control_plane_conflict
 4901 ragon-rs/sync/tests/sync.rs::remote_delete_and_archive_are_retried_after_a_local_failure
 4909 ragon-rs/sync/tests/cli_commands.rs::enable_moves_existing_pairing_to_new_port
+5221 ragon-rs/delegate/src/tools.rs::a_test_program_that_is_not_installed_is_named_and_nothing_is_started
+5221 ragon-rs/safegit/src/programs.rs::a_search_path_that_names_no_folder_in_full_is_refused
 5400 ragon-rs/web/src/public_log.rs::restoring_counts_keeps_complete_rows_before_a_cut_last_line
 5461 ragon-web-rs/src/fetch.rs::a_short_page_about_human_checks_is_read
 4428 ragon-rs/web/src/admin/ask.rs::changing_the_model_includes_the_model_name_field_in_the_ask_reference
