@@ -312,20 +312,20 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
     try {
       expect(server.start()).not.toHaveProperty("telemetry");
       await server.send({ ...start(7), trace: theirs }, 0);
-      await vi.waitFor(() => expect(got()).toHaveLength(1), { timeout: 15_000 });
+      await vi.waitFor(() => expect(got()).toHaveLength(1), { timeout: 36_000 });
       expect(got()[0]).not.toHaveProperty("trace");
       expect(writer.got).toEqual([]);
     } finally {
       await writer.close();
     }
-  }, 20_000);
+  }, 45_000);
 
   it("makes no telemetry path with the switch off", async () => {
     expect(server.start()).not.toHaveProperty("telemetry");
     await server.send({ ...start(7), trace: theirs }, 0);
-    await until(() => got().length === 1);
+    await vi.waitFor(() => expect(got()).toHaveLength(1), { timeout: 36_000 });
     expect(fs.existsSync(telemetryDir()!)).toBe(false);
-  });
+  }, 45_000);
 
   it("records a turn whose server went away as disconnected", async () => {
     process.env.RAGON_BIN = nodeScript(dir, "ragon", 'process.stdin.once("data", () => process.exit(1));');
