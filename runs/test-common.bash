@@ -213,8 +213,7 @@ ASAR
 chmod +x node_modules/electron/dist/electron node_modules/.bin/asar
 SH
     chmod +x "$desk/bin/apt-cache" "$desk/bin/apt-get" "$desk/bin/dpkg-deb" \
-        "$desk/bin/dpkg-architecture" "$desk/bin/ldd" "$desk/bin/npm" "$desk/bin/node" \
-        "$desk/bin/id" "$desk/bin/unshare"
+        "$desk/bin/dpkg-architecture" "$desk/bin/ldd" "$desk/bin/npm" "$desk/bin/node"
     cat > "$desk/run.bash" <<'SH'
 set -euo pipefail
 source "$RUN_REPO/runs/common.bash"
