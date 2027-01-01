@@ -150,6 +150,37 @@ def test_the_tests_see_an_empty_home_and_no_model_server(tmp_path):
     assert environment["RUSTY_V8_ARCHIVE"] == "a"
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5585: cargo hands nextest a certificate override")
+@pytest.mark.skipif(os.name == "nt", reason="the runner uses POSIX flock")
+def test_the_tests_see_no_certificate_override_from_the_shell_or_from_cargo(tmp_path, monkeypatch):
+    # A certificate override makes Codex choose rustls where its TLS tests need the native client.
+    # Cargo's own OpenSSL set-up exports one to every subcommand, whatever the runner removed.
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "cargo").write_text(
+        "#!/bin/sh\nexport SSL_CERT_FILE=/usr/lib/ssl/cert.pem SSL_CERT_DIR=/usr/lib/ssl/certs\n"
+        f'[ "$1" = nextest ] && exec "{tools}/cargo-nextest" "$@"\nexit 0\n',
+        encoding="utf-8",
+    )
+    (tools / "cargo-nextest").write_text(
+        f'#!/bin/sh\necho "$*" > "{tmp_path}/called"\nenv > "{tmp_path}/seen"\n', encoding="utf-8"
+    )
+    for name in ("cargo", "cargo-nextest"):
+        (tools / name).chmod(0o755)
+    (tmp_path / "src" / "codex-rs").mkdir(parents=True)
+    monkeypatch.setattr(runner_module, "TEST_SOURCE_DIR", str(tmp_path / "src"))
+    monkeypatch.setattr(CodexTestRunner, "scoped", classmethod(lambda cls, command, cap: command))
+    monkeypatch.setenv("SSL_CERT_FILE", "/home/x/company.pem")
+    monkeypatch.setenv("CODEX_CA_CERTIFICATE", "/home/x/company.pem")
+
+    environment = CodexTestRunner.environment({}, str(tools), 6, str(tmp_path))
+    assert CodexTestRunner._run_commands({}, environment) == 0
+
+    assert (tmp_path / "called").read_text(encoding="utf-8").startswith("nextest run ")
+    seen = (tmp_path / "seen").read_text(encoding="utf-8")
+    assert re.findall(r"^(?:SSL_CERT_FILE|CODEX_CA_CERTIFICATE)=.*", seen, re.M) == []
+
+
 def test_a_run_started_over_ssh_hides_the_login_from_the_tests(tmp_path):
     # Debian's bash skips BASH_ENV when SSH_CLIENT is set and SHLVL is below 2: three shell snapshot
     # tests of codex-core failed on a run that `ssh host ragon-admin ...` had started (#5089).
