@@ -8,14 +8,16 @@ over. `tests/test_self_test_gate.py` has the killed program, and says how to run
 import multiprocessing
 import os
 import signal
+import sqlite3
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from tests.self_test_server import isolated
+from tests.self_test_server import claim, isolated, record
 from tests.test_self_test_gate import (
     TICKET,
     Node,
@@ -168,6 +170,34 @@ def test_a_crash_never_costs_a_folder_that_came_just_before_the_runs_own(
     ended = crash_and_start(node, "another makes it first", monkeypatch)
     assert ended == -signal.SIGKILL
     assert (node.folder("run-1") / "note").is_file()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7195: a pending row can remove an unrelated folder")
+def test_an_expired_pending_run_leaves_an_unowned_empty_folder(tmp_path: Path) -> None:
+    with record(tmp_path) as db:
+        db.execute("INSERT INTO runs VALUES (?, ?, ?)", ("old-run", 0, 0))
+    unrelated = tmp_path / "self-test" / "old-run"
+    unrelated.mkdir()
+
+    next_folder = claim(tmp_path, "next-run")
+
+    assert unrelated.is_dir()
+    assert next_folder.is_dir()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7195: older records have no ownership column")
+def test_a_start_accepts_a_legacy_record_without_claiming_its_folders(tmp_path: Path) -> None:
+    runs = tmp_path / "self-test"
+    unrelated = runs / "old-run"
+    unrelated.mkdir(parents=True)
+    with closing(sqlite3.connect(runs / "self-test.sqlite3")) as db, db:
+        db.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, lease_until REAL)")
+        db.execute("INSERT INTO runs VALUES (?, ?)", ("old-run", 0))
+
+    next_folder = claim(tmp_path, "next-run")
+
+    assert unrelated.is_dir()
+    assert next_folder.is_dir()
 
 
 @pytest.mark.parametrize("when", ["not made", "made"])
