@@ -144,7 +144,7 @@ Each names its test (`CT-n`, §3.8).
 - **CR-28. Who can renew what, and in which mode.**
   - **Ours (C-1 to C-10, R-1):** no internet is needed, and they renew in air-gapped mode as always.
   - **From a public authority (C-11 to C-14, C-22):** without network each look tries again, the last certificate stays in use as far as its surface allows, and CR-20 warns.
-  - **Supplied by somebody (C-15):** Ragon cannot renew it. Ragon takes a new pair into use without a restart and warns before the end as for the others. Who supplies the new pair has to be named in its row; that is open (Q-11).
+  - **Supplied by somebody (C-15):** Ragon cannot renew it. Ragon takes a new pair into use without a restart and warns before the end as for the others. Q-11 adds one exception: with the named DNS provider configured, Ragon orders the replacement itself.
   - **Air-gapped mode, page, door and Forge (C-14, C-22):** no order, no CAA check and no name lookup for them, and their listeners are closed (PUBLIC_WEB PW-55; the door's spec, PD-53). Leaving the mode opens nothing and orders nothing. An admin runs `enable`, and that looks at the certificate before the listener opens. Admin says so while the mode is on.
   - **Air-gapped mode, remote access and hooks (C-11 to C-13):** they stay open in that mode: "`/airgapped on` does nothing to the tunnel" (REMOTE_ACCESS line 173). Their renewal does not look at the mode today, so it goes on. Whether that is right is Q-10; the test for them is separate and is written to the owner's answer. [CT-14]
 
@@ -339,7 +339,7 @@ Nothing here is resolved. Each has a recommendation where there is one. Where a 
 | Q-8b | Include manually exported copies? | Yes |
 | Q-9 | The short fingerprint that a user confirms once is taken from the certificate, so it changes when the same authority is issued again, although nothing is wrong. Keep it, or take it from the key? | Keep it. The client compares keys; the text a user confirmed is not asked about again |
 | Q-10 | In air-gapped mode remote access and the messenger hooks stay open. May their public certificates (C-11 to C-13) be renewed in that mode, as they are today, although that is a call to the internet? Page, door and Forge are not part of the question: they are closed in that mode (PW-55, PD-53) | Yes, for as long as the tunnel itself stays open in that mode |
-| Q-11 | Require the service operator's renewal provider, or grant a warning-only exception for C-15? Provider/Exception. Until it is answered the row is `owed` and the gate does not pass | Provider, with the provider named in the row before the gate closes |
+| Q-11 | C-15 renews automatically with one named DNS provider. All other operators get early warning and supply a replacement. | Cloudflare is the written default for the provider. The row stays `owed` until provider failure and recovery are proven. |
 
 ### 7.2 Differences from other specs
 
