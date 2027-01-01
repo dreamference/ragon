@@ -82,7 +82,7 @@ def test_the_parser_defaults_are_the_specs(path, flag, default):
 @pytest.mark.parametrize(
     "path, flag, choices",
     [
-        (["logs"], "target", ["server", "mcp"]),
+        (["logs"], "target", ["server", "mcp", "prune"]),
         (["run"], "--compat", ["claude", "off"]),
         (["swe-bench", "run"], "--code-index", ["off", "universal", "exact"]),
         (["swe-bench", "run"], "--mask", ["off", "on"]),

@@ -516,6 +516,56 @@ def test_logs_prune_removes_oldest_closed_archives_across_components(tmp_path, m
     )
 
 
+@pytest.mark.parametrize("hook", ["diag", "server start"])
+def test_diag_and_server_start_prune_closed_logs(tmp_path, monkeypatch, hook):
+    from argparse import Namespace
+
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.node import NodeIdentity
+    from dreamference.vllm_server.model_gate import ModelGate
+    from dreamference.vllm_server.port_transition import PortTransition
+
+    class Reached(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Reached
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr("dreamference.config.log_file_sink.DIAGNOSTICS_MAX_BYTES", 4)
+    logs = tmp_path / "dreamference" / "logs"
+    logs.mkdir(parents=True)
+    closed = logs / "gate.2.log.gz"
+    closed.write_bytes(b"too large")
+    monkeypatch.setattr(NodeIdentity, "ensure", stop)
+    monkeypatch.setattr(ModelGate, "require_ports", lambda *args: None)
+    monkeypatch.setattr(PortTransition, "locked", stop)
+
+    with pytest.raises(Reached):
+        if hook == "diag":
+            DreamferenceCLIController.run_diag(str(tmp_path / "bundle.tar.gz"), [])
+        else:
+            args = Namespace(port=8000, no_gate=True)
+            DreamferenceCLIController._prepare_model_load(None, args, None, None)
+    assert not closed.exists()
+
+
+def test_logs_prune_says_when_live_logs_stay_over_budget(tmp_path, monkeypatch, capsys):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr("dreamference.config.log_file_sink.DIAGNOSTICS_MAX_BYTES", 4)
+    logs = tmp_path / "dreamference" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "engine.log").write_bytes(b"too large")
+
+    with pytest.raises(SystemExit) as result:
+        DreamferenceCLIController.run_cli(["logs", "prune"])
+    assert result.value.code == 1
+    assert (logs / "engine.log").exists()
+    assert "over budget" in capsys.readouterr().out
+
+
 def test_no_product_code_builds_its_own_log_handler():
     banned = ("logging.basicConfig", "logging.StreamHandler(", "FileHandler(")
     offenders = []
