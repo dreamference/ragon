@@ -180,7 +180,8 @@ esac
 `, { mode: 0o755 });
     const panel = () => host.querySelector('.info-panel[aria-label="Airgapped"]')?.textContent;
     await enter("/airgapped default on");
-    await vi.waitFor(() => expect(panel()).toContain("Airgapped: on for new sessions"));
+    // The first stand-in process can take longer to launch on macOS.
+    await vi.waitFor(() => expect(panel()).toContain("Airgapped: on for new sessions"), { timeout: 5_000 });
     expect(readFileSync(saved, "utf8")).toBe("on\n");
     await enter("/airgapped");
     await vi.waitFor(() => expect(panel()).toContain("the stand-in file"));

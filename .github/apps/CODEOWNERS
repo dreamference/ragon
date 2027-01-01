@@ -3973,3 +3973,4 @@
 /tests/test_as_team_syntax.py @dreamference/quality
 /runs/7183.sh @dreamference/agent
 /runs/7117.sh @dreamference/web
+/runs/7218.sh @dreamference/desktop
