@@ -760,6 +760,8 @@ def test_the_patches_stay_small():
         "0101-attached-image-warning.patch": 1_388,
         # #6424: a Windows command's piped output is read as UTF-8 by ragon-rs/pipe_text.rs.
         "0106-windows-pipe-text.patch": 2_492,
+        # #6345: bounded display-only checkpoints of a reply that is still streaming.
+        "0107-crash-reply-checkpoints.patch": 4_479,
     }.items():
         assert sizes.pop(name) <= most, name
     # Raised from 133,294, by what was needed, for growth in 0001 (1,047 bytes, #5854), 0002

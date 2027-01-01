@@ -4068,3 +4068,5 @@
 /runs/6424.ps1 @dreamference/agent
 /runs/7101.sh @dreamference/agent
 /runs/6290.sh @dreamference/nodes
+/codex-patches/0107-crash-reply-checkpoints.patch @dreamference/agent
+/codex-tests/patches/0095-tests-crash-reply.patch @dreamference/agent

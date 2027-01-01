@@ -1,0 +1,97 @@
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -112,2 +112,3 @@ use codex_protocol::dynamic_tools::DynamicToolResponse;
+ use codex_protocol::dynamic_tools::DynamicToolSpec;
++use codex_protocol::items::AgentMessageContent;
+ use codex_protocol::items::EnteredReviewModeItem;
+@@ -2321,2 +2322,62 @@ impl Session {
+ 
++    /// Saves the first 8 KiB of a streamed reply, each piece before it is shown, as a display-only
++    /// snapshot. The canonical completion replaces it by ID; the zero timestamp leaves it unfinished.
++    async fn checkpoint_assistant_reply(&self, turn: &TurnContext, msg: &EventMsg) {
++        const MAX_BYTES: usize = 8 * 1024;
++
++        if turn.history_mode != ThreadHistoryMode::Paginated {
++            return;
++        }
++        let mut pending = turn.assistant_reply_checkpoint.lock().await;
++        let (id, delta) = match msg {
++            EventMsg::ItemStarted(ItemStartedEvent {
++                item: TurnItem::AgentMessage(item),
++                started_at_ms,
++                ..
++            }) => {
++                let text = agent_message_text(item);
++                let mut item = item.clone();
++                item.phase = None;
++                item.content = vec![AgentMessageContent::Text {
++                    text: String::new(),
++                }];
++                *pending = Some(ItemCompletedEvent {
++                    thread_id: self.thread_id,
++                    turn_id: turn.sub_id.clone(),
++                    item: TurnItem::AgentMessage(item.clone()),
++                    started_at_ms: Some(*started_at_ms),
++                    completed_at_ms: 0,
++                });
++                (item.id, text)
++            }
++            EventMsg::AgentMessageContentDelta(event) => {
++                (event.item_id.clone(), event.delta.clone())
++            }
++            EventMsg::ItemCompleted(event) if matches!(event.item, TurnItem::AgentMessage(_)) => {
++                pending.take_if(|reply| reply.item.id() == event.item.id());
++                return;
++            }
++            _ => return,
++        };
++        let Some(reply) = pending.as_mut() else {
++            return;
++        };
++        let TurnItem::AgentMessage(item) = &mut reply.item else {
++            return;
++        };
++        let [AgentMessageContent::Text { text }] = item.content.as_mut_slice() else {
++            return;
++        };
++        if item.id != id || delta.is_empty() {
++            return;
++        }
++        let end = delta.floor_char_boundary(MAX_BYTES - text.len());
++        text.push_str(&delta[..end]);
++        let record = RolloutItem::EventMsg(EventMsg::ItemCompleted(reply.clone()));
++        if end < delta.len() {
++            *pending = None;
++        }
++        self.persist_rollout_items(&[record]).await;
++    }
++
+     /// Persist the event to rollout and send it to clients.
+@@ -2364,2 +2425,4 @@ impl Session {
+         }
++        self.checkpoint_assistant_reply(turn_context, &event.msg)
++            .await;
+         self.send_event_raw(event).await;
+diff --git a/codex-rs/core/src/session/review.rs b/codex-rs/core/src/session/review.rs
+--- a/codex-rs/core/src/session/review.rs
++++ b/codex-rs/core/src/session/review.rs
+@@ -189,2 +189,3 @@ pub(super) async fn spawn_review_thread(
+         turn_timing_state: Arc::new(TurnTimingState::default()),
++        assistant_reply_checkpoint: Arc::default(),
+         terminal_error: Arc::new(Mutex::new(None)),
+diff --git a/codex-rs/core/src/session/turn_context.rs b/codex-rs/core/src/session/turn_context.rs
+--- a/codex-rs/core/src/session/turn_context.rs
++++ b/codex-rs/core/src/session/turn_context.rs
+@@ -358,2 +358,3 @@ pub struct TurnContext {
+     pub(crate) turn_timing_state: Arc<TurnTimingState>,
++    pub(super) assistant_reply_checkpoint: Arc<Mutex<Option<ItemCompletedEvent>>>,
+     pub(crate) terminal_error: Arc<Mutex<Option<ErrorEvent>>>,
+@@ -719,2 +720,3 @@ impl TurnContext {
+             turn_timing_state: Arc::clone(&self.turn_timing_state),
++            assistant_reply_checkpoint: Arc::clone(&self.assistant_reply_checkpoint),
+             terminal_error: Arc::clone(&self.terminal_error),
+@@ -1035,2 +1037,3 @@ impl Session {
+             turn_timing_state: Arc::new(TurnTimingState::default()),
++            assistant_reply_checkpoint: Arc::default(),
+             terminal_error: Arc::new(Mutex::new(None)),

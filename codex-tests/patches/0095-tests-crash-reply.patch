@@ -1,0 +1,197 @@
+diff --git a/codex-rs/app-server/tests/common/test_app_server.rs b/codex-rs/app-server/tests/common/test_app_server.rs
+--- a/codex-rs/app-server/tests/common/test_app_server.rs
++++ b/codex-rs/app-server/tests/common/test_app_server.rs
+@@ -204,2 +204,6 @@ impl TestAppServer {
+ 
++    pub async fn kill_and_wait(&mut self) -> std::io::Result<()> {
++        self.process.kill().await
++    }
++
+     /// Waits for output without consuming it, for transport backpressure tests.
+diff --git a/codex-rs/app-server/tests/suite/v2/thread_resume.rs b/codex-rs/app-server/tests/suite/v2/thread_resume.rs
+--- a/codex-rs/app-server/tests/suite/v2/thread_resume.rs
++++ b/codex-rs/app-server/tests/suite/v2/thread_resume.rs
+@@ -4660,2 +4660,183 @@ async fn thread_resume_and_read_interrupt_incomplete_rollout_turn_when_thread_is
+ 
++enum ReplyEnd {
++    Crash,
++    CrashAtOnce,
++    Stop,
++    Completion,
++}
++
++#[tokio::test]
++async fn resume_after_crash_retains_visible_assistant_prefix() -> Result<()> {
++    assert_reopened_reply(ReplyEnd::Crash, "A visible reply.").await
++}
++
++#[tokio::test]
++async fn resume_after_immediate_crash_retains_every_shown_piece_and_continues() -> Result<()> {
++    assert_reopened_reply(ReplyEnd::CrashAtOnce, "A visible reply.").await
++}
++
++#[tokio::test]
++async fn reopening_after_stop_retains_visible_assistant_prefix() -> Result<()> {
++    assert_reopened_reply(ReplyEnd::Stop, "A visible reply.").await
++}
++
++#[tokio::test]
++async fn completed_reply_replaces_its_checkpoint() -> Result<()> {
++    assert_reopened_reply(ReplyEnd::Completion, "A visible reply, completed.").await
++}
++
++/// Streams a reply in two deltas, ends it, kills the server and reads the thread with a new one.
++async fn assert_reopened_reply(end: ReplyEnd, expected: &str) -> Result<()> {
++    let completed = matches!(end, ReplyEnd::Completion);
++    let follow_up = matches!(end, ReplyEnd::CrashAtOnce);
++    let (complete, completion_gate) = tokio::sync::oneshot::channel();
++    let deltas = ["A visible ", "reply."];
++    let (server, _) = start_streaming_sse_server(vec![
++        vec![
++            StreamingSseChunk {
++                gate: None,
++                body: responses::sse(vec![
++                    responses::ev_response_created("response-1"),
++                    responses::ev_message_item_added("reply-1", ""),
++                    responses::ev_output_text_delta(deltas[0]),
++                    responses::ev_output_text_delta(deltas[1]),
++                ]),
++            },
++            StreamingSseChunk {
++                gate: Some(completion_gate),
++                body: responses::sse(vec![
++                    responses::ev_assistant_message("reply-1", "A visible reply, completed."),
++                    responses::ev_completed("response-1"),
++                ]),
++            },
++        ],
++        vec![StreamingSseChunk {
++            gate: None,
++            body: responses::sse(vec![
++                responses::ev_response_created("response-2"),
++                responses::ev_assistant_message("reply-2", "Continued."),
++                responses::ev_completed("response-2"),
++            ]),
++        }],
++    ])
++    .await;
++    let home = TempDir::new()?;
++    mock_responses_config(server.uri()).write(home.path())?;
++
++    let mut mcp = TestAppServer::builder()
++        .with_codex_home(home.path())
++        .build_initialized()
++        .await?;
++    let request = mcp
++        .send_thread_start_request_with_auto_env(ThreadStartParams {
++            history_mode: Some(ThreadHistoryMode::Paginated),
++            ..Default::default()
++        })
++        .await?;
++    let ThreadStartResponse { thread, .. } =
++        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request)).await??;
++    let request = mcp
++        .send_turn_start_request(TurnStartParams {
++            thread_id: thread.id.clone(),
++            input: vec![UserInput::Text {
++                text: "Start a reply".to_string(),
++                text_elements: Vec::new(),
++            }],
++            ..Default::default()
++        })
++        .await?;
++    let TurnStartResponse { turn } =
++        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request)).await??;
++    let mut item_id = json!(null);
++    for text in deltas {
++        let delta: serde_json::Value = timeout(
++            DEFAULT_READ_TIMEOUT,
++            mcp.read_notification("item/agentMessage/delta"),
++        )
++        .await??;
++        assert_eq!(delta["turnId"], json!(turn.id));
++        assert_eq!(delta["delta"], json!(text));
++        item_id = delta["itemId"].clone();
++    }
++    match end {
++        // The stream stays silent for a while before the crash.
++        ReplyEnd::Crash => tokio::time::sleep(Duration::from_secs(3)).await,
++        // The last piece was shown a moment ago.
++        ReplyEnd::CrashAtOnce => {}
++        ReplyEnd::Stop => {
++            mcp.interrupt_turn_and_wait_for_aborted(
++                thread.id.clone(),
++                turn.id.clone(),
++                DEFAULT_READ_TIMEOUT,
++            )
++            .await?;
++        }
++        ReplyEnd::Completion => {
++            let _ = complete.send(());
++            timeout(
++                DEFAULT_READ_TIMEOUT,
++                mcp.read_stream_until_notification_message("turn/completed"),
++            )
++            .await??;
++        }
++    }
++    mcp.kill_and_wait().await?;
++    drop(mcp);
++
++    let mut reopened = TestAppServer::builder()
++        .with_codex_home(home.path())
++        .build_initialized()
++        .await?;
++    let request = reopened
++        .send_thread_read_request(ThreadReadParams {
++            thread_id: thread.id,
++            include_turns: true,
++        })
++        .await?;
++    let ThreadReadResponse { thread, .. } =
++        timeout(DEFAULT_READ_TIMEOUT, reopened.read_response(request)).await??;
++    let [reopened_turn] = thread.turns.as_slice() else {
++        anyhow::bail!("expected one turn, found {:?}", thread.turns);
++    };
++    let status = if completed {
++        TurnStatus::Completed
++    } else {
++        TurnStatus::Interrupted
++    };
++    assert_eq!(reopened_turn.id, turn.id);
++    assert_eq!(reopened_turn.status, status);
++    let replies: Vec<_> = reopened_turn
++        .items
++        .iter()
++        .filter_map(|item| match item {
++            ThreadItem::AgentMessage { id, text, .. } => Some((json!(id), text.as_str())),
++            _ => None,
++        })
++        .collect();
++    assert_eq!(replies, vec![(item_id, expected)]);
++
++    if follow_up {
++        let request = reopened
++            .send_thread_resume_request(ThreadResumeParams {
++                thread_id: thread.id.clone(),
++                ..Default::default()
++            })
++            .await?;
++        let _: ThreadResumeResponse =
++            timeout(DEFAULT_READ_TIMEOUT, reopened.read_response(request)).await??;
++        let next = reopened
++            .start_turn_and_wait_for_completion(TurnStartParams {
++                thread_id: thread.id,
++                input: vec![UserInput::Text {
++                    text: "Go on".to_string(),
++                    text_elements: Vec::new(),
++                }],
++                ..Default::default()
++            })
++            .await?;
++        assert_eq!(next.turn.status, TurnStatus::Completed);
++    }
++    Ok(())
++}
++
+ #[tokio::test]
