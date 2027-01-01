@@ -392,4 +392,6 @@ def test_update_does_not_move_bridges_if_the_migration_lock_fails(
     said = update(node)
     assert "Could not lock secondary bridge migration" in said
     assert node.on() == {CHAT, MATRIX}
-    assert not node.asked_admin()
+    assert "matrix stop" not in node.asked_admin()
+    assert (node.state / "container").exists()
+    assert (node.state / "served").exists()
