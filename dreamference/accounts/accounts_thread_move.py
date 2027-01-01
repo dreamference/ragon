@@ -477,11 +477,12 @@ class AccountsThreadMove:
         started = backup / RESTORE_STARTED
         archived = ARCHIVED in record
         # Until every check has passed, SQLite recovers copies only: a refusal writes nothing.
+        raw_state = cls._restore_state(home, root, archived=archived)
         with tempfile.TemporaryDirectory(dir=backup) as folder:
             recovered = {"home": Path(folder) / "home", "root": Path(folder) / "root"}
             cls._recover_copies(home, recovered["home"])
             cls._recover_copies(root, recovered["root"])
-            state = cls._restore_state(home, root, archived=archived)
+            state = {key: files.copy() for key, files in raw_state.items()}
             for key, copies in recovered.items():
                 state[key].update(cls._database_digests(cls._databases(copies)))
             try:
@@ -494,7 +495,9 @@ class AccountsThreadMove:
                 checkpoint = None  # an exact match for a pre-upgrade checkpoint
             else:
                 cls._verify_checkpoint(home, root, state, checkpoint, started)
-            cls._restore_verified(record, home, root, state, checkpoint, recovered["root"])
+            cls._restore_verified(
+                record, (home, root), state, checkpoint, recovered["root"], raw_state
+            )
         now = cls.manifest(home, standalone=True, archived=archived)
         if now != record["before"]["home"]:
             raise AccountsError("after the restore the owner's home differs from its manifest")
@@ -505,13 +508,14 @@ class AccountsThreadMove:
     def _restore_verified(
         cls,
         record: dict[str, Any],
-        home: Path,
-        root: Path,
+        homes: tuple[Path, Path],
         state: dict[str, dict[str, str]],
         checkpoint: dict[str, Any] | None,
         recovered: Path,
+        raw_state: dict[str, dict[str, str]],
     ) -> None:
         """Restores the homes `state` describes; `recovered` has the root's recovered databases."""
+        home, root = homes
         backup, moved = Path(record["backup"]), record["moved"]
         started = backup / RESTORE_STARTED
         # Stage on each volume. A rename or unlink is the only change to a live file.
@@ -521,10 +525,13 @@ class AccountsThreadMove:
             final = cls._stage_restore(root, backup, moved, staged, state, recovered)
             if checkpoint is not None and checkpoint["final"] != final:
                 raise AccountsError(f"{started} no longer matches the staged restore")
+            archived = ARCHIVED in record
+            if cls._restore_state(home, root, archived=archived) != raw_state:
+                raise AccountsError("one of the homes changed while it was checked")
             for top in (home, root):
                 cls._recover_journals(top)
                 cls._require_standalone(top)
-            if cls._restore_state(home, root, archived=ARCHIVED in record) != state:
+            if cls._restore_state(home, root, archived=archived) != state:
                 raise AccountsError("one of the homes changed while it was checked")
             if checkpoint is None:
                 write_json(started, {"initial": state, "final": final}, any_size=True)

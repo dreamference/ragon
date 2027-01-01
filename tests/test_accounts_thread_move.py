@@ -1896,7 +1896,6 @@ def test_a_restore_stops_when_a_database_changes_while_it_is_checked(tmp_path):
     assert not (tmp_path / "bk/restore-started").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6996: refused restore checkpoints a later WAL")
 def test_a_refused_restore_keeps_a_wal_written_after_staging(tmp_path):
     home, root = _home(tmp_path), tmp_path / "root"
     _wal(home)
