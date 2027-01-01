@@ -81,10 +81,8 @@ fn an_editor_named_without_a_folder_does_not_come_from_the_project() {
     const CASE: &str = "RAGON_EDITOR_CASE";
     const TOOL: &str = if cfg!(windows) { "tool.cmd" } else { "tool" };
     if let Some(root) = std::env::var_os(CASE) {
-        let mut h = Harness::new();
+        let mut h = Harness::with_windows_scheduler();
         h.env.editor = vec![TOOL.to_string()];
-        // Windows saves an automation only while a scheduler runs.
-        let _scheduler = ragon_automations_sched::host::acquire_instance_lock(&h.store().sidecars_root().join(".scheduler.lock")).expect("no other scheduler");
         let added = h.run(&["add", "--id", "check", "--name", "Check", "--rrule", "FREQ=DAILY;BYHOUR=8;BYMINUTE=30", "--cwd", ".", "--paused", "--prompt", "look"]);
         assert_eq!(added.exit_code, 0, "{}", added.stderr);
         let edited = h.run(&["edit", "check"]);
@@ -124,6 +122,8 @@ fn an_editor_named_without_a_folder_does_not_come_from_the_project() {
 }
 
 struct Harness {
+    // Drop the lock before removing the temporary home.
+    scheduler_lock: Option<std::fs::File>,
     _tmp: TempDir,
     pub env: Environment,
     pub repo_b: PathBuf,
@@ -158,7 +158,16 @@ impl Harness {
             system_requirements_path: Some(home.join("etc-requirements.toml")),
             airgapped: false,
         };
-        Self { _tmp: tmp, env, repo_b }
+        Self { scheduler_lock: None, _tmp: tmp, env, repo_b }
+    }
+
+    fn with_windows_scheduler() -> Self {
+        let mut h = Self::new();
+        if cfg!(windows) {
+            let path = h.store().sidecars_root().join(".scheduler.lock");
+            h.scheduler_lock = Some(ragon_automations_sched::host::acquire_instance_lock(&path).expect("no other scheduler"));
+        }
+        h
     }
 
     fn store(&self) -> AutomationStore {
@@ -235,7 +244,7 @@ fn help_and_unknown_arguments_are_strictly_checked() {
 
 #[test]
 fn add_list_show_pause_resume_rm_lifecycle() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_windows_scheduler();
     let prompt_file = h._tmp.path().join("task-prompt.md");
     std::fs::write(&prompt_file, "\u{feff}Check failing tests; end with NO_FINDINGS if clean.").unwrap();
 
@@ -454,7 +463,7 @@ fn round_trip_edit_preserves_comments_order_and_unknown_keys_byte_for_byte() {
 
 #[test]
 fn reported_upstream_bugs_stay_fixed_and_failed_edits_leave_disk_untouched() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_windows_scheduler();
 
     // #36256: creating as PAUSED saves PAUSED, never ACTIVE.
     let add_out = h.run(&[
@@ -563,7 +572,7 @@ fn reported_upstream_bugs_stay_fixed_and_failed_edits_leave_disk_untouched() {
 /// Tracker #6728: a folder the user named and that holds no automations folder is an error.
 #[test]
 fn import_from_a_missing_folder_fails() {
-    let h = Harness::new();
+    let h = Harness::with_windows_scheduler();
     let missing = h.env.home.join("no-such-folder");
     let named = h.run(&["import", "--from", missing.to_str().unwrap()]);
     assert_eq!(named.exit_code, 1, "{}{}", named.stdout, named.stderr);
@@ -576,7 +585,7 @@ fn import_from_a_missing_folder_fails() {
 
 #[test]
 fn import_copies_as_paused_leaves_original_untouched_and_is_idempotent() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_windows_scheduler();
     let up_auto = h.env.upstream_codex_home.join("automations");
 
     // Upstream automation 1: ACTIVE with memory.md and comments/unknown keys (defaults to worktree).
@@ -812,7 +821,7 @@ fn spawn_http_fixture(
 
 #[test]
 fn manual_run_requires_a_single_scheduler_admission() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_windows_scheduler();
     let marker = h._tmp.path().join("runner-invoked.txt");
     assert_eq!(
         h.run(&[
@@ -832,6 +841,7 @@ fn manual_run_requires_a_single_scheduler_admission() {
         0
     );
 
+    drop(h.scheduler_lock.take());
     h.env.runner_argv = Some(fixture_command("mark", &[marker.to_str().unwrap()]));
     // Nothing listens on port 1 and no test beside this one can be given it, so nobody admitted this request.
     let loopback = std::net::Ipv4Addr::LOCALHOST;
@@ -1325,7 +1335,7 @@ fn doctor_reads_a_requirements_switch_that_is_not_plain_true_as_off() {
 
 #[test]
 fn doctor_reports_tick_age_stale_never_invalid_requirements_and_memory() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_windows_scheduler();
 
     // 1. Fresh store with no automations: last tick is "never", exit 0.
     let fresh = h.run(&["doctor", "--json"]);
@@ -1353,6 +1363,7 @@ fn doctor_reports_tick_age_stale_never_invalid_requirements_and_memory() {
         .exit_code,
         0
     );
+    drop(h.scheduler_lock.take());
     let never_ticked = h.run(&["doctor"]);
     assert_eq!(never_ticked.exit_code, 1);
     assert!(never_ticked.stdout.contains("never ticked"));
@@ -2071,7 +2082,7 @@ fn a_former_primary_of_the_cluster_gets_no_cookie() {
 
 #[test]
 fn cli_run_uses_the_port_in_local_server_json() {
-    let h = Harness::new();
+    let h = Harness::with_windows_scheduler();
     let id = "local-job";
     // Seed the store without asking the installed node's service. This test exercises
     // the real CLI's run request against the local web server fixture.
@@ -2111,7 +2122,7 @@ fn cli_run_uses_the_port_in_local_server_json() {
 
 #[test]
 fn a_node_of_a_primary_takes_no_new_automation() {
-    let h = Harness::new();
+    let h = Harness::with_windows_scheduler();
     let config = h.env.home.join(".config/dreamference");
     std::fs::create_dir_all(&config).unwrap();
     let add = |name: &str| h.run(&["add", "--name", name, "--rrule", "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "--cwd", ".", "--prompt", "Check."]);
@@ -2196,7 +2207,7 @@ fn doctor_names_each_requirements_file_it_cannot_read() {
 
 #[test]
 fn import_ignores_only_exact_trashed_automation_id() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_windows_scheduler();
     let upstream = h.env.upstream_codex_home.join("automations");
     let offer = |id: &str| {
         let dir = upstream.join(id);
@@ -2258,7 +2269,7 @@ fn run_admits_manual_run_against_standalone_serve_without_ragon_web() {
         }
     }
 
-    let h = Harness::new();
+    let mut h = Harness::with_windows_scheduler();
     let project = h._tmp.path().join("gone");
     std::fs::create_dir(&project).unwrap();
     let added = h.run(&[
@@ -2266,6 +2277,7 @@ fn run_admits_manual_run_against_standalone_serve_without_ragon_web() {
         project.to_str().unwrap(), "--prompt", "fixture only",
     ]);
     assert_eq!(added.exit_code, 0, "{}", added.stderr);
+    drop(h.scheduler_lock.take());
     // The scheduler records the run as skipped at once: no model server and no runner are needed.
     std::fs::remove_dir(&project).unwrap();
     let requests = h.env.codex_home.join("ragon-automations/.requests");
@@ -2302,13 +2314,14 @@ fn run_admits_manual_run_against_standalone_serve_without_ragon_web() {
 
 #[test]
 fn the_command_line_manages_an_automation_from_before_the_first_identity() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_windows_scheduler();
     h.env.machine = "local".into();
     let added = h.run(&[
         "add", "--id", "local-job", "--name", "Local job", "--rrule", "FREQ=YEARLY", "--cwd", ".", "--prompt", "fixture only",
     ]);
     assert_eq!(added.exit_code, 0, "{}", added.stderr);
 
+    drop(h.scheduler_lock.take());
     // Its settings cannot be read at the first start with the identity, and can at the next one.
     std::fs::create_dir_all(h.env.home.join(".config/dreamference")).unwrap();
     std::fs::write(h.env.home.join(".config/dreamference/node-id"), "box-a\n").unwrap();
@@ -2338,13 +2351,14 @@ fn the_command_line_manages_an_automation_from_before_the_first_identity() {
     assert_eq!(paused.exit_code, 0, "{}", paused.stderr);
 }
 
-/// A harness with one automation, `local-job`.
+/// A harness with one automation, `local-job`, ready for the test to start its own scheduler.
 fn with_local_job() -> Harness {
-    let h = Harness::new();
+    let mut h = Harness::with_windows_scheduler();
     let added = h.run(&[
         "add", "--id", "local-job", "--name", "Local job", "--rrule", "FREQ=YEARLY", "--cwd", ".", "--prompt", "fixture only",
     ]);
     assert_eq!(added.exit_code, 0, "{}", added.stderr);
+    drop(h.scheduler_lock.take());
     h
 }
 
