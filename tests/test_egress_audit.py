@@ -506,7 +506,7 @@ def test_the_reply_is_read_from_the_session_file(tmp_path):
     assert TuiSession.reply_in(str(tmp_path)) == "pong"
 
 
-def interface_stand_in(tmp_path, monkeypatch, answers: bool):
+def interface_stand_in(tmp_path, monkeypatch, answers: bool, *, startup_delay: float = 0):
     """A stand-in for strace that plays the interface on the pseudo-terminal it is given."""
     pytest.importorskip("pexpect")
     pytest.importorskip("pyte")
@@ -527,6 +527,7 @@ def save():
         json.dump(record, handle)
     os.replace(pending, {str(calls)!r})
 save()
+time.sleep({startup_delay!r})
 print(">_ Ragon (v0.0.0)", flush=True)
 print("› ", end="", flush=True)
 record["typed"].append(sys.stdin.readline().strip()); save()
@@ -592,19 +593,21 @@ def test_the_interface_is_opened_prompted_and_quit_on_a_pseudo_terminal(
     assert result["destinations"] == {"127.0.0.1:8000": 3, "127.0.0.1:8767": 1}
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5212: fixture deadline expires before the composer opens")
 def test_an_interface_that_never_answers_is_stopped_and_is_not_a_pass(
     tmp_path, monkeypatch, capsys
 ):
-    calls = interface_stand_in(tmp_path, monkeypatch, answers=False)
+    calls = interface_stand_in(tmp_path, monkeypatch, answers=False, startup_delay=1.25)
     monkeypatch.setattr("dreamference.audit.egress_audit.SESSION_TIMEOUT_S", 1)
     assert EgressAudit.run(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000", tui=True) == 2
     out = capsys.readouterr().out
     assert "Egress audit: trace failed" in out and "The interface opened and took the prompt" in out
     assert EgressAudit.tui_stage == "composer"
     # Nothing is left running.
-    pid = json.loads(calls.read_text(encoding="utf-8"))["pid"]
+    call = json.loads(calls.read_text(encoding="utf-8"))
+    assert call["typed"] == ["Reply with exactly: pong"]
     with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+        os.kill(call["pid"], 0)
 
 
 def test_tui_without_its_terminal_modules_says_how_to_add_them(monkeypatch, capsys):
