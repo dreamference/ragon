@@ -3112,6 +3112,28 @@ def test_setup_output_in_the_worktree_is_there_for_the_second_job(job_node):
     assert outcomes == [(1, message), (1, message)]
 
 
+def test_setup_that_creates_an_empty_directory_is_refused_for_both_jobs(job_node):
+    from dreamference.node import NodeJob
+
+    message = "the environment's setup command changed the worktree; build into $RAGON_ENV"
+    outcomes = []
+    for job_id in ("20151002-1300-aaa", "20151002-1301-bbb"):
+        job = NodeJob.submit(
+            job_request(
+                id=job_id,
+                commit=job_node["commit"],
+                command=["bash", "-c", "printf ready > setup-output/nested/ready"],
+                setup="mkdir -p setup-output/nested",
+            ),
+            "/x",
+        )
+        code = NodeJob.execute(job["id"])
+        outcomes.append((code, NodeJob.read(job["id"]).get("note")))
+
+    assert outcomes == [(1, message), (1, message)]
+    assert not list((NodeJob.jobs_dir() / "envs").glob("*/.complete"))
+
+
 def test_a_checkout_that_is_not_clean_is_not_blamed_on_the_setup_command(job_node, tmp_path):
     """A CRLF blob under `eol=lf` is modified right after the checkout, before any setup."""
     from dreamference.node import NodeJob
