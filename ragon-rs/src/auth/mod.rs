@@ -1022,6 +1022,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
 /// The CA the readiness wait and Codex trust for an HTTPS `gate` before the first request to it
 /// (AUTH §6): the pin of the node id the gate names, else, on a node's own machine, the pin of its
 /// own id, else that machine's own CA (`~/.local/share/dreamference/tls/ca.pem`, made by its gate).
+/// When a loopback gate has not answered and this account has neither, use its pin for that name.
 /// [`secure_gate`] trusts the pin only for a node it moves from plain HTTP to HTTPS, so a host
 /// configured as HTTPS was asked with no node CA and the wait never ended (0.9.9).
 ///
@@ -1089,15 +1090,23 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
         }
         _ => None,
     };
-    let Some(path) = met
+    let path = met
         .or_else(|| named_id.as_deref().and_then(pin_of))
         .or_else(|| own_id.as_deref().filter(|_| own).and_then(pin_of))
-        .or_else(|| own_ca().filter(|_| own))
-    else {
+        .or_else(|| own_ca().filter(|_| own));
+    let local = |host: &str| {
+        host.eq_ignore_ascii_case("localhost")
+            || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.to_canonical().is_loopback())
+    };
+    let (path, node_id) = if let Some(path) = path {
+        (path, named_id.or(own_id))
+    } else if named_id.is_none() && reqwest::Url::parse(gate).ok().and_then(|url| url.host_str().map(local)) == Some(true) {
+        let Some((id, path)) = paired_primary(gate, codex_home)? else { return Ok(None) };
+        (path, Some(id))
+    } else {
         return Ok(None);
     };
     let Some(pem) = std::fs::read(&path).ok().filter(|pem| reqwest::Certificate::from_pem(pem).is_ok()) else { return Ok(None) };
-    let node_id = named_id.or(own_id);
     match &node_id {
         Some(id) if pin::is_of_door(&path) => crate::proxy::trust_door_ca(&pem, id, gate),
         _ => crate::proxy::trust_node_ca(&pem, node_id.as_deref(), gate),
@@ -1595,7 +1604,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "bug #6964"]
     async fn another_local_accounts_wait_uses_the_pin_of_its_unavailable_primary() {
         let home = tempfile::tempdir().unwrap();
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
