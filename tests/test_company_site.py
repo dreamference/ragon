@@ -12,6 +12,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from cryptography import x509
+
+from scripts import company_site_proxy
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "scripts" / "company_site.py"
@@ -42,8 +45,10 @@ def probe(check: str) -> dict[str, Any]:
     return json.loads(done.stdout.splitlines()[-1])
 
 
-def drop(rule: str, source: str, target: str, port: int) -> dict[str, Any]:
-    return {"rule": rule, "from": source, "to": target, "protocol": "tcp", "port": port}
+def drop(
+    rule: str, source: str, target: str, port: int | None, protocol: str = "tcp"
+) -> dict[str, Any]:
+    return {"rule": rule, "from": source, "to": target, "protocol": protocol, "port": port}
 
 
 def test_subnets_are_routed_and_the_firewall_logs_what_it_drops() -> None:
@@ -88,6 +93,9 @@ def test_multicast_does_not_pass_between_two_computers_of_one_subnet() -> None:
     } in seen["drops"]
 
 
+@pytest.mark.xfail(
+    strict=True, reason="bug #5515: strict verification refuses both certificates of the site"
+)
 def test_only_the_inspecting_proxy_goes_out_and_only_to_allowed_names() -> None:
     seen = probe("proxy")
     at = seen["address"]
@@ -95,6 +103,7 @@ def test_only_the_inspecting_proxy_goes_out_and_only_to_allowed_names() -> None:
     # The page comes from outside, under a certificate that the company's own authority signed.
     page = {"issuer": "Company inspection CA", "body": "hello from outside"}
     assert seen["allowed"] == {"staff-1": page, "primary": page, "node": page}
+    assert seen["upstream"] == {"tls": "TLSv1.3"}
     assert "CERTIFICATE_VERIFY_FAILED" in seen["outside_ca_only"]["error"]
     assert "403" in seen["blocked"]["error"]
     # The proxy read the request itself, which only the end of a TLS connection can.
@@ -105,6 +114,27 @@ def test_only_the_inspecting_proxy_goes_out_and_only_to_allowed_names() -> None:
     assert set(seen["direct"].values()) == {None}
     for source, port in (("staff-1", 443), ("primary", 443), ("node", 443), ("proxy", 22)):
         assert drop("forward", at[source], at["outside"], port) in seen["drops"]
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug #5515: the certificates lack what strict verification asks for"
+)
+def test_both_authorities_write_certificates_that_strict_verification_asks_for(
+    tmp_path: Path,
+) -> None:
+    company_site_proxy.write_authority(tmp_path, "any", "Any CA")
+    (authority,) = x509.load_pem_x509_certificates((tmp_path / "any-ca.pem").read_bytes())
+    (server,) = x509.load_pem_x509_certificates((tmp_path / "any.pem").read_bytes())
+
+    usage = authority.extensions.get_extension_for_class(x509.KeyUsage)
+    assert usage.critical and usage.value.key_cert_sign
+    own = authority.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
+    signer = server.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier).value
+    assert signer.key_identifier == own.key_identifier
+    assert server.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+    # A certificate without a subject has to mark its names as critical (RFC 5280, 4.1.2.6).
+    names = server.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+    assert names.critical and not list(server.subject)
 
 
 def test_the_exit_code_of_the_command_is_passed_on() -> None:

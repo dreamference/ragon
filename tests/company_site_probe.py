@@ -132,10 +132,16 @@ def multicast() -> dict[str, Any]:
     return {"address": ADDRESS, "heard": heard.splitlines(), "drops": drops(1, "udp")}
 
 
+def strict(authority: str) -> ssl.SSLContext:
+    """Trust only the authority in that file, as strictly as Python 3.13 does without being asked."""
+    trust = ssl.create_default_context(cafile=authority)
+    trust.verify_flags |= ssl.VERIFY_X509_STRICT
+    return trust
+
+
 def fetch(host: str, authority: str) -> None:
     """Ask the proxy for https://HOST/hello, trusting only the certificate authority in that file."""
-    trust = ssl.create_default_context(cafile=authority)
-    link = http.client.HTTPSConnection(*site.PROXY, timeout=10, context=trust)
+    link = http.client.HTTPSConnection(*site.PROXY, timeout=10, context=strict(authority))
     link.set_tunnel(host, 443)
     try:
         link.request("GET", "/hello")
@@ -145,10 +151,73 @@ def fetch(host: str, authority: str) -> None:
         print(json.dumps({"error": str(error)}))
 
 
-def fetched(part: str, host: str, authority: Path) -> dict[str, str]:
-    command = inside(part, "fetch", host, str(authority))
+def greet(host: str, authority: str) -> None:
+    """Open TLS straight to the web server outside, which only the proxy's part may do."""
+    try:
+        with (
+            socket.create_connection((ADDRESS["outside"], 443), 10) as link,
+            strict(authority).wrap_socket(link, server_hostname=host) as tls,
+        ):
+            print(json.dumps({"tls": tls.version()}))
+    except OSError as error:
+        print(json.dumps({"error": str(error)}))
+
+
+def leave(host: str, authority: str) -> None:
+    """Have the proxy open HOST, and go away without a request."""
+    link = http.client.HTTPSConnection(*site.PROXY, timeout=10, context=strict(authority))
+    link.set_tunnel(host, 443)
+    link.connect()
+    link.close()
+    print("{}")
+
+
+def upstream() -> int:
+    """How many connections the proxy has to the web server outside. Runs in the proxy's part."""
+    rows = [line.split() for line in Path("/proc/net/tcp").read_text().splitlines()[1:]]
+    return sum(row[2].endswith(f":{443:04X}") and row[3] == "01" for row in rows)
+
+
+def upstream_after(check: str, authority: Path) -> int:
+    """The same once staff-1's CHECK is over: 0 as soon as there is none, else the number after 3 s."""
+    asked(check, "staff-1", "allowed.example.test", authority)
+    end = time.monotonic() + 3
+    while True:
+        command = inside("proxy", "upstream")
+        left = int(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
+        if not left or time.monotonic() > end:
+            return left
+        time.sleep(0.1)
+
+
+def cleanup() -> dict[str, Any]:
+    return {
+        "certificate_refused": upstream_after("fetch", site.OUTSIDE_CA),
+        "left_without_request": upstream_after("leave", site.COMPANY_CA),
+        "log": [json.loads(line) for line in site.PROXY_LOG.read_text().splitlines()],
+    }
+
+
+def incomplete() -> dict[str, Any]:
+    """A UDP packet that ends after its source port, then a complete one, both to be dropped."""
+    subprocess.run(inside("staff-1", "say-half", ADDRESS["node"]), check=True)
+    subprocess.run(inside("staff-1", "say", ADDRESS["node"], "whole"), check=True)
+    return {"address": ADDRESS, "drops": drops(2, "udp")}
+
+
+def say_half(address: str) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_UDP) as link:
+        link.sendto(b"\x14\xe9", (address, 0))
+
+
+def asked(check: str, part: str, host: str, authority: Path) -> dict[str, str]:
+    command = inside(part, check, host, str(authority))
     done = subprocess.run(command, capture_output=True, text=True, check=True)
     return json.loads(done.stdout)
+
+
+def fetched(part: str, host: str, authority: Path) -> dict[str, str]:
+    return asked("fetch", part, host, authority)
 
 
 def proxy() -> dict[str, Any]:
@@ -158,6 +227,7 @@ def proxy() -> dict[str, Any]:
     return {
         "address": ADDRESS,
         "allowed": {part: fetched(part, "allowed.example.test", site.COMPANY_CA) for part in parts},
+        "upstream": asked("greet", "proxy", "allowed.example.test", site.OUTSIDE_CA),
         "outside_ca_only": fetched("staff-1", "allowed.example.test", site.OUTSIDE_CA),
         "blocked": fetched("staff-1", "blocked.example.test", site.COMPANY_CA),
         "direct": reach_all({**flows, "proxy": ("proxy", ADDRESS["outside"], SSH)}),
@@ -166,7 +236,13 @@ def proxy() -> dict[str, Any]:
     }
 
 
-CHECKS = {"subnets": subnets, "multicast": multicast, "proxy": proxy}
+CHECKS = {
+    "subnets": subnets,
+    "multicast": multicast,
+    "proxy": proxy,
+    "cleanup": cleanup,
+    "incomplete": incomplete,
+}
 
 if __name__ == "__main__":
     match sys.argv[1:]:
@@ -180,5 +256,13 @@ if __name__ == "__main__":
             say(address, text)
         case ["fetch", host, authority]:
             fetch(host, authority)
+        case ["greet", host, authority]:
+            greet(host, authority)
+        case ["leave", host, authority]:
+            leave(host, authority)
+        case ["upstream"]:
+            print(upstream())
+        case ["say-half", address]:
+            say_half(address)
         case [name]:
             print(json.dumps(CHECKS[name]()))
