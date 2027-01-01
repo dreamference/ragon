@@ -128,10 +128,15 @@ fn chat(says: &str) -> String {
     format!(r#"{{"model":"glm-5.3-advisor","messages":[{{"role":"user","content":"{says}"}}],"max_tokens":9}}"#)
 }
 
-fn ask(port: u16, request: &str, body: &str) -> (u16, String) {
+fn begin_request(port: u16, request: &str, body: &str) -> TcpStream {
     let mut to = TcpStream::connect(("127.0.0.1", port)).unwrap();
     to.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     write!(to, "{request} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    to
+}
+
+fn ask(port: u16, request: &str, body: &str) -> (u16, String) {
+    let mut to = begin_request(port, request, body);
     let mut answer = String::new();
     to.read_to_string(&mut answer).unwrap();
     let (head, body) = answer.split_once("\r\n\r\n").unwrap();
@@ -265,6 +270,54 @@ fn a_second_question_is_refused_while_one_is_answered() {
     assert_eq!(first.join().unwrap().0, 200);
     assert_eq!(node.chat("hello").0, 200);
     assert_eq!(service.stop(), 0);
+}
+
+#[test]
+#[ignore = "bug #6710"]
+fn caller_disconnect_cancels_only_its_question() {
+    let node = TestBox::new("cancel", r#"echo '{"state":"up"}'
+while read -r line; do
+    case "$line" in
+        *abandoned*) echo "$line" > "$box/question" ;;
+        '{"cancel":1}')
+            echo "$line" > "$box/cancel"
+            until [ -e "$box/ack" ]; do sleep 0.02; done
+            echo '{"id":1,"error":"cancelled"}' ;;
+        *followup*) echo '{"id":2,"text":"next answer"}' ;;
+    esac
+done"#);
+    let service = node.start(0, Some("localhost"));
+    node.wait_for("up");
+    let caller = begin_request(node.front, "POST /v1/chat/completions", &chat("abandoned"));
+    let start = Instant::now();
+    while node.read("question").trim().is_empty() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let question = node.read("question");
+    drop(caller);
+    let start = Instant::now();
+    while node.read("cancel").trim().is_empty() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let cancel = node.read("cancel");
+    let busy = node.chat("followup").0;
+    std::fs::write(node.root.join("ack"), "").unwrap();
+    let start = Instant::now();
+    let followup = loop {
+        let reply = node.chat("followup");
+        if reply.0 != 429 || start.elapsed() >= Duration::from_secs(5) {
+            break reply;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(service.stop(), 0);
+    let question = json::parse(question.trim()).expect("stage did not receive the question");
+    assert_eq!(question.get("id").and_then(Value::as_u64), Some(1));
+    assert_eq!(cancel.trim(), r#"{"cancel":1}"#, "stage did not receive cancellation for the abandoned question");
+    assert_eq!(busy, 429, "admit the next question only after the stage acknowledges cancellation");
+    assert_eq!(followup.0, 200);
+    assert!(followup.1.contains("next answer"));
+    assert_eq!(node.read("engine.started").lines().count(), 1);
 }
 
 #[test]
