@@ -25,15 +25,18 @@ fn write(file: PathBuf, text: &str) {
     std::fs::write(file, text).unwrap();
 }
 
-/// Every file and folder under `dir`.
-fn tree(dir: &Path) -> Vec<PathBuf> {
+/// Every file, with its bytes, and every folder under `dir`.
+fn tree(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.is_dir() {
+        let bytes = if path.is_dir() {
             found.extend(tree(&path));
-        }
-        found.push(path);
+            None
+        } else {
+            Some(std::fs::read(&path).unwrap())
+        };
+        found.push((path, bytes));
     }
     found.sort();
     found
