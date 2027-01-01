@@ -117,21 +117,27 @@ fn http_get(url: &str, out: &mut (dyn Write + Send), limit: u64) -> Result<Fetch
     if !url_allowed(url) {
         return Err(format!("{url} is not an https address (http is allowed to this machine only)"));
     }
-    let origin = url.to_string();
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("ragon-desk")
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(3600))
-        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= 5 {
-                attempt.error("too many redirects")
-            } else if follow_allowed(&origin, attempt.url().as_str()) {
-                attempt.follow()
-            } else {
-                attempt.error("a redirect to an address that is not https")
-            }
-        }))
+    let builder = || {
+        let origin = url.to_string();
+        reqwest::blocking::Client::builder()
+            .user_agent("ragon-desk")
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(3600))
+            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= 5 {
+                    attempt.error("too many redirects")
+                } else if follow_allowed(&origin, attempt.url().as_str()) {
+                    attempt.follow()
+                } else {
+                    attempt.error("a redirect to an address that is not https")
+                }
+            }))
+    };
+    let client = builder()
         .build()
+        // reqwest gives up on a computer's list with nothing usable in it. The built-in
+        // authorities do without one.
+        .or_else(|_| builder().tls_built_in_native_certs(false).build())
         .map_err(|error| format!("could not start the download: {error}"))?;
     let mut response = client
         .get(url)
