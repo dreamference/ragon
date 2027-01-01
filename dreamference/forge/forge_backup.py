@@ -98,6 +98,10 @@ MANIFEST: Final[str] = "manifest.json"
 # In the dump: the database, and `repos/<owner>/<name>.git`, three names deep.
 DUMP_SQL: Final[str] = "forgejo-db.sql"
 REPOSITORY_DEPTH: Final[int] = 3
+# What of a bare repository git lists the refs from; `config` names the object format.
+REF_STORES: Final[frozenset[tuple[str, ...]]] = frozenset(
+    {("HEAD",), ("config",), ("packed-refs",), ("refs",), ("reftable",)}
+)
 # What can break a backup off: a full disk, a busy database, a command that hangs, no node id.
 TAKE_FAULTS: Final = (
     OSError,
@@ -186,7 +190,7 @@ class ForgeBackup:
 
     @classmethod
     def _take_locked(cls) -> Path | None:
-        name = time.strftime("forge-%Y%m%d-%H%M%S", time.gmtime())
+        name = cls._unused_name()
         data = ForgeSettings.data_dir()
         (data / "dumps").mkdir(parents=True, exist_ok=True)
         cls._sweep_scratch(ForgeSettings.share_dir(), *LOCAL_SCRATCH)
@@ -233,6 +237,15 @@ class ForgeBackup:
             if older.is_dir() and older.name != name and SET_NAME.fullmatch(older.name):
                 shutil.rmtree(older, ignore_errors=True)
         return folder
+
+    @classmethod
+    def _unused_name(cls) -> str:
+        """Name a new set after the time, waiting out the second of a set that is already there."""
+        while True:
+            name = time.strftime("forge-%Y%m%d-%H%M%S", time.gmtime())
+            if not (cls.local_dir() / name).exists():
+                return name
+            time.sleep(0.05)
 
     @classmethod
     def _fill_set(cls, folder: Path, produced: Path, refs: dict[str, dict[str, str]]) -> None:
@@ -914,38 +927,48 @@ class ForgeBackup:
         """Refuse a new set whose restore would be refused, before any older set goes.
 
         The dump, the refs and the snapshot are read one after the other while the forge runs, so
-        the archive itself says which repositories a restore finds. It is read once and only its
-        SQL is unpacked: the repositories of a large forge may not fit on the disk twice.
+        the archive itself says which repositories and refs a restore finds. It is read once and
+        no Git object is unpacked: the repositories of a large forge may not fit on the disk twice.
 
         Args:
             folder: The new set, with its dump and the snapshot, if one was made.
             refs: Every repository's refs, as they go into the manifest.
 
         Raises:
-            RuntimeError: The dump or its database is damaged, or Git data is missing.
+            RuntimeError: The dump or its database is damaged, its settings or Git data are missing,
+                or its refs are not the manifest's.
         """
         scratch = Path(tempfile.mkdtemp(prefix="forge-check-", dir=ForgeSettings.share_dir()))
         try:
             try:
                 with tarfile.open(folder / "dump.tar.gz", "r:gz") as archive:
                     repositories = cls._read_dump(archive, scratch)
-            except (EOFError, zlib.error, tarfile.ReadError) as error:
+            except (EOFError, zlib.error, tarfile.TarError) as error:
                 raise RuntimeError(f"the dump is truncated or corrupt: {error}") from error
             if not (scratch / DUMP_SQL).is_file():
                 raise RuntimeError("the dump holds no database")
+            if not any((scratch / ini).is_file() for ini in (APP_INI_RELATIVE, "app.ini")):
+                raise RuntimeError("the dump holds no app.ini")
             database = scratch / "forgejo.db"
             cls._restore_database(folder, scratch / DUMP_SQL, database)
             cls._require_database_repositories(database, refs.keys() & repositories)
+            for name in repositories:
+                # Without both folders git does not take it for a repository.
+                for needed in ("objects", "refs"):
+                    (scratch / "repos" / f"{name}.git" / needed).mkdir(parents=True, exist_ok=True)
+            differences = cls.compare({"refs": refs}, scratch / "repos")
+            if differences:
+                raise RuntimeError(f"the dump's refs are not the forge's: {differences[0]}")
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
 
     @staticmethod
     def _read_dump(archive: tarfile.TarFile, target: Path) -> set[str]:
-        """Read a dump to its end, unpacking only its SQL.
+        """Read a dump to its end, unpacking its SQL, its settings and what git reads refs from.
 
         Args:
             archive: The open dump.
-            target: The folder the SQL goes to.
+            target: The folder they go to, with `repos` as in the dump but without objects.
 
         Returns:
             set[str]: Every `owner/name` whose Git folder is in the dump.
@@ -953,7 +976,11 @@ class ForgeBackup:
         repositories = set()
         for member in archive:
             parts = PurePosixPath(member.name).parts
-            if parts == (DUMP_SQL,):
+            in_repository = parts[REPOSITORY_DEPTH:] if parts[:1] == ("repos",) else ()
+            if (
+                parts in {(DUMP_SQL,), ("app.ini",), PurePosixPath(APP_INI_RELATIVE).parts}
+                or in_repository[:1] in REF_STORES
+            ):
                 archive.extract(member, target, filter="data")
             # The folder itself, or anything in it: an archive need not list folders.
             is_folder = member.isdir() or len(parts) > REPOSITORY_DEPTH
