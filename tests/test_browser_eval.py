@@ -1,11 +1,12 @@
 """Offline tests for scripts/browser_eval.py: the 40-task checker, fixtures and pass bars.
 
-No Chromium, no model server and no ``ragon`` spawn: the reference and negative runs drive the
-loopback fixture server over HTTP only.
+No Chromium, no model server and no real ``ragon``: the reference and negative runs drive the
+loopback fixture server over HTTP only, and the live entry runs a stand-in for ``ragon exec``.
 """
 
 import importlib.util
 import json
+import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
@@ -194,3 +195,56 @@ def test_nightly_smoke_fails_on_one_missing_receipt(tmp_path, monkeypatch):
     assert [task["task_id"] for task in receipt["tasks"]] == list(be.NIGHTLY_TASKS)
     assert receipt["tool_calls"]["read-06"] == []
     assert [task["passed"] for task in receipt["tasks"]] == [True, False, True]
+
+
+# A stand-in for `ragon exec --json`: it fetches the page named in the prompt and answers with its
+# whole text. MODE says what the browser tool's own event shows.
+FAKE_RAGON = """#!{python}
+import json, re, sys, urllib.request
+
+url = re.search(r"http://127\\.0\\.0\\.1:\\d+/[\\w/]+", sys.argv[-1]).group()
+page = urllib.request.urlopen(url, timeout=10).read().decode()
+text = re.sub(r"</td><td>", ",", page)
+text = re.sub(r"<[^>]+>", " ", text)
+seen = {{"reads": text, "elsewhere": "about:blank", "fails": text}}["{mode}"]
+call = {{"id": "c1", "type": "mcp_tool_call", "server": "ragon_browser", "tool": "browser_open",
+        "arguments": {{"url": url}}, "result": {{"content": [{{"type": "text", "text": seen}}]}},
+        "error": None, "status": "completed"}}
+for item in (call, {{"id": "c2", "type": "agent_message", "text": text}}):
+    print(json.dumps({{"type": "item.completed", "item": item}}))
+sys.exit(1 if "{mode}" == "fails" else 0)
+"""
+
+
+def _live_smoke(tmp_path: Path, mode: str) -> tuple[subprocess.CompletedProcess[str], dict]:
+    """Run the real command line, from its own process, with a stand-in launcher."""
+    ragon = tmp_path / "ragon"
+    ragon.write_text(FAKE_RAGON.format(python=sys.executable, mode=mode), encoding="utf-8")
+    ragon.chmod(0o755)
+    out = tmp_path / "report.json"
+    done = subprocess.run(
+        [sys.executable, str(SCRIPT_PATH), "--nightly-smoke", "--host", "http://127.0.0.1:9"]
+        + ["--ragon-bin", str(ragon), "--timeout", "30", "--out", str(out)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert out.exists(), done.stderr
+    return done, json.loads(out.read_text(encoding="utf-8"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in launcher is a POSIX script")
+def test_the_live_entry_passes_when_the_browser_read_the_fixture(tmp_path):
+    done, report = _live_smoke(tmp_path, "reads")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert report["tool_calls"] == {task_id: ["browser_open"] for task_id in be.NIGHTLY_TASKS}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in launcher is a POSIX script")
+@pytest.mark.parametrize("mode", ["elsewhere", "fails"])
+def test_the_live_entry_fails_without_a_browser_receipt_of_the_fixture(tmp_path, mode):
+    """`elsewhere`: right facts and a visit, but the browser's result is not the fixture's page."""
+    done, report = _live_smoke(tmp_path, mode)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert [task["passed"] for task in report["tasks"]] == [False] * len(be.NIGHTLY_TASKS)
