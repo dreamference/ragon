@@ -17,6 +17,8 @@ TOML
 for test_name in \
     admin::native_runner::tests::jobs_4977_an_unreadable_store_is_refused_and_left_as_it_is \
     admin::native_runner::tests::jobs_4977_a_start_that_cannot_be_written_down_leaves_nothing_behind \
+    admin::native_runner::tests::jobs_4977_what_cannot_be_written_down_leaves_nothing_behind \
+    admin::native_runner::tests::jobs_4977_a_receipt_that_stays_behind_is_completed_by_the_same_request \
     admin::native_runner::tests::jobs_4977_a_start_holds_the_index_from_its_check_to_its_row; do
     log=$RUN_EVIDENCE/${test_name##*::}.log
     cargo test --manifest-path "$fixture/source/ragon-rs/Cargo.toml" --release --jobs "${CARGO_BUILD_JOBS:-4}" \
