@@ -33,6 +33,7 @@ use axum::routing::post;
 use serde_json::{Value, json};
 
 use crate::public::VerifiedSession;
+use crate::telegram_app::percent_decode;
 use crate::web_login;
 
 /// The Apps the page connects (`ragon-apps` `App::key`).
@@ -200,12 +201,13 @@ fn query_of(uri: &Uri) -> HashMap<String, String> {
 }
 
 /// The `state` and the `code` of what was pasted: the address the browser landed on (an address
-/// bar may leave out `http://`), or the bare code.
+/// bar may leave out `http://`), or the bare code. A code copied out of the address still has its
+/// percent escapes: they are decoded once, as in the whole address, and a `+` stays a `+`.
 fn parse_pasted(pasted: &str) -> Option<(Option<String>, String)> {
     let pasted = pasted.trim();
     let address = pasted.strip_prefix("http://").unwrap_or(pasted);
     let Some(query) = address.strip_prefix(&RETURN["http://".len()..]) else {
-        return value_ok(pasted).then(|| (None, pasted.to_string()));
+        return percent_decode(&pasted.replace('+', "%2B")).filter(|code| value_ok(code)).map(|code| (None, code));
     };
     let mut query = query_of(&format!("/{query}").parse().ok()?);
     let (state, code) = (query.remove("state")?, query.remove("code")?);
@@ -345,7 +347,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #4795: a code copied out of the address keeps its percent signs"]
     fn a_copied_code_is_the_same_however_it_was_copied() {
         let code = |pasted: &str| parse_pasted(pasted).map(|(_, code)| code);
         for pasted in ["http://localhost:8767/?state=s1&code=4%2F0A%2Bb&scope=mail", "4%2F0A%2Bb", "4%2f0A%2bb", "4/0A+b"] {

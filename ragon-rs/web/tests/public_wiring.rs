@@ -1324,7 +1324,6 @@ async fn the_page_the_node_serves_connects_an_app() {
 
 /// The whole address, the code as it stands in it and the decoded code give the provider one code.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "bug #4795: a code copied out of the address keeps its percent signs"]
 async fn every_way_to_copy_the_code_gives_the_provider_the_same_one() {
     let page = apps_page(accounts_answer, false).await;
     let ann = signed_in(page.addr).await;
