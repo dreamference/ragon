@@ -1,9 +1,20 @@
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use std::path::Path;
 use std::process::Command;
 
 fn node_command(home: &Path) -> Command {
+    // HOME is the home of a case already, so the harness starts no other one for it.
+    let case = home.join("test-case");
+    std::fs::write(&case, "node_cli_child").unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
+        .env("RAGON_TEST_CASE_FILE", case)
         .args(["--exact", "node_cli_child", "--nocapture"])
         .env("HOME", home)
         .env("USERPROFILE", home)
