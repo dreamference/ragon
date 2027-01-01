@@ -813,6 +813,22 @@ def test_windows_forced_command_rejects_unsafe_paths_and_arguments(executable, s
         )
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5387: PowerShell rejects the Windows forced command")
+def test_windows_forced_command_avoids_a_bare_quoted_executable():
+    executable = r"C:\Ragon\ragon-admin.exe"
+    arguments = "node serve-job --key 0123456789abcdef"
+    try:
+        line = NodePairing.authorized_line(
+            "ssh-ed25519 synthetic sample", arguments, windows_executable=executable
+        )
+    except ValueError as refusal:
+        assert str(refusal).strip()
+    else:
+        # OpenSSH decodes the escaped quotes. PowerShell then sees a string expression
+        # followed by arguments, which it rejects before starting the executable.
+        assert not line.startswith(rf'command="\"{executable}\" {arguments}",')
+
+
 def test_the_member_lock_and_executable_work_without_fcntl(monkeypatch, tmp_path):
     locked = []
     fake = types.SimpleNamespace(
