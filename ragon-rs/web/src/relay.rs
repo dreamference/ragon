@@ -1851,7 +1851,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    #[should_panic(expected = "bug #6793: heartbeat test sampled too late")]
     async fn an_automation_update_is_answered_by_the_heartbeats_runner_or_by_a_tab_never_by_both_or_none() {
         let (server, store) = heartbeat_server("hb-auto");
         let thread = HEARTBEAT_THREAD;
@@ -1975,11 +1974,14 @@ mod tests {
         // A run that does not say it: the person's after five seconds. The tab has not answered yet
         // when the runner gets there, and the runner stays out of the turn.
         run(7, RunState::Running, None);
-        let asked = tokio::time::Instant::now();
+        assert_eq!(
+            handled("u1", vec![], 4_900, nothing).await,
+            0,
+            "the tab does not get the request before the five-second wait",
+        );
         assert_eq!(handled("u1", vec![], 8_000, nothing).await, 1);
         // Model the observer resuming late after the request was delivered.
         tokio::time::advance(Duration::from_secs(4)).await;
-        assert!((5..8).contains(&asked.elapsed().as_secs()), "bug #6793: heartbeat test sampled too late: {:?}", asked.elapsed());
         assert!(!runner_gets(7, "u1"), "the tab has the request");
         run(7, RunState::Running, None); // the runner saves its own copy of the record
         assert!(!runner_gets(7, "u1"), "the tab has the request");
