@@ -290,6 +290,12 @@ def library_log():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no read-only folders")
+@pytest.mark.xfail(
+    sys.platform != "win32" and os.geteuid() == 0,
+    strict=True,
+    raises=AssertionError,
+    reason="bug #4576 (#2928): chmod does not prevent root from deleting the files",
+)
 @pytest.mark.parametrize(
     ("layout", "locked", "stays"),
     [
@@ -311,7 +317,8 @@ def test_files_that_cannot_be_deleted_are_named_and_the_next_run_finishes(
     try:
         code, out = typed(), capsys.readouterr().out
     finally:
-        (repo / locked).chmod(0o755)
+        if (repo / locked).exists():
+            (repo / locked).chmod(0o755)
     assert code == 1
     assert str(repo / stays) in out and "Permission denied" in out
     assert "✅" not in out and "ragon-admin adapter remove rust" in out
@@ -331,6 +338,51 @@ def on_disk(repo):
         for path in repo.rglob("*")
         if path.is_symlink() or path.is_file()
     }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows")
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #4576 (#2915): linked cache is left behind"
+)
+def test_a_linked_cache_repository_is_reported_without_deleting_it(typed, tmp_path, capsys):
+    repo, _ = lay_out("one revision")
+    relocated = tmp_path / "relocated"
+    repo.rename(relocated)
+    repo.symlink_to(relocated, target_is_directory=True)
+    before = on_disk(relocated)
+
+    assert typed() == 1
+    out = capsys.readouterr().out
+    assert str(repo) in out and "symbolic link" in out
+    assert repo.is_symlink()
+    assert on_disk(relocated) == before
+    assert AdapterStore.get("rust") is not None
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="requires POSIX directory write permissions",
+)
+@pytest.mark.xfail(
+    strict=True, raises=PermissionError, reason="bug #4576 (#2916): store write error escapes"
+)
+def test_an_unwritable_installed_set_is_reported_and_removal_can_resume(typed, capsys):
+    repo, kept = lay_out("copied files")
+    folder = AdapterStore.folder()
+    mode = folder.stat().st_mode
+    folder.chmod(0o555)
+    try:
+        assert typed() == 1
+    finally:
+        folder.chmod(mode)
+
+    out = capsys.readouterr().out
+    assert "Permission denied" in out and str(folder) in out
+    assert "ragon-admin adapter remove rust" in out
+    assert AdapterStore.get("rust") is not None
+    assert typed() == 0
+    assert AdapterStore.get("rust") is None
+    assert left_behind(repo, kept) == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no unreadable folders by mode")
