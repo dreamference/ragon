@@ -3621,7 +3621,10 @@ class AdminRunner:
         node_id = NodeIdentity.read()
         records = NodeServiceFile.read()
         web_available = bool(NodeAdvertiser.ragon_web_available())
-        searxng = NodeAdvertiser.searxng_published_address()
+        try:
+            searxng = NodeAdvertiser.searxng_published_address()
+        except FileNotFoundError:
+            searxng = "unknown (no Docker client)"
         found = list(NodeBrowser.browse())
         advertised = bool(settings["advertise"])
         web_enabled = bool(settings["web"])

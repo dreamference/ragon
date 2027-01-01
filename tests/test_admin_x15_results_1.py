@@ -123,7 +123,6 @@ def test_node_status_returns_structured_local_items(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows does not run the search container")
-@pytest.mark.xfail(strict=True, reason="bug #7256: node.status raises without a Docker client")
 def test_node_status_reports_unknown_search_without_docker(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
