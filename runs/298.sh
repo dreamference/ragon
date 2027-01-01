@@ -25,7 +25,7 @@ cd "$fixture/source/desktop/electron"
 npm ci --ignore-scripts --no-audit --no-fund > "$RUN_EVIDENCE/npm-electron.log" 2>&1
 npm run package > "$RUN_EVIDENCE/package.log" 2>&1
 prepare_scripted_electron() {
-    node node_modules/electron/install.js > "$RUN_EVIDENCE/electron-runtime.log" 2>&1
+    node scripts/setup-electron.cjs > "$RUN_EVIDENCE/electron-runtime.log" 2>&1
     local electron=$PWD/node_modules/electron/dist/electron
     prepare_linux_desktop_runtime "$electron"
     if ! linux_sandbox_works "$PWD/node_modules/electron/dist/chrome-sandbox"; then

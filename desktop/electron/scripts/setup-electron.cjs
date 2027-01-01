@@ -46,7 +46,11 @@ async function setup() {
     if (error.code !== "ENOENT") throw error;
   }
 
-  const archive = await downloadArtifact({ version, artifactName: "electron", platform, arch, checksums });
+  const cacheRoot = process.env.electron_config_cache || process.env.npm_config_electron_cache ||
+    process.env.ELECTRON_CACHE || undefined;
+  const archive = await downloadArtifact({
+    version, artifactName: "electron", platform, arch, checksums, cacheRoot,
+  });
   // Verify cache hits too. The download library may reuse an archive without rechecking it.
   await verifyArchive(archive, checksums[archiveName]);
   const staging = await fs.mkdtemp(path.join(directory, ".runtime-"));
