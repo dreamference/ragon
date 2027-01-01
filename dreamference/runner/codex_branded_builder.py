@@ -457,7 +457,9 @@ class CodexBrandedBuilder:
             _say("📦 Installing the Ragon UI's packages (desktop/ui)...")
             if (
                 subprocess.call(
-                    [npm, "ci", "--no-audit", "--no-fund"], cwd=WEB_UI_DIR, env=environment
+                    [npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+                    cwd=WEB_UI_DIR,
+                    env=environment,
                 )
                 != 0
             ):
