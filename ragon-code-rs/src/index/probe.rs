@@ -227,6 +227,20 @@ mod tests {
     }
 
     #[test]
+    fn model_status_holds_unknown_load_and_accepts_zero_queue() {
+        let cases = [
+            (r#"{"ragon_node_status":{"running_requests":0,"queued_requests":0,"idle_seconds":60}}"#, ModelState::Idle),
+            (r#"{"ragon_node_status":{"running_requests":0,"queued_requests":2,"idle_seconds":60}}"#, ModelState::Busy),
+            (r#"{"ragon_node_status":{"running_requests":0,"queued_requests":null,"idle_seconds":60}}"#, ModelState::Busy),
+            (r#"{"data":[]}"#, ModelState::Busy),
+        ];
+        for (body, expected) in cases {
+            let probe = HttpProbe { base_url: serve(body, 200), docker: false };
+            assert_eq!(probe.state(), expected);
+        }
+    }
+
+    #[test]
     fn idle_and_busy_over_http() {
         let probe = |url: String| HttpProbe {
             base_url: url,
