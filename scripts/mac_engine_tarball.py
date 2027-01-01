@@ -10,12 +10,13 @@ So the archive holds, at its root:
                              start, so there is no .metallib to ship)
     sidecars/                the packed sidecar runtime (python/bin/python3, platform.json): install.sh
                              hands it to dreamference.chat.mac_sidecars and fails without it
-    lib/<name>.dylib         every library it loads that macOS does not provide (Homebrew's PCRE2
-                             and ICU today), found by `otool -L`, rewritten to load from
+    lib/<name>.dylib         every library it loads that macOS does not provide (Homebrew's PCRE2,
+                             ICU, libpng, WebP and JPEG today), found by `otool -L`, rewritten to load from
                              @executable_path/../lib (and @loader_path from each other), re-signed
                              ad hoc because install_name_tool breaks the arm64 signature
 
-Run on a Mac with the engine's build dependencies (cmake, nlohmann-json, pcre2, icu4c, pkg-config):
+Run on a Mac with the engine's build dependencies (cmake, nlohmann-json, pcre2, icu4c, pkg-config,
+libpng, webp, jpeg-turbo):
 
     mac_engine_tarball.py build --engine-src ENGINE_CHECKOUT --sidecars SIDECARS --version 0.9.10 --out DIR
     mac_engine_tarball.py pack --serve BUILT_RAGON_SERVE --sidecars SIDECARS --version 0.9.10 --out DIR
@@ -55,8 +56,10 @@ SIDECAR_PYTHON = "sidecars/python/bin/python3"
 TOP_DIRS = ("bin", LIB_DIR, SIDECARS_DIR)
 # Libraries every macOS has: never bundled.
 SYSTEM_PREFIXES = ("/usr/lib/", "/System/")
+# The libraries that read a request's pictures; the engine's configure stops without them.
+IMAGE_DEPS = ("libpng", "webp", "jpeg-turbo")
 # What the serve links but Homebrew provides; for the hint when cmake cannot find them.
-BREW_DEPS = ("cmake", "pkg-config", "nlohmann-json", "pcre2", "icu4c")
+BREW_DEPS = ("cmake", "pkg-config", "nlohmann-json", "pcre2", "icu4c", *IMAGE_DEPS)
 
 
 def asset_name(version: str) -> str:
@@ -454,7 +457,7 @@ def verify(tarball: Path, sums_text: str | None = None, start: bool = True) -> N
 
 def build(engine_src: Path, build_dir: Path, jobs: int) -> Path:
     prefixes = []
-    for formula in ("icu4c", "pcre2", "nlohmann-json"):
+    for formula in ("icu4c", "pcre2", "nlohmann-json", *IMAGE_DEPS):
         try:
             prefixes.append(run(["brew", "--prefix", formula]).strip())
         except (OSError, subprocess.CalledProcessError):
