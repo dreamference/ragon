@@ -446,8 +446,9 @@ def report_silence(detail: str) -> None:
     run = report.Run()
     run.add(report.Result(HARNESS, "the run", "bridge", "fail", detail=detail))
     _, md_path = report.write(run, reports)
-    hand_over(reports)
     gate.update_marker(run.exit_code(), md_path, [f"{HARNESS}: the run"], run.build)
+    report.write_receipt(run, reports)
+    hand_over(reports)
     notify(run, md_path)
 
 
@@ -517,15 +518,16 @@ def run_suite(
         kept = (paths.signal_dir() / f"{stamp}-signal.jsonl") if debug else None
         guarded(run, "signal", lambda: run_signal(run, cache, queue_night, kept))
     json_path, md_path = report.write(run, reports)
-    hand_over(reports)
-    _say(md_path.read_text())
-    _say(f"Reports: {json_path} {md_path}")
     code = run.exit_code()
     failed = [f"{r.messenger}: {r.check}" for r in run.alerts()]
     proven = [name for name, verdict in run.verdicts().items() if verdict == report.PASS]
     if whole and not any(r.messenger == HARNESS for r in run.alerts()):
         proven.append(HARNESS)
     marker = MARKER_KEPT if ragon else gate.update_marker(code, md_path, failed, run.build, proven)
+    report.write_receipt(run, reports, release_blocked=gate.marker_path().exists())
+    hand_over(reports)
+    _say(md_path.read_text())
+    _say(f"Reports: {json_path} {md_path}")
     if marker != MARKER_KEPT:
         _say(f"Release marker {gate.marker_path()}: {marker}")
     if send_notice and code != 0:

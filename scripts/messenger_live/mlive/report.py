@@ -151,12 +151,12 @@ def to_json(run: Run) -> str:
     )
 
 
-def to_receipt(run: Run) -> str:
-    """What the release gate reads (`scripts/messenger_release_gate.py`): verdicts and no text."""
+def to_receipt(run: Run, *, release_blocked: bool = False) -> str:
+    """The release gate's verdicts, including any outstanding daily failure."""
     return json.dumps(
         {
             "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.started)),
-            "exit_code": run.exit_code(),
+            "exit_code": run.exit_code() or int(release_blocked),
             "messengers": run.verdicts(),
             "build": run.build,
         }
@@ -218,7 +218,7 @@ def _put(path: Path, text: str) -> None:
 
 
 def write(run: Run, folder: Path) -> tuple[Path, Path]:
-    """Writes both reports into `folder` (named by the run's start), `latest.*` and the receipt."""
+    """Writes both reports and `latest.*` into `folder`, named by the run's start."""
     folder.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(run.started))
     while (folder / f"{stamp}.json").exists():  # two runs that began in one second
@@ -231,5 +231,9 @@ def write(run: Run, folder: Path) -> tuple[Path, Path]:
         new.unlink(missing_ok=True)
         new.symlink_to(path.name)
         new.replace(folder / f"latest{path.suffix}")
-    _put(folder / "receipt.json", to_receipt(run))
     return json_path, md_path
+
+
+def write_receipt(run: Run, folder: Path, *, release_blocked: bool = False) -> None:
+    """Writes the release receipt after the runner has settled the daily failure marker."""
+    _put(folder / "receipt.json", to_receipt(run, release_blocked=release_blocked))
