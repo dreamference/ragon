@@ -81,7 +81,10 @@ class StandIn {
     static int Main(string[] args) {
         string log = Environment.GetEnvironmentVariable("RAGON_TEST_SETUP_RAN");
         string name = Path.GetFileName(System.Reflection.Assembly.GetExecutingAssembly().Location);
-        File.AppendAllText(log, name + " " + String.Join(" ", args) + "\n");
+        // NSIS takes the raw, unquoted text after /D= as the directory.
+        string raw = System.Text.RegularExpressions.Regex.Replace(
+            Environment.CommandLine, @"^(?:""[^""]*""|[^ \t]+)[ \t]*", "");
+        File.AppendAllText(log, name + " " + raw + "\n");
         // The app's Setup alone can be told to fail.
         int code = 0;
         if (name.StartsWith("Ragon-Setup-")) int.TryParse(Environment.GetEnvironmentVariable("RAGON_TEST_SETUP_EXIT"), out code);
