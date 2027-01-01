@@ -70,9 +70,11 @@ test("the browser mention does nothing while its switch is off", browserMention(
 
 test("the packaged Work chat shows the browser result and honors both decisions (#7158)", async () => {
   test.setTimeout(180_000);
-  test.fail(true, "bug #7158: the packaged suite does not supply sandboxed Chromium");
   const chromium = process.env.RAGON_BROWSER_EXECUTABLE;
-  expect(chromium, "the release gate must supply its sandboxed Chromium executable").toBeTruthy();
+  if (!chromium || !path.isAbsolute(chromium)) {
+    throw new Error("the release gate must supply its sandboxed Chromium executable");
+  }
+  fs.accessSync(chromium, fs.constants.X_OK);
 
   const fact = `Fixture reference ${randomUUID()}`;
   const button = "Submit fixture receipt";
@@ -119,11 +121,15 @@ test("the packaged Work chat shows the browser result and honors both decisions 
     }, "sglang");
     app = await launchOverCdp(packagedExe(), {
       ...appEnv(node.url),
-      DREAMFERENCE_BROWSER_MODE: "clean",
-      DREAMFERENCE_BROWSER_APPROVAL: undefined,
+      RAGON_BROWSER_UNATTENDED_LOG: undefined,
     }, 90_000, (home) => {
       welcomed(home);
       fs.writeFileSync(path.join(home, ".ragon", "config.toml"), "[features]\nbrowser_use = false\nbrowser_composer = true\n");
+      // Use the ordinary clean-browser discovery path in the disposable profile.
+      const browser = path.join(home, ".ragon", "browser");
+      fs.mkdirSync(path.join(browser, "bin"), { recursive: true });
+      fs.symlinkSync(chromium, path.join(browser, "bin", "chromium"));
+      fs.writeFileSync(path.join(browser, "policy.toml"), 'browser = "clean"\n');
     }, (home) => ["--work", "--cwd", home]);
 
     const { page } = app;
