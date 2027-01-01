@@ -65,14 +65,23 @@ def short_folder(stack):
     return folder
 
 
+def in_use(folder):
+    """Whether a program whose home is in `folder` still runs (Linux; elsewhere nobody is found)."""
+    for each in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if f"HOME={folder}/".encode() in each.read_bytes():
+                return True
+        except OSError:
+            continue  # another account's, or just ended
+    return False
+
+
 def remove(folder):
-    """Removes a home for good: a helper that `ragon` left behind may make its folder once more."""
-    quiet = end = time.monotonic()
-    while time.monotonic() < min(quiet + 1, end + 15):
-        if folder.exists():
-            shutil.rmtree(folder, ignore_errors=True)
-            quiet = time.monotonic()
-        time.sleep(0.05)
+    """Removes the homes after the last helper that `ragon` started there, which would make them again."""
+    end = time.monotonic() + 15
+    while in_use(folder) and time.monotonic() < end:
+        time.sleep(0.1)
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 class LiveNode:
