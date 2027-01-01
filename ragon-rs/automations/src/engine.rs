@@ -18,7 +18,7 @@ use crate::definition::{
     LoadedAutomation, MAX_ID_LEN, MAX_MAX_MINUTES, MAX_PROJECTS_PER_AUTOMATION,
     MAX_STANDALONE_PROMPT_CHARS, MEMORY_WARN_BYTES, MIN_MAX_MINUTES, NO_FINDINGS_SENTINEL, NO_IDENTITY,
     ParsedRrule, RUN_RETENTION_DAYS, Result, RruleFreq, RruleWeekday, RunRecord, SCHEMA_VERSION,
-    SchedulerState, Sidecar, TRASH_RETENTION_DAYS,
+    SchedulerState, Sidecar, TRASH_RETENTION_DAYS, UnreadRun,
 };
 
 const KNOWN_FILE_KEYS: &[&str] = &[
@@ -2729,6 +2729,14 @@ pub(crate) fn store_list_runs(
     automation_id: Option<&str>,
     after_ms: Option<i64>,
 ) -> Result<Vec<RunRecord>> {
+    Ok(store_list_runs_and_unread(store, automation_id, after_ms)?.0)
+}
+
+pub(crate) fn store_list_runs_and_unread(
+    store: &AutomationStore,
+    automation_id: Option<&str>,
+    after_ms: Option<i64>,
+) -> Result<(Vec<RunRecord>, Vec<UnreadRun>)> {
     let mut ids = Vec::new();
     if let Some(id) = automation_id {
         validate_automation_id(id)?;
@@ -2749,6 +2757,7 @@ pub(crate) fn store_list_runs(
     ids.sort();
 
     let mut records = Vec::new();
+    let mut unread = Vec::new();
     for id in ids {
         let runs_dir = store.runs_dir(&id);
         if !runs_dir.is_dir() {
@@ -2761,13 +2770,17 @@ pub(crate) fn store_list_runs(
                 continue;
             }
             // One unreadable or foreign record must not hide every other run.
-            let Ok(bytes) = fs::read(&path) else {
-                continue;
-            };
-            let Ok(rec) = serde_json::from_slice::<RunRecord>(&bytes) else {
-                continue;
-            };
             let stem = path.file_stem().and_then(|e| e.to_str()).unwrap_or("");
+            let read = fs::read(&path).map_err(AutomationError::from).and_then(|bytes| {
+                serde_json::from_slice::<RunRecord>(&bytes).map_err(|e| AutomationError::Json(e.to_string()))
+            });
+            let rec = match read {
+                Ok(rec) => rec,
+                Err(error) => {
+                    unread.push(UnreadRun { automation_id: id.clone(), run_id: stem.to_owned(), error });
+                    continue;
+                }
+            };
             if !run_record_matches(&rec, &id, stem) {
                 continue;
             }
@@ -2788,7 +2801,7 @@ pub(crate) fn store_list_runs(
             .cmp(&b.scheduled_at_ms)
             .then_with(|| a.run_id.cmp(&b.run_id))
     });
-    Ok(records)
+    Ok((records, unread))
 }
 
 pub(crate) fn store_prune_runs(store: &AutomationStore, now_ms: i64) -> Result<usize> {

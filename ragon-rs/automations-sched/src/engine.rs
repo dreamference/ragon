@@ -439,11 +439,13 @@ pub struct Scheduler {
     deferred: BTreeMap<String, BTreeSet<i64>>,
     /// The last write of the queue failed: what is on disk is older than the queue.
     queue_unsaved: bool,
+    /// Records that the first tick could not read: (automation, run).
+    unread: Vec<(String, String)>,
 }
 
 impl Scheduler {
     pub fn new(store: AutomationStore, settings: Settings) -> Self {
-        Self { store, settings, booted: false, last_tick_ms: None, armed: HashMap::new(), queue: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new(), queue_unsaved: false }
+        Self { store, settings, booted: false, last_tick_ms: None, armed: HashMap::new(), queue: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new(), queue_unsaved: false, unread: Vec::new() }
     }
 
     pub fn store(&self) -> &AutomationStore {
@@ -522,39 +524,21 @@ impl Scheduler {
         let mut queue = self.stored_queue()?;
         // Due times that a run was started for; a skip or a note of a wait is none.
         let mut ran: HashSet<(String, i64)> = HashSet::new();
-        for mut record in self.store.list_runs(None, None)? {
-            let id = record.automation_id.clone();
+        let (records, unread) = self.store.list_runs_and_unread(None)?;
+        for record in records {
             if !matches!(record.state, RunState::Skipped | RunState::Missed) {
-                ran.insert((id.clone(), record.scheduled_at_ms));
+                ran.insert((record.automation_id.clone(), record.scheduled_at_ms));
             }
             if record.state == RunState::Missed && record.error.as_deref().is_some_and(|text| text.contains(MISSED_SUMMARY)) {
-                summaries.push((id.clone(), record.scheduled_at_ms));
+                summaries.push((record.automation_id.clone(), record.scheduled_at_ms));
             }
-            let in_flight = matches!(record.state, RunState::Starting | RunState::Running | RunState::NeedsApproval);
-            let ours = record.machine.as_deref().is_none_or(|name| crate::host::is_our_name(&self.store, &self.settings.machine, name));
-            if in_flight && ours && !machine.run_alive(&record) {
-                record.state = RunState::Failed;
-                record.error = Some(REASON_INTERRUPTED.to_string());
-                record.ended_at_ms = Some(now_ms);
-                // Nobody knows the level the run ended under.
-                record.report_eligible = false;
-                if let Err(err) = self.store.save_run(&record) {
-                    report.errors.push(format!("{id}: {err}"));
-                    unwritten.push(ended(record.clone(), now_ms));
-                }
-                report.interrupted += 1;
-            }
-            let deferred = record.state == RunState::Skipped && record.skip_reason.as_deref() == Some(REASON_BENCHMARK);
-            if deferred {
-                self.deferred.entry(id.clone()).or_default().insert(record.scheduled_at_ms);
-            } else {
-                // A missed time written down in the future: the clock was ahead, and the time is still to come.
-                if record.state != RunState::Missed || record.ended_at_ms.is_none_or(|written| written <= now_ms + CLOCK_STEP_TOLERANCE_MS) {
-                    self.seen.insert((id.clone(), record.scheduled_at_ms));
-                }
-                if let Some(set) = self.deferred.get_mut(&id) {
-                    set.remove(&record.scheduled_at_ms);
-                }
+            self.take_in(record, machine, now_ms, report, &mut unwritten);
+        }
+        for run in unread {
+            report.errors.push(format!("{}: the record of {} could not be read: {}", run.automation_id, run.run_id, run.error));
+            // A damaged one is left as it is; one that could not be read is asked for again.
+            if matches!(run.error, AutomationError::Io(_)) {
+                self.unread.push((run.automation_id, run.run_id));
             }
         }
         for (id, last) in summaries {
@@ -578,6 +562,52 @@ impl Scheduler {
         self.queue.extend(unwritten);
         self.booted = true;
         Ok(())
+    }
+
+    /// What the history says about one run: an interrupted one is closed, and its time does not fire again.
+    fn take_in(&mut self, mut record: RunRecord, machine: &dyn Machine, now_ms: i64, report: &mut TickReport, unwritten: &mut Vec<Pending>) {
+        let id = record.automation_id.clone();
+        let in_flight = matches!(record.state, RunState::Starting | RunState::Running | RunState::NeedsApproval);
+        let ours = record.machine.as_deref().is_none_or(|name| crate::host::is_our_name(&self.store, &self.settings.machine, name));
+        if in_flight && ours && !machine.run_alive(&record) {
+            record.state = RunState::Failed;
+            record.error = Some(REASON_INTERRUPTED.to_string());
+            record.ended_at_ms = Some(now_ms);
+            // Nobody knows the level the run ended under.
+            record.report_eligible = false;
+            if let Err(err) = self.store.save_run(&record) {
+                report.errors.push(format!("{id}: {err}"));
+                unwritten.push(ended(record.clone(), now_ms));
+            }
+            report.interrupted += 1;
+        }
+        let deferred = record.state == RunState::Skipped && record.skip_reason.as_deref() == Some(REASON_BENCHMARK);
+        if deferred {
+            self.deferred.entry(id.clone()).or_default().insert(record.scheduled_at_ms);
+        } else {
+            // A missed time written down in the future: the clock was ahead, and the time is still to come.
+            if record.state != RunState::Missed || record.ended_at_ms.is_none_or(|written| written <= now_ms + CLOCK_STEP_TOLERANCE_MS) {
+                self.seen.insert((id.clone(), record.scheduled_at_ms));
+            }
+            if let Some(set) = self.deferred.get_mut(&id) {
+                set.remove(&record.scheduled_at_ms);
+            }
+        }
+    }
+
+    /// Asks again for the records that the first tick could not read.
+    fn read_the_unread(&mut self, machine: &dyn Machine, now_ms: i64, report: &mut TickReport) {
+        for (id, run_id) in std::mem::take(&mut self.unread) {
+            match self.store.load_run(&id, &run_id) {
+                Ok(record) => {
+                    let mut unwritten = Vec::new();
+                    self.take_in(record, machine, now_ms, report, &mut unwritten);
+                    self.queue.extend(unwritten);
+                }
+                Err(AutomationError::Io(_)) => self.unread.push((id, run_id)),
+                Err(_) => {}
+            }
+        }
     }
 
     /// The time of the last tick. Without a readable `scheduler.json` it is the newest time in the
@@ -632,6 +662,8 @@ impl Scheduler {
         let mut prev_tick = self.previous_tick(now_ms, &mut report);
         if !self.booted {
             self.boot(machine, now_ms, &mut report)?;
+        } else {
+            self.read_the_unread(machine, now_ms, &mut report);
         }
         if prev_tick > now_ms {
             self.clock_set_back(prev_tick, now_ms, &mut report)?;
@@ -992,7 +1024,7 @@ impl Scheduler {
         let id = automation.id.as_str();
         let mut record = RunRecord::skipped(run_id.unwrap_or_else(|| make_run_id(now_ms)), id, scheduled_ms, now_ms, Some(self.settings.machine.clone()), reason);
         let deferred = reason == REASON_BENCHMARK && automation.file.as_ref().is_some_and(|file| file.kind == AutomationKind::Cron);
-        if self.skip_streak(id, &record) == SKIP_STREAK - 1 {
+        if self.is_third_skip(id, &record) {
             record.archived = false;
             record.error = Some(format!("skipped {SKIP_STREAK} times in a row; the last reason: {reason}"));
         }
@@ -1013,18 +1045,25 @@ impl Scheduler {
         self.save_result(machine, automation.file.as_ref(), &mut note)
     }
 
-    /// How many skipped records directly precede `record` in the automation's history.
-    fn skip_streak(&self, id: &str, record: &RunRecord) -> usize {
+    /// Whether skipped records, one less than [`SKIP_STREAK`], directly precede `record` in the automation's history.
+    /// A record that cannot be read was a skip or it ended the skips: the answer is yes when either makes
+    /// `record` the third.
+    fn is_third_skip(&self, id: &str, record: &RunRecord) -> bool {
         if record.skip_reason.as_deref().is_some_and(not_a_skip) {
-            return 0;
+            return false;
         }
-        let Ok(mut history) = self.store.list_runs(Some(id), None) else { return 0 };
+        let Ok((mut history, unread)) = self.store.list_runs_and_unread(Some(id)) else { return false };
         history.retain(|other| {
             other.run_id != record.run_id
                 && other.scheduled_at_ms <= record.scheduled_at_ms
                 && !other.skip_reason.as_deref().is_some_and(not_a_skip)
         });
-        history.iter().rev().take_while(|other| other.state == RunState::Skipped).count()
+        // `None` is the state of an unread one; its id tells its time.
+        let unread = unread.iter().filter(|run| run.run_id != record.run_id).map(|run| (made_ms(&run.run_id), run.run_id.as_str(), None));
+        let mut history: Vec<_> = history.iter().map(|run| (run.scheduled_at_ms, run.run_id.as_str(), Some(run.state))).chain(unread).collect();
+        history.sort_by_key(|(time, run_id, _)| (*time, *run_id));
+        let skips: Vec<_> = history.iter().rev().map(|(_, _, state)| *state).take_while(|state| matches!(state, None | Some(RunState::Skipped))).collect();
+        skips.len() == SKIP_STREAK - 1 || skips.get(SKIP_STREAK - 1) == Some(&None)
     }
 
     fn decide(&self, machine: &dyn Machine, automation: &LoadedAutomation, file: &AutomationFile, pending: &Pending, now_ms: i64) -> Decision {
@@ -1378,6 +1417,11 @@ fn overdue(machine: &dyn Machine, pending: &Pending, now_ms: i64) -> Option<Stri
 /// Whether the reason of a skipped record is a note, not a run that was due and skipped.
 fn not_a_skip(reason: &str) -> bool {
     reason.starts_with(REASON_ALREADY_QUEUED_PREFIX) || [NOTE_GATE_WAIT, NOTE_POOL_UNANSWERED, NOTE_POOL_SMALL].contains(&reason)
+}
+
+/// The time in an id of `make_run_id`; an id of another form counts as the newest.
+fn made_ms(run_id: &str) -> i64 {
+    run_id.strip_prefix("run-").and_then(|rest| rest.split('-').next()).and_then(|stamp| stamp.parse().ok()).unwrap_or(i64::MAX)
 }
 
 /// A run that has ended and whose record could not be written.

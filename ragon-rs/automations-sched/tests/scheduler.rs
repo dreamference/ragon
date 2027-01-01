@@ -2825,7 +2825,6 @@ fn an_older_queue_file_is_understood() {
 
 // A damaged record was a skip or a run, nobody can say which: the notice comes at the third skip of either reading.
 #[test]
-#[ignore = "bug #2682"]
 fn a_damaged_record_in_the_history_does_not_take_the_notice_of_a_third_skip_away() {
     for (before, notices) in [
         // It was the second of three skips, or it ended the skips.
@@ -2870,7 +2869,6 @@ fn a_damaged_record_in_the_history_does_not_take_the_notice_of_a_third_skip_away
 }
 
 #[test]
-#[ignore = "bug #2682"]
 fn an_interrupted_run_whose_record_cannot_be_read_at_the_start_is_closed_later() {
     let mut rig = rig(HOURLY);
     rig.control.request_run("watch", "run-cut");

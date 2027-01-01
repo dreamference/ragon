@@ -426,6 +426,14 @@ pub enum RunState {
     Missed,
 }
 
+/// A run record file that is there and could not be read or decoded.
+#[derive(Debug)]
+pub struct UnreadRun {
+    pub automation_id: String,
+    pub run_id: String,
+    pub error: AutomationError,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRecord {
     pub run_id: String,
@@ -975,6 +983,11 @@ impl AutomationStore {
         after_ms: Option<i64>,
     ) -> Result<Vec<RunRecord>> {
         crate::engine::store_list_runs(self, automation_id, after_ms)
+    }
+
+    /// As [`Self::list_runs`], with the records that are there and could not be read or decoded.
+    pub fn list_runs_and_unread(&self, automation_id: Option<&str>) -> Result<(Vec<RunRecord>, Vec<UnreadRun>)> {
+        crate::engine::store_list_runs_and_unread(self, automation_id, None)
     }
 
     pub fn prune_runs(&self, now_ms: i64) -> Result<usize> {
