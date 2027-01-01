@@ -94,8 +94,8 @@ const steps = {
     await page.fill("#password", temporary);
     await page.press("#password", "Enter");
     await page.fill("#new-password", password);
-    await page.press("#new-password", "Enter");
-    await page.locator("#done").waitFor();
+    const [opened] = await Promise.all([page.waitForNavigation(), page.press("#new-password", "Enter")]);
+    return opened?.status();
   },
   async refuseTurn({ page, text }) {
     const socket = sockets.get(page);

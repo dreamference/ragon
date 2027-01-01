@@ -579,8 +579,13 @@ def test_a_reset_account_can_open_its_session_from_a_phone(
     with browser(stack["base"]) as opened:
         opened("open")
         assert opened("go", to="/phone") == 401
-        opened("go", to="/signin")
-        opened("replacePassword", user="alice", temporary=temporary_password, password=new_password)
+        opened("go", to="/")
+        assert (
+            opened(
+                "replacePassword", user="alice", temporary=temporary_password, password=new_password
+            )
+            == 200
+        )
         assert not store.user_by_name("alice")["must_change"]
         opened.attach()
 
