@@ -1596,10 +1596,25 @@ fn user_service_key(profile: Option<&Path>) -> Option<String> {
 /// The folder of the Matrix bridge a node supervises (`sidecars/bridge-matrix.json`).
 const MATRIX_SIDECAR_ID: &str = "bridge-matrix";
 
-/// The folder of the node on this machine whose supervisor runs the bridge called LABEL.
-fn pair_node_dir(label: &str) -> Result<Option<PathBuf>, String> {
+/// The port of that bridge's `/status` where its card names none (`sidecars/bridge-matrix.json`).
+const MATRIX_HEALTH_PORT: u16 = 6168;
+
+/// The node on this machine: its folder, with the bridges' folders in it, and its supervisor's state folder.
+struct PairNode {
+    root: PathBuf,
+    state: PathBuf,
+}
+
+impl PairNode {
+    fn at(root: PathBuf) -> Self {
+        Self { state: root.join("node"), root }
+    }
+}
+
+/// The node on this machine whose supervisor runs the bridge called LABEL.
+fn pair_node(label: &str) -> Result<Option<PairNode>, String> {
     if let Some(dir) = std::env::var_os("RAGON_NODE_DIR").filter(|dir| !dir.is_empty()) {
-        return Ok(Some(PathBuf::from(dir)));
+        return Ok(Some(PairNode::at(PathBuf::from(dir))));
     }
     #[cfg(windows)]
     {
@@ -1610,12 +1625,15 @@ fn pair_node_dir(label: &str) -> Result<Option<PathBuf>, String> {
             .join("Ragon");
         let marker = default.join("node-id").try_exists();
         if matches!(marker, Ok(true)) {
-            return Ok(Some(default));
+            return Ok(Some(PairNode::at(default)));
         }
         let unclear = format!("Could not identify the supervised {label} bridge. Check the Ragon node setup from an elevated prompt and retry.");
         match ragon_supervisor::installed_node::find() {
             // The bridges' folders lie beside the service's state folder, not in it.
-            Ok(Some(node)) => return Ok(Some(node.state.parent().map(Path::to_path_buf).unwrap_or(node.state))),
+            Ok(Some(node)) => {
+                let root = node.state.parent().map_or_else(|| node.state.clone(), Path::to_path_buf);
+                return Ok(Some(PairNode { root, state: node.state }));
+            }
             Ok(None) if matches!(marker, Ok(false)) => {}
             _ => return Err(unclear),
         }
@@ -1641,6 +1659,25 @@ fn matrix_bridge_set_up(dir: &Path) -> std::io::Result<bool> {
         },
         Err(err) => Err(err),
     }
+}
+
+/// Why the Matrix bridge of a node is not the one to pair with, as its supervisor and the bridge itself
+/// say outside its folder, which an install closes to everybody but the service and an elevated
+/// administrator. `None`: it may be that bridge, or nothing is known of it.
+fn matrix_bridge_not_in_use(state: &Path) -> Option<&'static str> {
+    let cards = std::fs::read(state.join(ragon_supervisor::sidecar_run::STATE)).ok()
+        .and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+    let card = cards.as_ref().and_then(Value::as_array)
+        .and_then(|cards| cards.iter().find(|card| card["id"] == MATRIX_SIDECAR_ID))
+        .unwrap_or(&Value::Null);
+    if card["enabled"] == false {
+        return Some("switched off");
+    }
+    let held = card["reason"].as_str().is_some_and(|why| why.starts_with(ragon_supervisor::fleet::AWAITING_SETUP));
+    // After its first look the bridge stays up and waits for its setup: then only it says so.
+    let port = card["port"].as_u64().and_then(|port| u16::try_from(port).ok()).unwrap_or(MATRIX_HEALTH_PORT);
+    let waits = || ragon_supervisor::sidecar_run::detail_at(port).is_some_and(|says| says == ragon_chat::matrix::AWAITING_SETUP);
+    (held || waits()).then_some("not set up")
 }
 
 /// [`run_pair`] with the user's profile ([`user_profile`]) and the Signal private-writer
@@ -1725,20 +1762,29 @@ async fn run_pair_with_primary(
         _ => None,
     };
     if let Some((id, label)) = supervised {
-        let node_root = match pair_node_dir(label) {
-            Ok(root) => root,
+        let node = match pair_node(label) {
+            Ok(node) => node,
             Err(why) => {
                 writeln!(io.out, "{why}")?;
                 return Ok(Outcome::done(1));
             }
         };
-        if let Some(root) = node_root {
+        if let Some(PairNode { root, state }) = node {
             let dir = root.join(id);
             // The bot to pair with may be another machine's: a Matrix bridge nobody set up here is left alone.
             let set_up = if kind == "matrix" { matrix_bridge_set_up(&dir) } else { Ok(true) };
-            let prepared = set_up.and_then(|yes| {
-                if yes { ragon_chat::bindings::write_primary(&dir, &primary.gate, &primary.node_name(), authority) } else { Ok(()) }
-            });
+            let prepared = match set_up {
+                Ok(true) => ragon_chat::bindings::write_primary(&dir, &primary.gate, &primary.node_name(), authority),
+                Ok(false) => Ok(()),
+                Err(why) if kind == "matrix" && why.kind() == std::io::ErrorKind::PermissionDenied => match matrix_bridge_not_in_use(&state) {
+                    Some(how) => {
+                        writeln!(io.out, "Note: this node's own Matrix bridge is {how}, so the code is for the bot of another machine.")?;
+                        Ok(())
+                    }
+                    None => Err(why),
+                },
+                Err(why) => Err(why),
+            };
             if let Err(why) = prepared {
                 writeln!(io.out, "Could not prepare the supervised {label} bridge ({why}). Check the node setup{} and retry.",
                     if cfg!(windows) { " from an elevated prompt" } else { "" })?;
