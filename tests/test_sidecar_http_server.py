@@ -91,7 +91,7 @@ def test_process_request_busy_and_oserror(
     shutdown.assert_called_once_with(conn)
 
 
-def test_a_refusal_without_a_thread_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_refusal_without_a_thread_is_sent_and_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     srv = _server(monkeypatch)
     shutdown, thread = MagicMock(), MagicMock()
     thread.return_value.start.side_effect = RuntimeError("can't start new thread")
@@ -99,8 +99,9 @@ def test_a_refusal_without_a_thread_is_closed(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(mod.threading, "Thread", thread)
     conn = MagicMock(spec=socket.socket)
     assert srv._active.acquire(blocking=False)
-    with pytest.raises(RuntimeError, match="new thread"):
-        srv.process_request(conn, CLIENT_ADDR)
+    srv.process_request(conn, CLIENT_ADDR)
+    conn.setblocking.assert_called_once_with(False)
+    conn.sendall.assert_called_once_with(mod.BUSY)
     shutdown.assert_called_once_with(conn)
 
 
