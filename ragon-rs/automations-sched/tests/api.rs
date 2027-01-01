@@ -2633,7 +2633,7 @@ async fn local_automation_survives_first_node_identity() {
     let assigned_id = machine_name(&home);
     assert_eq!(assigned_id, "11111111-1111-4111-8111-111111111111");
 
-    let (prepared, api) = prepare_on("linux", codex_home.clone(), home.clone(), Arc::new(|| false));
+    let (prepared, _api) = prepare_on("linux", codex_home.clone(), home.clone(), Arc::new(|| false));
     let handle = prepared.start_with_runner_path(codex_home.join("no-runner"), None);
     handle.stop();
     let lock_path = AutomationStore::new(&codex_home).sidecars_root().join(".scheduler.lock");
@@ -2643,11 +2643,14 @@ async fn local_automation_survives_first_node_identity() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
+    let store = AutomationStore::new(&codex_home);
     let mut scheduler = Scheduler::new(
-        AutomationStore::new(&codex_home),
-        Settings::load(&codex_home, assigned_id, "UTC".to_owned()),
+        store.clone(),
+        Settings::load(&codex_home, assigned_id.clone(), "UTC".to_owned()),
     );
-    let control = Control::default();
+    let control = Arc::new(Control::default());
+    // The test drives this scheduler directly after stopping the prepared loop.
+    let api = Api::new(store, assigned_id, control.clone(), Arc::new(|| {}), Arc::new(|| false));
     let mut machine = ReadyMachine { started: Vec::new() };
     scheduler.tick(&mut machine, &control, NOW).unwrap();
 
