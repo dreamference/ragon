@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,7 +23,7 @@ from test_model_gate_claude import KEY as SUITES_KEY  # noqa: E402
 from test_model_gate_claude import Gate  # noqa: E402
 
 import conformance  # noqa: E402
-from dreamference.vllm_server import model_gate_claude  # noqa: E402
+from dreamference.vllm_server import model_gate_claude, model_gate_claude_route  # noqa: E402
 from dreamference.vllm_server.model_gate_claude_images import ModelGateClaudeImages  # noqa: E402
 from dreamference.vllm_server.model_gate_claude_route import ModelGateClaudeRoute  # noqa: E402
 from dreamference.vllm_server.model_gate_service import ModelGateService  # noqa: E402
@@ -92,6 +93,12 @@ def command(port, *args, key=KEY, scheme="http"):
     return done.returncode, done.stdout + done.stderr
 
 
+def stand_on(monkeypatch, system, machine):
+    """Has the gate run on a system, by the names Python has for it there."""
+    names = SimpleNamespace(system=lambda: system, machine=lambda: machine)
+    monkeypatch.setattr(model_gate_claude_route, "platform", names)
+
+
 def test_a_node_that_does_what_the_table_says_passes(gate, tmp_path, monkeypatch):
     looked_up = []
 
@@ -131,7 +138,8 @@ def test_a_node_that_does_what_the_table_says_passes(gate, tmp_path, monkeypatch
     assert after <= {"claude-thinking-keys.json"}, "the command writes nothing on the node"
 
 
-def test_a_node_without_image_input_that_refuses_images_passes(gate, tmp_path):
+def test_a_node_without_image_input_that_refuses_images_passes(gate, tmp_path, monkeypatch):
+    stand_on(monkeypatch, "Darwin", "arm64")
     gate.engine.server.vision = False
     path = tmp_path / "macos.json"
     small_mac = ("--platform", "macos", "--memory-gb", "36")  # its recipe has no image input
@@ -180,14 +188,73 @@ def test_the_recipe_says_which_platform_takes_images():
     assert macs == {16: False, 36: False, 48: True, 128: True}
 
 
-def test_a_recipe_without_images_is_named_in_the_receipt(gate, tmp_path):
+@pytest.mark.parametrize(
+    ("platform", "system", "machine"),
+    [("linux-amd", "Linux", "x86_64"), ("windows-amd", "Windows", "AMD64")],
+)
+def test_a_recipe_without_images_is_named_in_the_receipt(
+    gate, tmp_path, monkeypatch, platform, system, machine
+):
+    stand_on(monkeypatch, system, machine)
     gate.engine.server.vision = False
-    path = tmp_path / "linux-amd.json"
-    code, said = command(gate.port, "--out", str(path), "--platform", "linux-amd")
+    path = tmp_path / f"{platform}.json"
+    code, said = command(gate.port, "--out", str(path), "--platform", platform)
     assert code == 0, said
     assert "no pictures by recipe" in said
     images = json.loads(path.read_text())["images"]
     assert images == {"recipe": False, "node": False, "memory_gb": None}
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6929: a refusal could name any platform")
+@pytest.mark.parametrize(
+    ("platform", "system", "machine"),
+    [
+        ("windows-amd", "Linux", "x86_64"),
+        ("linux-amd", "Windows", "AMD64"),
+        ("linux-amd", "Linux", "aarch64"),
+        ("macos", "Linux", "x86_64"),
+    ],
+)
+def test_a_refusal_that_names_another_platform_fails(
+    gate, tmp_path, monkeypatch, platform, system, machine
+):
+    stand_on(monkeypatch, system, machine)
+    gate.engine.server.vision = False
+    small = ("--memory-gb", "36") if platform == "macos" else ()
+    code, said = command(gate.port, "--out", str(tmp_path / "x"), "--platform", platform, *small)
+    assert code == 1, said
+    assert f"serves on {system} {machine} does not take images" in said
+    assert " 0 disagree" not in said
+
+
+@pytest.mark.xfail(strict=True, reason="bug #920: the status of the model data was not read")
+@pytest.mark.parametrize("status", [404, 500])
+def test_a_failed_answer_about_the_model_says_nothing_about_images(
+    gate, tmp_path, monkeypatch, status
+):
+    stand_on(monkeypatch, "Linux", "x86_64")
+    gate.engine.server.vision = False
+    gate.engine.server.info_status = status  # its body still has the boolean
+    code, said = command(gate.port, "--out", str(tmp_path / "x"), "--platform", "linux-amd")
+    assert code == 1, said
+    assert "does not say whether its model takes images" in said
+
+
+@pytest.mark.xfail(strict=True, reason="bug #920: any value was a capability")
+@pytest.mark.parametrize("value", ["yes", "false", 1, [True]], ids=repr)
+def test_a_model_list_whose_capability_is_no_boolean_fails(gate, tmp_path, monkeypatch, value):
+    whole = model_gate_claude.ModelGateClaude.model_info.__func__
+
+    def model_info(cls, *args):
+        info = whole(cls, *args)
+        info["capabilities"]["image_input"] = {"supported": value}
+        return info
+
+    monkeypatch.setattr(model_gate_claude.ModelGateClaude, "model_info", classmethod(model_info))
+    code, said = command(gate.port, "--out", str(tmp_path / "x"), "--platform", "dgx-spark")
+    assert code == 1, said
+    assert "does not say whether its model takes images" in said
+    assert "capabilities.image_input.supported: " in said and "seen: malformed" in said
 
 
 @pytest.mark.parametrize("data", [None, "no"], ids=["missing", "malformed"])
@@ -249,6 +316,7 @@ def test_a_node_that_refuses_the_images_it_says_it_takes_fails(gate, monkeypatch
 
 def test_a_node_that_takes_the_images_it_says_it_does_not_take_fails(gate, monkeypatch, tmp_path):
     gate.engine.server.vision = False
+    stand_on(monkeypatch, "Linux", "x86_64")
     shows = classmethod(lambda cls, chat: False)
     monkeypatch.setattr(model_gate_claude.ModelGateClaude, "shows_images", shows)
     code, said = command(gate.port, "--out", str(tmp_path / "x"), "--platform", "linux-amd")

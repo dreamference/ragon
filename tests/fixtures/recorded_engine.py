@@ -103,7 +103,7 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
             self.reply(200, {"object": "list", "data": [entry]})
         elif self.path == "/model_info" and self.server.vision is not None:
             info = {"model_path": MODEL, "has_image_understanding": self.server.vision}
-            self.reply(200, info)
+            self.reply(self.server.info_status, info)
         else:
             self.reply(404, {"error": {"message": "no route"}})
 
@@ -230,6 +230,7 @@ class RecordedEngine:
         self.server.vision = (
             True  # False: a model without images; None: an engine that does not say
         )
+        self.server.info_status = 200  # of /model_info, whose body stays the same
         self.server.reads_pictures = False  # True: it refuses a GIF, as the real one does
         self.server.owner = "ragon-engine"
         self.server.tokenize = 200  # 404: a build of the engine without the route
