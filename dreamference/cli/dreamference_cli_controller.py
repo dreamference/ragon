@@ -4365,36 +4365,34 @@ class DreamferenceCLIController:
             print(notice, file=sys.stderr)
 
     @classmethod
-    def _inspect_resolve_model(
-        cls, session, vllm_host: str, configured_model: str
-    ) -> tuple[str, str]:
-        """Asks the server which model it runs; the configured one when it does not answer.
+    def _inspect_resolve_model(cls, session, vllm_host: str, headers: dict) -> tuple[str, str]:
+        """Asks the server which model it runs.
 
         Args:
             session: The shared requests session for the local server.
             vllm_host (str): The model server's base URL.
-            configured_model (str): The model named in the configuration.
+            headers (dict): The request headers, with the node's key where it may be sent.
 
         Returns:
-            tuple[str, str]: The model name, empty when the server answers and lists none, and its
-                context length, or "Unknown".
+            tuple[str, str]: The model name and its context length, or "Unknown".
+
+        Raises:
+            ValueError: The server names no model; the text says why.
         """
         import requests
 
-        # Try to get the running model from the server first
-        model_name = configured_model
-        max_model_len = "Unknown"
+        from dreamference.night_shift.night_shift_host import NightShiftHost
+
         try:
-            models_response = session.get(f"{vllm_host}/v1/models", timeout=5)
-            model_name = ""
-            if models_response.status_code == _HTTP_OK:
-                models_data = models_response.json()
-                if models_data.get("data"):
-                    model_name = models_data["data"][0]["id"]
-                    max_model_len = str(models_data["data"][0].get("max_model_len", "Unknown"))
-        except requests.exceptions.RequestException:
-            pass  # Fallback to config.model
-        return model_name, max_model_len
+            response = session.get(f"{vllm_host}/v1/models", headers=headers, timeout=5)
+            if response.status_code in (401, 403):
+                raise ValueError("wants a key for its model list")
+            response.raise_for_status()
+            listing = response.json()
+        except requests.exceptions.RequestException as error:
+            raise ValueError("does not answer with a model list") from error
+        model = NightShiftHost.first_listed(listing)
+        return model["id"], str(model.get("max_model_len", "Unknown"))
 
     @classmethod
     def _inspect_probe_reasoning(
@@ -5249,17 +5247,15 @@ class DreamferenceCLIController:
         if api_key:
             session.trust_env = False
 
-        model_name, max_model_len = cls._inspect_resolve_model(session, vllm_host, "")
-
-        if not model_name:
-            out_console.print(
-                f"[bold red]❌ {vllm_host} lists no model: nothing was probed.[/bold red]"
-            )
-            sys.exit(1)
-
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+
+        try:
+            model_name, max_model_len = cls._inspect_resolve_model(session, vllm_host, headers)
+        except ValueError as error:
+            out_console.print(f"[bold red]❌ {vllm_host} {error}: nothing was probed.[/bold red]")
+            sys.exit(1)
 
         capabilities = cls._inspect_probe_capabilities(
             session, api_base, vllm_host, model_name, headers
