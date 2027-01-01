@@ -344,6 +344,7 @@ def test_a_stop_disarms_the_watchdog_once_the_container_is_gone(monkeypatch, run
     monkeypatch.setattr(
         ModelGate, "stop", classmethod(lambda cls, port: events.append(("gate", port)))
     )
+    monkeypatch.setattr(VLLMServerManager, "_another_gate_runs", staticmethod(lambda port: False))
 
     mgr.stop_server(18001)
 
