@@ -290,6 +290,35 @@ def test_damaged_groups_hide_only_the_group_picker(primary_env: PrimaryAccountsE
     assert stopped["ok"] is True
 
 
+@pytest.mark.parametrize("purge_too", [False, True], ids=["remove", "purge"])
+def test_remove_and_purge_succeed_and_say_so_with_damaged_groups(
+    primary_env: PrimaryAccountsEnv, purge_too: bool
+) -> None:
+    """A finished remove or purge is not reported as failed over the groups file."""
+    assert primary_env.run("node.group.set", {"group": "research", "members": ["ana"]})["ok"]
+    if purge_too:
+        assert primary_env.run("node.user.remove", {"name": "ana"}, step_up=True)["ok"]
+    groups = AdminAccounts(primary_env.home).groups_path
+    groups.write_text("{", encoding="utf-8")
+
+    action = "node.user.purge" if purge_too else "node.user.remove"
+    answer = primary_env.run(action, {"name": "ana"}, step_up=True)
+
+    assert answer["ok"] is True, answer
+    assert "groups.json" in answer["summary"]
+    assert "later account called ana" in answer["summary"]
+    # The damaged file is left for the admin; nothing is guessed from it.
+    assert groups.read_text(encoding="utf-8") == "{"
+    store = primary_env.open_store()
+    try:
+        left = store.db.execute(
+            "SELECT 1 FROM users WHERE username_lower = 'ana' AND removed IS NULL"
+        ).fetchone()
+    finally:
+        store.db.close()
+    assert left is None
+
+
 def test_invites_reset_groups_limits_stop_and_lifecycle(
     primary_env: PrimaryAccountsEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
