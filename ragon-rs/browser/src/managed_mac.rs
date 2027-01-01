@@ -165,4 +165,24 @@ mod tests {
         require_unforced(&root.path().join("chromium"), |_| true).unwrap();
         assert!(!is_forced("ai.dreamference.no-such-application"));
     }
+
+    #[test]
+    #[ignore = "bug #5393"]
+    fn a_forced_profile_folder_is_found_through_a_link_to_the_browser() {
+        let root = tempfile::tempdir().unwrap();
+        let contents = root.path().join("browser.app/Contents");
+        fs::create_dir_all(contents.join("MacOS")).unwrap();
+        fs::write(
+            contents.join("Info.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.google.chrome.for.testing</string></dict></plist>\n",
+        )
+        .unwrap();
+        fs::write(contents.join("MacOS/browser"), "").unwrap();
+        // As `ragon-admin browser install` leaves it: a link outside the bundle.
+        let link = root.path().join("chromium");
+        std::os::unix::fs::symlink("browser.app/Contents/MacOS/browser", &link).unwrap();
+        let forced = require_unforced(&link, |domain| domain == "com.google.chrome.for.testing");
+        assert_eq!(forced.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        require_unforced(&link, |_| false).unwrap();
+    }
 }
