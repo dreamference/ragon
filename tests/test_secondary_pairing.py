@@ -5,6 +5,7 @@ import dataclasses
 import datetime
 import http.server
 import json
+import socket
 import ssl
 import sys
 import threading
@@ -32,6 +33,7 @@ from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.node import secondary_pairing as flow
 from dreamference.node.cluster_join import ClusterJoin
 from dreamference.node.cluster_tls import ClusterTls
+from dreamference.node.emergency import _locate_primary
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
     PAIRING_COMPLETE_PATH,
@@ -947,6 +949,99 @@ def test_at_the_doors_port_a_certificate_without_a_role_has_to_name_the_primary_
     with pytest.raises(OSError, match="does not name node"):
         SecondaryPairing._connect("127.0.0.1", port, None)
     assert asked == [CA_PATH, INFO_PATH]
+
+
+@pytest.fixture
+def paired_by(secondary, certified, monkeypatch):
+    """Ends an approved request at an address; gives what the names lead to, to be changed."""
+    start, pem = certified
+    port, _ = start(("CN=primary.example", ["primary.example"]))
+    leads_to = dict.fromkeys(("primary.example", "primary.local", "primary"), "127.0.0.1")
+    resolve = socket.getaddrinfo
+
+    def resolved(host, *rest, **options):
+        return resolve(leads_to.get(host, host), *rest, **options)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolved)
+    monkeypatch.setattr(NodeBrowser, "browse", lambda **_: [])
+
+    def pair(address, fingerprint=None, command=SecondaryPairing):
+        record, primary_key, call, _ = _used(secondary)
+        fingerprint = fingerprint or ModelGateTls.fingerprint(pem)
+        record = dataclasses.replace(record, address=address, port=port, ca_fingerprint=fingerprint)
+        _hold(primary_key, "full", follows=False)
+        assert command._finish(call, record) == 0
+        assert NodeSettings.pinned_primary() == PRIMARY_ID
+        return leads_to
+
+    pair.port = port
+    return pair
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #5516: the name of the primary is not kept"
+)
+@pytest.mark.parametrize("command", [SecondaryPairing, ClusterJoin])
+@pytest.mark.parametrize("typed", ["primary.example", "Primary.Example."])
+def test_a_node_paired_by_a_dns_name_reaches_its_primary_by_it(
+    typed, command, paired_by, monkeypatch
+):
+    """#5516: no announcement crosses a company's networks; the name of the primary does."""
+    leads_to = paired_by(typed, command=command)
+    by_name = f"https://primary.example:{paired_by.port}"
+    assert AccountsSecondary.find_primary(PRIMARY_ID) == by_name
+    assert _locate_primary(PRIMARY_ID) == by_name, "the emergency page"
+
+    # The real service over TLS. The address behind the name changes: nothing is done on the node.
+    service = AccountsService.build_secondary()
+    leads_to["primary.example"] = "127.0.0.3"
+    assert service.handle("GET", "/ragon/v1/nodes", {}, b"")[0] == HTTPStatus.SERVICE_UNAVAILABLE
+    leads_to["primary.example"] = "127.0.0.1"
+    status, _, answer = service.handle("GET", "/ragon/v1/nodes", {}, b"")
+    assert (status, answer["node_id"]) == (HTTPStatus.OK, PRIMARY["node"])
+
+    # At home the announcement counts, as before.
+    announced = {"node": PRIMARY_ID, "address": "192.0.2.7", "port": "8000"}
+    monkeypatch.setattr(NodeBrowser, "browse", lambda **_: [announced])
+    assert AccountsSecondary.find_primary(PRIMARY_ID) == "https://192.0.2.7:8000"
+    monkeypatch.setattr(NodeBrowser, "browse", lambda **_: [])
+    # The name alone proves nothing: it counts for this primary and with its authority pinned.
+    assert AccountsSecondary.find_primary("another-primary") is None
+    AccountsSecondary.ca_path(PRIMARY_ID).unlink()
+    assert AccountsSecondary.find_primary(PRIMARY_ID) is None
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #5516: the name of the primary is not kept"
+)
+def test_a_name_typed_with_the_doors_port_leads_to_the_model_port(paired_by, monkeypatch):
+    """The door is asked when the model port is closed, as for an announced primary."""
+    monkeypatch.setattr(flow, "DOOR_PORT", paired_by.port)
+    paired_by("primary.example")
+    assert AccountsSecondary.find_primary(PRIMARY_ID) == "https://primary.example:8000"
+
+
+@pytest.mark.parametrize("typed", ["127.0.0.1", "primary.local", "primary"])
+def test_an_address_or_a_name_of_the_home_network_is_not_kept(typed, paired_by):
+    paired_by(typed)
+    assert AccountsSecondary.find_primary(PRIMARY_ID) is None
+    assert not AccountsSecondary.ca_path(PRIMARY_ID).exists()
+
+
+def test_an_authority_the_admin_did_not_approve_is_not_pinned(paired_by):
+    """The pairing stands; the name is not kept, because another machine answers at it."""
+    paired_by("primary.example", FINGERPRINT)
+    assert AccountsSecondary.find_primary(PRIMARY_ID) is None
+    assert not AccountsSecondary.ca_path(PRIMARY_ID).exists()
+
+
+def test_an_authority_pinned_before_is_not_replaced(paired_by):
+    pin = AccountsSecondary.ca_path(PRIMARY_ID)
+    pin.parent.mkdir(parents=True)
+    pin.write_bytes(b"pinned before")
+    paired_by("primary.example")
+    assert pin.read_bytes() == b"pinned before"
+    assert AccountsSecondary.find_primary(PRIMARY_ID) is None
 
 
 @COMMANDS
