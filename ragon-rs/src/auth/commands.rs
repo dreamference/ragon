@@ -1676,8 +1676,9 @@ fn matrix_bridge_not_in_use(state: &Path) -> Option<&'static str> {
     let held = card["reason"].as_str().is_some_and(|why| why.starts_with(ragon_supervisor::fleet::AWAITING_SETUP));
     // After its first look the bridge stays up and waits for its setup: then only it says so.
     let port = card["port"].as_u64().and_then(|port| u16::try_from(port).ok()).unwrap_or(MATRIX_HEALTH_PORT);
-    let waits = || ragon_supervisor::sidecar_run::detail_at(port).is_some_and(|says| says == ragon_chat::matrix::AWAITING_SETUP);
-    (held || waits()).then_some("not set up")
+    let waits = ragon_supervisor::sidecar_run::detail_at(port)
+        .map_or(held, |detail| detail == ragon_chat::matrix::AWAITING_SETUP);
+    waits.then_some("not set up")
 }
 
 /// [`run_pair`] with the user's profile ([`user_profile`]) and the Signal private-writer
@@ -1754,7 +1755,14 @@ async fn run_pair_with_primary(
     };
     let minutes = doc.get("expires_in").and_then(Value::as_u64).map_or(60, |secs| secs.div_ceil(60));
     let authority = primary.proof.as_ref().map(|peer| peer.pem()).map(|pem| ragon_chat::bindings::Authority { pem, node_id: primary.verified_node_id.as_deref() });
-    ragon_chat::bindings::write_primary(&codex_home.join("chat"), &primary.gate, &primary.node_name(), authority)?;
+    let chat = codex_home.join("chat");
+    let node_name = primary.node_name();
+    let matrix_local = if kind == "matrix" {
+        Some(ragon_chat::bindings::PrimaryWrite::prepare(&chat, &primary.gate, &node_name, authority)?)
+    } else {
+        ragon_chat::bindings::write_primary(&chat, &primary.gate, &node_name, authority)?;
+        None
+    };
     let mut node_service_root = None;
     let supervised = match kind {
         "telegram" => Some((ragon_chat::sidecar::SIDECAR_ID, "Telegram")),
@@ -1774,7 +1782,11 @@ async fn run_pair_with_primary(
             // The bot to pair with may be another machine's: a Matrix bridge nobody set up here is left alone.
             let set_up = if kind == "matrix" { matrix_bridge_set_up(&dir) } else { Ok(true) };
             let prepared = match set_up {
-                Ok(true) => ragon_chat::bindings::write_primary(&dir, &primary.gate, &primary.node_name(), authority),
+                // If this profile and the sidecar share a folder, the staged local write does both.
+                Ok(true) if matrix_local.is_some() && dir.canonicalize().is_ok_and(|dir| {
+                    chat.canonicalize().is_ok_and(|chat| chat == dir)
+                }) => Ok(()),
+                Ok(true) => ragon_chat::bindings::write_primary(&dir, &primary.gate, &node_name, authority),
                 Ok(false) => Ok(()),
                 Err(why) if kind == "matrix" && why.kind() == std::io::ErrorKind::PermissionDenied => match matrix_bridge_not_in_use(&state) {
                     Some(how) => {
@@ -1795,6 +1807,9 @@ async fn run_pair_with_primary(
                 node_service_root = Some(root);
             }
         }
+    }
+    if let Some(local) = matrix_local {
+        local.commit()?;
     }
     writeln!(io.out, "Pairing code for {kind}: {code}")?;
     writeln!(io.out, "Send it to the {kind} bot as a message (or /pair {code}); it works once, for {minutes} minutes.")?;
