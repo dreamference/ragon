@@ -1205,7 +1205,7 @@ impl FileState {
             len: meta.len(),
             id,
         };
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(test)]
         let state = tests::seen_as(path, state);
         Ok(state)
     }
@@ -1437,7 +1437,10 @@ impl FileState {
             .access_mode(FILE_READ_ATTRIBUTES)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)?;
-        windows_state(&file)
+        let state = windows_state(&file)?;
+        #[cfg(test)]
+        let state = tests::seen_as(path, state);
+        Ok(state)
     }
 }
 
@@ -2187,8 +2190,13 @@ pub fn private_ip(ip: IpAddr) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/quiet_folder.rs"]
+mod quiet_folder;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use quiet_folder::beside_a_busy_program;
 
     thread_local! {
         /// How many seconds a step of the disks' clocks has in this test (`step`).
@@ -2210,23 +2218,34 @@ mod tests {
         /// The folder that this test mounts, with a disk beside it, in the home it makes (`in_a_home_of_its_own`).
         #[cfg(target_os = "linux")]
         static MOUNTED: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-        /// A folder, and what a look at it finds in this test instead of what is there (`FileState::read`).
-        #[cfg(target_os = "linux")]
-        static SEEN_AS: std::cell::RefCell<Option<(PathBuf, FileState)>> = const { std::cell::RefCell::new(None) };
+        /// Folders, and what a look at each finds in this test instead of what is there (`FileState::read`);
+        /// the last one of a name counts.
+        static SEEN_AS: std::cell::RefCell<Vec<(PathBuf, FileState)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) fn seen_as(path: &Path, state: FileState) -> FileState {
-        SEEN_AS.with_borrow(|seen| match seen {
-            Some((folder, other)) if folder == path => other.clone(),
-            _ => state,
+        SEEN_AS.with_borrow(|seen| match seen.iter().rev().find(|(folder, _)| folder == path) {
+            Some((_, other)) => other.clone(),
+            None => state,
         })
+    }
+
+    /// What other programs do in the folders above `folder` is not seen in this test: a look would stay
+    /// unsettled for as long as they do it (#5092). `folder` and all in it are looked at as they are.
+    fn others_leave_alone(folder: &Path) {
+        for folder in [folder.to_path_buf(), std::fs::canonicalize(folder).unwrap()] {
+            for above in folder.ancestors().skip(1) {
+                let state = FileState::read(above).unwrap();
+                SEEN_AS.with_borrow_mut(|seen| seen.push((above.to_path_buf(), state)));
+            }
+        }
     }
 
     #[test]
     fn a_folder_that_was_air_gapped_in_between_is_not_open_any_more() {
         let dir = std::env::temp_dir().join(format!("ragon-open-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        others_leave_alone(&dir);
         let file = dir.join("dreamference.toml");
         let level = |text: &str| {
             std::fs::write(dir.join("new"), text).unwrap();
@@ -2256,6 +2275,7 @@ mod tests {
     fn a_policy_file_that_came_and_went_in_between_ends_open() {
         let dir = std::env::temp_dir().join(format!("ragon-open-gone-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("here")).unwrap();
+        others_leave_alone(&dir);
         let tick = || std::thread::sleep(std::time::Duration::from_millis(20));
         let now = |folder: &str| Open::now(&["thread-of-no-session"], &[&dir.join(folder)]);
         // The machine that runs the test may be air-gapped itself.
@@ -2289,6 +2309,10 @@ mod tests {
         };
         let file = user_config_file().unwrap();
         assert!(file.starts_with(&home), "never the caller's own settings");
+        // The login's own folder is not looked at either.
+        #[cfg(target_os = "linux")]
+        LOGIN_RUNTIME.set(Some(None));
+        others_leave_alone(&home);
         let tick = || std::thread::sleep(std::time::Duration::from_millis(20));
         let now = || {
             tick();
@@ -2354,28 +2378,6 @@ mod tests {
     #[test]
     fn a_user_policy_file_that_came_and_went_in_between_ends_open() {
         in_a_home_of_its_own("user_policy_probe", "");
-    }
-
-    /// Runs `during` while another program's folder comes and goes in `folder`, as in the temporary folder
-    /// of a busy machine.
-    fn beside_a_busy_program<T>(folder: &Path, during: impl FnOnce() -> T) -> T {
-        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-        let (other, started, done) = (folder.join("of-another-program"), AtomicBool::new(false), AtomicBool::new(false));
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !done.load(Relaxed) {
-                    std::fs::create_dir(&other).unwrap();
-                    std::fs::remove_dir(&other).unwrap();
-                    started.store(true, Relaxed);
-                }
-            });
-            while !started.load(Relaxed) {
-                std::thread::yield_now();
-            }
-            let result = during();
-            done.store(true, Relaxed);
-            result
-        })
     }
 
     /// Whether `run` ends, by a return or by a panic: a run that hangs is a red line here, not a hung suite.
@@ -2445,23 +2447,6 @@ mod tests {
         assert!(said.contains(&format!("test result: ok. {} passed; 0 failed", probes.len())), "{said}");
     }
 
-    /// What `look` finds, made again when a folder above `home` changed meanwhile: such a look may stay
-    /// unsettled (#5092). A look that fails while nothing changed there is a fault.
-    fn open_beside_others(home: &Path, mut look: impl FnMut() -> Option<Open>) -> Open {
-        let above = || {
-            let state = |at: &Path| FileState::of(at).ok().flatten().map(|state| state.changed);
-            home.ancestors().map(state).collect::<Vec<_>>()
-        };
-        for _ in 0..50 {
-            let before = above();
-            if let Some(open) = look().filter(Open::still) {
-                return open;
-            }
-            assert!(above() != before, "nothing is air-gapped");
-        }
-        panic!("the folders above {} never came to rest", home.display());
-    }
-
     /// Runs the test `probe` in a child process with a new home folder; `case` is for the probe to read.
     fn in_a_home_of_its_own(probe: &str, case: &str) {
         let name = format!("ragon-open-user-{}-{case}", std::process::id());
@@ -2520,6 +2505,11 @@ mod tests {
         LOGIN_RUNTIME.set(Some(None));
         let file = user_config_file().unwrap();
         assert!(file.starts_with(&home), "never the caller's own settings");
+        let case = std::env::var("RAGON_AIRGAPPED_PROBE_CASE").unwrap();
+        // These two bring a folder to rest themselves.
+        if !case.starts_with("at-once") {
+            others_leave_alone(&home);
+        }
         let folder = file.parent().unwrap();
         let tick = || std::thread::sleep(std::time::Duration::from_millis(20));
         let id = "thread-of-this-probe";
@@ -2559,10 +2549,7 @@ mod tests {
             remove_file(file).unwrap();
             assert!(!open.still(), "it was on in between");
         };
-        match std::env::var("RAGON_AIRGAPPED_PROBE_CASE")
-            .unwrap()
-            .as_str()
-        {
+        match case.as_str() {
             "folder" => moved(folder, Path::new("config.toml")),
             "above" => {
                 let above = folder.parent().unwrap();
@@ -2769,7 +2756,7 @@ mod tests {
                 assert!(Open::now(&[id], &[&home.join("work")]).is_some());
             }
             "ordinary" | "ordinary-named" => {
-                NAMED_ONLY.set(std::env::var("RAGON_AIRGAPPED_PROBE_CASE").unwrap() == "ordinary-named");
+                NAMED_ONLY.set(case == "ordinary-named");
                 // What a turn of an ordinary node waits for it, and that it is open right after
                 // something changed in each of these folders.
                 let mut took = Vec::new();
@@ -2782,19 +2769,18 @@ mod tests {
                         took.push(from.elapsed());
                         open
                     };
-                    // #5092: the first look is made while the folder above is busy.
-                    let mut busy = round == 0;
-                    open_beside_others(&home, || match std::mem::take(&mut busy) {
-                        true => beside_a_busy_program(&home, &mut look),
-                        false => look(),
-                    });
+                    if round == 0 {
+                        // #5092: a look while the folder above is busy may stay unsettled, the next one not.
+                        beside_a_busy_program(&home, &mut look);
+                    }
+                    assert!(look().expect("nothing is air-gapped").still());
                 }
                 took.sort();
                 println!("right after a change: median {:?}, longest {:?}", took[took.len() / 2], took[took.len() - 1]);
                 tick();
                 let from = std::time::Instant::now();
                 for _ in 0..200 {
-                    open_beside_others(&home, || Open::now(&[id], &[&home.join("work")]));
+                    assert!(Open::now(&[id], &[&home.join("work")]).expect("nothing is air-gapped").still());
                 }
                 println!("else: mean {:?}", from.elapsed() / 200);
                 let left = |at: &Path| {
@@ -3091,6 +3077,8 @@ mod tests {
         let top = Path::new("/dev/shm").join(format!("ragon-silent-disk-{}", std::process::id()));
         let work = top.join("work");
         std::fs::create_dir_all(&work).unwrap();
+        others_leave_alone(&home);
+        others_leave_alone(&top);
         let disk = |path: &Path| std::fs::metadata(path).unwrap().dev();
         let (silent, own) = (disk(&work), disk(&home));
         assert_ne!(silent, own, "the test needs a second disk");
@@ -3139,9 +3127,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn disk_root_probe() {
-        if std::env::var_os("RAGON_AIRGAPPED_USER_PROBE").is_none() {
+        let Some(home) = std::env::var_os("RAGON_AIRGAPPED_USER_PROBE").map(PathBuf::from) else {
             return;
-        }
+        };
         LOGIN_RUNTIME.set(Some(None));
         let root = Path::new("/dev/shm");
         // U+FFFD is a letter as any other in a name, and the sign that stands for a byte which is no UTF-8.
@@ -3149,7 +3137,12 @@ mod tests {
         let work = top.join("work");
         std::fs::create_dir_all(&work).unwrap();
         // Others use this disk too: what the test finds at its root is the same at each look.
-        let found = |folder: &Path, state: &FileState| SEEN_AS.set(Some((folder.to_path_buf(), state.clone())));
+        others_leave_alone(&home);
+        others_leave_alone(&top);
+        let others_left = SEEN_AS.with_borrow(Vec::clone);
+        let found = |folder: &Path, state: &FileState| {
+            SEEN_AS.set([&others_left[..], &[(folder.to_path_buf(), state.clone())]].concat());
+        };
         let numbered = |state: &FileState, disk: u64, number: u128| FileState { id: Some((disk, number)), ..state.clone() };
         // The system writes the two times of a folder one after the other: a look in between.
         let between = |state: &FileState| FileState {
@@ -3159,7 +3152,6 @@ mod tests {
         if std::env::var("RAGON_AIRGAPPED_PROBE_CASE").unwrap() == "mounted" {
             // Real mounts (the test below): a folder of this disk, and a disk of its own.
             std::fs::remove_dir_all(&top).unwrap();
-            let home = std::env::current_dir().unwrap().parent().unwrap().to_path_buf();
             for (name, stays) in [("folder", false), ("disk", true)] {
                 let mount = home.join(name);
                 let work = mount.join("work");
@@ -3233,7 +3225,7 @@ mod tests {
             }
         }
 
-        SEEN_AS.set(None);
+        SEEN_AS.set(Vec::new());
         std::fs::remove_dir_all(&top).unwrap();
         assert!(!other_disk, "another disk is mounted there");
         assert!(!other_folder, "another folder is there");
@@ -3321,6 +3313,10 @@ mod tests {
         };
         let file = user_config_file().unwrap();
         assert!(file.starts_with(&home), "never the caller's own settings");
+        // The login's own folder is not looked at either.
+        #[cfg(target_os = "linux")]
+        LOGIN_RUNTIME.set(Some(None));
+        others_leave_alone(&home);
         let folder = file.parent().unwrap();
         let tick = || std::thread::sleep(std::time::Duration::from_millis(20));
         let look = || {
