@@ -170,6 +170,14 @@ Remove the model server's container.
 |---|---|
 | `--port` | Port of the server to remove. |
 
+#### `ragon-admin server migrate-secondary-bridges`
+
+Stop the phone bridges left on at a secondary (run by `node provision`).
+
+| Option | Description |
+|---|---|
+| `--signal-stopped` | Only say where Signal runs now, for these units that were just disabled. |
+
 #### `ragon-admin server guard`
 
 Report a lost memory guard and how to check the container identity.
