@@ -1,6 +1,7 @@
 """Release timing for real Node and Cargo fixtures."""
 
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -93,3 +94,118 @@ def test_retries_one_unnamed_doctest(tmp_path):
     names = ["src/lib.rs:1", "src/lib.rs:8"]
     result = run_case(tmp_path, SCRIPT, ["rust", "--offline"], names, "flaky")
     check_case(tmp_path, names, "flaky", 0, 1, result)
+
+
+@pytest.fixture
+def cargo_ready(monkeypatch):
+    """Use the host toolchain without the cache socket outside the test room."""
+    if not shutil.which("cargo"):
+        pytest.skip("cargo is unavailable")
+    monkeypatch.delenv("RUSTC_WRAPPER", raising=False)
+    monkeypatch.delenv("CARGO_BUILD_RUSTC_WRAPPER", raising=False)
+
+
+@pytest.mark.usefixtures("cargo_ready")
+@pytest.mark.parametrize(
+    ("target", "source", "name", "expected"),
+    [
+        (
+            "--lib",
+            '#[test] #[should_panic] fn example() { panic!("expected") }',
+            "src/lib.rs::example",
+            0,
+        ),
+        ("--lib", "#[test] #[should_panic] fn example() {}", "src/lib.rs::example", 1),
+        ("--doc", '//! ```no_run\n//! panic!("must not run");\n//! ```\n', "src/lib.rs:1", 0),
+        ("--doc", "//! ```no_run\n//! missing_function();\n//! ```\n", "src/lib.rs:1", 1),
+    ],
+    ids=("panic-pass", "panic-fail", "no-run-pass", "no-run-fail"),
+)
+def test_rust_modified_result(tmp_path, target, source, name, expected):
+    _rust(tmp_path, [])
+    (tmp_path / "src" / "lib.rs").write_text(source)
+    status, times, retries = run_case(
+        tmp_path, SCRIPT, ["rust", "--offline", target], [name], "unlisted"
+    )
+    assert status == expected
+    assert times[name]["result"] == ("red" if expected else "green")
+    assert not retries
+
+
+@pytest.mark.usefixtures("cargo_ready")
+@pytest.mark.parametrize(
+    ("filters", "selected"),
+    [
+        (["pick"], ("pick", "pick_extra")),
+        (["pick", "--", "--exact", "--nocapture"], ("pick",)),
+        (["--", "--exact", "--ignored", "ignored_pick"], ("ignored_pick",)),
+        (["--", "--skip", "extra", "--skip=unrequested"], ("pick",)),
+        (["--", "--include-ignored", "--exact", "ignored_pick"], ("ignored_pick",)),
+        (["absent"], ()),
+    ],
+    ids=("substring", "exact", "ignored", "skip", "include-ignored", "absent"),
+)
+def test_cargo_filter_matches_native_selection(tmp_path, filters, selected):
+    _rust(tmp_path, [])
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    tests = ("pick", "pick_extra", "unrequested", "ignored_pick")
+    (tests_dir / "target.rs").write_text(
+        "\n".join(
+            ("#[ignore]\n" if name == "ignored_pick" else "")
+            + f'#[test] fn {name}() {{ println!("fixture output"); '
+            + f'std::fs::write("{name}", "").unwrap(); }}'
+            for name in tests
+        )
+    )
+    args = ["--offline", "-p", "fixture", "--test", "target", *filters]
+    direct = subprocess.run(
+        ["cargo", "test", "--jobs", "1", *args],
+        cwd=tmp_path,
+        capture_output=True,
+        check=False,
+        timeout=90,
+    )
+    assert direct.returncode == 0
+    assert {name for name in tests if (tmp_path / name).is_file()} == set(selected)
+    for name in selected:
+        (tmp_path / name).unlink()
+
+    names = [f"tests/target.rs::{name}" for name in selected]
+    # The default libtest mode reports ignored cases without executing them.
+    if "--skip" in filters:
+        names.append("tests/target.rs::ignored_pick")
+    status, times, retries = run_case(tmp_path, SCRIPT, ["rust", *args], names, "unlisted")
+    assert status == (0 if selected else 1)
+    assert {name for name in tests if (tmp_path / name).is_file()} == set(selected)
+    assert {name for name, row in times.items() if row["result"] == "green"} == {
+        f"tests/target.rs::{name}" for name in selected
+    }
+    assert not retries
+
+
+@pytest.mark.usefixtures("cargo_ready")
+@pytest.mark.parametrize("target", ("--lib", "--doc"))
+def test_external_cargo_manifest_keeps_relative_names(tmp_path, target):
+    crate = tmp_path / "outside"
+    crate.mkdir()
+    _rust(crate, [])
+    (crate / "src" / "lib.rs").write_text(
+        "//! ```\n//! assert_eq!(2, 2);\n//! ```\n#[test] fn example() {}\n"
+    )
+    cwd = tmp_path / "checkout"
+    cwd.mkdir()
+    name = "src/lib.rs::example" if target == "--lib" else "src/lib.rs:1"
+    status, times, retries = run_case(
+        cwd,
+        SCRIPT,
+        ["rust", "--offline", "--manifest-path", str(crate / "Cargo.toml"), target],
+        [name],
+        "unlisted",
+    )
+    assert status == 0
+    assert times[name]["result"] == "green"
+    assert not retries
+    record = (cwd / "times.json").read_text()
+    assert str(crate) not in record
+    assert str(Path.home()) not in record
