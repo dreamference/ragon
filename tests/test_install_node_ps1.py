@@ -925,6 +925,26 @@ def test_the_whole_installer_puts_the_memory_back_after_the_uninstall(tmp_path: 
     assert "Installer uninstall checks passed." in done.stdout
 
 
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="pwsh test: ssh-keygen is missing")
+@pytest.mark.xfail(strict=True, reason="bug #6965: the fit proof assumes USERPROFILE exists", raises=AssertionError)
+def test_the_installer_fit_proof_works_without_a_userprofile(tmp_path: Path) -> None:
+    pwsh = _find_pwsh()
+    assert pwsh is not None
+    env = dict(os.environ, HOME=str(tmp_path), TMPDIR=str(tmp_path), TEMP=str(tmp_path))
+    env.pop("USERPROFILE", None)
+    done = subprocess.run(
+        [pwsh, "-NoProfile", "-File", str(INSTALLER_FLOW)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        stdin=subprocess.DEVNULL,
+        env=env,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "Installer fit gate checks passed." in done.stdout
+
+
 def test_the_way_back_is_the_last_step_of_an_uninstall() -> None:
     start = INSTALL.index("$Gone = Uninstall-RagonNode $NodePaths")
     step = INSTALL.index("$BackExit = Invoke-NodeWayBack $NodePaths", start)
