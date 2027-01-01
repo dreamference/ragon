@@ -590,8 +590,8 @@ fn none_was_cut_off(place: &Path, trust: &Trust, on: &impl Computer) -> Result<(
 /// had made. Only where nothing else can have happened: the folder is gone, and beside it lie one folder
 /// that was set aside, closed and with nothing else in it, and one copy, both of the same run. Or this was
 /// cut off itself once the folder was back: then only the rest goes. For that the copy is moved to where
-/// the folder had been, and both go at once: what is left never looks like something else. Whatever else
-/// is there stays for [`none_was_cut_off`]. Returns what there is to say.
+/// the folder had been: while any of it is left, it shows what it is. Whatever else is there stays for
+/// [`none_was_cut_off`]. Returns what there is to say.
 fn put_back(place: &Path, trust: &Trust, on: &impl Computer) -> Result<Option<String>, String> {
     let in_place = is_there(place)?;
     let left = left_beside(place, trust, on)?;
@@ -628,7 +628,9 @@ fn put_back(place: &Path, trust: &Trust, on: &impl Computer) -> Result<Option<St
     if let Some(new) = new {
         on.rename(new, &copy)?;
     }
-    on.remove(old)?;
+    // Not all of `old`: a run that is still at work may have set the folder aside in there by now.
+    on.remove(&copy)?;
+    on.remove_empty(old)?;
     let what = if in_place {
         "what an install or an update that did not finish had left beside it was deleted"
     } else {
@@ -2623,6 +2625,26 @@ mod tests {
                 assert_eq!(node.all(), before, "{step}");
                 node.prepare(reach()).unwrap();
             }
+        }
+    }
+
+    /// The clean-up looked, and only then the run at work sets the folder aside: it is not deleted there.
+    #[test]
+    fn rule_the_clean_up_after_a_cut_off_run_never_deletes_what_another_run_sets_aside_meanwhile() {
+        for reach in [None, Some(Reach::All), Some(stopped())] {
+            let (node, old, new) = cut_off("rule-meanwhile");
+            node.rename(&old.join("source"), &node.home).unwrap();
+            node.at.set(Some(("move the copy", |node| {
+                let old = format!("standin.old-{}", std::process::id());
+                node.rename(&node.home, &node.base.join(old).join("source"))
+            })));
+            let done = match reach {
+                None => node.roll_back(),
+                Some(reach) => node.prepare(reach),
+            };
+            assert!(done.is_err() && !new.exists(), "{done:?}");
+            let kept = old.join("source").join("sub").join("deep");
+            assert_eq!(std::fs::read_to_string(kept).unwrap(), "kept");
         }
     }
 
