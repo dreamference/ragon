@@ -466,6 +466,10 @@ fn look_up_browser() -> Option<PathBuf> {
     find_system_browser(Path::new("/"))
 }
 
+#[cfg(target_os = "linux")]
+use ragon_browser::read_tools::linux_system_browser as find_system_browser;
+
+#[cfg(target_os = "macos")]
 fn find_system_browser(root: &Path) -> Option<PathBuf> {
     [
         "usr/bin/chromium",
@@ -484,7 +488,6 @@ fn find_system_browser(root: &Path) -> Option<PathBuf> {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #5151: the smoke tests select the confined Snap launcher"]
 fn a_snap_launcher_is_not_a_smoke_test_browser() {
     let root = tempfile::tempdir().unwrap();
     let snap = root.path().join("snap/bin/chromium");

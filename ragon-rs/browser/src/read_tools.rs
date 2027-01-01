@@ -4729,8 +4729,9 @@ pub(crate) fn default_clean_mode() -> Mode {
 }
 
 /// The first installed system browser below `root` (the machine's `/`, or a test's folder).
+/// Snap launchers cannot use the clean browser profile directory.
 #[cfg(target_os = "linux")]
-fn linux_system_browser(root: &Path) -> Option<PathBuf> {
+pub fn linux_system_browser(root: &Path) -> Option<PathBuf> {
     [
         "usr/bin/chromium",
         "usr/bin/chromium-browser",
