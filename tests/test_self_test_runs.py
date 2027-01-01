@@ -5,10 +5,13 @@ run that fails removes its folder at once. A start removes only what the record 
 over. `tests/test_self_test_gate.py` has the killed program, and says how to run this.
 """
 
+import multiprocessing
 import os
+import signal
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -109,6 +112,71 @@ def test_a_folder_that_was_there_before_the_run_stays(
     with node.run("run-2"):
         pass
     assert note.read_text() == "a person's"
+
+
+def dies_at_its_folder(home: Path, host: str, run_id: str, when: str) -> None:
+    """A program of its own that is killed where a run makes its folder, after the run is on record."""
+    folder, mkdir = home / "self-test" / run_id, Path.mkdir
+
+    def dying(path: Path, *given: int, **more: int) -> None:
+        if path == folder:
+            if when == "another makes it first":
+                mkdir(path)
+                (path / "note").write_text("a person's")
+            if when == "made":
+                mkdir(path, *given, **more)
+            os.kill(os.getpid(), signal.SIGKILL)
+        mkdir(path, *given, **more)
+
+    pytest.MonkeyPatch().setattr(Path, "mkdir", dying)
+    with isolated(Path("none"), home, run_id, host, TICKET):
+        pass
+
+
+def crash_and_start(node: Node, when: str, monkeypatch: pytest.MonkeyPatch) -> int | None:
+    """Starts a run that is killed at its folder, and one after its lease; how the first ended."""
+    given = (node.home, node.host, "run-1", when)
+    spawn = multiprocessing.get_context("spawn")
+    program = spawn.Process(target=dies_at_its_folder, args=given)
+    program.start()
+    program.join()
+    now = time.time
+    monkeypatch.setattr(time, "time", lambda: now() + 91)
+    with node.run("run-2"):
+        pass
+    return program.exitcode
+
+
+@pytest.mark.parametrize("names", [[], ["note"]], ids=["empty", "with a note"])
+def test_a_crash_never_costs_a_folder_that_was_there_before(
+    node: Node, monkeypatch: pytest.MonkeyPatch, names: list[str]
+) -> None:
+    folder = node.folder("run-1")
+    folder.mkdir()
+    for name in names:
+        (folder / name).write_text("a person's")
+    ended = crash_and_start(node, "not made", monkeypatch)
+    assert folder.is_dir()
+    assert [path.name for path in folder.iterdir()] == names
+    # Refused before it was on record, so it never came to where it would have been killed.
+    assert ended == 1
+
+
+def test_a_crash_never_costs_a_folder_that_came_just_before_the_runs_own(
+    node: Node, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ended = crash_and_start(node, "another makes it first", monkeypatch)
+    assert ended == -signal.SIGKILL
+    assert (node.folder("run-1") / "note").is_file()
+
+
+@pytest.mark.parametrize("when", ["not made", "made"])
+def test_a_crash_at_the_runs_own_folder_leaves_nothing(
+    node: Node, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    ended = crash_and_start(node, when, monkeypatch)
+    assert ended == -signal.SIGKILL
+    assert not node.folder("run-1").exists()
 
 
 def test_a_link_in_the_place_of_the_runs_folder_is_refused(node: Node) -> None:
