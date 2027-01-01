@@ -22,6 +22,7 @@ for test_name in \
     admin::native_runner::tests::jobs_4977_a_start_holds_the_index_from_its_check_to_its_row \
     admin::native_runner::tests::jobs_4977_a_duplicate_start_is_told_of_no_job_before_its_row \
     admin::native_runner::tests::jobs_4977_a_start_cut_off_before_its_row_is_started_by_the_same_request \
+    admin::native_runner::tests::jobs_4977_a_start_never_takes_the_place_of_a_job_that_ran \
     admin::native_runner::tests::jobs_4977_a_receipt_still_names_a_job_that_ran_without_its_row \
     admin::native_runner::tests::jobs_4977_a_status_from_an_unreadable_index_is_refused; do
     log=$RUN_EVIDENCE/${test_name##*::}.log
