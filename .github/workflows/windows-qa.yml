@@ -263,7 +263,7 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --ignore-scripts
-          node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
+          node scripts/setup-electron.cjs || { sleep 15; node scripts/setup-electron.cjs; }
           npm run typecheck
       - name: Main process unit tests
         if: ${{ matrix.part == '3/3' }}

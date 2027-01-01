@@ -16,7 +16,7 @@ cd "$fixture/source/desktop/ui"
 install_js
 cd "$fixture/source/desktop/electron"
 npm ci --ignore-scripts --no-audit --no-fund
-node node_modules/electron/install.js
+node scripts/setup-electron.cjs
 runner=()
 if [[ $(uname -s) == Linux ]]; then
     electron_bin="$PWD/node_modules/electron/dist/electron"

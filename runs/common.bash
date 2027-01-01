@@ -400,7 +400,7 @@ prepare_linux_desktop() {
 }
 
 prepare_scripted_desktop() {
-    node node_modules/electron/install.js 2>&1 | tee "$RUN_EVIDENCE/electron-runtime.log"
+    node scripts/setup-electron.cjs 2>&1 | tee "$RUN_EVIDENCE/electron-runtime.log"
     local electron_bin="$PWD/node_modules/electron/dist/electron"
     local helper="$PWD/node_modules/electron/dist/chrome-sandbox"
     if [[ $(uname -s) == Linux ]]; then

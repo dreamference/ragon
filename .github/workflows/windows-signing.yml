@@ -80,7 +80,7 @@ jobs:
           (cd desktop/ui && npm ci --ignore-scripts)
           cd desktop/electron
           npm ci --ignore-scripts
-          node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
+          node scripts/setup-electron.cjs || { sleep 15; node scripts/setup-electron.cjs; }
           npm run package
           echo "RAGON_VERSION=$(node -p 'require("./package.json").version')" >> "$GITHUB_ENV"
       - name: Without a certificate the installer is built and said to be unsigned
