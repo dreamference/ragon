@@ -5,6 +5,24 @@ set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 source "$RUN_REPO/runs/ci-result.bash" || exit 1
 start_run 4968 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+# Exercise the native socket-path regression with a supplied built launcher.
+# The default invocation checks the package's complete hosted and native evidence.
+if [[ ${1:-} == --native-firefox ]]; then
+    cd "$RUN_REPO"
+    [[ $(git rev-parse HEAD) == "$RUN_HEAD" && -x ${RAGON_BIN:-} ]] || {
+        printf '%s\n' 'Use a checkout at RUN_HEAD and set RAGON_BIN to a built launcher'
+        exit 1
+    }
+    mkdir "$fixture/home"
+    export HOME="$fixture/home"
+    if [[ -z ${RUN_PYTHON:-} ]]; then
+        prepare_run_python
+    fi
+    export RAGON_REQUIRE_BUILT=1 RAGON_REQUIRE_FIREFOX=1
+    run_pytest 1 tests/test_firefox_extension_idle.py::test_the_pair_command_pairs_with_a_real_firefox
+    finish_run
+    exit 0
+fi
 [[ -n ${RUN_CI_BRANCH:-} ]] || block_run 'set RUN_CI_BRANCH to the accepted hosted release ref'
 for tool in git curl python3; do
     command -v "$tool" >/dev/null || block_run "$tool is unavailable"
