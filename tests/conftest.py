@@ -3116,7 +3116,7 @@ APART_MANAGER_SCOPE: tuple = (
     *("systemd-run", "--user", "--scope", "--quiet", "--property=Delegate=yes"),
     *("/usr/bin/bwrap", "--dev-bind", "/", "/", "--unshare-net", "--unshare-pid"),
     *("--die-with-parent", "--proc", "/proc", "--tmpfs", "/run/user"),
-    *(r"/\S+", "-m", r"tests\.accounts_unit_session", r"/\S+"),
+    *(r"/\S+", "-m", r"tests\.accounts_unit_session", r"/tmp/ln[A-Za-z0-9_]+"),
 )
 USER_MANAGERS: dict = {
     "test_web_user_service.py": USER_MANAGER_SCOPE,

@@ -65,6 +65,13 @@ async def turn(rpc, thread, question):
     assert done["status"] == "completed", done
 
 
+def people(node, *sessions):
+    """Who the node says each of `sessions` belongs to."""
+    said = [node.call("GET", "/ragon/v1/users/me", each["access_token"]) for each in sessions]
+    assert all(status == 200 for status, _ in said), said
+    return [person for _, person in said]
+
+
 def texts(thread):
     """What was said in a thread, in order."""
     said = []
@@ -109,8 +116,9 @@ def test_a_person_goes_on_in_their_thread_after_the_node_restarted(primary, home
         return resumed["result"]["thread"]
 
     try:
-        tokens = primary.sign_in("alice")
-        before = primary.call("GET", "/ragon/v1/users/me", tokens["access_token"])
+        tokens, other = primary.sign_in("alice"), primary.sign_in("bob")
+        before = people(primary, tokens, other)
+        assert [each["username"] for each in before] == ["alice", "bob"]
         reopen_gate()
         with serving():
             thread = asyncio.run(first(tokens["access_token"]))
@@ -128,11 +136,11 @@ def test_a_person_goes_on_in_their_thread_after_the_node_restarted(primary, home
     assert resumed["id"] == thread and texts(resumed) == ["the first question", "done"]
     (request,) = asked(primary.model, "the second question")
     assert "the first question" in json.dumps(request["input"]), "the model lost the history"
-    assert primary.call("GET", "/ragon/v1/users/me", tokens["access_token"]) == before
+    assert people(primary, tokens, other) == before
     grant = {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]}
     status, renewed = primary.call("POST", "/oauth/token", body={**grant, "client_id": "codex-cli"})
     assert status == 200, renewed
-    assert primary.call("GET", "/ragon/v1/users/me", renewed["access_token"]) == before
+    assert people(primary, renewed, other) == before
 
 
 def ask_gate(node, token, question):
