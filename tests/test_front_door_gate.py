@@ -383,7 +383,6 @@ def test_the_gate_counts_the_sessions_of_a_user(machines):
             assert answer.startswith(b"HTTP/1.1 200 ") and b"Hello" in answer
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5121: successive first turns can share a node")
 def test_a_conversation_without_a_session_id_stays_on_its_node(machines, admin):
     """A plain client repeats the talk in each turn; its start says where the history is (A34)."""
     front, *_ = machines
@@ -395,17 +394,23 @@ def test_a_conversation_without_a_session_id_stays_on_its_node(machines, admin):
 
         front.until(reported)
 
-    admin("node.drain", name=OTHER)
-    wait_for_states("ready", "draining")
-
     def turn(first, turns):
         asks = [{"role": "user", "content": f"{first} {number}"} for number in range(turns)]
         said = {"role": "assistant", "content": "I am here"}
         talk = [item for ask in asks for item in (ask, said)][:-1]
         return front.turn(instructions="S" * 1000, input=talk)
 
-    homes = {first: turn(first, 1) for first in ("one", "two")}
+    # Give each conversation a distinct home before checking affinity with both nodes ready.
+    admin("node.drain", name=OTHER)
+    wait_for_states("ready", "draining")
+    homes = {"one": turn("one", 1)}
+    admin("node.undrain", name=OTHER)
+    admin("node.drain", name=NODE)
+    wait_for_states("draining", "ready")
+    homes["two"] = turn("two", 1)
     assert sorted(homes.values()) == ["a", "b"], "two conversations are no one session"
+    admin("node.undrain", name=NODE)
+    wait_for_states("ready", "ready")
     for turns in (2, 3, 4):  # one node only, or the least loaded one, would change with each turn
         assert turn("one", turns) == turn("one", turns + 1) == homes["one"]
     assert turn("two", 2) == homes["two"]
