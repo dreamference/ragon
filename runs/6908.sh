@@ -7,13 +7,11 @@ start_run 6908 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 src="$fixture/src"
 mkdir -p "$src"
 git -C "$RUN_REPO" archive "$RUN_HEAD" desktop ragon-rs/update-rollback | tar -xf - -C "$src"
-if [[ -z ${RAGON_DESKTOP_RESCUE_BIN:-} ]]; then
-    cargo build --locked -j "${CARGO_BUILD_JOBS:-4}" \
-        --manifest-path "$src/ragon-rs/update-rollback/Cargo.toml" --target-dir "$fixture/target" --example rescue_fixture
-    suffix=
-    case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) suffix=.exe ;; esac
-    export RAGON_DESKTOP_RESCUE_BIN="$fixture/target/debug/examples/rescue_fixture$suffix"
-fi
+cargo build --locked -j "${CARGO_BUILD_JOBS:-4}" \
+    --manifest-path "$src/ragon-rs/update-rollback/Cargo.toml" --target-dir "$fixture/target" --example rescue_fixture
+suffix=
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) suffix=.exe ;; esac
+export RAGON_DESKTOP_RESCUE_BIN="$fixture/target/debug/examples/rescue_fixture$suffix"
 export RAGON_DESKTOP_RESCUE_REQUIRED=1
 cd "$src/desktop/electron"
 npm ci --ignore-scripts --no-audit --no-fund

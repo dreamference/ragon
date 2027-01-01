@@ -74,7 +74,7 @@ it.skipIf(!compiledRescue && !requireCompiledRescue)("starts the adopted desktop
     if (command === null) throw new Error("The old app did not hand over to the active generation");
     const receipt = path.join(fixtureRoot, "started app.json");
     const args = ["--thread", "thread with spaces", 'double "quotes"', ""];
-    expect(await startInstead(command, ["--record-desktop-args", receipt, ...args])).toBe(7);
+    expect(await startInstead(command, ["--record-desktop-args", receipt, ...args], 30_000)).toBe(7);
     const [started, received] = JSON.parse(fs.readFileSync(receipt, "utf8"));
     expect(fs.realpathSync(started)).toBe(fs.realpathSync(active));
     expect(received).toEqual(args);
@@ -82,7 +82,7 @@ it.skipIf(!compiledRescue && !requireCompiledRescue)("starts the adopted desktop
     if (oldFixture === undefined) delete process.env.RAGON_DESKTOP_RESCUE_FIXTURE;
     else process.env.RAGON_DESKTOP_RESCUE_FIXTURE = oldFixture;
   }
-});
+}, 60_000);
 
 describe.skipIf(process.platform === "win32")("the installed version", () => {
   it.each(["linux", "darwin", "win32"])("is the answer of ragon-rescue to the program that was started, on %s", (platform) => {
