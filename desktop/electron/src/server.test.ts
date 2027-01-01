@@ -177,9 +177,11 @@ setTimeout(() => {
       Object.assign(process.env, pathVars);
       Object.defineProperty(process, "platform", { ...realPlatform, value: platform });
       server.start();
-      for (let i = 0; i < 250 && !paths; i++) await new Promise((resolve) => setTimeout(resolve, 20));
-      if (!paths) throw new Error("the stand-in did not answer");
-      return { resources, paths };
+      const reply = await vi.waitFor(() => {
+        if (!paths) throw new Error("the stand-in did not answer");
+        return paths;
+      }, { timeout: 15_000 });
+      return { resources, paths: reply };
     } finally {
       Object.defineProperty(process, "platform", realPlatform);
       clear();
@@ -252,10 +254,10 @@ setTimeout(() => {
     const user = "C:\\Windows\\System32;C:\\Program Files\\Git\\cmd";
     const { resources, paths } = await childPaths("win32", { Path: user });
     expect(Object.values(paths)).toEqual([`${resources};${user}`]);
-  });
+  }, 20_000);
 
   describe.skipIf(process.platform === "win32")("with delayed startup", () => {
-    it.fails("leaves a variable named Path alone off Windows (bug #5211)", async () => {
+    it("leaves a variable named Path alone off Windows (bug #5211)", async () => {
       const { resources, paths } = await childPaths("linux", { Path: "/not/it", PATH: "/usr/bin:/bin" }, 6_000);
       expect(paths).toEqual({ Path: "/not/it", PATH: `${resources}:/usr/bin:/bin` });
     }, 20_000);
