@@ -2,9 +2,9 @@
 # est_minutes=6
 # needs=none
 set -euo pipefail
-root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
-head=$(git -C "$root" rev-parse HEAD)
-platform=$(uname -s | tr '[:upper:]' '[:lower:]')
+root=${RUN_REPO:-$(git -C "$(dirname "$0")" rev-parse --show-toplevel)}
+head=${RUN_HEAD:-$(git -C "$root" rev-parse HEAD)}
+platform=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
 result=FAIL
 finish() {
     printf 'RUN-RESULT issue=6649 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
