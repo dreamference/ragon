@@ -589,8 +589,8 @@ fn none_was_cut_off(place: &Path, trust: &Trust, on: &impl Computer) -> Result<(
 
 /// Puts the folder `place` back that a run had set aside when it was cut off, and deletes the copy that it
 /// had made. Only where nothing else can have happened: the folder is gone, and beside it lie one folder
-/// that was set aside, closed and with nothing else in it, and one copy, both of the same run. Or this was
-/// cut off itself once the folder was back: then only the rest goes. For that the copy is moved to where
+/// that was set aside, closed and with nothing else in it. If a staged copy remains, it must be from
+/// the same run. If recovery was cut off after the folder was back, only the rest goes. The copy is moved to where
 /// the folder had been: while any of it is left, it shows what it is. Whatever else is there stays for
 /// [`none_was_cut_off`]. Returns what there is to say.
 fn put_back(place: &Path, trust: &Trust, on: &impl Computer) -> Result<Option<String>, String> {
@@ -598,7 +598,7 @@ fn put_back(place: &Path, trust: &Trust, on: &impl Computer) -> Result<Option<St
     let left = left_beside(place, trust, on)?;
     let (old, new) = match left.as_slice() {
         [(OLD, run, old), (NEW, copied, new)] if run == copied => (old, Some(new)),
-        [(OLD, _, old)] if in_place => (old, None),
+        [(OLD, _, old)] => (old, None),
         _ => return Ok(None),
     };
     if !is_there(old)? || !old.is_dir() {
@@ -606,10 +606,10 @@ fn put_back(place: &Path, trust: &Trust, on: &impl Computer) -> Result<Option<St
     }
     let (source, copy) = (old.join(SOURCE), old.join(COPY));
     let holds = all_in(old)?;
-    let as_left = match new {
-        Some(_) if in_place => holds.is_empty(),
-        Some(_) => holds == [source.clone()] && is_there(&source)? && source.is_dir(),
-        None => holds.is_empty() || holds == [copy.clone()],
+    let as_left = if in_place {
+        holds.is_empty() || (new.is_none() && holds == [copy.clone()])
+    } else {
+        holds == [source.clone()] && is_there(&source)? && source.is_dir()
     };
     if !as_left {
         return Ok(None);
