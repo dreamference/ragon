@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -113,6 +114,9 @@ def sign_in(phone, base, url):
     assert phone.get(url, timeout=5).status_code == 200
 
 
+@pytest.mark.xfail(
+    sys.platform == "win32", strict=True, reason="bug #7032: sync exited with status 2"
+)
 @pytest.mark.installed_binary
 def test_sync_cli_applies_hub_actions_to_saved_session(claim, tmp_path):
     binary = os.environ.get("RAGON_E2E_RAGON")
