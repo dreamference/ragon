@@ -13,7 +13,21 @@ ragon=$(linux_launcher)
 unset DISPLAY WAYLAND_DISPLAY
 export HOME="$fixture/home" CODEX_HOME="$fixture/home/.ragon"
 mkdir -p -m 700 "$CODEX_HOME"
-printf '[features]\nbrowser_use = true\n' > "$CODEX_HOME/config.toml"
+# Exec does not auto-declare desktop browser tools. Register the product's read-only MCP
+# server in this disposable profile so it cannot use the user's browser or mutate a site.
+"$RUN_PYTHON" - "$ragon" "$RAGON_BROWSER_EXECUTABLE" > "$CODEX_HOME/config.toml" <<'PYTHON'
+import json
+import sys
+
+print("[features]\nbrowser_use = true\nbridge_browser = true")
+print("[mcp_servers.ragon_browser]")
+print(f"command = {json.dumps(sys.argv[1])}")
+print('args = ["browser", "serve"]')
+print('env_vars = ["HOME", "CODEX_HOME"]')
+print("[mcp_servers.ragon_browser.env]")
+print('RAGON_BROWSER_UNATTENDED_LOG = "1"')
+print(f"RAGON_BROWSER_EXECUTABLE = {json.dumps(sys.argv[2])}")
+PYTHON
 cd "$RUN_REPO"
 "$RUN_PYTHON" scripts/browser_eval.py --nightly-smoke --ragon-bin "$ragon" \
     --timeout 90 --out "$RUN_EVIDENCE/browser-smoke.json" \

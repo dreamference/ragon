@@ -361,6 +361,8 @@ def run_live_task(
         tempfile.TemporaryDirectory() as tmp,
     ):
         prompt = f"The site is at {server.origin}{task.start_path}. {task.prompt}"
+        if browser == NIGHTLY_SMOKE:
+            prompt = f"Read the fixture with the browser tools. {prompt}"
         env = {
             **os.environ,
             "DREAMFERENCE_VLLM_HOST": clean_host,
