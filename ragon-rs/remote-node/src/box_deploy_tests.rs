@@ -441,3 +441,21 @@ fn remove_keeps_the_manifest_when_the_config_or_sshd_is_not_restored() {
         let _ = fs::remove_dir_all(&scratch);
     }
 }
+
+/// A box set up before the product's rename (tracker #7184): the relay runs under the old service.
+#[test]
+#[ignore = "bug #7184: the old relay service is not seen"]
+fn the_old_relay_service_is_named_with_what_it_does() {
+    let ssh = Path::new("ssh");
+    let answer = ok("active\ninactive\nformername-relay.service active\n");
+    let mut fake = FakeSsh { calls: Vec::new(), answers: vec![answer] };
+    let states = unit_states(ssh, "mybox", &mut fake).expect("the box answered");
+    assert_eq!(fake.calls[0].0[7], fixture("unit-states.sh"));
+    assert_eq!(states[0], ("haproxy", "active".to_string()));
+    assert_eq!(states[1].0, "relay");
+    assert!(states[1].1.starts_with("active (") && states[1].1.contains("formername-relay.service"), "{states:?}");
+    for answer in ["active\ninactive\nformername-relay.service\n", "active\n"] {
+        let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok(answer)] };
+        assert_eq!(unit_states(ssh, "mybox", &mut fake), None, "{answer}");
+    }
+}
