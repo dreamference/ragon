@@ -1040,6 +1040,30 @@ mod bundle_tests {
 
     const CHECKED: &str = "-----BEGIN CERTIFICATE-----\nQ0hFQ0tFRA==\n-----END CERTIFICATE-----\n";
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "bug #6582: the missing certutil notice ends with two full stops"]
+    fn missing_certutil_notice_uses_one_full_stop() {
+        const CHILD: &str = "RAGON_TEST_CERTUTIL_NOTICE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            import_into_trust_store(CHECKED, "fixture");
+            return;
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "auth::pin::bundle_tests::missing_certutil_notice_uses_one_full_stop", "--ignored", "--nocapture"])
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .env("PATH", home.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let note = String::from_utf8(output.stderr).unwrap();
+        assert!(note.contains("certutil was not found"), "{note}");
+        assert!(note.contains("on PATH. A browser may warn"), "{note}");
+    }
+
     /// Every system's command is run once for the certificate, and its failure is the import's.
     #[cfg(not(windows))]
     #[test]
