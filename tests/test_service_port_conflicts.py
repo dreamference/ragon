@@ -441,6 +441,34 @@ def verify_exhaustion(span):
         assert exhausted.value.errno == errno.EADDRINUSE
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the Windows simulation runs on Linux")
+@pytest.mark.xfail(strict=True, reason="bug #7042: the Linux fixture imports pwd on Windows")
+def test_cluster_door_fixture_is_skipped_in_windows_simulation():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-rs",
+            "tests/test_service_port_conflicts.py::test_cluster_door_socket_activation",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        env={
+            **os.environ,
+            "PYTEST_ADDOPTS": "",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+            "RAGON_TEST_SIMULATE_WINDOWS": "1",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == pytest.ExitCode.OK, output
+    assert "SKIPPED [1]" in output and "do not exist on Windows" in output, output
+
+
 def test_cluster_door_socket_activation(tmp_path, monkeypatch, capsys):
     """Use systemd's real socket activator for the unit, with no system manager changes."""
     import pwd
