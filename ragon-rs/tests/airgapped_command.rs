@@ -106,8 +106,17 @@ struct Sandbox {
 impl Sandbox {
     fn new() -> Self {
         // Not under /tmp: a sandboxed command can write there, so no seal could be kept beside it.
-        let base = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-        let base = PathBuf::from(base.expect("HOME or USERPROFILE names a folder outside /tmp"));
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+        let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        let base = home
+            .map(PathBuf::from)
+            .into_iter()
+            .chain(std::iter::once(target))
+            .find(|path| {
+                path.is_absolute()
+                    && (!cfg!(unix) || !ragon_airgapped::within(path, &[PathBuf::from("/tmp")]))
+            })
+            .expect("the seal fixture needs HOME or a Cargo test temp directory outside /tmp");
         let root = tempfile::Builder::new()
             .prefix("ragon-airgapped-command-")
             .tempdir_in(base)
@@ -424,13 +433,11 @@ fn slash_on_and_off_with_temporary_home() {
         ])
         .output()
         .unwrap();
-    // Strict expected failure for bug #5245: neither success nor another error qualifies.
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{out:?}");
     assert!(
-        !out.status.success() && stderr.lines().any(|line| line == "on is held by a seal"),
+        String::from_utf8_lossy(&out.stdout).contains(" ... ok"),
         "{out:?}"
     );
-    eprintln!("bug #5245 reproduced: {stderr}");
 }
 
 fn slash_on_and_off() {
