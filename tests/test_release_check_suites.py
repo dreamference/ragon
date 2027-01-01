@@ -509,7 +509,7 @@ def test_workflow_arms_live_reachability_before_running_suites() -> None:
 
     steps = _workflow_steps()
     [extract] = [s for s in steps if "RAGON_REMOTE_REACHABILITY_BIN_DIR=" in s.get("run", "")]
-    [suites] = [s for s in steps if "release_check_suites.py" in s.get("run", "")]
+    [suites, _web] = [s for s in steps if "release_check_suites.py" in s.get("run", "")]
     assert steps.index(extract) < steps.index(suites)
     assert extract["env"]["NETBIRD_SERVER_IMAGE"] == SERVER_IMAGE
     client, digest = extract["env"]["NETBIRD_CLIENT_IMAGE"].split("@")
@@ -530,7 +530,7 @@ def test_the_workflow_arms_the_suites_with_a_checked_codex_of_the_pinned_tag(
 
     steps = _workflow_steps()
     [step] = [s for s in steps if "RAGON_CONFORM_CODEX=" in s.get("run", "")]
-    [suites] = [s for s in steps if "release_check_suites.py" in s.get("run", "")]
+    [suites, _web] = [s for s in steps if "release_check_suites.py" in s.get("run", "")]
     assert steps.index(step) < steps.index(suites)
     assert step["env"]["CODEX_TAG"] == CODEX_RELEASE_TAG
 
