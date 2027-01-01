@@ -226,8 +226,8 @@ fn read_from(
             match bounds {
                 Some((first, last)) => Some(Locator::Lines(first, last)),
                 None if found => {
-                    out.loc = part;
                     out.text = format!("{doc_id} has no {part_word} in that range");
+                    out.loc = part;
                     return Ok(out);
                 }
                 None => bail!("{doc_id} has no part `{part}`"),
