@@ -282,6 +282,26 @@ class FakeWatchdog:
         self.events.append("watchdog stopped")
 
 
+@pytest.mark.xfail(strict=True, reason="bug #2628: Docker is still removing the old engine")
+def test_start_waits_for_docker_to_finish_removing_the_old_engine(monkeypatch):
+    name = "dreamference-vllm-8000"
+    listings = iter((f"{name}\n", ""))
+    commands = []
+
+    def docker(argv, **kwargs):
+        commands.append(argv[1])
+        if argv == ["docker", "rm", "-f", name]:
+            return SimpleNamespace(
+                returncode=1, stderr=f"removal of container {name} is already in progress"
+            )
+        assert argv == ["docker", "ps", "-a", "-q", "--filter", f"name=^/{name}$"]
+        return SimpleNamespace(returncode=0, stdout=next(listings))
+
+    monkeypatch.setattr(vllm_server_manager.subprocess, "run", docker)
+    VLLMServerManager()._remove_old_engine(name, 8000)
+    assert commands == ["rm", "ps", "ps"]
+
+
 def test_an_abandoned_launch_disarms_the_watchdog_and_takes_the_gate_down(monkeypatch):
     events = []
     mgr = VLLMServerManager()
