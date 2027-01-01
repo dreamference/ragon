@@ -269,6 +269,10 @@ struct LocalRuntime {
 }
 
 impl Fleet for LocalRuntime {
+    fn local_node_id(&self) -> Option<String> {
+        self.local_node().map(|node| node.id)
+    }
+
     fn requires_node_identity(&self) -> bool {
         self.windows
     }

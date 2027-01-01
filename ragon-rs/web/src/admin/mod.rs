@@ -2241,12 +2241,17 @@ fn nodes(server: &Server) -> Response {
     let now = server.admin.clock.now();
     let state = server.admin.state();
     let fleet = server.admin.parts().fleet;
+    let local = fleet.local_node_id();
     let list: Vec<Value> = fleet
         .nodes()
         .into_iter()
         .map(|node| {
             let lock = state.holder(&node.id).map(|held| json!({ "admin": held.username, "action": held.action, "since": audit::stamp(held.since) }));
-            json!({ "id": node.id, "name": node.name, "lock": lock })
+            let mut entry = json!({ "id": node.id, "name": node.name, "lock": lock });
+            if local.as_deref() == Some(node.id.as_str()) {
+                entry["state"] = json!("online");
+            }
+            entry
         })
         .collect();
     if list.is_empty() && fleet.requires_node_identity() {

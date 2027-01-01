@@ -575,7 +575,6 @@ async fn only_the_primary_home_owner_can_change_messenger_groups() {
 }
 
 #[tokio::test]
-#[ignore = "bug #5215: the serving node is missing its online state"]
 async fn the_nodes_endpoint_marks_only_the_serving_node_online() {
     let env = env("nodes-serving-state", true, &[]).await;
     let home = env._dir.0.join("home");

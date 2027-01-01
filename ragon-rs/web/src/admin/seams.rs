@@ -179,6 +179,11 @@ pub struct NodeInfo {
 pub trait Fleet: Send + Sync {
     fn nodes(&self) -> Vec<NodeInfo>;
 
+    /// Identity of the node serving this request, when known.
+    fn local_node_id(&self) -> Option<String> {
+        None
+    }
+
     /// Whether an empty inventory prevents this Web home from opening Admin.
     fn requires_node_identity(&self) -> bool {
         false
@@ -225,6 +230,10 @@ pub trait Fleet: Send + Sync {
 pub struct SoleNode(pub NodeInfo);
 
 impl Fleet for SoleNode {
+    fn local_node_id(&self) -> Option<String> {
+        Some(self.0.id.clone())
+    }
+
     fn nodes(&self) -> Vec<NodeInfo> {
         vec![self.0.clone()]
     }
