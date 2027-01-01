@@ -2167,6 +2167,60 @@ mod tests {
         assert!(!log.exists());
     }
 
+    /// A `ragon.exe` that logs its arguments, lists `jobs` and does everything else.
+    #[cfg(unix)]
+    fn working_ragon(path: &Path, log: &Path, jobs: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$2\" = job ]; then echo '{jobs}'; fi\n", log.display());
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Tracker #6610, the real host: an update was cut off with its new tree in `current`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6610"]
+    fn an_interrupted_update_is_recovered_when_the_new_launcher_does_not_work() {
+        let cut_off = |name: &str, kept_jobs: &str| {
+            let install = running_node(name);
+            std::fs::rename(install.current(), install.previous()).unwrap();
+            std::fs::create_dir_all(install.current().join("bin")).unwrap();
+            begin_swap(&install, false).unwrap();
+            working_ragon(&install.previous().join("bin/ragon.exe"), &install.root.join("kept.log"), kept_jobs);
+            install
+        };
+        let recover = |install: &NodeInstall| preflight_node(install, &CommandHost { install, wait_s: 1 });
+        let kept_log = |install: &NodeInstall| std::fs::read_to_string(install.root.join("kept.log")).unwrap_or_default();
+        let breaks: [(&str, fn(&NodeInstall)); 3] = [
+            ("recover-launcher-fails", |install| failing_ragon(&install.ragon(), &install.root.join("new.log"), "it does not work")),
+            ("recover-launcher-no-program", |install| std::fs::write(install.ragon(), "new").unwrap()),
+            ("recover-launcher-missing", |_| ()),
+        ];
+        for (name, break_it) in breaks {
+            let install = cut_off(name, "[]");
+            break_it(&install);
+            recover(&install).unwrap_or_else(|error| panic!("{name}: {error:#}"));
+            let calls = kept_log(&install);
+            assert!(calls.find("server stop").expect(name) < calls.find("server start").expect(name), "{name}: {calls}");
+            assert!(std::fs::read_to_string(install.ragon()).unwrap().contains("kept.log"), "{name}: the old version is not back");
+            for gone in [install.previous(), install.root.join("failed"), install.root.join(SWAP_RECORD)] {
+                assert!(!gone.exists(), "{name}: {}", gone.display());
+            }
+        }
+
+        // A job still stops the recovery, whichever launcher names it.
+        let busy = r#"[{"status":"running"}]"#;
+        let install = cut_off("recover-launcher-busy-kept", busy);
+        let error = format!("{:#}", recover(&install).unwrap_err());
+        assert!(error.contains("1 job(s) running"), "{error}");
+        assert!(install.previous().exists() && !kept_log(&install).contains("server stop"));
+        let install = cut_off("recover-launcher-busy-new", "[]");
+        working_ragon(&install.ragon(), &install.root.join("new.log"), busy);
+        let error = format!("{:#}", recover(&install).unwrap_err());
+        assert!(error.contains("1 job(s) running"), "{error}");
+        assert!(install.previous().exists() && kept_log(&install).is_empty());
+    }
+
     /// A `ragon.exe` that logs its arguments and fails with `message` on stderr.
     #[cfg(unix)]
     fn failing_ragon(path: &Path, log: &Path, message: &str) {
