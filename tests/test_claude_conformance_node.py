@@ -156,6 +156,83 @@ def test_a_platform_that_has_image_input_fails_without_it(gate, tmp_path):
     assert "does not take images" in said and " 0 disagree" not in said
 
 
+@pytest.mark.xfail(strict=True, reason="bug #920: the node's own word decided whether images count")
+def test_a_mac_whose_recipe_takes_images_fails_when_its_engine_refuses_them(gate, tmp_path):
+    gate.engine.server.vision = False
+    code, said = command(gate.port, "--out", str(tmp_path / "x"), "--platform", "macos")
+    assert code == 1, said
+    assert "does not take images" in said and " 0 disagree" not in said
+
+
+@pytest.mark.xfail(strict=True, reason="bug #920: a run without --platform took the node's word")
+def test_a_run_that_names_no_platform_asks_for_images(gate):
+    gate.engine.server.vision = False
+    code, said = command(gate.port)
+    assert code == 1, said
+    assert "does not take images" in said and " 0 disagree" not in said
+
+
+@pytest.mark.xfail(strict=True, reason="bug #920: the receipt did not say what the recipe asks")
+def test_a_recipe_without_images_is_named_in_the_receipt(gate, tmp_path):
+    gate.engine.server.vision = False
+    path = tmp_path / "linux-amd.json"
+    code, said = command(gate.port, "--out", str(path), "--platform", "linux-amd")
+    assert code == 0, said
+    assert "no pictures by recipe" in said
+    images = json.loads(path.read_text())["images"]
+    assert images == {"recipe": False, "node": False, "memory_gb": None}
+
+
+@pytest.mark.xfail(strict=True, reason="bug #920: missing model data was read as 'no images'")
+@pytest.mark.parametrize("data", [None, "no"], ids=["missing", "malformed"])
+def test_a_node_that_does_not_say_whether_it_takes_images_fails(gate, tmp_path, data):
+    gate.engine.server.vision = data
+    code, said = command(gate.port, "--out", str(tmp_path / "x"), "--platform", "linux-amd")
+    assert code == 1, said
+    assert "does not say whether its model takes images" in said
+
+
+@pytest.mark.xfail(strict=True, reason="bug #920: a node that does not run its recipe passed")
+def test_a_node_that_takes_images_against_its_recipe_fails(gate, tmp_path):
+    code, said = command(gate.port, "--out", str(tmp_path / "x"), "--platform", "linux-amd")
+    assert code == 1, said
+    assert "The recipe takes no images, but the node says its model takes them." in said
+
+
+@pytest.mark.xfail(strict=True, reason="bug #920: the importer took a receipt without the check")
+@pytest.mark.parametrize(
+    "images",
+    [
+        None,
+        {"recipe": False, "node": False, "memory_gb": 128},
+        {"recipe": True, "node": False, "memory_gb": 128},
+        {"recipe": True, "node": None, "memory_gb": 128},
+        {"recipe": False, "node": False, "memory_gb": "36"},
+    ],
+)
+def test_a_receipt_that_does_not_fit_the_recipe_is_no_proof(tmp_path, images):
+    names = ("a text answer", "a forced tool gets a fitting input")
+    names += ("the token limit is kept and reported", "a stop sequence is reported")
+    names += ("a thinking block verifies on its way back",)
+    names += ("the token count is the engine's (100 prompts)",)
+    report = {
+        "platform": "macos",
+        "inventory_sha256": public_table.inventory_digest(),
+        "rows": {"agree": len(conformance.load_rows())},
+        "disagreements": [],
+        "observed_fields": [["HTTP", "header", "x-api-key"]],
+        "checks": dict.fromkeys(names, ""),
+    }
+    good = report | {"images": {"recipe": True, "node": True, "memory_gb": 128}}
+    (tmp_path / "macos.json").write_text(json.dumps(good))
+    assert public_table.native_proof(tmp_path) == {("HTTP", "header", "x-api-key"): ["macos"]}
+    (tmp_path / "macos.json").write_text(
+        json.dumps(report if images is None else report | {"images": images})
+    )
+    with pytest.raises(ValueError, match="native conformance run"):
+        public_table.native_proof(tmp_path)
+
+
 def test_a_node_that_refuses_the_images_it_says_it_takes_fails(gate, monkeypatch):
     async def sees(self, *, silent=None):
         return silent is None  # the model list asks without it, a request with it
