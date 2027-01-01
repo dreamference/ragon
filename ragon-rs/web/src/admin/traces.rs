@@ -41,8 +41,7 @@ pub(super) async fn serve(
     node: &str,
     id: Option<&str>,
 ) -> Response {
-    let primary = authoritative_primary(server.admin.parts().fleet.as_ref());
-    if caller.key.is_some() || primary.as_deref() != Some(node) {
+    if caller.key.is_some() || authoritative_primary(server.admin.parts().fleet.as_ref()).as_deref() != Some(node) {
         return not_found();
     }
     let Some(dir) = server.telemetry.store() else { return not_found() };

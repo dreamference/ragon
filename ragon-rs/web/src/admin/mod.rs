@@ -210,14 +210,15 @@ async fn lists_for_slashes(server: &Server, node: &str, action: &str, inputs_val
         let effective = resolve(server, caller, action, inputs_value);
         key_confirmation(server, caller, headers, named_route, action, inputs_value, &effective).ok_or(())?;
         let record = live_key_record(&parts, caller).ok_or(())?;
-        let primary = authoritative_primary(parts.fleet.as_ref());
-        let visible = |op: &registry::Operation| discovery::permitted(server, caller, Some(&record), op, node, primary.as_deref());
-        if !sources.iter().all(|list| discovery::picker_permitted(list, visible)) {
+        // No list here is the primary's alone (`is_accounts_pick` is left out above).
+        let granted = |op: &registry::Operation| discovery::granted(server, caller, Some(&record), op);
+        if !sources.iter().all(|list| discovery::picker_permitted(list, granted)) {
             return Err(());
         }
     }
     // After both grants: an answer before them must not depend on which nodes are paired.
-    if !parts.fleet.nodes().iter().any(|known| known.id == node) {
+    // Without a list to read, no node is looked up here: the action's grant is not checked yet.
+    if sources.is_empty() || !parts.fleet.nodes().iter().any(|known| known.id == node) {
         return Ok(lists);
     }
     for list in sources {
@@ -1548,7 +1549,7 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     }
     if let Some((op, node)) = command {
         if key_record.as_ref().is_some_and(|r| !r.permits(&server.policy.admin_actions, op)) {
-            return rest::refusal(&server, &caller, &op.id, node, StatusCode::FORBIDDEN, "scope_refused");
+            return rest::refusal(&server, &caller, &op.id, "-", StatusCode::FORBIDDEN, "scope_refused");
         }
         return rest::command(&server, &caller, &headers, &head.uri, op, node, body).await;
     }
@@ -1604,11 +1605,11 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     {
         let node_id = params.node.unwrap_or_default();
         let op_id = params.id.unwrap_or_default();
-        if !server.admin.parts().fleet.nodes().iter().any(|known| known.id == node_id) || !jobs::is_job_id(op_id) {
-            return not_found();
-        }
         // A key made before scopes reached only `run`; it is never widened.
         if key_record.as_ref().is_some_and(|key| key.scope.is_none()) {
+            return not_found();
+        }
+        if !server.admin.parts().fleet.nodes().iter().any(|known| known.id == node_id) || !jobs::is_job_id(op_id) {
             return not_found();
         }
         if head.uri.query().is_some() {
@@ -2920,6 +2921,9 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
     if catalogue.vet_message(&message, &AdminLists::new()).is_err() || !catalogue.is_picker(&list) {
         return bad();
     }
+    if list == "admin.keys" && (caller.owner || caller.key.is_some()) {
+        return failure(StatusCode::FORBIDDEN, text::KEY_REFUSED, json!({}));
+    }
     let parts = server.admin.parts();
     if !parts.fleet.nodes().iter().any(|known| known.id == node) {
         return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
@@ -2933,9 +2937,6 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
         return answer(StatusCode::OK, json!({ "items": [] }));
     }
     if list == "admin.keys" {
-        if caller.owner || caller.key.is_some() {
-            return failure(StatusCode::FORBIDDEN, text::KEY_REFUSED, json!({}));
-        }
         return match key_actions::live_for_caller(server, caller, headers).await {
             Some(records) => {
                 let items: Vec<String> = records
@@ -3398,13 +3399,13 @@ async fn run(
             if (ticket.node == raw_node || ticket.target == raw_node) && ticket.action == action)
             && desk.burn(&caller.user_id, id)
     };
-    let paired = parts.fleet.nodes().into_iter().find(|known| known.id == raw_node).map(|known| known.id);
     let effective = resolve(server, caller, &action, &inputs);
     // A key without the grant is refused before anything that depends on which nodes are paired.
     if key_confirmation(server, caller, headers, submission.is_some(), &action, &inputs, &effective).is_none() {
-        admin.write_targeted_receipt(caller, None, receipt_id, Record { node: paired.as_deref().unwrap_or("-"), action: &action, inputs: shown, risk: &effective.risk, step_up: false, result: "refused: key".into(), job: None });
+        admin.write_targeted_receipt(caller, None, receipt_id, Record { node: "-", action: &action, inputs: shown, risk: &effective.risk, step_up: false, result: "refused: key".into(), job: None });
         return failure(StatusCode::FORBIDDEN, text::KEY_REFUSED, json!({}));
     }
+    let paired = parts.fleet.nodes().into_iter().find(|known| known.id == raw_node).map(|known| known.id);
     let Some(node) = paired else {
         if burn_missing_target() {
             admin.write_targeted_receipt(caller, None, receipt_id, Record { node: "-", action: &action, inputs: shown, risk: "read", step_up: false, result: "refused: ask: stale review".into(), job: None });

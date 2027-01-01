@@ -803,7 +803,6 @@ async fn told_apart(env: &Env, name: &str, status: StatusCode, asked: Option<&Mu
 /// Tracker #4403: every refusal for a missing grant comes before any node is looked up, and its audit
 /// line does not say whether the node named is paired.
 #[tokio::test]
-#[ignore = "bug #4403"]
 async fn a_missing_grant_is_refused_before_any_node_is_looked_up() {
     let env = env("t4403-order", true, &[]).await;
     key_user(&env, "admin", json!({}));
@@ -843,7 +842,6 @@ async fn a_missing_grant_is_refused_before_any_node_is_looked_up() {
 
 /// Tracker #4403: the same for the list of admin keys, which the owner without accounts may not read.
 #[tokio::test]
-#[ignore = "bug #4403"]
 async fn the_key_list_is_refused_before_any_node_is_looked_up() {
     let env = env("t4403-pick", false, &[]).await;
     let asked = count_nodes(&env);

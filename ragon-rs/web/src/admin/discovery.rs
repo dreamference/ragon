@@ -15,6 +15,24 @@ struct Page {
     page_token: Option<String>,
 }
 
+/// Whether the caller may use `op` at all. Looks up no node: what refuses on it must not depend on
+/// which nodes are paired.
+pub(super) fn granted(server: &Server, caller: &Caller, record: Option<&KeyRecord>, op: &Operation) -> bool {
+    if op.binding != Binding::Catalogue || (super::is_accounts_action(&op.id) && caller.owner) {
+        return false;
+    }
+    if op.id.starts_with("chat.group.")
+        && !(caller.owner || server.served_account().as_deref() == Some(&caller.user_id))
+    {
+        return false;
+    }
+    let Some(record) = record else {
+        return caller.key.is_none();
+    };
+    record.permits(&server.policy.admin_actions, op)
+}
+
+/// `granted`, on this node: the accounts and the group chats are the primary's.
 pub(super) fn permitted(
     server: &Server,
     caller: &Caller,
@@ -23,22 +41,8 @@ pub(super) fn permitted(
     node: &str,
     primary: Option<&str>,
 ) -> bool {
-    if op.binding != Binding::Catalogue {
-        return false;
-    }
-    if super::is_accounts_action(&op.id) && (caller.owner || primary != Some(node)) {
-        return false;
-    }
-    if op.id.starts_with("chat.group.")
-        && (primary != Some(node)
-            || !(caller.owner || server.served_account().as_deref() == Some(&caller.user_id)))
-    {
-        return false;
-    }
-    let Some(record) = record else {
-        return caller.key.is_none();
-    };
-    record.permits(&server.policy.admin_actions, op)
+    let primary_only = super::is_accounts_action(&op.id) || op.id.starts_with("chat.group.");
+    (!primary_only || primary == Some(node)) && granted(server, caller, record, op)
 }
 
 /// A list uses the grant of the action that supplies its rows.
@@ -180,16 +184,30 @@ pub(super) async fn read(
     key: Option<&KeyRecord>,
 ) -> Response {
     let parts = server.admin.parts();
-    let primary = super::authoritative_primary(parts.fleet.as_ref());
     let node = params.node.unwrap_or("-");
     let refuse = |status, code| rest::refusal(server, caller, &op.id, node, status, code);
+    // Whether what this read shows is allowed, by `may`.
+    let shown = |may: &dyn Fn(&Operation) -> bool| match (op.id.as_str(), params.list) {
+        ("capabilities", _) => OPERATIONS.iter().any(may),
+        ("choices", Some(list)) => key.is_none() || picker_permitted(list, may),
+        _ => true,
+    };
+    let scope_refused = || rest::refusal(server, caller, &op.id, "-", StatusCode::FORBIDDEN, "scope_refused");
+    // The grant first, then the node: a refusal is the same for a paired node and an unknown one.
+    if !shown(&|action| granted(server, caller, key, action)) {
+        return scope_refused();
+    }
+    let primary = super::authoritative_primary(parts.fleet.as_ref());
+    let visible = |action: &Operation, node: &str| {
+        permitted(server, caller, key, action, node, primary.as_deref())
+    };
+    if !shown(&|action| visible(action, node)) {
+        return scope_refused();
+    }
     let known = parts.fleet.nodes();
     if params.node.is_some() && !known.iter().any(|n| n.id == node) {
         return super::not_found();
     }
-    let visible = |action: &Operation, node: &str| {
-        permitted(server, caller, key, action, node, primary.as_deref())
-    };
     let node_visible = |node: &str| OPERATIONS.iter().any(|action| visible(action, node));
     let result = match op.id.as_str() {
         "session" => {
@@ -204,7 +222,6 @@ pub(super) async fn read(
                 "nodes" => known.iter().filter(|n|node_visible(&n.id)).map(|n| json!({"id":n.id,"name":n.name,
                     "state":"unknown","role":if primary.as_deref()==Some(&n.id) {"primary"}else{"member"},"hasSource":null})).collect(),
                 "capabilities" => {
-                    if !node_visible(node) { return refuse(StatusCode::FORBIDDEN,"scope_refused"); }
                     let Some(inventory) = parts.runner.availability(node.to_owned()).await.filter(Value::is_object)
                         else { return refuse(StatusCode::SERVICE_UNAVAILABLE,"availability_unavailable"); };
                     OPERATIONS.iter().filter(|action| visible(action,node)).map(|action| {
@@ -217,9 +234,6 @@ pub(super) async fn read(
                 }
                 "choices" => {
                     let Some(list) = params.list else { return super::not_found() };
-                    if key.is_some() && !picker_permitted(list, |action| visible(action, node)) {
-                        return refuse(StatusCode::FORBIDDEN, "scope_refused");
-                    }
                     let response = super::pick(server,caller,headers,Picker {node:node.into(),list:list.into()}).await;
                     if !response.status().is_success() { return response; }
                     let items = axum::body::to_bytes(response.into_body(),super::BODY_CAP).await.ok()

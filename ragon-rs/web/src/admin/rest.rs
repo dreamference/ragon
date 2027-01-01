@@ -235,13 +235,10 @@ pub(super) fn refusal_attributed(
     status: StatusCode,
     code: &'static str,
 ) -> Response {
-    let valid_node = server
-        .admin
-        .parts()
-        .fleet
-        .nodes()
-        .into_iter()
-        .find(|known| known.id == node)
+    // "-" names no node: a refusal before the grant looks none up.
+    let valid_node = (node != "-")
+        .then(|| server.admin.parts().fleet.nodes().into_iter().find(|known| known.id == node))
+        .flatten()
         .map(|known| known.id);
     let audit_node = valid_node.as_deref().unwrap_or("-");
     let selected = selected_node.filter(|sel| valid_node.as_deref().is_some_and(|n| n != *sel));
@@ -392,7 +389,7 @@ pub(super) async fn command(
     let typed = fields.remove("confirmPhrase");
     let inputs = Value::Object(fields);
     let Ok(lists) = super::lists_for_slashes(server, node, &operation.id, &inputs, caller, headers, true).await else {
-        return refuse(StatusCode::FORBIDDEN, "scope_refused");
+        return refusal(server, caller, &operation.id, "-", StatusCode::FORBIDDEN, "scope_refused");
     };
     if catalogue
         .vet_inputs(&operation.id, &inputs, &lists)

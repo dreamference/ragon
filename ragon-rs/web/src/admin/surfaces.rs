@@ -1702,6 +1702,22 @@ pub(super) async fn node_resource(
         return super::not_found();
     };
     let peer = server.relay_addr(peer, headers);
+    let holds = |source: &str| {
+        OPERATIONS.iter().any(|src| src.id == source && discovery::granted(server, caller, key, src))
+    };
+    let allowed = match op.id.as_str() {
+        "listBackups" => holds("backup.status"),
+        // The owner without accounts is told below that there are none.
+        "removedAccounts" | "fleetLimits" => caller.owner || holds("node.user.list"),
+        "regularKeys" => holds("cert.list"),
+        "forgeAdminLink" => caller.key.is_none(),
+        "feedback" | "pairingRequests" | "approvePairing" => !caller.owner && caller.key.is_none(),
+        _ => true,
+    };
+    // Before the node is looked up: a refusal is the same for a paired node and an unknown one.
+    if !allowed {
+        return rest::refusal(server, caller, &op.id, "-", StatusCode::FORBIDDEN, "scope_refused");
+    }
     let parts = server.admin.parts();
     if !parts.fleet.nodes().iter().any(|n| n.id == node) {
         return super::not_found();
@@ -1728,15 +1744,6 @@ pub(super) async fn node_resource(
         web_login::bearer(header_str(headers, header::AUTHORIZATION)).unwrap_or("owner");
     let actor = auth::sha256_hex(&json!([caller.user_id, identity]).to_string());
 
-    let permits_source = |source_id: &str| -> bool {
-        OPERATIONS
-            .iter()
-            .find(|o| o.id == source_id)
-            .is_some_and(|src| {
-                discovery::permitted(server, caller, key, src, node, primary.as_deref())
-            })
-    };
-
     let run_read = |target: &str, action: &str| {
         let req = RunRequest {
             node: target.to_string(),
@@ -1754,9 +1761,6 @@ pub(super) async fn node_resource(
 
     match op.id.as_str() {
         "listBackups" => {
-            if !permits_source("backup.status") {
-                return refuse(StatusCode::FORBIDDEN, "scope_refused");
-            }
             match run_read(node, "backup.status").await {
                 RunAnswer::Done { result } => {
                     let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(true);
@@ -1804,9 +1808,6 @@ pub(super) async fn node_resource(
             }
             if primary.as_deref() != Some(node) {
                 return refuse(StatusCode::FORBIDDEN, "wrong_authority");
-            }
-            if !permits_source("node.user.list") {
-                return refuse(StatusCode::FORBIDDEN, "scope_refused");
             }
             if op.id == "fleetLimits" && uri.query().is_some() {
                 return refuse(StatusCode::BAD_REQUEST, "invalid_request");
@@ -1869,9 +1870,6 @@ pub(super) async fn node_resource(
             }
         }
         "regularKeys" => {
-            if !permits_source("cert.list") {
-                return refuse(StatusCode::FORBIDDEN, "scope_refused");
-            }
             let req = RunRequest {
                 node: node.to_string(),
                 action: "cert.list".to_string(),
@@ -1924,9 +1922,6 @@ pub(super) async fn node_resource(
             }
         }
         "forgeAdminLink" => {
-            if caller.key.is_some() {
-                return refuse(StatusCode::FORBIDDEN, "scope_refused");
-            }
             if uri.query().is_some() {
                 return refuse(StatusCode::BAD_REQUEST, "invalid_request");
             }
@@ -1978,9 +1973,6 @@ pub(super) async fn node_resource(
             }
         }
         "feedback" => {
-            if caller.owner || caller.key.is_some() {
-                return refuse(StatusCode::FORBIDDEN, "scope_refused");
-            }
             if primary.as_deref() != Some(node) {
                 return refuse(StatusCode::FORBIDDEN, "wrong_authority");
             }
@@ -2074,9 +2066,6 @@ pub(super) async fn node_resource(
         // the approval's own audit line; a switch that is off answers 404 `unknown_url` here too, and
         // the dashboard's read of a queue that does not exist leaves no line.
         "pairingRequests" | "approvePairing" => {
-            if caller.owner || caller.key.is_some() {
-                return refuse(StatusCode::FORBIDDEN, "scope_refused");
-            }
             if primary.as_deref() != Some(node) {
                 return refuse(StatusCode::FORBIDDEN, "wrong_authority");
             }
