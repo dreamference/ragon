@@ -434,13 +434,23 @@ def generate(out):
 
 
 def _words(text):
-    return f" {' '.join(re.findall(r'[^\W_]+', text.casefold()))} "
+    words = re.findall(r"[^\W_]+", text.casefold())
+    return f" {' '.join(words)} "
 
 
 def _evaluation_cases():
     """Read the words of each Ask evaluation case, which no training turn may contain."""
     source = ROOT / "tests/data/ask_conformance/cases.json"
-    return {c["id"]: _words(c["words"]) for c in json.loads(source.read_text(encoding="utf-8"))["cases"]}
+    cases = json.loads(source.read_text(encoding="utf-8"))["cases"]
+    return {c["id"]: _words(c["words"]) for c in cases}
+
+
+def _vet_question(row, evaluation):
+    """Refuse a conversation in which the user asks an evaluation question."""
+    turns = [_words(m["content"]) for m in row["messages"] if m["role"] == "user"]
+    for case, words in evaluation.items():
+        if any(words in turn for turn in turns):
+            raise ValueError(f"evaluation case {case} in the training data: {row['group']}")
 
 
 def _write_splits(out, rows):
@@ -453,11 +463,7 @@ def _write_splits(out, rows):
             if key in seen:
                 raise ValueError(f"duplicate conversation: {row['group']}")
             seen.add(key)
-            for message in row["messages"]:
-                turn = _words(message["content"]) if message["role"] == "user" else ""
-                for case, words in evaluation.items():
-                    if words in turn:
-                        raise ValueError(f"evaluation case {case} in the training data: {row['group']}")
+            _vet_question(row, evaluation)
             # All locales and paraphrases about one target stay in the same split.
             held = row["group"] in {
                 "airgap.set",

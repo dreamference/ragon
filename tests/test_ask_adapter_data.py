@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from collections import defaultdict
+from pathlib import Path
 
 import pytest
 
@@ -72,7 +73,9 @@ def test_generated_conversations_match_the_product(tmp_path):
 @pytest.mark.parametrize("turn", ["question", "history"])
 @pytest.mark.parametrize("variant", ["{}", "  {}!!", "Please help: {} Thanks."])
 def test_an_evaluation_question_blocks_the_corpus(tmp_path, monkeypatch, turn, variant):
-    case = json.loads((ROOT / "tests/data/ask_conformance/cases.json").read_text(encoding="utf-8"))["cases"][0]
+    case = json.loads((ROOT / "tests/data/ask_conformance/cases.json").read_text(encoding="utf-8"))[
+        "cases"
+    ][0]
     leaked = variant.format(case["words"].upper())
     product = ask_data.examples
 
@@ -82,7 +85,9 @@ def test_an_evaluation_question_blocks_the_corpus(tmp_path, monkeypatch, turn, v
             history = [(leaked, "An answer.")] if turn == "history" else []
             scene = ask_data.Scene(page="dashboard", history=history)
             question = leaked if turn == "question" else "And now?"
-            yield ask_data.conversation("en", "leak", "answer", question, ask_data.reply("An answer."), scene)
+            yield ask_data.conversation(
+                "en", "leak", "answer", question, ask_data.reply("An answer."), scene
+            )
 
     monkeypatch.setattr(ask_data, "examples", with_a_leak)
     with pytest.raises(ValueError, match=f"evaluation case {case['id']}"):
@@ -106,13 +111,19 @@ for path, mode in opened:
 """
     result = subprocess.run(
         [sys.executable, "-c", program, str(tmp_path / "corpus")],
-        cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, encoding="utf-8",
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
     assert result.returncode == 0, result.stderr[-2000:]
     library = (os.path.realpath(sys.prefix), os.path.realpath(sys.base_prefix))
     read = {p for p in result.stdout.splitlines()[:-1] if not p.startswith(library)}
     root = os.path.realpath(ROOT)
-    names = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
-    tracked = {os.path.join(root, *name.split("/")) for name in names.decode().split("\0") if name}
-    assert os.path.join(root, "scripts", "adapters", "ask_phrases.tsv") in read
+    names = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
+    ).stdout
+    tracked = {str(Path(root, name)) for name in names.decode().split("\0") if name}
+    assert str(Path(root, "scripts/adapters/ask_phrases.tsv")) in read
     assert read - tracked == set()
