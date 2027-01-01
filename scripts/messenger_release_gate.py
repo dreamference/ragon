@@ -10,6 +10,9 @@ tested and each messenger's verdict, with no message text. The release reads it 
 variable MESSENGER_LIVE_RECEIPT (a repository variable), a box from `--receipt`. Before a release the
 check runs against the candidate: `run.sh --ragon PATH --commit SHA`.
 
+A receipt that was handed over is good until its `valid_until`, which the box moves on for as long as it
+stands by the result: a box that cannot take a green back stops, and the green ends by itself.
+
 Exit 0: a green run of that build, of every messenger, less than MAX_AGE_HOURS old. Exit 1: anything
 else, one line for each reason. There is no switch that lets a release pass without it.
 """
@@ -35,6 +38,8 @@ NO_RESULT: Final = "no messenger result"
 # The one verdict that counts, and the receipt's key for when the run began.
 GREEN: Final = "pass"
 STARTED: Final = "started"
+# Until when a receipt that was handed over may be used (gate.py, hand_over()).
+VALID_UNTIL: Final = "valid_until"
 
 
 def read(path: Path | None) -> dict[str, Any] | None:
@@ -77,6 +82,15 @@ def reasons(receipt: dict[str, Any], build: tuple[str, str], now: float) -> list
     return found
 
 
+def lapsed(receipt: dict[str, Any], now: float) -> list[str]:
+    """Why a receipt that was handed over no longer counts; empty while the box stands by it."""
+    if VALID_UNTIL not in receipt:
+        return ["it does not say until when it is good"]
+    if now < calendar.timegm(time.strptime(receipt[VALID_UNTIL], TIME_FORMAT)):
+        return []
+    return [f"the box has not stood by it since {receipt[VALID_UNTIL]}"]
+
+
 def main() -> int:
     """Judges the receipt against the build named on the command line."""
     parser = argparse.ArgumentParser(description="No release without a messenger result.")
@@ -89,6 +103,8 @@ def main() -> int:
     receipt = read(args.receipt)
     try:
         why = [NO_RESULT] if receipt is None else reasons(receipt, build, time.time())
+        if receipt is not None and args.receipt is None:
+            why += lapsed(receipt, time.time())
     except (AttributeError, TypeError, ValueError):
         why = [f"{NO_RESULT}: the receipt cannot be read"]
     for line in why:
