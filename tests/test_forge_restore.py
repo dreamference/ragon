@@ -50,6 +50,7 @@ def machine(monkeypatch):
         ForgeService, "advertise", classmethod(lambda cls, role: seen["advertised"].append(role))
     )
     monkeypatch.setattr(ForgeContainer, "wait_until_answering", classmethod(lambda cls, s=0: True))
+    monkeypatch.setattr(ForgeContainer, "foreign_refusal", classmethod(lambda cls: ""))
     monkeypatch.setattr(ForgeContainer, "stopped", classmethod(lambda cls: True))
     monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
     monkeypatch.setattr(
@@ -287,7 +288,6 @@ def test_turning_the_forge_on_is_refused_while_the_old_first_node_answers(
     assert finished_setup["hooks"] == []
 
 
-@pytest.mark.xfail(strict=True, raises=OSError, reason="bug #6919: restore fixture reaches host Docker")
 def test_the_paired_node_that_holds_the_backup_restores_and_stays_the_forge(
     machine,
     person,
