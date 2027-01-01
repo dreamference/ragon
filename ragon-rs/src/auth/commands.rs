@@ -1764,6 +1764,7 @@ async fn run_pair_with_primary(
         None
     };
     let mut node_service_root = None;
+    let mut _matrix_node_lock = None;
     let supervised = match kind {
         "telegram" => Some((ragon_chat::sidecar::SIDECAR_ID, "Telegram")),
         "matrix" => Some((MATRIX_SIDECAR_ID, "Matrix")),
@@ -1786,6 +1787,11 @@ async fn run_pair_with_primary(
                 Ok(true) if matrix_local.is_some() && dir.canonicalize().is_ok_and(|dir| {
                     chat.canonicalize().is_ok_and(|chat| chat == dir)
                 }) => Ok(()),
+                Ok(true) if matrix_local.is_some() => {
+                    ragon_chat::bindings::PrimaryWrite::prepare(&dir, &primary.gate, &node_name, authority)
+                        .and_then(ragon_chat::bindings::PrimaryWrite::commit_and_hold)
+                        .map(|lock| _matrix_node_lock = Some(lock))
+                }
                 Ok(true) => ragon_chat::bindings::write_primary(&dir, &primary.gate, &node_name, authority),
                 Ok(false) => Ok(()),
                 Err(why) if kind == "matrix" && why.kind() == std::io::ErrorKind::PermissionDenied => match matrix_bridge_not_in_use(&state) {
