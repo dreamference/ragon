@@ -481,17 +481,22 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         const owner = await webWindowOwner(next);
         if (seq !== accountRead.current) return;
         // `undefined` is the browser's own store, `null` is "not known yet": nothing is read or written.
+        const checkBrowserOnly = !publicPage && next === null;
         let scope: WebPrefsScope = null;
         if (publicPage) scope = publicUser ?? null;
         else if (next === null) {
-          if (typeof webPrefsScope.current === "string") selectWebPrefs.current(null);
-          scope = (await webBrowserOnly()) ? undefined : null;
+          // Keep the browser's own settings while rechecking an account-free page.
+          if (webPrefsScope.current === undefined) scope = undefined;
         } else if (next !== "refused") scope = next.signedIn ? next.user : next.accounts === false && next.local ? undefined : null;
-        if (seq !== accountRead.current) return;
         const migration = selectWebPrefs.current(scope, true);
         confirmedNow.current = owner === null ? null : { owner };
         accountIsRef.current(next === "refused" ? "" : owner);
         setWebAccount(next);
+        if (checkBrowserOnly) {
+          const browserOnly = await webBrowserOnly();
+          if (seq !== accountRead.current) return;
+          selectWebPrefs.current(browserOnly ? undefined : null);
+        }
         await migration;
         if (seq !== accountRead.current) return;
       }
