@@ -444,7 +444,8 @@ class ClusterDoorSetup:
             cls._say("The model port is closed to the network already.")
             code = 0
         else:
-            code = cls._replace_gate()
+            with ModelGate.changing():  # Set aside, the gate still needs the units all share.
+                code = cls._replace_gate()
         if code == 0:
             from dreamference.forge.forge_service import ForgeService
 
