@@ -641,6 +641,47 @@ pub(crate) async fn listen(server: Arc<Server>) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn push_listener_stops_after_refused_initialization() {
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::server::Config::for_test(dir.path(), dir.path().join("home"), 0);
+        let server = Server::with_ipv6(config, Vec::new()).unwrap();
+        let (client, peer) = tokio::io::duplex(8192);
+        let client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let refuse = async {
+                let frame = peer.next().await.unwrap().unwrap();
+                let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                assert_eq!(request["method"], "initialize");
+                let reply = json!({
+                    "id": request["id"],
+                    "error": { "code": -32603, "message": "fixture refused initialization" },
+                });
+                peer.send(Message::text(reply.to_string())).await.unwrap();
+                assert!(!matches!(peer.next().await, Some(Ok(Message::Text(_)))),
+                    "the push listener must not send requests after refused initialization");
+            };
+            tokio::join!(listen_to(server, None, client), refuse);
+        }).await.expect("the push listener must close after refused initialization");
+    }
+
+    #[test]
+    #[ignore = "bug #7147 P07: no diagnostic reports refused listener initialization"]
+    fn push_listener_reports_refused_initialization() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "phone_push::tests::push_listener_stops_after_refused_initialization", "--nocapture"])
+            .output().unwrap();
+        assert!(output.status.success(), "listener fixture failed: {}", String::from_utf8_lossy(&output.stdout));
+        let diagnostic = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+        assert!(diagnostic.lines().any(|line| {
+            line.contains("push") && line.contains("initializ") && line.contains("refus")
+        }), "bug #7147 P07: report that the push listener's initialization was refused");
+    }
+
     fn bytes(text: &str) -> Vec<u8> {
         base64url_decode(text).unwrap()
     }
