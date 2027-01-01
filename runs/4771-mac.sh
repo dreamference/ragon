@@ -19,11 +19,13 @@ sw_vers -productVersion | awk -F. '{exit !($1 > 27 || ($1 == 27 && $2 >= 2))}' |
 sudo -n true 2>/dev/null || blocked 'administrator whose sudo asks for no password'
 [[ -n ${RUN_KIT:-} && -s $RUN_KIT/SHA256SUMS && -s $RUN_KIT/SHA256SUMS.sig ]] || blocked 'signed release files'
 select_run_python || blocked 'Python 3.11'
+export PATH="$(dirname "$RUN_PYTHON"):$PATH"
 label=ai.dreamference.ragon-node
 for left in '/Library/Application Support/Ragon' /usr/local/lib/ragon "/Library/LaunchDaemons/$label.plist" \
-    "$HOME/.local/share/dreamference" "$HOME/.local/bin/ragon"; do
+    "$HOME/.local/share/dreamference" "$HOME/.local/bin/ragon" "$HOME/.ragon"; do
     [[ ! -e $left && ! -L $left ]] || blocked 'guest where Ragon was never installed'
 done
+! dscl . -read /Users/_ragon >/dev/null 2>&1 || blocked 'guest where Ragon was never installed'
 node=http://127.0.0.1:8000
 ! curl --silent --max-time 2 "$node/v1/models" >/dev/null || blocked 'guest with port 8000 free'
 
@@ -55,7 +57,10 @@ import sys
 from pathlib import Path
 
 answer = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-if answer["usage"]["completion_tokens"] < 1:
+choices = answer.get("choices") or []
+message = choices[0].get("message", {}) if choices and isinstance(choices[0], dict) else {}
+text = (message.get("content") or message.get("reasoning_content") or message.get("reasoning") or "").strip()
+if answer.get("usage", {}).get("completion_tokens", 0) < 1 or not text:
     sys.exit(f"The node answered without a token: {answer}")
 PYTHON
 finish_run
