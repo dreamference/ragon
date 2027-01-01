@@ -716,7 +716,7 @@ describe("Settings asks only for what the host has", () => {
     expect(buttons).not.toContain("Send a test notification");
   });
 
-  it.fails("finds custom instructions only where Settings shows them (bug #7046)", async () => {
+  it("finds custom instructions only where Settings shows them (bug #7046)", async () => {
     const matches = [];
     for (const windowType of ["electron", "ide", undefined] as const) {
       window.ragonWindowType = windowType;

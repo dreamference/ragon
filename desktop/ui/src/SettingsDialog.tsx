@@ -101,7 +101,7 @@ const PAGES: { id: SettingsPage; label: DesktopMessage; group: Group; desktopOnl
   { id: "appearance", label: "appearance", group: "Personal", words: "theme accent font colour mode" },
   { id: "voice", label: "pageVoice", group: "Personal", desktopOnly: true, words: "microphone dictation language" },
   { id: "configuration", label: "pageConfiguration", group: "Personal", desktopOnly: true, words: "approval policy sandbox settings config.toml web search open" },
-  { id: "personalization", label: "pagePersonalization", group: "Personal", words: "memory custom instructions" },
+  { id: "personalization", label: "pagePersonalization", group: "Personal", words: "memory" },
   { id: "pets", label: "pagePets", group: "Personal", desktopOnly: true, words: "pet" },
   { id: "shortcuts", label: "keyboardShortcuts", group: "Personal", words: "keys keymap" },
   { id: "notifications", label: "pageNotifications", group: "Personal", words: "notices turn finished permission questions messenger telegram signal discord phone bridge" },
@@ -142,7 +142,6 @@ const CONTROLS: Partial<Record<SettingsPage, readonly DesktopMessage[]>> = {
   ],
   personalization: [
     "memoryCard", "memories", "useMemories", "addToMemories", "includeOutside", "searchEarlier", "deleteMemories", "correctOrForget", "nothingRemembered",
-    "customInstructions", "personalInstructions",
     "whatIsRemembered",
   ],
   pets: [
@@ -202,6 +201,7 @@ export function settingsNavigation(query: string, desktop: boolean, locale: Admi
   /** What the page shows, in the chosen language and in English. */
   const shown = (id: SettingsPage) => [...new Set([locale ?? "en", "en" as const])].flatMap((each) => [
     ...(CONTROLS[id] ?? []).map((key) => desktopLabel(key, each)),
+    ...(id === "personalization" && desktop ? [desktopLabel("customInstructions", each), desktopLabel("personalInstructions", each)] : []),
     ...(id === "appearance" && desktop && locale ? [createAdminI18n(each).t("admin.shell.en.language")] : []),
     ...(id === "shortcuts" ? KEYMAP.flatMap((action) => Object.values(commandText(action, each))) : []),
   ]);
