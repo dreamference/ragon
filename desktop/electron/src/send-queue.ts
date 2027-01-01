@@ -222,10 +222,12 @@ export class SendQueues {
 
   /** The ids of what this page may put back now, each once; with `done`, of what it has put back, which is its own from then on. */
   private restore(window: string, { ids, page, done }: { ids: string[]; page: number; done: boolean }): string[] {
-    const its = this.returned.filter((back) => ids.includes(back.message.id) && back.offer?.window === window && back.offer.page === page
-      && back.offer.restores === done && this.offered(back));
+    const asked = this.returned.filter((back) => ids.includes(back.message.id) && back.offer?.window === window && back.offer.page === page
+      && back.offer.restores === done);
+    const its = asked.filter((back) => this.offered(back));
     if (done) this.returned = this.returned.filter((back) => !its.includes(back));
-    else for (const back of its) back.offer!.restores = true;
+    // One it may not put back is offered anew, also to this page when the composer comes back to it.
+    else for (const back of asked) back.offer = its.includes(back) ? { window, page, restores: true } : undefined;
     return its.map((back) => back.message.id);
   }
 
