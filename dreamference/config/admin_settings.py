@@ -165,11 +165,11 @@ class AdminSettings:
         for key in field.table.split(".") if field.table else ():
             source = source.get(key, {}) if isinstance(source, dict) else {}
         stored = source.get(field.key, field.default) if isinstance(source, dict) else field.default
-        if field.key == "num_speculative_tokens" and isinstance(stored, str):
-            # The launch config also accepts integer strings in existing TOML files.
+        if field.key == "num_speculative_tokens" and stored is not None:
+            # Shown as the launch config reads it: text, a Boolean or a fraction becomes a whole number.
             try:
                 return int(stored)
-            except ValueError:
+            except (TypeError, ValueError, OverflowError):
                 return stored
         return stored
 

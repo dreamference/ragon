@@ -92,19 +92,14 @@ def test_settings_runner_applies_safe_values_and_reads_redacted_file(tmp_path, m
     assert "fixture-secret-value" not in str(answer)
 
 
-LEGACY_DEPTH_BUG = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #5837: wrong legacy draft depth"
-)
-
-
 @pytest.mark.parametrize(
     ("stored", "shown"),
     [
         ("", None),
         ('num_speculative_tokens = "8"\n', 8),
-        pytest.param("num_speculative_tokens = true\n", 1, marks=LEGACY_DEPTH_BUG),
-        pytest.param("num_speculative_tokens = false\n", 0, marks=LEGACY_DEPTH_BUG),
-        pytest.param("num_speculative_tokens = 8.5\n", 8, marks=LEGACY_DEPTH_BUG),
+        ("num_speculative_tokens = true\n", 1),
+        ("num_speculative_tokens = false\n", 0),
+        ("num_speculative_tokens = 8.5\n", 8),
     ],
     ids=["recipe-default", "legacy-string", "legacy-true", "legacy-false", "legacy-fraction"],
 )
