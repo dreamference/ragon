@@ -10,16 +10,22 @@ built `ragon web`, which starts its own app-server. The caller starts a bridge a
         telegram.say(question)
         telegram.wait_for(node.reply_to(question))
 
+`wait_for` takes an answer of the model only as the whole text of a finished message in the chat and
+topic the question came from. A fragment of a sentence of the bridge's own is enough for that sentence.
+Leaving `TelegramApi` fails when an answer also went anywhere else.
+
 A new messenger needs a stand-in with `say` and `wait_for` like `TelegramApi`'s, and its start here.
 Needs RAGON_MESSENGER_BIN, the built release executable; without it a test skips, and fails under
 RAGON_RELEASE_GATE=1.
 """
 
 import asyncio
+import html
 import json
 import os
 import re
 import secrets
+import select
 import socket
 import ssl
 import subprocess
@@ -33,6 +39,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
 from threading import Condition, Event, Thread
+from typing import NamedTuple
 
 import pytest
 import test_messenger_round_trip as round_trip
@@ -42,6 +49,8 @@ from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 USER = "alice"
 PASSWORD = "first-password-long-enough"
+NODE_NAME = "box"
+ANSWER_START = "The model read "
 QUESTION_ID = re.compile(r"question [0-9a-f]{12}")
 # A question with this word is answered only after `node.server.release` is set.
 HOLD = "Take your time."
@@ -76,6 +85,10 @@ def until(condition, seconds, otherwise):
         time.sleep(0.05)
 
 
+# Set on what the gate passes on. `ragon web` asks the accounts service itself, without the gate.
+THROUGH_GATE = "x-fixture-gate"
+
+
 class NodeEndpoint(round_trip.MessengerEndpoint):
     """The Matrix and model stand-ins, in front of the real accounts service as a node's gate is.
 
@@ -91,10 +104,19 @@ class NodeEndpoint(round_trip.MessengerEndpoint):
         super().finish()
         self.request.close()
 
+    def shut(self):
+        """Answers 503 for a gate that is not open yet, whatever is asked of it."""
+        gated = self.path.startswith(("/ragon/v1/", "/oauth/"))
+        if not gated or self.server.gate_open.is_set():
+            return False
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.reply(503, {})
+        return True
+
     def do_GET(self):  # noqa: N802
-        if self.path.startswith("/ragon/v1/") and not self.server.gate_open.is_set():
-            self.reply(503, {})
-        elif self.path == "/ragon/v1/info":
+        if self.shut():
+            return
+        if self.path == "/ragon/v1/info":
             box = {"node_id": "node-1", "name": "box", "primary_id": "node-1"}
             issuer = AccountsService.issuer("box")
             self.reply(200, {**box, "primary_name": "box", "issuer": issuer, "accounts": True})
@@ -109,6 +131,8 @@ class NodeEndpoint(round_trip.MessengerEndpoint):
             super().do_GET()
 
     def do_POST(self):  # noqa: N802
+        if self.shut():
+            return
         if self.path.startswith(("/ragon/v1/", "/oauth/")):
             self.forward("POST")
         elif self.path == "/v1/responses":
@@ -117,7 +141,8 @@ class NodeEndpoint(round_trip.MessengerEndpoint):
             super().do_POST()
 
     def do_DELETE(self):  # noqa: N802
-        self.forward("DELETE")
+        if not self.shut():
+            self.forward("DELETE")
 
     def forward(self, method):
         length = int(self.headers.get("Content-Length", 0))
@@ -126,7 +151,8 @@ class NodeEndpoint(round_trip.MessengerEndpoint):
             f"http://127.0.0.1:{self.server.accounts}{self.path}",
             data=self.rfile.read(length) if length else None,
             method=method,
-            headers={name: value for name, value in self.headers.items() if name.lower() in keep},
+            headers={name: value for name, value in self.headers.items() if name.lower() in keep}
+            | {THROUGH_GATE: "1"},
         )
         try:
             with urllib.request.urlopen(request, timeout=20) as answer:
@@ -157,6 +183,7 @@ class NodeEndpoint(round_trip.MessengerEndpoint):
             self.send_event("response.output_item.done", item=item)
             self.send_event("response.completed", response=response)
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+            self.server.broken.append(question)
             self.server.interrupted.set()
 
     def hold(self):
@@ -167,59 +194,177 @@ class NodeEndpoint(round_trip.MessengerEndpoint):
             self.wfile.flush()
 
 
+class Heard(NamedTuple):
+    """What a person typed: who, in which chat and topic, and the words."""
+
+    sender: int
+    chat: int
+    topic: int | None
+    words: str
+
+
+class Finished(NamedTuple):
+    """A finished message of the bot as a person reads it."""
+
+    chat: int
+    topic: int | None
+    words: str
+
+
+def rendered(body):
+    """The words of a finished message, without the marks of its format."""
+    if "rich_message" in body:
+        return plain(body["rich_message"].get("blocks") or [], "\n")
+    text = body.get("text") or ""
+    if body.get("parse_mode") == "HTML":
+        return html.unescape(re.sub(r"<[^>]*>", "", text))
+    return text
+
+
+def plain(part, between=""):
+    """The words of a rich message's `part`; `between` stands between the blocks of a list."""
+    if isinstance(part, str):
+        return part
+    if isinstance(part, list):
+        return between.join(plain(each) for each in part)
+    for inner in ("blocks", "items", "cells"):
+        if inner in part:
+            return plain(part[inner], "\n")
+    return plain(part.get("text") or "")
+
+
+def topics_due(api, text, chat):
+    """The topics of `chat` in which `text` may arrive.
+
+    That is where its question came from, else where the chat last spoke. Without a topic there, one
+    that the bot opened for the chat will do too.
+    """
+    heard = getattr(api, "heard", [])  # the stand-ins of other messengers have no topics
+    asked = QUESTION_ID.search(text)
+    named = [each for each in heard if asked and asked[0] in each.words]
+    there = [each.topic for each in heard if each.chat == chat]
+    due = (
+        {each.topic for each in named if each.chat == chat} if named else set(there[-1:] or [None])
+    )
+    if None in due:
+        due |= {topic for place, topic in opened_topics(api) if place == chat} - set(there)
+    return due
+
+
+def opened_topics(api):
+    """(chat, topic) of each topic that the bot opened."""
+    answers = [(chat, answer["result"]) for chat, answer in getattr(api, "opened", [])]
+    return [(chat, made["message_thread_id"]) for chat, made in answers if isinstance(made, dict)]
+
+
 class TelegramApi(ThreadingHTTPServer):
     """A Bot API on loopback for `ragon chat telegram serve --api-root`."""
 
     TOKEN = "123456:" + "A" * 35
     PHONE = 7
+    POLL_SECONDS = 1.0
+    # Two polls that are both open for this long are two sessions, not one that starts again.
+    STEADY_SECONDS = 0.3
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), TelegramHandler)
         self.root = f"http://127.0.0.1:{self.server_port}"
         self.changed = Condition()
         self.updates = []
-        self.sent = []  # every call but the polls: (method, parameters)
+        self.heard = []  # what people typed, in order: `Heard`
+        self.sent = []  # every call but the polls, in order: (method, parameters)
+        self.opened = []  # (chat, the answer) for every topic that the bot asked for
         self.messages = Queue()  # the finished ones to a person, for `wait_for`
         self.number = 0
         self.asked = self.polls = self.most_polls = 0
+        self.pollers = {}  # the handlers of the open polls, with when they began
 
     def __enter__(self):
         Thread(target=self.serve_forever, daemon=True).start()
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, kind, *_):
         self.shutdown()
         self.server_close()
+        if kind is None:
+            self.check_places()
 
     def say(self, text, *, user=PHONE, **fields):
-        """The person `user` types `text` in their private chat; `fields` go into the message."""
+        """The person `user` types `text` in their private chat; `fields` go into the message.
+
+        A private chat has its person's number at Telegram. Another `chat` in `fields` is where the
+        message goes, and where its answer belongs.
+        """
         person = {"id": user, "is_bot": False, "first_name": "Phone"}
         chat = {"id": user, "type": "private"}
         with self.changed:
             self.number += 1
             message = {"message_id": self.number, "from": person, "chat": chat, "text": text}
             message |= {"date": int(time.time()), **fields}
+            words = message.get("text") or message.get("caption") or ""
+            topic = message.get("message_thread_id")
+            self.heard.append(Heard(user, message["chat"]["id"], topic, words))
             self.updates.append({"update_id": self.number, "message": message})
             self.changed.notify_all()
 
     def wait_for(self, text, *, user=PHONE, seconds=30):
-        """The parameters of the next finished message to `user` that holds `text`.
+        """The parameters of the next finished message in the chat `user` that says `text`.
 
-        A draft or an edit is not one. A sentence of the bridge about a failure ends the wait.
+        An answer of the model must be the whole message, in the topic of its question. Of a sentence
+        of the bridge's own a part is enough. A draft or an edit is no finished message. The wait ends
+        with a failure when `text` arrives in the wrong place, with more around an answer, or when the
+        bridge tells of a failure that `text` does not name.
         """
         deadline = time.monotonic() + seconds
-        seen = []
-        while True:
-            try:
-                body = self.messages.get(timeout=max(0, deadline - time.monotonic()))
-            except Empty:
-                pytest.fail(f"no {text!r} on the phone in {seconds} s, it got: {seen!r}")
-            seen.append(body)
-            said = json.dumps(body, ensure_ascii=False)
-            if body.get("chat_id") == user and text in said:
+        answer = text.startswith(ANSWER_START)
+        named = any(refusal in text.lower() for refusal in REFUSALS)
+        seen, others = [], []
+        try:
+            while True:
+                try:
+                    body = self.messages.get(timeout=max(0, deadline - time.monotonic()))
+                except Empty:
+                    pytest.fail(f"no {text!r} on the phone in {seconds} s, it got: {seen!r}")
+                said, topic = rendered(body), body.get("message_thread_id")
+                if body.get("chat_id") != user:
+                    assert not (answer and text in said), f"{text!r} went to another chat: {body!r}"
+                    others.append(body)
+                    continue
+                seen.append(body)
+                if not named and any(refusal in said.lower() for refusal in REFUSALS):
+                    pytest.fail(f"waited for {text!r}, the phone got: {seen!r}")
+                if text not in said:
+                    continue
+                assert not answer or said == text, f"the answer {text!r} came as {said!r}"
+                due = topics_due(self, text, user)
+                assert topic in due, f"{text!r} came in topic {topic}, not in one of {due}"
                 return body
-            if any(refusal in said.lower() for refusal in REFUSALS):
-                pytest.fail(f"waited for {text!r}, the phone got: {seen!r}")
+        finally:
+            # What another chat got is still unread there.
+            with self.messages.mutex:
+                self.messages.queue.extendleft(reversed(others))
+                self.messages.not_empty.notify_all()
+
+    def transcript(self, chat=None):
+        """Every finished message in order, or those of one chat."""
+        bodies = [body for method, body in list(self.sent) if method in FINISHED]
+        said = [
+            Finished(body.get("chat_id"), body.get("message_thread_id"), rendered(body))
+            for body in bodies
+        ]
+        return [each for each in said if chat in (None, each.chat)]
+
+    def check_places(self):
+        """Fails when something about a question went to a place where nobody asked it."""
+        for method, body in list(self.sent):
+            for asked in set(QUESTION_ID.findall(json.dumps(body, ensure_ascii=False))):
+                if not any(asked in each.words for each in self.heard) or "chat_id" not in body:
+                    continue  # not typed here: a recording's words, say
+                chat = body["chat_id"]
+                known = any(asked in each.words and each.chat == chat for each in self.heard)
+                right = known and body.get("message_thread_id") in topics_due(self, asked, chat)
+                right = right or (known and method not in PLACED)
+                assert right, f"{asked!r} was not asked where this {method} went: {body!r}"
 
     def forget_polls(self):
         """Counts the polls anew once those of a bridge that was stopped have run out."""
@@ -232,6 +377,11 @@ class TelegramApi(ThreadingHTTPServer):
         with self.changed:
             before = self.asked
             assert self.changed.wait_for(lambda: self.asked > before, seconds), "no poll came"
+
+
+# The methods that leave a message for good, and those that name the topic they write in.
+FINISHED = ("sendMessage", "sendRichMessage")
+PLACED = (*FINISHED, "sendMessageDraft", "sendRichMessageDraft")
 
 
 class TelegramHandler(BaseHTTPRequestHandler):
@@ -252,7 +402,10 @@ class TelegramHandler(BaseHTTPRequestHandler):
         with self.server.changed:
             self.server.sent.append((method, body))
             number = 1000 + len(self.server.sent)
-        if method in ("sendMessage", "sendRichMessage"):
+        if method in FINISHED:
+            if not isinstance(body.get("chat_id"), int) or not rendered(body).strip():
+                why = "Bad Request: message text is empty"
+                return self.reply(400, {"ok": False, "error_code": 400, "description": why})
             self.server.messages.put(body)
         result = True
         if method == "getMe":
@@ -260,32 +413,50 @@ class TelegramHandler(BaseHTTPRequestHandler):
         elif method.startswith("send") and not method.endswith(("Draft", "Action")):
             chat = {"id": body.get("chat_id"), "type": "private"}
             result = {"message_id": number, "date": int(time.time()), "chat": chat}
-        return self.reply(200, {"ok": True, "result": result})
+        answer = {"ok": True, "result": result}
+        if method == "createForumTopic":
+            # A stand-in with topics puts the new one into this answer before it leaves.
+            self.server.opened.append((body.get("chat_id"), answer))
+        return self.reply(200, answer)
 
     do_GET = do_POST  # noqa: N815
 
     def poll(self, offset):
         """The updates from `offset` on; as at Telegram, asking for one confirms those before it."""
-        server = self.server
+        server, began = self.server, time.monotonic()
         with server.changed:
             server.asked += 1
             server.polls += 1
+            server.most_polls = max(server.most_polls, 1)
+            server.pollers[self] = began
             server.changed.notify_all()
-            server.most_polls = max(server.most_polls, server.polls)
             server.updates = [each for each in server.updates if each["update_id"] >= offset]
-            if not server.updates:
-                server.changed.wait(0.25)
+            while not server.updates and time.monotonic() < began + server.POLL_SECONDS:
+                if self.hung_up():
+                    break
+                since = [time.monotonic() - start for start in server.pollers.values()]
+                steady = sum(age > server.STEADY_SECONDS for age in since)
+                server.most_polls = max(server.most_polls, steady)
+                server.changed.wait(0.05)
+            del server.pollers[self]
             server.polls -= 1
             server.changed.notify_all()
             return list(server.updates)
 
+    def hung_up(self):
+        """Whether the bridge gave this call up, as one does that stops or starts again."""
+        readable, _, _ = select.select([self.connection], [], [], 0)
+        with suppress(ConnectionError):
+            return bool(readable) and not self.connection.recv(1, socket.MSG_PEEK)
+        return True
+
     def reply(self, status, body):
         data = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
         with suppress(BrokenPipeError, ConnectionResetError):
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
             self.wfile.write(data)
 
 
@@ -374,7 +545,7 @@ class MessengerNode:
     @staticmethod
     def reply_to(question):
         """What the model answers to `question`."""
-        return "The model read " + QUESTION_ID.search(question)[0]
+        return ANSWER_START + QUESTION_ID.search(question)[0]
 
     def ragon(self, *args, stdin=""):
         """Runs one `ragon` command as the node's user and returns what it printed."""

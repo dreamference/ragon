@@ -87,6 +87,8 @@ class MessengerEndpoint(MockEngineHandler):
         elif path == f"/_matrix/client/v3/rooms/{ROOM}/typing/{BOT}":
             self.reply(200, {})
         else:
+            if "/send/" in path:
+                self.server.strays.append((path, body))
             self.reply(404, {})
 
     def do_POST(self):  # noqa: N802
@@ -149,6 +151,8 @@ def endpoint(claim, *, slow, handler=MessengerEndpoint):
         server.requests = []
         server.inbox = Queue()
         server.outbox = Queue()
+        server.strays = []  # (path, body) of each message to another room
+        server.broken = []  # the questions whose answer the app-server hung up on
         server.interrupted = Event()
         server.stopping = Event()
         web_port = claim()
@@ -156,6 +160,7 @@ def endpoint(claim, *, slow, handler=MessengerEndpoint):
         thread.start()
         try:
             yield server, web_port
+            assert not server.strays, "the bridge wrote to a room that nobody asked in"
         finally:
             server.stopping.set()
             server.shutdown()
