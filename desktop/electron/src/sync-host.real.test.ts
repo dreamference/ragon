@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { approvalOf, approveAsk, awaitCommand, emptyLive, foldLive, hub, seenIn, sendAsk } from "../../ui/src/sync";
 import type { ForView } from "./api";
-import { realRagon } from "./real-ragon";
+import { isolatedClientLauncher, realRagon } from "./real-ragon";
 import { AppServer } from "./server";
 import { readConfig, SyncHost } from "./sync-host";
 
@@ -214,8 +214,8 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     for (const key of Object.keys(saved)) delete saved[key];
   });
 
-  async function startWeb(env: NodeJS.ProcessEnv, port: number): Promise<void> {
-    const web = spawn(ragon as string, ["web", SERVE, "--port", String(port), "--accounts-port", new URL(env.DREAMFERENCE_VLLM_HOST!).port], { env, stdio: ["ignore", "pipe", "pipe"] });
+  async function startWeb(launcher: string, env: NodeJS.ProcessEnv, port: number): Promise<void> {
+    const web = spawn(launcher, ["web", SERVE, "--port", String(port), "--accounts-port", new URL(env.DREAMFERENCE_VLLM_HOST!).port], { env, stdio: ["ignore", "pipe", "pipe"] });
     const closed = new Promise<void>((resolve) => web.once("close", () => resolve()));
     cleanups.push(async () => {
       web.kill();
@@ -247,6 +247,7 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
   async function rig(secretForHost?: string) {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-sync-real-")));
     cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    const launcher = isolatedClientLauncher(ragon as string, root);
     const { ca: hubCa, tls } = makeHubAuthority(path.join(root, "node"));
     const mock = await startMockModel(tls, hubCa);
     cleanups.push(() => mock.close());
@@ -273,7 +274,7 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
         XDG_DATA_HOME: path.join(home, ".local/share"),
         XDG_STATE_HOME: path.join(home, ".local/state"),
         XDG_CACHE_HOME: path.join(home, ".cache"),
-        RAGON_BIN: ragon as string,
+        RAGON_BIN: launcher,
         DREAMFERENCE_VLLM_HOST: mock.url,
         DREAMFERENCE_RAGON_DOCS: "0",
         PATH: [bin, process.env.PATH].filter(Boolean).join(path.delimiter),
@@ -286,7 +287,7 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     const nodeConfig = path.join(nodeEnv.HOME!, ".config", "dreamference");
     fs.mkdirSync(nodeConfig, { recursive: true });
     fs.writeFileSync(path.join(nodeConfig, "node-id"), `${NODE_ID}\n`);
-    const runCli = (env: NodeJS.ProcessEnv, args: string[]) => spawnSync(ragon as string, args, {
+    const runCli = (env: NodeJS.ProcessEnv, args: string[]) => spawnSync(launcher, args, {
       env, cwd: root, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"],
     });
     const run = (env: NodeJS.ProcessEnv, ...args: string[]) => {
@@ -324,7 +325,7 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     expect(syncStatus.device).toEqual({ device: localDevice.device, name: localDevice.name, local: true, port });
     expect(syncStatus.agent.running).toBe(false);
 
-    await startWeb(nodeEnv, port);
+    await startWeb(launcher, nodeEnv, port);
     const pair = (env: NodeJS.ProcessEnv, name: string) => {
       const code = run(nodeEnv, "web", "pair").match(/type this code: (\d{4} \d{4})/)?.[1];
       if (!code) throw new Error("ragon web pair did not issue a sync pairing code");
@@ -403,8 +404,7 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     };
   }
 
-  // bug #4716: the installed Mac node service affects the paired client fixture.
-  it.fails("is accepted by the real hub: the device is online there, and no post has failed", async () => {
+  it("is accepted by the real hub: the device is online there, and no post has failed", async () => {
     const { host, device: desktopId, secret, status } = await rig();
     expect((await status(secret)).body?.devices.find((device) => device.id === desktopId)?.online).toBe(false);
     host.start();
@@ -417,16 +417,14 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     expect(await until(async () => ((await status(secret)).body?.devices.find((device) => device.id === desktopId)?.last_seen ?? 0) > first, 10_000)).toBe(true);
   }, 90_000);
 
-  // bug #4716: the installed Mac node service affects the paired client fixture.
-  it.fails("is refused by the real hub without the device's own credential: it stays offline and backs off", async () => {
+  it("is refused by the real hub without the device's own credential: it stays offline and backs off", async () => {
     const { host, device: desktopId, secret, status } = await rig("0".repeat(64));
     host.start();
     expect(await until(async () => host.currentBackoff > 0, 15_000)).toBe(true);
     expect((await status(secret)).body?.devices.find((device) => device.id === desktopId)?.online).toBe(false);
   }, 90_000);
 
-  // bug #4716: the installed Mac node service affects the paired client fixture.
-  it.fails("routes the paired client’s turn and approval to the desktop that holds the thread", async () => {
+  it("routes the paired client’s turn and approval to the desktop that holds the thread", async () => {
     const { host: host1, hostOptions, server, device: desktopId, secret, status, phone, postHost, projectDir, syncOnce, delivered, mock } = await rig();
     host1.start();
     expect(await until(async () => (await status(secret)).body?.devices.find((d) => d.id === desktopId)?.online === true)).toBe(true);
