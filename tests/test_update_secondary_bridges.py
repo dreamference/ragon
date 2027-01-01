@@ -2,7 +2,8 @@
 
 Spec: specs/DREAMFERENCE_RAGON_BRIDGES_ON_PRIMARY.md, section 6. The built `ragon` of
 RAGON_LINUX_UPDATE_BIN runs its real update against a loopback release that is not newer. Stand-ins:
-the service manager, which keeps which units are on, and `ragon-admin`, which writes down its words.
+the service manager, which keeps which units are on, `ragon-admin`, which writes down its words and
+stops the homeserver, and `docker` and `tailscale`, which say whether it runs and is offered.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the units are s
 
 CHAT: Final = "ragon-chat.service"
 MATRIX: Final = "ragon-matrix-proxy.socket"
+TLS: Final = "ragon-matrix-tls.service"
 SIGNAL: Final = "ragon-signal@work.service"
 SECONDARY: Final = {"name": "Attic", "primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}
 MOVED_TO: Final = "phone bridges now run only on the primary node, node-7c1e0c7a."
@@ -36,9 +38,26 @@ case "$*" in
   *list-units*) [ ! -e "$state/signal" ] || echo "{signal} loaded active running Ragon" ;;
   *is-enabled*) if [ -e "$state/on/$unit" ]; then echo enabled; else echo disabled; exit 1; fi ;;
   *is-active*) if [ -e "$state/on/$unit" ]; then echo active; else echo inactive; exit 3; fi ;;
-  *disable*) [ ! -e "$state/stuck" ] || exit 1; rm -f "$state/on/$unit" ;;
+  *disable*) [ ! -e "$state/stuck" ] || exit 1; [ ! -e "$state/slow" ] || sleep 2; rm -f "$state/on/$unit" ;;
 esac
 """
+# `container` is the homeserver's container, running, and `served` is Tailscale's way in to it.
+ADMIN: Final = """#!/bin/sh
+state='{state}'
+echo "$*" >>"$state/admin"
+[ "$*" = "matrix stop" ] || exit 0
+[ -e "$state/serve-stuck" ] || rm -f "$state/served"
+[ ! -e "$state/admin-fails" ] || exit 1
+rm -f "$state/container"
+"""
+DOCKER: Final = """#!/bin/sh
+[ ! -e '{state}/docker-silent' ] || exit 1
+[ ! -e '{state}/container' ] || echo dreamference-matrix
+"""
+TAILSCALE: Final = """#!/bin/sh
+[ ! -e '{state}/served' ] || echo '{{"Proxy": "http://127.0.0.1:6167"}}'
+"""
+MATRIX_STOPPED: Final = f"The Matrix bridge was stopped: {MOVED_TO}"
 
 
 class Node:
@@ -64,10 +83,20 @@ class Node:
         (chat / "telegram.json").write_text('{"token": "1:fixture"}')
         self.path = f"{folder / 'tools'}:/usr/bin:/bin"
         self._program(folder / "tools/systemctl", SYSTEMCTL.format(state=self.state, signal=SIGNAL))
-        self._program(
-            self.home / ".local/bin/ragon-admin",
-            f"#!/bin/sh\necho \"$*\" >>'{self.state}/admin'\n",
-        )
+        for mark in ("container", "served"):
+            self.mark(mark)
+        self._program(folder / "tools/docker", DOCKER.format(state=self.state))
+        self._program(folder / "tools/tailscale", TAILSCALE.format(state=self.state))
+        self.admin = self.home / ".local/bin/ragon-admin"
+        self.install_admin()
+
+    def install_admin(self) -> None:
+        self._program(self.admin, ADMIN.format(state=self.state))
+
+    def mark(self, name: str) -> Path:
+        """Sets what the stand-ins look at; its file, to take it back."""
+        (self.state / name).touch()
+        return self.state / name
 
     @staticmethod
     def _program(path: Path, text: str) -> None:
@@ -79,7 +108,11 @@ class Node:
         return {unit.name for unit in (self.state / "on").iterdir()}
 
     def asked_admin(self) -> list[str]:
-        return (self.state / "admin").read_text().splitlines()
+        asked = self.state / "admin"
+        return asked.read_text().splitlines() if asked.exists() else []
+
+    def kept(self) -> str:
+        return self.moved.read_text() if self.moved.exists() else ""
 
 
 @pytest.fixture
@@ -91,35 +124,44 @@ def launcher() -> Path:
 
 
 @pytest.fixture
-def update(launcher: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[Node], str]:
-    """Runs `ragon update` on the node; what it said."""
+def update(launcher: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., str]:
+    """Runs `ragon update` on the node, `at_once` times side by side; what they said."""
 
-    def run(node: Node) -> str:
+    def run(node: Node, at_once: int = 1, codex_home: Path | None = None) -> str:
         if not node.ragon.exists():
             shutil.copy2(launcher, node.ragon)
         with monkeypatch.context() as environment, _release_proxy(environment):
             environment.setenv("HOME", str(node.home))
             environment.setenv("PATH", node.path)
             environment.delenv("CODEX_HOME", raising=False)
-            done = subprocess.run(
-                [node.ragon, "update"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=90,
-                check=False,
-            )
+            if codex_home:
+                environment.setenv("CODEX_HOME", str(codex_home))
+            started = [
+                subprocess.Popen(
+                    [node.ragon, "update"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                for _ in range(at_once)
+            ]
+            try:
+                said = [one.communicate(timeout=90)[0] for one in started]
+            finally:
+                for one in started:
+                    one.kill()
         # Not an assertion: an update that does not work is not the fault looked for here.
-        if done.returncode:
-            raise RuntimeError(done.stdout + done.stderr)
-        return done.stdout + done.stderr
+        if any(one.returncode for one in started):
+            raise RuntimeError("\n".join(said))
+        return "\n".join(said)
 
     return run
 
 
 @pytest.mark.parametrize("role", [None, {"name": "Box"}, {"name": "Box", "auth": "primary"}])
 def test_an_update_leaves_the_bridges_of_a_primary_and_of_a_single_node_on(
-    tmp_path: Path, update: Callable[[Node], str], role: dict[str, str] | None
+    tmp_path: Path, update: Callable[..., str], role: dict[str, str] | None
 ) -> None:
     node = Node(tmp_path, role)
     said = update(node)
@@ -129,7 +171,7 @@ def test_an_update_leaves_the_bridges_of_a_primary_and_of_a_single_node_on(
 
 
 def test_an_update_of_a_secondary_stops_its_bridges_and_says_where_they_run_now(
-    tmp_path: Path, update: Callable[[Node], str]
+    tmp_path: Path, update: Callable[..., str]
 ) -> None:
     node = Node(tmp_path, SECONDARY)
     said = update(node)
@@ -148,7 +190,7 @@ def test_an_update_of_a_secondary_stops_its_bridges_and_says_where_they_run_now(
 
 
 def test_an_update_of_a_secondary_names_the_command_for_what_it_cannot_stop(
-    tmp_path: Path, update: Callable[[Node], str]
+    tmp_path: Path, update: Callable[..., str]
 ) -> None:
     """A unit that does not stop, and Signal's, which takes root. Neither is said to be stopped."""
     node = Node(tmp_path, SECONDARY)
@@ -160,3 +202,123 @@ def test_an_update_of_a_secondary_names_the_command_for_what_it_cannot_stop(
     assert "was stopped" not in said
     assert "`ragon signal stop --name work`" in said
     assert MOVED_TO in said
+
+
+@pytest.mark.parametrize("fault", ["admin-fails", "serve-stuck", "no-admin"])
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6967: a failed stop is called done"
+)
+def test_a_matrix_stop_that_failed_is_not_called_done_and_the_next_update_tries_again(
+    tmp_path: Path, update: Callable[..., str], fault: str
+) -> None:
+    """The proxy socket is off after the first update, and the homeserver or its way in is not."""
+    node = Node(tmp_path, SECONDARY)
+    mark = node.mark(fault)
+    if fault == "no-admin":
+        node.admin.unlink()
+    said = update(node)
+    assert MATRIX not in node.on()
+    for text in (said, node.kept()):
+        assert "The Matrix bridge was stopped" not in text
+    assert "Run `ragon-admin matrix stop`" in said
+
+    mark.unlink()
+    node.install_admin()
+    said = update(node)
+    for text in (said, node.kept()):
+        assert MATRIX_STOPPED in text
+    assert not (node.state / "container").exists()
+    assert not (node.state / "served").exists()
+    assert MOVED_TO not in update(node)
+
+
+@pytest.mark.parametrize("left", ["container", "served", TLS])
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6967: only the socket is looked at"
+)
+def test_what_is_left_of_a_homeserver_is_stopped_when_its_proxy_socket_is_off_already(
+    tmp_path: Path, update: Callable[..., str], left: str
+) -> None:
+    node = Node(tmp_path, SECONDARY)
+    for gone in (node.state / "on" / MATRIX, node.state / "container", node.state / "served"):
+        gone.unlink()
+    (node.home / ".config/systemd/user" / TLS).write_text("[Unit]\n")
+    still = node.state / "on" / TLS if left == TLS else node.state / left
+    still.touch()
+    said = update(node)
+    assert not still.exists(), said
+    for text in (said, node.kept()):
+        assert MATRIX_STOPPED in text
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6967: an unknown state is called stopped"
+)
+def test_a_homeserver_that_docker_says_nothing_of_is_not_called_stopped(
+    tmp_path: Path, update: Callable[..., str]
+) -> None:
+    node = Node(tmp_path, SECONDARY)
+    node.mark("docker-silent")
+    said = update(node)
+    for text in (said, node.kept()):
+        assert "The Matrix bridge was stopped" not in text
+    assert "Run `ragon-admin matrix stop`" in said
+
+
+def test_a_secondary_that_never_had_matrix_is_asked_and_told_nothing_of_it(
+    tmp_path: Path, update: Callable[..., str]
+) -> None:
+    """`ragon-admin matrix stop` also takes down what else Tailscale offers on port 443."""
+    node = Node(tmp_path, SECONDARY)
+    for gone in (node.home / ".config/systemd/user" / MATRIX, node.state / "on" / MATRIX):
+        gone.unlink()
+    node.mark("docker-silent")
+    said = update(node)
+    assert "The Telegram bridge was stopped" in said
+    assert "Matrix" not in said
+    assert "matrix stop" not in node.asked_admin()
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6967: two updates both stop them"
+)
+def test_two_updates_at_once_stop_the_bridges_once_and_say_it_once(
+    tmp_path: Path, update: Callable[..., str]
+) -> None:
+    node = Node(tmp_path, SECONDARY)
+    node.mark("slow")
+    said = update(node, at_once=2)
+    assert node.on() == set(), said
+    assert node.asked_admin().count("matrix stop") == 1
+    for text in (said, node.kept()):
+        assert text.count("The Telegram bridge was stopped") == 1
+        assert text.count("The Matrix bridge was stopped") == 1
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6967: the home is no root of the secrets"
+)
+def test_a_telegram_bridge_with_its_token_in_the_homes_secrets_is_named(
+    tmp_path: Path, update: Callable[..., str]
+) -> None:
+    """`ragon chat start` finds the token there too."""
+    node = Node(tmp_path, SECONDARY)
+    (node.home / ".ragon/chat/telegram.json").unlink()
+    secret = node.home / ".config/dreamference/secrets/telegram-bot-token"
+    secret.parent.mkdir()
+    secret.write_text("123456:fixture-fixture-fixture-fixture-fix")
+    said = update(node)
+    for text in (said, node.kept()):
+        assert f"The Telegram bridge was stopped: {MOVED_TO}" in text
+
+
+def test_the_chat_service_is_named_by_the_users_own_folder_whatever_codex_home_says(
+    tmp_path: Path, update: Callable[..., str]
+) -> None:
+    """The unit names no CODEX_HOME, and `ragon chat start` refuses to start it for another folder."""
+    node = Node(tmp_path, SECONDARY)
+    other = tmp_path / "other"
+    other.mkdir()
+    said = update(node, codex_home=other)
+    for text in (said, node.kept()):
+        assert f"The Telegram bridge was stopped: {MOVED_TO}" in text
