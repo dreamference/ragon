@@ -58,7 +58,7 @@ test("B6: the first run names the ways in once, to someone with no threads; a th
     await expect(welcome).not.toContainText("Getting started");
     await welcome.getByRole("button", { name: "Start" }).click();
     await expect(welcome).toHaveCount(0);
-    await expect(page.getByRole("region", { name: "Settings" }).getByRole("heading", { name: "Import" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Settings" }).getByRole("heading", { name: "Import", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
     // The home screen has no Getting started card, no suggestion chips and no attach sentence.
     await expectBareStartScreen(page);
