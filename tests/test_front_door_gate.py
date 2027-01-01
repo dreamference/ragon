@@ -10,12 +10,14 @@ import http.server
 import json
 import re
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
 import time
 from itertools import chain
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -326,6 +328,56 @@ def test_the_gate_of_a_primary_uses_its_nodes(machines):
     front.start()
     assert front.turn("s3") in "ab", "a gate that starts again knows no home"
     assert front.turn("s1") in "ab"
+
+
+@contextlib.contextmanager
+def silent_at_first(port):
+    """A port in front of `port` that leaves its first connection without an answer."""
+    first = iter([True])
+
+    def pass_on(source, target):
+        with contextlib.suppress(OSError):
+            while data := source.recv(65536):
+                target.sendall(data)
+            target.shutdown(socket.SHUT_WR)
+
+    class Relay(socketserver.BaseRequestHandler):
+        def handle(self):
+            if next(first, False):
+                while self.request.recv(65536):  # until the caller gives up
+                    pass
+                return
+            with socket.create_connection(("127.0.0.1", port)) as far:
+                back = threading.Thread(target=pass_on, args=(far, self.request), daemon=True)
+                back.start()
+                pass_on(self.request, far)
+                back.join()
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Relay) as server:
+        server.daemon_threads = True
+        server.block_on_close = False
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield server.server_address[1]
+        server.shutdown()
+
+
+@pytest.mark.xfail(strict=True, raises=TimeoutError, reason="bug #5109: it waits for one node")
+def test_the_gate_of_a_primary_uses_a_node_that_answers_late(
+    nodes,  # noqa: F811 - the fixture above
+    tmp_path,
+    monkeypatch,
+):
+    """The same when the second node misses its first check, as on a busy machine."""
+    write = listed
+    with contextlib.ExitStack() as cleanup:
+
+        def late(front, first, second):
+            port = cleanup.enter_context(silent_at_first(second.link))
+            write(front, first, SimpleNamespace(link=port))
+
+        monkeypatch.setitem(globals(), "listed", late)
+        with contextlib.closing(a_cluster_of_three(nodes, tmp_path)) as cluster:
+            test_the_gate_of_a_primary_uses_its_nodes(next(cluster))
 
 
 @pytest.mark.parametrize("place", ["header", "body"])
