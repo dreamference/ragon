@@ -118,7 +118,7 @@ check_G3() {
       -i "$work/wrong_key" "$target" true >/dev/null 2>"$work/G3-ssh.err" || ssh_status=$?
   if [ "$ssh_status" -eq 0 ]; then
     line G3 fail "a wrong key was accepted by $target"
-  elif [ "$ssh_status" -eq 255 ] && grep -Eq '^[^[:space:]]+: Permission denied \([^)]*\)\.$' "$work/G3-ssh.err"; then
+  elif [ "$ssh_status" -eq 255 ] && grep -Eq '^.+@[^[:space:]]+: Permission denied \([^)]*\)\.[[:space:]]*$' "$work/G3-ssh.err"; then
     line G3 pass "paired; a wrong key was refused"
   else
     line G3 fail "could not verify key refusal (ssh exit $ssh_status): $(tail -n 1 "$work/G3-ssh.err")"
