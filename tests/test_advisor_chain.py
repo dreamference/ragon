@@ -31,8 +31,9 @@ from dreamference.advisor import (
     StubAdvisorEngine,
 )
 from dreamference.advisor.link_binding import LINK_FILES
-from dreamference.advisor.process_engine import GIVE_UP_S, NEXT_WAIT_S
+from dreamference.advisor.process_engine import GIVE_UP_S, LOG_NAME, NEXT_WAIT_S
 from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR
+from dreamference.advisor.stage_log import StageLog
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.cli import advisor_command
 from dreamference.cli.advisor_command import CHAIN_USAGE, USAGE, AdvisorCommand
@@ -127,12 +128,15 @@ def minis(tmp_path: Path) -> Iterator[list[ChainBox]]:
 
 def _set_up(minis: list[ChainBox]) -> None:
     for box in reversed(minis[:3]):
+        log = StageLog(box.root / LOG_NAME)
         done = box.chain()
-        assert done.returncode == 0, done.stdout + done.stderr
+        assert done.returncode == 0, (
+            f"{done.stdout}{done.stderr}\nStage {box.half} engine log ({log.path}):\n"
+            f"{log.tail().decode('utf-8', 'replace')}"
+        )
 
 
 @needs_proc
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="bug #5171: missing engine log")
 def test_three_stage_setup_failure_reports_the_engine_log(minis) -> None:
     box = minis[2]
     marker = "fixture stage stopped before listening"
