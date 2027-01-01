@@ -553,6 +553,43 @@ class TestRequiredCIJobs(unittest.TestCase):
         ]
         self.assertEqual([s["env"]["WITHOUT_INTEL_APP"] for s in seal], [f"${{{{ {switch} }}}}"])
 
+    def test_the_candidate_plans_no_desktop_app_for_windows_on_arm(self) -> None:
+        """It is left out of 0.9.12; no other job and no other version changes."""
+        candidate = workflow("release-candidate.yml")
+        given = candidate["jobs"]["build"]["with"]
+        plans = {}
+        for version in ("0.9.12", "0.9.13", ""):
+            inputs = release_defaults() | {
+                name: value for name, value in given.items() if "${{" not in str(value)
+            }
+            inputs["version"] = version
+            plans[version] = required_ci.release_build_jobs(
+                inputs, mac_engine_staged="", windows_runner_configured=False
+            )
+        arm = "build / windows / Desktop app - aarch64-pc-windows-msvc"
+        self.assertEqual(set(plans["0.9.13"]) - set(plans["0.9.12"]), {arm})
+        self.assertEqual(plans["0.9.13"], plans[""])
+        self.assertIn(arm.replace("aarch64", "x86_64"), plans["0.9.12"])
+        # windows.yml builds what the plan asks for: one list for 0.9.12 and one for the rest.
+        matrix = workflow("windows.yml")["jobs"]["desktop"]["strategy"]["matrix"]["include"]
+        self.assertTrue(matrix.startswith("${{ fromJSON(inputs.version == '0.9.12' && '["), matrix)
+        only, rest = (json.loads(part) for part in re.findall(r"'(\[.*?\])'", matrix))
+        self.assertEqual([row["target"] for row in only], ["x86_64-pc-windows-msvc"])
+        self.assertEqual([row["target"] for row in rest], list(required_ci.WINDOWS_TARGETS))
+        self.assertIn(only[0], rest)
+
+    def test_two_runs_of_one_candidate_commit_do_not_wait_for_each_other(self) -> None:
+        """A group by commit would hold the second run back until the first has ended."""
+        candidate = workflow("release-candidate.yml")
+        group = candidate["concurrency"]["group"]
+        self.assertIn("${{ github.run_id }}", group)
+        self.assertNotIn("github.sha", group)
+        # Only the draft is made one after the other: one commit has one.
+        stage = candidate["jobs"]["stage"]["concurrency"]
+        self.assertTrue(stage["group"].endswith("-${{ github.sha }}"), stage)
+        self.assertNotEqual(stage["group"], group)
+        self.assertIs(stage["cancel-in-progress"], False)
+
     def test_release_build_plans_the_packaged_stop_and_revert_jobs(self) -> None:
         """Tracker #1321: the job inventory lists both jobs under the names the workflow gives them."""
         hosted = workflow("release-build.yml")["jobs"]

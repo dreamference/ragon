@@ -118,6 +118,9 @@ SIGNIN_ROWS: Final = (
 )
 ENABLED: Final = "true"
 INTEL_APP_JOB: Final = "build / desktop-mac / Mac preview - x64"
+# 0.9.12 has no desktop app for Windows on Arm; windows.yml leaves its row out of the matrix.
+WITHOUT_ARM_APP_VERSION: Final = "0.9.12"
+ARM_APP_JOB: Final = "windows / Desktop app - aarch64-pc-windows-msvc"
 HOSTED_WINDOWS: Final = "github"
 
 
@@ -196,6 +199,8 @@ def windows_jobs(inputs: dict[str, bool | str], runner_configured: bool) -> list
         for target in WINDOWS_TARGETS
         for name in ("Tools", "ragon", "Install and air gap", "Desktop app")
     )
+    if inputs.get("version") == WITHOUT_ARM_APP_VERSION:
+        jobs.remove(ARM_APP_JOB)
     jobs.extend(
         f"windows / Sidecar archive / {part}" for part in ("Forge", "Voice", "Programs", "Archive")
     )

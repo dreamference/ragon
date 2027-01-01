@@ -165,6 +165,9 @@ INTEL_APP = "Ragon-0.9.12-x64-preview.dmg"
         ("true", INTEL_APP, True),
         ("true", "Ragon-0.9.12-arm64-preview.dmg", False),
         ("true", "ragon-x86_64-apple-darwin.gz", False),
+        ("true", "Ragon-Setup-0.9.12-x64.exe", False),
+        ("true", "ragon-desktop-0.9.12-windows-x64.files", False),
+        ("true", "ragon-aarch64-pc-windows-msvc.gz", False),
     ],
 )
 def test_the_stage_step_misses_the_intel_mac_app_only_when_told(tmp_path, told, absent, stages):
@@ -175,7 +178,9 @@ def test_the_stage_step_misses_the_intel_mac_app_only_when_told(tmp_path, told, 
     names |= {f"ragon-rescue-{arch}-unknown-linux-gnu.gz" for arch in ("aarch64", "x86_64")}
     for target in ("aarch64-apple-darwin", "x86_64-apple-darwin", TARGET):
         names |= {f"ragon-rescue-{target}.gz", f"ragon-telemetry-export-{target}.gz"}
-    names |= {f"ragon-desktop-0.9.12-windows-{arch}.files" for arch in ("arm64", "x64")}
+    names.add("ragon-desktop-0.9.12-windows-x64.files")
+    # 0.9.12 has no desktop app for Windows on Arm; v0.9.11.1 had one.
+    names.remove("Ragon-Setup-0.9.12-arm64.exe")
     names |= {"ragon-sidecars-0.9.12-windows-x86_64.zip", "plugins-mirror.tar.zst"}
     advisor = "ragon-glm53-pair-aarch64-unknown-linux-gnu.gz"
     assert absent is None or absent in names

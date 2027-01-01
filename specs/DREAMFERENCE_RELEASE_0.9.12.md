@@ -22,6 +22,7 @@ final; the release job makes `en.md` from this file.
 ### Known issues
 
 - **The advisor on two DGX Spark reads long questions slowly.** It now holds its weights at 8 bits, which writes faster but reads a question about 1.8 times more slowly than 16 bits: 206 s against 116 s for 40,000 tokens (two DGX Spark, medians of ten questions; [all numbers](../docs/dev/advisor.md)). The next release fixes it. If you mostly ask long questions, set `advisor_8bit_weights = false` under `[features]` in the Dreamference config on both machines and run `ragon-admin advisor setup` again on both.
+- **No new desktop app for Windows on Arm.** This release has no desktop app for Windows computers with an Arm processor; an app that you already have stays as it is. The `ragon` terminal program for these computers is included.
 
 ---
 
