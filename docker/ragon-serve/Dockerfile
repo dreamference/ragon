@@ -45,6 +45,7 @@ RUN apt-get update \
 
 COPY libglog.so.1 /usr/local/lib/ragon-serve/libglog.so.1
 COPY ragon-serve /usr/local/bin/ragon-serve
+COPY licenses/xgrammar/ /usr/share/doc/ragon-serve/xgrammar/
 ENV LD_LIBRARY_PATH=/usr/local/lib/ragon-serve
 
 LABEL org.opencontainers.image.title="ragon-serve" \

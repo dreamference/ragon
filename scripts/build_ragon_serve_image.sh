@@ -204,6 +204,17 @@ require_xgrammar() {
         log "$XGRAMMAR/lib/libxgrammar.a names a home directory: rebuild it with the paths mapped (see above)"; exit 1
     fi
 }
+# XGrammar is linked statically on both platforms, including these bundled headers.
+stage_xgrammar_licenses() {
+    local dest=$1 xsrc=$DEPS/src/xgrammar notice
+    mkdir -p "$dest"
+    cp "$xsrc/LICENSE" "$dest/LICENSE"
+    cp "$xsrc/3rdparty/dlpack/LICENSE" "$dest/dlpack-LICENSE"
+    sed '/\*\//q' "$xsrc/3rdparty/picojson/picojson.h" > "$dest/picojson-LICENSE"
+    for notice in LICENSE dlpack-LICENSE picojson-LICENSE; do
+        [ -s "$dest/$notice" ] || { log "empty XGrammar notice: $notice"; exit 1; }
+    done
+}
 # A build without the grammar library serves no structured output, on either platform: refuse it (its startup
 # line is compiled in only with RAGON_GRAMMAR).
 require_grammar() {
@@ -262,11 +273,7 @@ if [ "$PLATFORM" = hip ]; then
     cp "$ROCM/share/doc/NOTICES.txt" "$WORK/context/licenses/NOTICES.txt"
     cp "$DOCKERDIR/THIRD_PARTY_LICENSES.md" "$WORK/context/licenses/"
     # XGrammar is linked in statically: its licence, dlpack's and picojson's (the comment that opens its header).
-    xsrc=$DEPS/src/xgrammar
-    mkdir -p "$WORK/context/licenses/xgrammar"
-    cp "$xsrc/LICENSE" "$WORK/context/licenses/xgrammar/LICENSE"
-    cp "$xsrc/3rdparty/dlpack/LICENSE" "$WORK/context/licenses/xgrammar/dlpack-LICENSE"
-    sed -n '1,/\*\//p' "$xsrc/3rdparty/picojson/picojson.h" > "$WORK/context/licenses/xgrammar/picojson-LICENSE"
+    stage_xgrammar_licenses "$WORK/context/licenses/xgrammar"
     # Every staged TheRock file is named, with its licence, in THIRD_PARTY_LICENSES.md.
     unlisted=$(cd "$WORK/context/rocm/lib" && find . -type f | sed 's|^\./||' | while IFS= read -r f; do
         grep -q -F "| $f |" "$DOCKERDIR/THIRD_PARTY_LICENSES.md" || echo "$f"; done)
@@ -353,6 +360,7 @@ if [ -z "$BINARY" ]; then
     BINARY=$WORK/src/build/ragon-serve
 fi
 require_grammar
+stage_xgrammar_licenses "$WORK/context/licenses/xgrammar"
 GLOG=$(ldd "$BINARY" | awk '/libglog/ {print $3}')
 [ -n "$GLOG" ] && [ -f "$GLOG" ] || { log "libglog.so.1 not found by ldd (is $DEPS built?)"; exit 1; }
 cp "$BINARY" "$WORK/context/ragon-serve"

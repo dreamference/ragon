@@ -32,9 +32,6 @@ def image_environment(tmp_path: Path) -> dict[str, str]:
     }
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #5505: Spark omits XGrammar notices"
-)
 def test_spark_image_stages_linked_xgrammar_notices(
     tmp_path: Path, image_environment: dict[str, str]
 ) -> None:
