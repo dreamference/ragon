@@ -238,7 +238,9 @@ def _windows_files(sources: _Sources, version: str, inputs: Mapping[str, object]
             names.add(f"ragon-{target}.sha256sums")
     # windows.yml's engine job runs only with a runner for it: the one named, or the box. Whether the
     # box's repository variable is set is not known here.
-    engine = inputs.get("windows_engine_runner") or inputs.get("windows_x64_runner") != _HOSTED_RUNNER
+    engine = (
+        inputs.get("windows_engine_runner") or inputs.get("windows_x64_runner") != _HOSTED_RUNNER
+    )
     if _WINDOWS_ENGINE in windows and engine:
         names.add(f"ragon-engine-{version}-windows-gfx1151.zip")
         names.add("ragon-engine-windows-gfx1151.sha256sums")
