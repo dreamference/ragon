@@ -436,6 +436,68 @@ def test_failed_ragon_row_surfaces_diagnostics(notes, tmp_path):
     assert not (tmp_path / "de.md").exists()
 
 
+@pytest.mark.skipif(shutil.which("jq") is None, reason="candidate identity needs jq")
+@pytest.mark.xfail(strict=True, reason="bug #7002: candidate identity accepts missing translations")
+def test_candidate_identity_rejects_missing_translations(tmp_path):
+    version = "0.9.12"
+    bundle = _bundle(tmp_path)
+    bundle = bundle.rename(bundle.with_name(version))
+    english = (bundle / "en.md").read_text(encoding="utf-8")
+    (bundle / "en.md").unlink()
+    specs = tmp_path / "specs"
+    specs.mkdir()
+    _spec(specs, english).rename(specs / f"DREAMFERENCE_RELEASE_{version}.md")
+    (tmp_path / "scripts").mkdir()
+    shutil.copy(Path(ROOT, "scripts", "release_notes.py"), tmp_path / "scripts")
+
+    engine = "1" * 40
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "update-index", "--add", "--cacheinfo", f"160000,{engine},ragon-engine"],
+        cwd=tmp_path,
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@localhost",
+            "commit",
+            "-qm",
+            "Pin the fixture engine",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    pins = {
+        ".github/release-engine-macos.json": {"version": version, "engine_commit": engine},
+        ".github/release-engine-windows.json": {"version": version, "engine_commit": engine},
+        ".github/release-advisor-spark.json": {"engine_commit": engine},
+        "ragon-rs/vectors/model-registry.json": {
+            "model": {"engines": {"ragon": {"engine_commit": engine}}}
+        },
+    }
+    for name, pin in pins.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(pin), encoding="utf-8")
+
+    identity = _workflow("release-candidate.yml")["jobs"]["identity"]
+    step = "Require final engine pins and release notes"
+    env = {"GITHUB_SHA": "2" * 40, "GITHUB_OUTPUT": str(tmp_path / "outputs")}
+    ready = _run_release_step(identity, step, tmp_path, **env)
+    assert ready.returncode == 0, ready.stderr
+
+    shutil.rmtree(bundle)
+    missing = _run_release_step(identity, step, tmp_path, **env)
+    assert missing.returncode == 1, missing.stderr
+    assert missing.stderr.splitlines() == [
+        f"release notes: {locale}.md is missing" for locale in _test_release() if locale != "en"
+    ]
+
+
 def test_the_command_line_checks_a_bundle_and_fails_on_a_missing_language(
     notes, tmp_path, monkeypatch
 ):
