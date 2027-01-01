@@ -242,9 +242,20 @@ pub fn run(
     only: Option<&str>,
     rebuild: bool,
 ) -> Result<Vec<(String, Outcome)>> {
+    run_with_lock_wait(env, docs, only, rebuild, false)
+}
+
+/// Runs indexing, allowing background requests to wait if a concurrent run gets the lock first.
+pub fn run_with_lock_wait(
+    env: &Env,
+    docs: &crate::collections::DocsToml,
+    only: Option<&str>,
+    rebuild: bool,
+    wait_for_lock: bool,
+) -> Result<Vec<(String, Outcome)>> {
     store::create_private_dir(&config::docs_dir())?;
     let lock = std::fs::File::create(config::docs_dir().join("index.lock"))?;
-    if host::flock(&lock, false).is_err() {
+    if host::flock(&lock, wait_for_lock).is_err() {
         bail!("another ragon-docs index run is in progress");
     }
     let mut out = Vec::new();

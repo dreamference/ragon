@@ -131,7 +131,8 @@ pub fn run(parent: Option<i32>) -> Result<()> {
             && crate::index::quiet_hours_refusal().is_none()
             && !crate::index::night_shift_active(&config::night_dir())
         {
-            if let Some(args) = next_run(&mut pending) {
+            if let Some(mut args) = next_run(&mut pending) {
+                args.push("--wait-for-lock".into());
                 let log = File::create(dir.join("index.log"))?;
                 child = Some(spawn_detached(&exe, &args, log)?);
             }

@@ -109,6 +109,8 @@ enum Command {
         collection: Option<String>,
         #[arg(long)]
         rebuild: bool,
+        #[arg(long, hide = true)]
+        wait_for_lock: bool,
     },
     /// Keep the collections indexed while a session lives (the launcher starts this).
     #[command(hide = true)]
@@ -232,7 +234,10 @@ fn request_index(request: Request) -> Result<String> {
     if let Some(reason) = index::quiet_hours_refusal() {
         return Ok(format!("deferred: {reason}"));
     }
-    let mut args = vec!["index".to_string()];
+    if index::lock_held(&config::docs_dir().join("index.lock")) {
+        return Ok("another index run is in progress; indexing was not started".to_string());
+    }
+    let mut args = vec!["index".to_string(), "--wait-for-lock".to_string()];
     match &request {
         Request::All => {}
         Request::One(name) => args.extend(["--collection".to_string(), name.clone()]),
@@ -617,6 +622,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Index {
             collection,
             rebuild,
+            wait_for_lock,
         } => {
             let docs = load_docs()?;
             // Off in the program that ships.
@@ -631,7 +637,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let mut failed = false;
             let status_only = status_only_log();
-            for (name, outcome) in index::run(&env, &docs, collection.as_deref(), rebuild)? {
+            let outcomes = index::run_with_lock_wait(
+                &env,
+                &docs,
+                collection.as_deref(),
+                rebuild,
+                wait_for_lock,
+            )?;
+            for (name, outcome) in outcomes {
                 if status_only {
                     let status = match outcome {
                         index::Outcome::Failed(_) => "failed",

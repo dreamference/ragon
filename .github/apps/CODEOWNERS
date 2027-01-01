@@ -114,6 +114,7 @@
 /runs/4895.sh @dreamference/nodes
 /runs/5027.sh @dreamference/nodes
 /runs/6268.sh @dreamference/nodes
+/runs/6269.sh @dreamference/local-index
 /runs/6083.sh @dreamference/web
 /runs/6084.sh @dreamference/web
 /runs/6803.sh @dreamference/web

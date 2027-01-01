@@ -3758,7 +3758,6 @@ fn the_ocr_timeout_setting_stops_a_hung_ocr_worker_and_the_other_scans_are_read(
 }
 
 #[test]
-#[ignore = "bug #6269: a held index lock is reported as a successful start"]
 fn add_and_reindex_do_not_report_an_index_that_never_starts() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home) = scratch_home();
