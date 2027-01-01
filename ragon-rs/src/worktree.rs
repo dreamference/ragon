@@ -2126,6 +2126,9 @@ mod tests {
         std::fs::rename(&repo, &moved).unwrap();
         run_git(&moved, &["worktree", "repair"]);
 
+        clean_up(&home, &moved);
+        assert!(session.checkout.is_dir(), "startup cleanup removed a session with its own commit");
+
         let (lines, code) = command(&home, &moved, &format!("discard {}", session.id), false);
         assert_eq!(code, 0, "{lines:?}");
         let kept = run_git(&moved, &["for-each-ref", "--format=%(objectname)", SNAPSHOTS]);
