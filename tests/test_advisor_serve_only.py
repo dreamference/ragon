@@ -78,7 +78,7 @@ from dreamference.vllm_server.diffusion_server_manager import DiffusionServerMan
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.psi_guard_unit import RUNNING_SERVERS, PsiGuardUnit
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
-from tests.fake_docker import FakeDocker
+from tests.fake_docker import FakeDocker, _through_python
 
 SEARCH, IMAGES = "dreamference-searxng", "dreamference-image-search"
 STT, MAIL = "dreamference-stt", "dreamference-gmail"
@@ -486,6 +486,15 @@ def no_docker(tmp_path, monkeypatch):
     """No `docker` on PATH, as in a session or a unit with a short one."""
     (empty := tmp_path / "no-programs").mkdir()
     monkeypatch.setenv("PATH", str(empty))
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7100: Windows adapter ignores PATH")
+def test_windows_docker_adapter_respects_the_absent_client(box, no_docker):
+    script = box.docker.root / "bin" / "docker"
+    run = _through_python(subprocess.run, script)
+
+    with pytest.raises(FileNotFoundError):
+        run(["docker", "ps"], capture_output=True, check=True)
 
 
 def test_a_setup_without_the_docker_client_loads_nothing(box, monkeypatch, no_docker, capsys):
