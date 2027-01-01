@@ -37,6 +37,11 @@ CHAT_KINDS: Final[tuple[str, ...]] = (
 MAX_IDENTITY: Final[int] = 256
 KEY_PREFIX: Final[str] = "bridge-"
 SEPARATORS: Final[str] = " -"
+Bindings = list[dict[str, Any]]
+# The most bindings of one page; the bridge asks for as many (ragon-rs/chat/src/bindings.rs).
+MAX_PAGE: Final[int] = 1000
+# Where a page ended: the binding's time and its row, so nobody's chat identity is in a URL.
+PAGE_MARK: Final[re.Pattern[str]] = re.compile(r"[0-9]{1,20}\.[0-9]{1,20}_[0-9]{1,18}")
 
 # Only minting a binding key creates binding_credentials; user-minted keys record non_binding_keys.
 CREDENTIAL_SCHEMA: Final[str] = """
@@ -351,12 +356,40 @@ class AccountsBindings:
 
     def list(self, user_id: str) -> list[dict[str, Any]]:
         """The user's bindings, newest first."""
+        return self.page(user_id, -1)[0]
+
+    def page(
+        self, user_id: str, limit: int, after: str | None = None
+    ) -> tuple[Bindings, str | None]:
+        """Up to `limit` of the user's bindings in the order of `list`, from behind `after`.
+
+        Args:
+            user_id: The user.
+            limit: The most bindings to answer, or -1 for all of them.
+            after: Where the page before this one ended, as that page's call answered it.
+
+        Returns:
+            tuple[Bindings, str | None]: The bindings, and where the next page starts
+            (None when nothing is left).
+        """
+        behind: tuple[float, int] | None = None
+        if after is not None:
+            if PAGE_MARK.fullmatch(after) is None:
+                raise AccountsError("The place to go on from is not valid.")
+            created, row = after.split("_")
+            behind = (float(created), int(row))
         rows = self.store.db.execute(
-            "SELECT chat_kind, chat_identity, created FROM bindings WHERE user_id = ?"
-            " ORDER BY created DESC",
-            (user_id,),
-        )
-        return [
+            "SELECT rowid AS place, chat_kind, chat_identity, created FROM bindings"
+            " WHERE user_id = ?"
+            + (" AND (created, rowid) < (?, ?)" if behind else "")
+            + " ORDER BY created DESC, rowid DESC LIMIT ?",
+            (user_id, *(behind or ()), limit if limit < 0 else limit + 1),
+        ).fetchall()
+        more = 0 <= limit < len(rows)
+        if more:
+            rows = rows[:limit]
+        mark = f"{rows[-1]['created']!r}_{rows[-1]['place']}" if more else None
+        found = [
             {
                 "id": self.binding_id(r["chat_kind"], r["chat_identity"]),
                 "chat_kind": r["chat_kind"],
@@ -365,6 +398,7 @@ class AccountsBindings:
             }
             for r in rows
         ]
+        return found, mark
 
     def remove(self, user_id: str, binding_id: str) -> bool:
         """Removes one of the user's bindings and revokes its bridge key.

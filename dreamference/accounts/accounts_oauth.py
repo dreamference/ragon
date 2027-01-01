@@ -18,7 +18,7 @@ from collections.abc import Callable
 from http import HTTPStatus
 from typing import Any, Final
 
-from dreamference.accounts.accounts_bindings import AccountsBindings
+from dreamference.accounts.accounts_bindings import MAX_PAGE, AccountsBindings
 from dreamference.accounts.accounts_control_watch import AccountsControlWatch
 from dreamference.accounts.accounts_device import GRANT_AUTH_CODE, GRANT_DEVICE, AccountsDevice
 from dreamference.accounts.accounts_enterprise_enforcement import (
@@ -1415,7 +1415,7 @@ class AccountsOauth:
             return self.unauthorized()
         user = found[0]
         if headers.get(":method") == GET:
-            return (200, {}, {"bindings": self.bindings.list(user["user_id"])})
+            return self.list_bindings(user["user_id"], headers.get(":query", ""))
         fields = self.parse_body(headers, body)
         if fields is None:
             return self.api_error(400, "invalid_request", "The body is not valid.")
@@ -1428,6 +1428,20 @@ class AccountsOauth:
             return 200, {}, self.bindings.create_code(user["user_id"], kind)
         except AccountsError as error:
             return self.api_error(400, "invalid_request", str(error))
+
+    def list_bindings(self, user_id: str, query: str) -> Answer:
+        """All of the user's bindings, or with `limit` one page and the `next` one's `after`."""
+        asked = dict(urllib.parse.parse_qsl(query, keep_blank_values=True))
+        limit, after = asked.get("limit"), asked.get("after")
+        if limit is None and after is None:
+            return 200, {}, {"bindings": self.bindings.list(user_id)}
+        if limit is None or not re.fullmatch("[0-9]{1,4}", limit) or not 0 < int(limit) <= MAX_PAGE:
+            return self.api_error(400, "invalid_request", f"limit is a number up to {MAX_PAGE}.")
+        try:
+            page, mark = self.bindings.page(user_id, int(limit), after)
+        except AccountsError as error:
+            return self.api_error(400, "invalid_request", str(error))
+        return 200, {}, {"bindings": page} | ({} if mark is None else {"next": mark})
 
     def signal_pairing_refusal(
         self, user: dict[str, Any], session_id: int | None, password: object
