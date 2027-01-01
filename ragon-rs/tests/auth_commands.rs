@@ -972,6 +972,7 @@ async fn pair_matrix_beside_a_folder_it_may_not_read_asks_the_supervisor() {
     *says.lock().unwrap() = "Matrix bridge on NetBird";
     let set_up_or_unknown = [
         ("at work", card(true, true, port, None)),
+        ("at work despite a stale setup card", card(true, false, port, Some(awaiting))),
         ("crashed", card(true, false, closed_port, Some("restarting in 5 s (exit 1)"))),
         ("no card of it", json!([{ "id": "web", "enabled": false }]).to_string()),
         ("nothing that can be read", "{".to_string()),
@@ -999,6 +1000,30 @@ async fn pair_matrix_prints_no_code_the_supervised_bridge_cannot_redeem() {
     assert_eq!(code, 1, "an unusable Matrix pairing must fail: {out}");
     assert!(!out.contains("Pairing code for matrix:"), "an unusable code was printed");
     assert!(out.contains("supervised Matrix bridge"), "{out}");
+}
+
+#[test]
+async fn pair_matrix_failed_supervised_write_keeps_the_local_pairing() {
+    let (stub, base) = (stub(&[]), tempdir("pair-matrix-keep-local"));
+    let (home, node) = (base.join("client"), base.join("node"));
+    let (chat, bridge) = (home.join("chat"), node.join("bridge-matrix"));
+    std::fs::create_dir_all(&chat).unwrap();
+    // The bridge is configured but its primary cannot be replaced by a file.
+    std::fs::create_dir_all(bridge.join("primary.json/occupied")).unwrap();
+    std::fs::write(bridge.join("matrix.json"), "{}").unwrap();
+    unsafe { std::env::set_var("RAGON_NODE_DIR", &node) };
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+
+    let former = r#"{"gate":"https://former.test","node":"former","ca_pem":null}"#;
+    let bindings = r#"{"bindings":{"matrix:chat":{"username":"ann","key":"fixture"}}}"#;
+    std::fs::write(chat.join("primary.json"), former).unwrap();
+    std::fs::write(chat.join("bindings.json"), bindings).unwrap();
+
+    let (code, out) = pair_in(&["matrix"], &stub, &home, &base, "").await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("supervised Matrix bridge") && !out.contains("Pairing code for matrix:"), "{out}");
+    assert_eq!(std::fs::read_to_string(chat.join("primary.json")).unwrap(), former);
+    assert_eq!(std::fs::read_to_string(chat.join("bindings.json")).unwrap(), bindings);
 }
 
 /// `ragon pair telegram` on a supervised node (RAGON_NODE_DIR) and without one: the node's key
