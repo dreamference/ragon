@@ -554,7 +554,10 @@ jobs:
           test -x "$RUNNER_TEMP/ragon-docs"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          export RAGON_DOCS_MOVED_STATUS="$RUNNER_TEMP/moved-docs-status.json"
           RAGON_REAL_BIN="$PWD/resources/ragon" RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs" RAGON_REAL_DOCS=1 npx vitest run src/real-ragon.test.ts src/docs.test.ts
+          cd ../ui
+          npx vitest run src/settingsDocuments.test.tsx -t "folder which was moved away"
       # First account and sign-out (audit row 104) against the shipped accounts service and model gate, so
       # this job needs this checkout's Python. The test skips without RAGON_REAL_GATE_PYTHON.
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5

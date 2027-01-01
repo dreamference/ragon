@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Settings › Your documents and the test notification, pressed on the Settings page. The page's own bridge sends
 // what it sends in the app; the main process is stood in for by a small index its own messages change.
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -105,9 +106,17 @@ afterEach(() => {
 describe("the folders of Your documents (#3594)", () => {
   it("says that a folder which was moved away cannot be read (bug #7167, D14)", async () => {
     // The status a run leaves once the folder is gone (ragon-docs-rs/src/index.rs).
-    index = [collection("contracts", "/home/owner/contracts", { last_status: "failed: /home/owner/contracts is not accessible", last_run: NOW / 1000 })];
+    const receipt = process.env.RAGON_DOCS_MOVED_STATUS;
+    if (receipt) {
+      const status = JSON.parse(readFileSync(receipt, "utf8")) as { collections: typeof index };
+      index = status.collections;
+    } else {
+      index = [collection("contracts", "/home/owner/contracts", { last_status: "failed: /home/owner/contracts is not accessible", last_run: NOW / 1000 })];
+    }
+    const [gone] = index;
+    expect(gone.last_status).toContain(`failed: ${gone.root} is not `);
     await show();
-    expect(rows()[0].textContent).toContain("/home/owner/contracts is not accessible");
+    expect(rows()[0].textContent).toContain(gone.last_status);
   });
 
   it("shows each folder with its counts, what failed, the last run and the disk it takes", async () => {

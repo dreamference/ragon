@@ -242,9 +242,12 @@ describe.skipIf(!ragon || !ragonDocs || !docsIndexes(ragonDocs))("local file ind
 
       fs.renameSync(papers, path.join(home, "elsewhere"));
       expect(() => readProgram(launcher, ["docs", "index", "--collection", "papers"], { timeout: 60_000 })).toThrow("Command failed");
-      const [gone] = (await docsStatus(launcher)).collections;
+      const status = await docsStatus(launcher);
+      const [gone] = status.collections;
       expect(gone.last_status).toContain(`failed: ${papers} is not `);
       expect(found(launcher, "papers", "larkspurmark")).toEqual([]);
+      const receipt = process.env.RAGON_DOCS_MOVED_STATUS;
+      if (receipt) fs.writeFileSync(receipt, JSON.stringify(status));
     });
   }, 120_000);
 

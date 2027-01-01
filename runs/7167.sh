@@ -31,6 +31,7 @@ fi
 export RAGON_DOCS_LIB_DIR RAGON_DOCS_MODEL_DIR
 
 export RAGON_REAL_BIN="$launcher" RAGON_REAL_DOCS=1
+export RAGON_DOCS_MOVED_STATUS="$fixture/moved-status.json"
 for part in electron:src/docs.test.ts:src/main-router.test.ts:src/knowledge.test.ts \
     ui:src/ProjectPage.test.tsx:src/settingsDocuments.test.tsx:src/knowledge.test.ts; do
     IFS=: read -r -a files <<< "$part"
