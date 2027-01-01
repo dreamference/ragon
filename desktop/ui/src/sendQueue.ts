@@ -75,7 +75,7 @@ export interface Port {
   join(id: string, chat: string): Promise<void>;
   settle(id: string, outcome: { error?: string | null }): Promise<Settled | null>;
   take(): Promise<ReturnedMessage[] | null>;
-  restore(ids: string[], page: number, done: boolean): Promise<string[] | null>;
+  restore(ids: string[], page: number, done: boolean | null): Promise<string[] | null>;
 }
 
 /** What the page says about its messages. */
@@ -91,6 +91,8 @@ export interface Kind<M> {
   /** The reverse, for what comes back. */
   error(reason: string | null): unknown;
   giveBack(refused: Refused<M>[]): void;
+  /** The same for messages of one chat that may have to go again: what it returns is told whether they stay. */
+  putBack(refused: Refused<M>[]): (stays: boolean) => void;
   /** The agent ended before it answered this one: it comes back when the agent is there again and has not got it. */
   unsure(message: M): void;
 }
@@ -100,6 +102,8 @@ export class AppSendQueue<M> implements Sends<M> {
   private readonly chats = new Map<string, number>();
   /** This window's own messages that were not sent, until they come back to it. */
   private readonly mine = new Map<string, M>();
+  /** What came back before is here, or is not to be. */
+  private before: Promise<void> = Promise.resolve();
 
   constructor(private readonly port: Port, private readonly kind: Kind<M>) {}
 
@@ -157,21 +161,53 @@ export class AppSendQueue<M> implements Sends<M> {
     await this.back(await this.port.take() ?? []);
   }
 
+  /** One after the other, so that nothing comes back while what was put back before may still have to go. */
+  private back(offered: ReturnedMessage[]): Promise<void> {
+    const done = this.before.then(async () => {
+      // A chat's messages stay or go together: they have one composer.
+      const chats = new Map<string | null, ReturnedMessage[]>();
+      for (const one of offered) chats.set(one.chat, [...(chats.get(one.chat) ?? []), one]);
+      const failed: unknown[] = [];
+      for (const messages of chats.values()) await this.restore(messages).catch((error) => failed.push(error));
+      if (failed.length) throw failed[0];
+    });
+    this.before = done.catch(() => undefined);
+    return done;
+  }
+
   /**
    * The app keeps them until they are here. By now the composer may be in another window, or this may be the page before: it says which
-   * are still this page's. Nothing is waited for between its answer and `giveBack`.
+   * are still this page's, and nothing is waited for between its answer and `putBack`. It says so again at the end: what went with the
+   * composer in between goes from here. When this page cannot put them back, the app offers them anew.
    */
-  private async back(offered: ReturnedMessage[]): Promise<void> {
-    if (!offered.length) return;
+  private async restore(offered: ReturnedMessage[]): Promise<void> {
+    const { port, kind } = this;
     const [{ page }] = offered;
-    const ids = await this.port.restore(offered.map(({ id }) => id), page, false) ?? [];
-    const returned = offered.filter(({ id }) => ids.includes(id));
-    if (!returned.length) return;
-    this.kind.giveBack(returned.map((one) => {
-      const own = this.mine.get(one.id);
-      this.mine.delete(one.id);
-      return { message: own ?? this.kind.unpack(one), error: this.kind.error(one.error) };
-    }));
-    await this.port.restore(ids, page, true);
+    const asked = offered.map(({ id }) => id);
+    let ids: string[];
+    let end: (stays: boolean) => void;
+    try {
+      ids = await port.restore(asked, page, false) ?? [];
+      const returned = offered.filter(({ id }) => ids.includes(id));
+      if (!returned.length) return;
+      end = kind.putBack(returned.map((one) => ({ message: this.mine.get(one.id) ?? kind.unpack(one), error: kind.error(one.error) })));
+    } catch (error) {
+      await port.restore(asked, page, null).catch(() => undefined);
+      throw error;
+    }
+    const kept = await this.confirm(ids, page);
+    const stays = ids.every((id) => kept.includes(id));
+    if (stays) for (const id of ids) this.mine.delete(id);
+    end(stays);
+  }
+
+  /** Which of them are this page's for good. Asked again when the answer is lost; without any they stay: nothing is lost that way. */
+  private async confirm(ids: string[], page: number): Promise<string[]> {
+    for (let time = 0; time < 3; time++) {
+      try {
+        return await this.port.restore(ids, page, true) ?? [];
+      } catch { /* the same question again */ }
+    }
+    return ids;
   }
 }

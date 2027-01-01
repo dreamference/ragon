@@ -44,8 +44,9 @@ export type SendQueueMessage =
   /** `error`: absent when it was sent, null when the user was told already. */
   | { type: "send-queue/settle"; id: string; error?: string | null }
   | { type: "send-queue/take" }
-  /** What `settle` and `take` gave stays here until the page has it: it asks which it may put back, and says with `done` that it has. */
-  | { type: "send-queue/restore"; ids: string[]; page: number; done: boolean };
+  /** What `settle` and `take` gave stays here until the page has it: it asks which it may put back, and says with `done` that it has,
+   * or with null that it could not. What its composer's move to another window took from it in between, it takes out again. */
+  | { type: "send-queue/restore"; ids: string[]; page: number; done: boolean | null };
 
 /** The answer to `put`, when the message's turn has come: the turn that the chat's last message started, when it has not ended. */
 export interface SendTurn { turn: string | null }
@@ -82,6 +83,8 @@ interface Back {
   unsure: boolean;
   /** The page it was offered to last, and whether that one puts it back now. */
   offer?: { window: string; page: number; restores: boolean };
+  /** The page that could not put it back, and how often. */
+  failed?: { window: string; page: number; times: number };
 }
 interface Lane { entries: Entry[]; back: Back[] }
 
@@ -92,6 +95,9 @@ export interface Windows {
   front: () => string | null;
 }
 
+/** How often one page is offered a message that it cannot put back. */
+const TRIES = 3;
+
 /** The requests that carry a message. */
 const CARRY: ReadonlySet<string> = new Set(["turn/start", "turn/steer", "thread/queue/add"]);
 
@@ -100,6 +106,8 @@ export class SendQueues {
   private readonly entries = new Map<string, Entry>();
   /** Not sent, and not put back by a page yet, oldest first. */
   private returned: Back[] = [];
+  /** Which window's page has put a message back: it may ask again when it did not hear the answer. */
+  private readonly restored = new Map<string, string>();
   /** The turn each chat's last message started, until it ends; and the last one that ended, as its answer may come after that. */
   private readonly turns = new Map<string, string>();
   private readonly ended = new Map<string, string>();
@@ -211,24 +219,44 @@ export class SendQueues {
   }
 
   /**
-   * Whether a page that is there has it or is about to: it is offered to nobody else. Before that page puts it back, the composer may
-   * still go to another window, and the message with it; from then on it is like words typed there.
+   * Whether a page that is there has it or is about to: it is offered to nobody else. Until that page says that it has put it back, the
+   * composer may still go to another window, and the message with it; from then on it is like words typed there.
    */
   private offered(back: Back): boolean {
     const { offer } = back;
     return offer !== undefined && this.windows.open(offer.window) && this.pageOf(offer.window) === offer.page
-      && (offer.restores || this.goesTo(back) === offer.window);
+      && (offer.restores ? !this.elsewhere(back, offer.window) : this.goesTo(back) === offer.window);
   }
 
-  /** The ids of what this page may put back now, each once; with `done`, of what it has put back, which is its own from then on. */
-  private restore(window: string, { ids, page, done }: { ids: string[]; page: number; done: boolean }): string[] {
+  /** Whether another window has the composer of its chat. */
+  private elsewhere({ message: { chat } }: Back, window: string): boolean {
+    const owner = chat === null ? null : this.windows.owner(chat);
+    return owner !== null && owner !== window;
+  }
+
+  /**
+   * The ids of what this page may put back now, each once; with `done`, of what it has put back, which is its own from then on. What is
+   * not among them is offered anew, also to this page when the composer comes back to it; with null, everything it asks about is.
+   */
+  private restore(window: string, { ids, page, done }: { ids: string[]; page: number; done: boolean | null }): string[] {
     const asked = this.returned.filter((back) => ids.includes(back.message.id) && back.offer?.window === window && back.offer.page === page
-      && back.offer.restores === done);
+      && (done === null || back.offer.restores === done));
+    if (done === null) {
+      for (const back of asked) {
+        const before = back.failed?.window === window && back.failed.page === page ? back.failed.times : 0;
+        back.failed = { window, page, times: before + 1 };
+        back.offer = undefined;
+      }
+      this.tell();
+      return asked.map((back) => back.message.id);
+    }
     const its = asked.filter((back) => this.offered(back));
-    if (done) this.returned = this.returned.filter((back) => !its.includes(back));
-    // One it may not put back is offered anew, also to this page when the composer comes back to it.
-    else for (const back of asked) back.offer = its.includes(back) ? { window, page, restores: true } : undefined;
-    return its.map((back) => back.message.id);
+    for (const back of asked) back.offer = its.includes(back) ? { window, page, restores: true } : undefined;
+    if (!done) return its.map((back) => back.message.id);
+    this.returned = this.returned.filter((back) => !its.includes(back));
+    for (const back of its) this.restored.set(back.message.id, window);
+    if (its.length < asked.length) this.tell();
+    return page === this.pageOf(window) ? ids.filter((id) => this.restored.get(id) === window) : [];
   }
 
   /** Whether something came back that this window is the one to take. */
@@ -238,7 +266,8 @@ export class SendQueues {
 
   /** What of `returned` goes to `window`, and was not offered to its page yet. */
   private ready(window: string, unsure: boolean): Back[] {
-    return this.returned.filter((back) => !this.offered(back) && this.goesTo(back) === window && (unsure || !back.unsure));
+    return this.returned.filter((back) => !this.offered(back) && this.goesTo(back) === window && (unsure || !back.unsure)
+      && !(back.failed?.window === window && back.failed.page === this.pageOf(window) && back.failed.times >= TRIES));
   }
 
   /** The window that gets a message back: the one with its chat's composer, else its own, else for a new chat the one in front. */
@@ -353,6 +382,7 @@ export class SendQueues {
    */
   closed(window: string): void {
     this.pages.set(window, this.pageOf(window) + 1);
+    for (const [id, by] of this.restored) if (by === window) this.restored.delete(id);
     // The last ones first: none of them gets a turn that its window cannot use.
     for (const entry of [...this.entries.values()].reverse()) {
       if (entry.window !== window) continue;

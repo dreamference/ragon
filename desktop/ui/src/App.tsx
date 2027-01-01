@@ -2673,29 +2673,46 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /**
    * The one way back for messages that were not sent, in the order they were typed: into their chat's composer, in front or not,
    * before what was typed there since. One without a chat is listed (`notSent`); one that is nobody's any more is thrown away, and said to be.
+   * What it returns is told whether they stay: when their chat's composer went to another window, its messages go from here again. One
+   * without a chat always stays.
    */
-  const giveBack = (refused: Refused<Outgoing>[]) => {
+  const putBack = (refused: Refused<Outgoing>[]): ((stays: boolean) => void) => {
     const drafts = new Map<string, Composed[]>();
+    const say: (() => void)[] = [];
+    const undo: (() => void)[] = [];
     for (const { message: { message, to, waits }, error } of refused) {
       const key = to && keyOf(message.view, to.id, message.tenure);
       if (key && keeping.whoseKey(key) === "gone") {
-        forgetPreviews(message.files);
-        notice(goneWith(message.tenure));
+        say.push(() => { forgetPreviews(message.files); notice(goneWith(message.tenure)); });
         continue;
       }
       if (key) drafts.set(key, [...(drafts.get(key) ?? []), message]);
       else notSent(message, waits);
-      if (error !== SAID) notice(error);
+      if (error !== SAID) say.push(() => notice(error));
     }
     for (const [key, messages] of drafts) {
       const words = messages.map((message) => message.words).filter(Boolean).join("\n\n");
       const files = messages.flatMap((message) => message.files);
-      if (words) setDraftFor(key, (current) => (current.trim() && current.trim() !== words ? `${words}\n\n${current}` : words));
-      if (files.length) setFilesFor(key, (list) => [...files, ...list]);
+      if (words) {
+        setDraftFor(key, (current) => {
+          const put = current.trim() && current.trim() !== words ? `${words}\n\n${current}` : words;
+          // What is typed after them meanwhile stays.
+          undo.push(() => setDraftFor(key, (now) => (now === put ? current : put !== words && now.startsWith(`${words}\n\n`) ? now.slice(words.length + 2) : now)));
+          return put;
+        });
+      }
+      if (files.length) {
+        setFilesFor(key, (list) => [...files, ...list]);
+        undo.push(() => setFilesFor(key, (list) => list.filter((file) => !files.includes(file))));
+      }
     }
+    return (stays) => (stays ? say : undo).forEach((step) => step());
   };
+  const giveBack = (refused: Refused<Outgoing>[]) => putBack(refused)(true);
   const giveBackRef = useRef(giveBack);
   giveBackRef.current = giveBack;
+  const putBackRef = useRef(putBack);
+  putBackRef.current = putBack;
   const [appSends] = useState(() => (HOST === "electron" ? new AppSendQueue<Outgoing>(bridge.sendQueue, {
     id: clientMessageId,
     pack: ({ message, other }) => ({
@@ -2724,6 +2741,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     reason: (error) => (error === SAID ? null : reason(error)),
     error: (why) => why ?? SAID,
     giveBack: (refused) => giveBackRef.current(refused),
+    putBack: (refused) => putBackRef.current(refused),
     unsure: () => notice("The agent ended before it answered. Your message comes back here if the agent does not have it."),
   }) : null));
   const [sends] = useState<Sends<Outgoing>>(() => appSends ?? new SendQueue<Outgoing>((refused) => giveBackRef.current(refused)));
