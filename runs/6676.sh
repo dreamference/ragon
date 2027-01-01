@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=20 needs=none platform=linux,spark scope=shared kit=none tools=cargo,git,python3
-# covers: a terminal worktree session is applied and discarded after its repository was moved and repaired.
+# covers: a terminal worktree session is applied and discarded after its repository was moved and repaired, and its commits are kept.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 6676 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
@@ -13,4 +13,5 @@ check() {
     expect_cargo_pass "$log" "$name"
 }
 check ragon --lib worktree::tests::a_session_of_a_moved_repository_can_be_applied_or_discarded
+check ragon --lib worktree::tests::a_discard_after_the_repository_moved_keeps_the_commits_of_the_session
 finish_run

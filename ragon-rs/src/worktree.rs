@@ -605,8 +605,9 @@ fn left_with_commits(session: &Session) -> Option<HeldBy> {
         Ok(commits) => commits,
         Err(err) => return Some(HeldBy { reason: format!("{err}."), steps: Vec::new() }),
     };
+    let repository = repository_of(session);
     commits.retain(|(_, commit)| {
-        let tree = git_text(&session.source, &["rev-parse", "--verify", "--quiet", &format!("{commit}^{{tree}}")]);
+        let tree = git_text(&repository, &["rev-parse", "--verify", "--quiet", &format!("{commit}^{{tree}}")]);
         // The tree alone does not tell: commits after the apply that undo each other have it too.
         tree.is_none() || tree != session.applied || session.applied_commit.as_ref() != Some(commit)
     });
@@ -628,13 +629,14 @@ fn left_with_commits(session: &Session) -> Option<HeldBy> {
 /// last one of its branch, and the one its worktree was at when that is another (in a rebase, say).
 /// Not those that its base, a tag or a branch that is not a session's has too.
 fn own_commits(session: &Session) -> Result<Vec<(String, String)>, String> {
+    let repository = repository_of(session);
     // Without the repository, only the session's own folder is left to remove.
-    if !session.source.exists() {
+    if !repository.exists() {
         return Ok(Vec::new());
     }
     let read = |args: &[&str]| {
-        git_text(&session.source, args)
-            .ok_or_else(|| format!("could not read the commits of session {} in {}", session.id, session.source.display()))
+        git_text(&repository, args)
+            .ok_or_else(|| format!("could not read the commits of session {} in {}", session.id, repository.display()))
     };
     let mut found = Vec::new();
     let tip = read(&["for-each-ref", "--format=%(objectname)", &format!("refs/heads/{}", session.branch)])?;
@@ -655,11 +657,11 @@ fn own_commits(session: &Session) -> Result<Vec<(String, String)>, String> {
         }
     }
     let kept_elsewhere = |commit: &str| {
-        let in_base = git(&session.source, &["merge-base", "--is-ancestor", commit, &session.base], None);
+        let in_base = git(&repository, &["merge-base", "--is-ancestor", commit, &session.base], None);
         // Not a stash or a snapshot: those are made to be dropped.
         let refs = ["for-each-ref", "--format=%(refname)", "--contains", commit, "refs/heads", "refs/remotes", "refs/tags"];
         in_base.is_some_and(|output| output.status.success())
-            || git_text(&session.source, &refs).is_some_and(|refs| refs.lines().any(|name| !name.starts_with("refs/heads/ragon/")))
+            || git_text(&repository, &refs).is_some_and(|refs| refs.lines().any(|name| !name.starts_with("refs/heads/ragon/")))
     };
     found.retain(|(_, commit)| !kept_elsewhere(commit));
     Ok(found)
@@ -668,10 +670,11 @@ fn own_commits(session: &Session) -> Result<Vec<(String, String)>, String> {
 /// Keeps a commit under `refs/ragon/snapshots/<id>`, or `<id>-2` and so on when an earlier snapshot of
 /// the session has that name. Answers the ref.
 fn keep_commit(session: &Session, commit: &str) -> Result<String, String> {
+    let repository = repository_of(session);
     let first = format!("{SNAPSHOTS}/{}", session.id);
     let mut reference = first.clone();
     let mut number = 1;
-    while let Some(earlier) = git_text(&session.source, &["rev-parse", "--verify", "--quiet", &reference]) {
+    while let Some(earlier) = git_text(&repository, &["rev-parse", "--verify", "--quiet", &reference]) {
         if earlier == commit {
             return Ok(reference);
         }
@@ -679,7 +682,7 @@ fn keep_commit(session: &Session, commit: &str) -> Result<String, String> {
         reference = format!("{first}-{number}");
     }
     // The empty old value: only when no such ref exists.
-    git(&session.source, &["update-ref", &reference, commit, ""], None)
+    git(&repository, &["update-ref", &reference, commit, ""], None)
         .filter(|output| output.status.success())
         .map(|_| reference.clone())
         .ok_or_else(|| format!("its commit {} could not be kept as {reference}", short(commit)))
@@ -2105,6 +2108,28 @@ mod tests {
         assert!(!session.home.exists());
         assert_eq!(run_git(&moved, &["branch", "--list", &session.branch]).trim(), "");
         assert!(!run_git(&moved, &["worktree", "list", "--porcelain"]).contains(&session.id));
+    }
+
+    #[test]
+    fn a_discard_after_the_repository_moved_keeps_the_commits_of_the_session() {
+        let fixture = Fixture::new("moved-commits");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (mut session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        session.pid = 0;
+        session.write().unwrap();
+        std::fs::write(session.checkout.join("auth.py"), "committed\n").unwrap();
+        run_git(&session.checkout, &["commit", "-qam", "the agent's commit"]);
+        let commit = run_git(&session.checkout, &["rev-parse", "HEAD"]);
+        // Back to the base, so that only the commit has the work.
+        std::fs::write(session.checkout.join("auth.py"), run_git(&repo, &["show", "HEAD:auth.py"]) + "\n").unwrap();
+        let moved = fixture.root.join("moved");
+        std::fs::rename(&repo, &moved).unwrap();
+        run_git(&moved, &["worktree", "repair"]);
+
+        let (lines, code) = command(&home, &moved, &format!("discard {}", session.id), false);
+        assert_eq!(code, 0, "{lines:?}");
+        let kept = run_git(&moved, &["for-each-ref", "--format=%(objectname)", SNAPSHOTS]);
+        assert!(kept.lines().any(|kept| kept == commit.trim()), "the session's commit is lost: {lines:?}");
     }
 
     #[test]
