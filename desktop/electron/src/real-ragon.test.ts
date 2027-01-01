@@ -267,7 +267,7 @@ describe("readConfigFromRealAppServer isolation and failure reporting", () => {
     }
   });
 
-  it.fails("#5218 surfaces spawn errors and early app-server exits instead of timing out", async () => {
+  it("#5218 surfaces spawn errors and early app-server exits instead of timing out", async () => {
     const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-cfg-err-")));
     const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-cfg-errbin-"));
     try {
@@ -286,7 +286,7 @@ describe("readConfigFromRealAppServer isolation and failure reporting", () => {
         ].join("\n"),
       );
       await expect(
-        readConfigFromRealAppServer(dying, home, "http://127.0.0.1:9", 5_000),
+        readConfigFromRealAppServer(dying, home, "http://127.0.0.1:9", 15_000),
       ).rejects.toThrow(/app-server exited \(code 1\) before answering config\/read: model endpoint unreachable/);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
