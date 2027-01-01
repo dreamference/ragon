@@ -812,10 +812,11 @@ def test_wrong_sql_result_in_an_indented_fence_is_different(rig):
     by_program(rig, name, "DIFFERENT")
 
 
-def test_regex_capture_changes_go_to_judges(rig):
+def test_regex_capture_changes_go_to_judges(rig, request):
     name = "code-15 high"
     rig.put("D", name, edited(name, ("(0[1-9]|1[0-2])", "(?:0[1-9]|1[0-2])")))
     by_judges(rig, name)
+    request.getfixturevalue("code_sandbox")
     rig.put("D", name, edited(name, (r"^\d{4}-\d{2}-\d{2}$", r"^\d{4}-\d{2}-\d{1,2}$")))
     by_program(rig, name, "DIFFERENT")
 
