@@ -534,14 +534,13 @@ fn read_only_and_full_access_are_described() {
 }
 
 #[test]
-#[ignore = "bug #5144: app-server startup consumes the short test budget"]
 fn requirements_forbidding_never_send_no_policy_and_the_run_waits() {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
     let mut stub = Stub::new(Turn::Approval);
     stub.initialize_delay = ms(750);
     stub.requirements = json!({"allowedApprovalPolicies": ["on-request", "untrusted"]});
-    let (rec, log, _) = go(&fx, &auto, stub, false, Some(ms(400)));
+    let (rec, log, _) = go(&fx, &auto, stub, false, Some(ms(1600)));
     let thread = sent(&log, "thread/start").unwrap();
     assert!(thread.get("approvalPolicy").is_none(), "{thread}");
     assert!(thread.get("sandbox").is_none());
@@ -588,14 +587,13 @@ fn under_never_an_approval_that_arrives_anyway_is_refused() {
 /// At a primary with nodes a model call may wait for a seat longer than the run may work: that wait
 /// is not the run's (ragon-tracker #1111).
 #[test]
-#[ignore = "bug #5144: app-server startup consumes the short test budget"]
 fn a_run_that_waits_for_a_seat_is_not_ended_by_its_time_limit() {
     for kind in [AutomationKind::Cron, AutomationKind::Heartbeat] {
         let fx = fixture();
         let auto = automation(&fx, kind, "p", RunMode::Local);
-        let mut queued = Stub::new(Turn::Queued(ms(900)));
+        let mut queued = Stub::new(Turn::Queued(ms(2400)));
         queued.initialize_delay = ms(750);
-        let (rec, log, _) = go(&fx, &auto, queued, false, Some(ms(600)));
+        let (rec, log, _) = go(&fx, &auto, queued, false, Some(ms(1600)));
         assert_eq!(rec.state, RunState::Done, "{kind:?}: {rec:?}");
         assert_eq!(rec.final_message.as_deref(), Some("Late but done"), "{kind:?}");
         assert!(sent(&log, "turn/interrupt").is_none(), "{kind:?}");
@@ -1692,7 +1690,6 @@ fn a_heartbeat_leaves_a_turn_alone_that_was_running_when_its_message_arrived() {
 }
 
 #[test]
-#[ignore = "bug #5144: app-server startup consumes the short test budget"]
 fn what_a_heartbeat_asks_before_its_message_shows_is_declined_after_it() {
     let fx = fixture();
     let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
@@ -1706,7 +1703,7 @@ fn what_a_heartbeat_asks_before_its_message_shows_is_declined_after_it() {
     ]));
     stub.resume_approval = json!("on-request");
     stub.initialize_delay = ms(750);
-    let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
+    let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(1600)));
     assert_eq!(rec.state, RunState::TimedOut, "{rec:?}");
     assert_eq!(rec.turn_id.as_deref(), Some("turn1"));
     assert_eq!(declined(&log), [954, 955]);
