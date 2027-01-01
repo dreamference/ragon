@@ -16,6 +16,8 @@ npm ci --no-audit --no-fund >"$RUN_EVIDENCE/npm.log" 2>&1 || exit 1
 # By name, so a filter that matches nothing does not pass.
 NO_COLOR=1 npx vitest run src/extension.test.ts -t 'other case of its drive letter \(#4511\)' --maxWorkers=2 2>&1 | tee "$RUN_EVIDENCE/drive.log"
 grep -Eq 'Tests +1 passed' "$RUN_EVIDENCE/drive.log" || exit 1
+NO_COLOR=1 npx vitest run src/ipc.test.ts -t 'bounds Unix socket paths under SUN_LEN' --maxWorkers=2 2>&1 | tee "$RUN_EVIDENCE/paths.log"
+grep -Eq 'Tests +1 passed' "$RUN_EVIDENCE/paths.log" || exit 1
 NO_COLOR=1 npx vitest run src/ipc.test.ts src/ide-link.test.ts src/context.test.ts src/extension.test.ts --maxWorkers=2 >"$RUN_EVIDENCE/files.log" 2>&1 || exit 1
 grep -Eq 'Test Files +4 passed' "$RUN_EVIDENCE/files.log" || exit 1
 finish_run

@@ -569,7 +569,12 @@ describe("red-team pass 2 fixes (D6, D7, D8)", () => {
     }
 
     const macTmp = "/var/folders/ab/0123456789abcdef0123456789abcd/T";
-    const longDarwinHome = `${macTmp}/long-codex-home-exceeding-darwin-sun-len`;
+    const expandedOnlyHome = `${macTmp}/long-codex-home-exceeding-darwin-sun-len`;
+    // Too long as written: path.win32 adds no /private to it, so this holds on Windows too.
+    const longDarwinHome = `${expandedOnlyHome}/extra`;
+    for (const join of [path.posix.join, path.win32.join]) {
+      expect(Buffer.byteLength(join(longDarwinHome, "ipc", "ipc.sock"))).toBeGreaterThan(DARWIN_SUN_PATH_MAX);
+    }
     const darwinSock = defaultSocketPath(longDarwinHome, "darwin", macTmp);
     expect(darwinSock.split(path.sep).join("/")).toContain("/codex-ipc/ipc");
     expect(Buffer.byteLength(darwinSock)).toBeLessThanOrEqual(DARWIN_SUN_PATH_MAX);
@@ -579,6 +584,12 @@ describe("red-team pass 2 fixes (D6, D7, D8)", () => {
     expect(Buffer.byteLength(linuxSock)).toBeLessThanOrEqual(LINUX_SUN_PATH_MAX);
 
     if (process.platform !== "win32") {
+      // Short enough as written, too long once macOS expands /var to /private/var.
+      const written = path.join(expandedOnlyHome, "ipc", "ipc.sock");
+      expect(Buffer.byteLength(written)).toBeLessThanOrEqual(DARWIN_SUN_PATH_MAX);
+      expect(Buffer.byteLength(`/private${written}`)).toBeGreaterThan(DARWIN_SUN_PATH_MAX);
+      expect(defaultSocketPath(expandedOnlyHome, "darwin", macTmp)).toContain("/codex-ipc/ipc");
+
       const overLimit = path.join(base, "s".repeat(120), "ipc.sock");
       const bad = new ContextSocket(overLimit, () => context);
       socks.push(bad);
