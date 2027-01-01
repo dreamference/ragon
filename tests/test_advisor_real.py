@@ -1148,6 +1148,48 @@ def test_the_front_refuses_bad_requests_and_reports_stage_failures(tmp_path: Pat
         server.httpd.server_close()
 
 
+
+@pytest.mark.xfail(strict=True, reason="bug #7043: a refusal holds the slot while sending 503")
+def test_refusal_releases_the_slot_before_the_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dreamference.advisor.advisor_http_handler import AdvisorHttpHandler
+    from dreamference.advisor.advisor_http_server import AdvisorHttpServer
+    from dreamference.advisor.stage_generator import StageGenerator
+
+    response_sent = threading.Event()
+    finish_response = threading.Event()
+    real_send = AdvisorHttpHandler._send
+
+    def send(handler: AdvisorHttpHandler, status: int, body: dict) -> None:
+        real_send(handler, status, body)
+        if status == 503 and not response_sent.is_set():
+            response_sent.set()
+            finish_response.wait(timeout=60)
+
+    monkeypatch.setattr(AdvisorHttpHandler, "_send", send)
+    server = AdvisorHttpServer(
+        StageGenerator(["stage"], tmp_path),
+        lambda: False,
+        0,
+        refusal=lambda: "pair is unavailable",
+    )
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.port}"
+        refusal = (503, {"error": "pair is unavailable"})
+        first = _chat(url)
+        assert first == refusal
+        assert response_sent.wait(timeout=5)
+        assert _chat(url) == refusal
+    finally:
+        finish_response.set()
+        server.httpd.shutdown()
+        thread.join()
+        server.httpd.server_close()
+
+
 def _efforts_of(tmp_path: Path, request: dict) -> list[str]:
     """The efforts that the stage program is started with for one request to the front."""
     import urllib.error
