@@ -63,6 +63,7 @@ let desktopConfig: Record<string, string | number | boolean>;
 let requests: Request[];
 let started: { id: string; cwd: string }[];
 let beforeAutomaticRemoval: (() => void) | null;
+let cleanupCalls: { spare: unknown; completion: Promise<unknown> }[];
 let missingConfig: boolean;
 
 function syncConfigToml(): void {
@@ -110,6 +111,7 @@ beforeEach(() => {
   requests = [];
   started = [];
   beforeAutomaticRemoval = null;
+  cleanupCalls = [];
   missingConfig = false;
 }, 60_000);
 
@@ -227,6 +229,16 @@ async function open(): Promise<void> {
     save?.();
   });
 
+  const send = window.electronBridge!.sendMessageFromView;
+  window.electronBridge!.sendMessageFromView = (message) => {
+    const completion = send(message);
+    const call = message as { type: string; spare?: unknown; preview?: boolean };
+    if (call.type === "worktree/cleanup" || (call.type === "worktree/remove" && !call.preview)) {
+      cleanupCalls.push({ spare: call.spare, completion });
+    }
+    return completion;
+  };
+
   window.location.hash = "#work";
   vi.resetModules();
   const { App } = await import("./App");
@@ -300,13 +312,17 @@ const longAgo = (folder: string, year: number) => {
   fs.utimesSync(folder, stamp, stamp);
 };
 
-async function drainCleanup(): Promise<void> {
-  for (let step = 0; step < 8; step++) {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
-    });
-    await settled();
-  }
+async function startChatAndWaitForCleanup(prompt: string): Promise<string> {
+  const before = cleanupCalls.length;
+  const checkout = await startWorktreeChat(prompt);
+  const call = await vi.waitFor(() => {
+    // The pre-fix renderer issues the removal directly and has no cleanup request.
+    const found = cleanupCalls.slice(before).find(({ spare }) => spare === checkout || spare === undefined);
+    expect(found, "cleanup IPC for the new checkout").toBeDefined();
+    return found!;
+  }, { timeout: 15_000 });
+  await act(async () => { await call.completion; });
+  return checkout;
 }
 
 async function twoChatsLoadedInSecondWindow(pinOldest = false): Promise<{ one: string; oneId: string; two: string; twoId: string }> {
@@ -321,7 +337,7 @@ async function twoChatsLoadedInSecondWindow(pinOldest = false): Promise<{ one: s
     const links = prefsStore.read().worktreeThreads as Record<string, unknown> | undefined;
     expect(Boolean(links?.[oneId] && links?.[twoId])).toBe(true);
   });
-  await drainCleanup();
+  await settled();
 
   if (pinOldest) prefsStore.write({ pinnedThreads: [oneId] });
 
@@ -343,9 +359,8 @@ async function twoChatsLoadedInSecondWindow(pinOldest = false): Promise<{ one: s
 describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
   it("removes the oldest unpinned checkout when keep count remains at two", async () => {
     const { one, two } = await twoChatsLoadedInSecondWindow();
-    const three = await startWorktreeChat("third worktree");
-    await vi.waitFor(() => expect(fs.existsSync(path.join(one, "a.txt"))).toBe(false), { timeout: 15_000 });
-    await drainCleanup();
+    const three = await startChatAndWaitForCleanup("third worktree");
+    expect(fs.existsSync(path.join(one, "a.txt"))).toBe(false);
     expect(fs.existsSync(path.join(two, "a.txt"))).toBe(true);
     expect(fs.existsSync(path.join(three, "a.txt"))).toBe(true);
   });
@@ -362,9 +377,8 @@ describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
           case "damaged preferences": fs.writeFileSync(path.join(dir, "prefs", "prefs.json"), "{"); break;
         }
       };
-      const three = await startWorktreeChat("third worktree");
-      await vi.waitFor(() => expect(beforeAutomaticRemoval).toBeNull(), { timeout: 15_000 });
-      await drainCleanup();
+      const three = await startChatAndWaitForCleanup("third worktree");
+      expect(beforeAutomaticRemoval).toBeNull();
       expect(checkedOut()).toContain(one);
       expect(checkedOut()).toContain(three);
       if (change === "pin") expect(checkedOut()).not.toContain(two);
@@ -375,8 +389,7 @@ describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
   it("uses a saved unpin despite the initiating window's stale pin (#6318)", async () => {
     const { one, two } = await twoChatsLoadedInSecondWindow(true);
     prefsStore.write({ pinnedThreads: [] });
-    const three = await startWorktreeChat("third worktree");
-    await drainCleanup();
+    const three = await startChatAndWaitForCleanup("third worktree");
     expect(checkedOut()).not.toContain(one);
     expect(checkedOut()).toContain(two);
     expect(checkedOut()).toContain(three);
@@ -388,8 +401,7 @@ describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
     // Another window disables automatic cleanup in the shared config after this window loaded.
     saveDesktopSetting("worktree-auto-cleanup-enabled", false);
 
-    const three = await startWorktreeChat("third worktree");
-    await drainCleanup();
+    const three = await startChatAndWaitForCleanup("third worktree");
 
     expect(fs.existsSync(path.join(one, "a.txt"))).toBe(true);
     expect(fs.existsSync(path.join(two, "a.txt"))).toBe(true);
@@ -403,8 +415,7 @@ describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
     // Another window raises the keep count to three in the shared config after this window loaded.
     saveDesktopSetting("worktree-keep-count", 3);
 
-    const three = await startWorktreeChat("third worktree");
-    await drainCleanup();
+    const three = await startChatAndWaitForCleanup("third worktree");
 
     expect(fs.existsSync(path.join(one, "a.txt"))).toBe(true);
     expect(fs.existsSync(path.join(two, "a.txt"))).toBe(true);
@@ -418,8 +429,7 @@ describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
     // Another window pins the oldest chat in the shared preferences store after this window loaded.
     prefsStore.write({ pinnedThreads: [oneId] });
 
-    const three = await startWorktreeChat("third worktree");
-    await drainCleanup();
+    const three = await startChatAndWaitForCleanup("third worktree");
 
     expect(fs.existsSync(path.join(one, "a.txt"))).toBe(true);
     expect(checkedOut()).toContain(one);
@@ -432,12 +442,11 @@ describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
     await open();
     const one = await startWorktreeChat("first worktree");
     const two = await startWorktreeChat("second worktree");
-    const three = await startWorktreeChat("third worktree");
+    const three = await startChatAndWaitForCleanup("third worktree");
     const [oneId, twoId] = [started[0].id, started[1].id];
     longAgo(one, 2020);
     longAgo(two, 2021);
     await vi.waitFor(() => expect(Object.keys(prefsStore.read().worktreeThreads as object)).toHaveLength(3));
-    await drainCleanup();
     let asked: string | null = null;
     // The second chat's status never arrives: the pass stops here, as when the app is ended.
     void new WorktreeCleanup().run({ sourceCwd: repo, otherSources: [], spare: "", running: [], shown: null }, prefsStore,
