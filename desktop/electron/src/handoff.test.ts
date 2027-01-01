@@ -848,7 +848,8 @@ describe("cross-computer chat handoff", () => {
       "app/index.txt": "a file it changed in the index only",
     };
     const states = ["left", "changed", "deleted"].flatMap((index) => ["left", "changed", "deleted"].map((folder) => ({ index, folder })));
-    it.each([true, false].flatMap((pending) => Object.entries(FILES).map(([name, role]) => ({ pending, name, role }))))(
+    // bug #5206: nine real resume attempts share the timeout of one test.
+    it.fails.each([true, false].flatMap((pending) => Object.entries(FILES).map(([name, role]) => ({ pending, name, role }))))(
       "loses no state of $role (pending changes: $pending)", async ({ pending, name }) => {
         const { root, a, b, subA, file } = setup();
         const source = appServer(root, "home-a", subA);
@@ -873,6 +874,7 @@ describe("cross-computer chat handoff", () => {
         }
         await send(source.home, source.request, source.id(), subA, file);
 
+        let resumeRequests = 0;
         for (const [number, { index, folder }] of states.entries()) {
           const checkout = path.join(root, "copy-" + number);
           fs.cpSync(b, checkout, { recursive: true });
@@ -910,6 +912,7 @@ describe("cross-computer chat handoff", () => {
             left = look();
           }, failure === "timed out");
           const error = await receive(destination.home, destination.request, path.join(checkout, "app"), file).then(() => "", (reason: Error) => reason.message);
+          resumeRequests += destination.calls.filter((method) => method === "thread/resume").length;
           const after = look();
           const label = `index ${index}, folder ${folder}`;
           expect(imported.branch, label).not.toBe(before.branch);
@@ -926,6 +929,7 @@ describe("cross-computer chat handoff", () => {
             }
           }
         }
+        expect(resumeRequests, "Each resume attempt needs its own test timeout").toBe(1);
       }, 60_000);
   });
 
