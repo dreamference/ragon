@@ -148,6 +148,19 @@ def test_only_the_release_calls_the_serialized_candidate_promotion() -> None:
     )
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6786: two versions are promoted at the same time")
+def test_promotions_of_different_versions_take_turns() -> None:
+    """They share the stable channel: each reads GitHub's Latest before it may move it."""
+    concurrency = load("release-promote")["concurrency"]
+    groups = {
+        evaluate(concurrency["group"], Github(), Github(version=version))
+        for version in ("0.9.12", "0.9.13")
+    }
+    assert len(groups) == 1 and concurrency["cancel-in-progress"] is False
+    # Release calls this workflow: a group of the caller's name would never start.
+    assert groups.isdisjoint({load("release")["concurrency"]["group"]})
+
+
 def test_a_newer_push_to_a_pull_request_replaces_its_messengers_run_only() -> None:
     older, _ = run("messengers-e2e", "pull_request", "refs/pull/7/merge", 1, pull=7)
     newer, cancel = run("messengers-e2e", "pull_request", "refs/pull/7/merge", 2, pull=7)
