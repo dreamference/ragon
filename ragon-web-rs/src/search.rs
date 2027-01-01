@@ -731,7 +731,10 @@ mod tests {
         let payload = searxng(
             json!([]),
             json!([]),
-            json!([["brave", "Proxy or network authentication required (HTTP 511)"]]),
+            json!([[
+                "brave",
+                "Proxy or network authentication required (HTTP 511)"
+            ]]),
         );
         let error = from_searxng("q", &payload, 5, Level::Off).unwrap_err();
         assert!(error.error.contains("network sign-in required"));
@@ -784,7 +787,10 @@ mod tests {
     #[test]
     fn remote_search_recovery_names_both_platforms() {
         let hint = start_hint(Some(&remote()));
-        assert!(hint.contains("On the node: Linux: ragon-admin searxng start"), "{hint}");
+        assert!(
+            hint.contains("On the node: Linux: ragon-admin searxng start"),
+            "{hint}"
+        );
         assert!(hint.contains("macOS: ragon server status"), "{hint}");
         assert!(hint.contains("docs/nodes/mac-sidecars.md"), "{hint}");
     }
@@ -792,7 +798,10 @@ mod tests {
     #[test]
     fn on_a_client_the_hint_says_where_to_type_the_command() {
         if cfg!(target_os = "macos") {
-            assert_eq!(start_hint(None), format!("Check it with: {MAC_SEARCH_HINT}"));
+            assert_eq!(
+                start_hint(None),
+                format!("Check it with: {MAC_SEARCH_HINT}")
+            );
         } else {
             assert_eq!(start_hint(None), "Start it with: ragon-admin searxng start");
         }

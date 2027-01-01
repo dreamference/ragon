@@ -300,7 +300,10 @@ mod tests {
         let saved = cache.get("entry", SystemTime::now());
         let after = directory_names();
         std::fs::remove_dir_all(dir).unwrap();
-        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
         assert_eq!(saved, Some(original));
         assert_eq!(after, before);
     }
