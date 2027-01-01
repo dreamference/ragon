@@ -2030,6 +2030,22 @@ def test_validation_is_not_repeated_and_force_repeats_it(bench):
     assert len(bench["harness"].calls) == calls + 2
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6515: stale pass is reused")
+def test_stale_swe_bench_pass_is_validated_again(bench):
+    instance = "acme__widget-1"
+    SweBenchEvaluator.validate("verified", [instance], bench["settings"])
+    path = SweBenchImages.validated_path()
+    record = json.loads(path.read_text())
+    record["instances"][instance]["at"] = (datetime.now(UTC) - timedelta(days=31)).isoformat()
+    path.write_text(json.dumps(record))
+    bench["harness"].bad_gold.add(instance)
+
+    outcome = SweBenchEvaluator.validate("verified", [instance], bench["settings"])
+
+    assert outcome[instance] is not None
+    assert instance not in SweBenchImages.validated()
+
+
 def test_validation_excludes_a_competing_grader_until_verdicts_are_recorded(bench, monkeypatch):
     from dreamference.config.file_lock import FileLock
 
