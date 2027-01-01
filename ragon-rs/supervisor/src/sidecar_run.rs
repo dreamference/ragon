@@ -1649,8 +1649,12 @@ fn collect_requests(state_dir: &Path, after_scan: impl FnOnce()) -> Vec<(bool, S
 /// `server sidecar prepare [--name N] [--state-dir D] [--sidecars-dir D]` (administrator, installed
 /// service): [`prepare_step`], what `ragon update` runs with a new tree's ragon before any of its
 /// sidecars starts.
+///
+/// `server sidecar check [--name N] [--state-dir D] [--sidecars-dir D]`: whether `prepare` would take
+/// the descriptors and the settings. It makes nothing and the service may run: `ragon update` asks a
+/// new tree's ragon before it stops the node.
 pub fn request_cli(args: &[String], default_state_dir: PathBuf) -> i32 {
-    let usage = "usage: server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar firewall [--name N] [--state-dir D] [--sidecars-dir D]\n       server sidecar prepare [--name N] [--state-dir D] [--sidecars-dir D]";
+    let usage = "usage: server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar firewall [--name N] [--state-dir D] [--sidecars-dir D]\n       server sidecar prepare [--name N] [--state-dir D] [--sidecars-dir D]\n       server sidecar check [--name N] [--state-dir D] [--sidecars-dir D]";
     let mut state_dir = default_state_dir;
     let mut name = crate::cli::DEFAULT_SERVICE_NAME.to_string();
     let mut dir = None;
@@ -1674,13 +1678,16 @@ pub fn request_cli(args: &[String], default_state_dir: PathBuf) -> i32 {
             _ => dir = Some(PathBuf::from(value)),
         }
     }
-    if words == ["firewall"] || words == ["prepare"] {
+    if words == ["firewall"] || words == ["prepare"] || words == ["check"] {
         if !crate::firewall::service_name_ok(&name) {
             eprintln!("--name {name:?}: letters, digits, '_' and '-' only, and no '-SC-'");
             return 2;
         }
         if words == ["prepare"] {
             return prepare_cli(&name, &state_dir, dir.as_deref());
+        }
+        if words == ["check"] {
+            return check_cli(&state_dir, dir.as_deref());
         }
         return firewall_cli(&name, &state_dir, dir.as_deref());
     }
@@ -1699,6 +1706,20 @@ pub fn request_cli(args: &[String], default_state_dir: PathBuf) -> i32 {
         }
         Err(e) => {
             eprintln!("cannot leave the request at {}: {e}", path.display());
+            1
+        }
+    }
+}
+
+fn check_cli(state_dir: &Path, dir: Option<&Path>) -> i32 {
+    let Some(dir) = sidecars_dir(dir) else {
+        eprintln!("no sidecars folder: pass --sidecars-dir");
+        return 2;
+    };
+    match plans(state_dir, &dir) {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("{e}");
             1
         }
     }
@@ -2816,7 +2837,6 @@ mod tests {
     /// What an update asks the new version before it stops the node: whether `prepare` would take the
     /// sidecars as they are set up. Nothing is made.
     #[test]
-    #[ignore = "bug #6609"]
     fn server_sidecar_check_refuses_what_prepare_refuses_and_changes_nothing() {
         let dir = std::env::temp_dir().join(format!("sidecar-check-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

@@ -203,6 +203,11 @@ pub trait NodeHost {
     fn models_done(&self) -> anyhow::Result<()> {
         Ok(())
     }
+    /// Nothing is stopped yet: whether the staged version takes this node's sidecars as they are set
+    /// up. What it refuses here, [`NodeHost::sidecar_prepare`] would refuse with the node down.
+    fn sidecar_check(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// The new tree is in place and the service stopped: prepares what its sidecars need of the
     /// machine before any of them starts (the supervisor's elevated `server sidecar prepare`: each
     /// sidecar's private folder under the state folder, its access list read back, and the firewall
@@ -370,6 +375,7 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
     }
     refuse_busy(host)?;
     host.check_pages().context("nothing was changed")?;
+    host.sidecar_check().context("nothing was changed and the node was not stopped")?;
     // Before anything stops: afterwards nobody can tell a stopped Advisor from one the update stopped.
     let advisor = host
         .advisor_state()
@@ -798,6 +804,24 @@ impl NodeHost for CommandHost<'_> {
 
     fn models_done(&self) -> anyhow::Result<()> {
         ragon_node_package::models::commit(&self.install.models()).map_err(anyhow::Error::msg)
+    }
+
+    fn sidecar_check(&self) -> anyhow::Result<()> {
+        let bin = self.install.staging().join("bin");
+        if described_sidecars(&bin)?.0.is_empty() {
+            return Ok(());
+        }
+        let (exe, state) = (bin.join("ragon.exe"), self.install.state_dir.display().to_string());
+        let args = ["server", "sidecar", "check", "--name", self.install.service.as_str(), "--state-dir", state.as_str()];
+        let output = std::process::Command::new(&exe).args(args).output().with_context(|| format!("could not run {}", exe.display()))?;
+        // A version from before the check answers with the usage: it is updated to as before.
+        if output.status.code() == Some(2) && output.stderr.starts_with(b"usage:") {
+            return Ok(());
+        }
+        succeeded(output).with_context(|| {
+            let settings = self.install.state_dir.with_file_name(ragon_supervisor::sidecar::SETTINGS_FILE);
+            format!("the new version refuses this node's sidecars as they are set up; correct {} and run `ragon update` again", settings.display())
+        })
     }
 
     fn sidecar_prepare(&self) -> anyhow::Result<()> {
@@ -2425,6 +2449,32 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("server sidecar prepare --name ragon-node --state-dir {state}\n"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_version_is_refused_by_every_answer_but_yes_and_the_usage_of_one_without_the_check() {
+        use std::os::unix::fs::PermissionsExt;
+        let install = node("check-answers");
+        let bin = install.staging().join("bin");
+        let host = CommandHost { install: &install, wait_s: 1 };
+        host.sidecar_check().expect("a version without sidecars is not asked");
+        std::fs::create_dir_all(bin.join("sidecars")).unwrap();
+        std::fs::write(bin.join("sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        let error = format!("{:#}", host.sidecar_check().unwrap_err());
+        assert!(error.contains("could not run"), "{error}");
+        for (code, said, accepted) in [
+            (0, "", true),
+            (2, "usage: server sidecar <start|stop> <id> [--state-dir D]", true),
+            (1, "usage: server sidecar <start|stop> <id> [--state-dir D]", false),
+            (2, "no sidecars folder: pass --sidecars-dir", false),
+            (1, "sidecars.json: voice has no port", false),
+        ] {
+            std::fs::write(bin.join("ragon.exe"), format!("#!/bin/sh\necho '{said}' >&2\nexit {code}\n")).unwrap();
+            std::fs::set_permissions(bin.join("ragon.exe"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            let answer = host.sidecar_check();
+            assert_eq!(answer.is_ok(), accepted, "{code} {said}: {answer:?}");
+        }
+    }
+
     /// The arguments of a node's `server sidecar`, one on each line, for [`the_supervisors_own_sidecar_command`].
     #[cfg(unix)]
     const SIDECAR_ARGS: &str = "RAGON_TEST_SIDECAR_ARGS";
@@ -2501,7 +2551,6 @@ esac
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6609"]
     fn an_update_that_refuses_the_sidecar_settings_leaves_the_node_running() {
         let install = node_with_a_sidecar("settings-refused", r#"{"standin": {"ports": {"web": 18432}}}"#);
         let outcome = swap(&install, &CommandHost { install: &install, wait_s: 1 }, "v0.9.10");
