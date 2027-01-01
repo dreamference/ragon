@@ -842,6 +842,7 @@
 /ragon-rs/src/images.rs                          @dreamference/web
 
 /runs/4951.sh                                    @dreamference/desktop
+/desktop/electron/src/work-turns.real.test.ts          @dreamference/desktop
 /desktop/ui/src/ArtifactView.test.tsx                     @dreamference/desktop
 /desktop/ui/src/admin/pages/power/powerClick.test.tsx      @dreamference/desktop
 /desktop/ui/src/admin/pages/backups/backupsClick.test.tsx  @dreamference/desktop
