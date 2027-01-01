@@ -5,7 +5,10 @@
 
     if run.event_name == HookEventName::Stop {
         for entry in run.entries {
-            if entry.kind == HookOutputEntryKind::Error {
+            if matches!(
+                entry.kind,
+                HookOutputEntryKind::Error | HookOutputEntryKind::Warning
+            ) {
                 eprintln!("{}", entry.text);
             }
         }
