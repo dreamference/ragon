@@ -4,6 +4,7 @@ import contextlib
 import errno
 import os
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import IO, Any, Final
@@ -23,6 +24,8 @@ except ImportError:  # POSIX
 _HELD: Final[threading.local] = threading.local()
 # What Windows answers for a region another handle has locked; `LK_LOCK` gives up with the second.
 HELD: Final[tuple[int | None, ...]] = (errno.EACCES, errno.EDEADLK, None)
+# How often a wait with an end asks again.
+POLL_S: Final[float] = 0.05
 
 
 class FileLock:
@@ -67,7 +70,9 @@ class FileLock:
 
     @classmethod
     @contextlib.contextmanager
-    def holding(cls, path: Path, shared: bool = False) -> Iterator[None]:
+    def holding(
+        cls, path: Path, *, shared: bool = False, wait_s: float | None = None
+    ) -> Iterator[None]:
         """Holds the lock file at `path` while the block runs, waiting for it first.
 
         The thread that holds it may take it again, so code that holds a file's lock can call the
@@ -77,8 +82,10 @@ class FileLock:
             path: The lock file, made when missing; its folder must exist.
             shared: The folder may be on a network share, where only a file opened for writing
                 can be locked.
+            wait_s: How long to wait for it; None waits until it is free.
 
         Raises:
+            BlockingIOError: It was still held after `wait_s`.
             OSError: The lock file cannot be opened.
         """
         held: set[Path] = vars(_HELD).setdefault("paths", set())
@@ -94,12 +101,28 @@ class FileLock:
                 # Made by root in another account's folder, it must not shut that account out.
                 folder = path.parent.stat()
                 os.fchown(handle.fileno(), folder.st_uid, folder.st_gid)
-            cls.lock(handle)
+            cls._lock_within(handle, wait_s)
             held.add(key)
             try:
                 yield
             finally:
                 held.discard(key)
+
+    @classmethod
+    def _lock_within(cls, handle: IO[Any], wait_s: float | None) -> None:
+        """Takes the lock as `lock` does, but gives up after `wait_s` seconds."""
+        if wait_s is None:
+            cls.lock(handle)
+            return
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                cls.lock(handle, wait=False)
+                return
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+            time.sleep(POLL_S)
 
     @classmethod
     def unlock(cls, handle: IO[Any]) -> None:
