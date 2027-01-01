@@ -4269,3 +4269,4 @@
 /runs/6235.ps1 @dreamference/agent
 
 /tests/test_code_index_session_built.py @dreamference/code-index
+/runs/7233.sh @dreamference/code-index

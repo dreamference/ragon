@@ -196,7 +196,10 @@ pub fn session_dir(user_args: &[String]) -> PathBuf {
 pub fn start_and_prompt_block(tools: bool, dir: &std::path::Path) -> String {
     let Some(binary) = binary() else { return String::new() };
     // Its own process group, so Ctrl-C in the TUI does not reach it; it exits with this process.
-    let Ok(mut command) = ragon_safegit::programs::given(&binary) else { return String::new() };
+    let Ok(mut command) = ragon_safegit::programs::given(&binary) else {
+        helper_failed("could not prepare the session process");
+        return String::new();
+    };
     command
         .args(["session", "--parent-pid", &std::process::id().to_string()])
         .current_dir(dir)
@@ -221,29 +224,61 @@ pub fn start_and_prompt_block(tools: bool, dir: &std::path::Path) -> String {
     command.configure(|command| {
         std::os::windows::process::CommandExt::creation_flags(command, crate::DETACHED_PROCESS_FLAGS);
     });
-    let _ = command.spawn();
-    block_from(&binary, tools, dir)
+    let reported = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let report = {
+        let reported = reported.clone();
+        move |reason: &'static str| {
+            if !reported.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                helper_failed(reason);
+            }
+        }
+    };
+    match command.spawn() {
+        Ok(mut child) => {
+            // The session normally lives as long as the launcher. Reap it off the launch path.
+            let report = report.clone();
+            std::thread::spawn(move || {
+                if !child.wait().is_ok_and(|status| status.success()) {
+                    report("session process exited unsuccessfully");
+                }
+            });
+        }
+        Err(_) => report("could not start the session process"),
+    }
+    block_from(&binary, tools, dir).unwrap_or_else(|reason| {
+        report(reason);
+        String::new()
+    })
 }
 
 /// The prompt block alone, starting nothing: what `ragon prompt show` appends.
 pub fn prompt_block(tools: bool, dir: &std::path::Path) -> String {
-    binary().map(|binary| block_from(&binary, tools, dir)).unwrap_or_default()
+    let Some(binary) = binary() else { return String::new() };
+    block_from(&binary, tools, dir).unwrap_or_else(|reason| {
+        helper_failed(reason);
+        String::new()
+    })
 }
 
-fn block_from(binary: &std::path::Path, tools: bool, dir: &std::path::Path) -> String {
-    let Ok(mut prompt_block) = ragon_safegit::programs::given(binary) else { return String::new() };
+fn helper_failed(reason: &str) {
+    eprintln!("ragon: code index helper failed: {reason}");
+}
+
+fn block_from(binary: &std::path::Path, tools: bool, dir: &std::path::Path) -> Result<String, &'static str> {
+    let mut prompt_block = ragon_safegit::programs::given(binary)
+        .map_err(|_| "could not prepare the prompt command")?;
     prompt_block.arg("prompt-block").current_dir(dir);
     if tools {
         prompt_block.arg("--tools");
     }
-    let Ok(output) = prompt_block.stdin(Stdio::null()).stderr(Stdio::null()).output() else {
-        return String::new();
-    };
-    let block = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !output.status.success() || block.is_empty() {
-        return String::new();
+    let output = prompt_block.stdin(Stdio::null()).stderr(Stdio::null()).output()
+        .map_err(|_| "could not run the prompt command")?;
+    if !output.status.success() {
+        return Err("prompt command exited unsuccessfully");
     }
-    format!("\n\n{block}\n")
+    let block = String::from_utf8_lossy(&output.stdout);
+    let block = block.trim();
+    Ok(if block.is_empty() { String::new() } else { format!("\n\n{block}\n") })
 }
 
 #[cfg(test)]
