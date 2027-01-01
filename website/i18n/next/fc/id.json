@@ -14,6 +14,8 @@
   "fc.tier.entry": "Node awal",
   "fc.tier.client": "Khusus klien",
   "fc.measured": "terukur",
+  "fc.by_default": "secara default",
+  "fc.with_paging": "dengan paging",
   "fc.estimated": "perkiraan",
   "fc.not_measured": "belum diukur",
   "fc.os.any": "Windows atau Linux",

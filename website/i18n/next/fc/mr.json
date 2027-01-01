@@ -14,6 +14,8 @@
   "fc.tier.entry": "एंट्री नोड",
   "fc.tier.client": "फक्त क्लायंट",
   "fc.measured": "मोजलेले",
+  "fc.by_default": "मूळ सेटिंगमध्ये",
+  "fc.with_paging": "पेजिंगसह",
   "fc.estimated": "अंदाजित",
   "fc.not_measured": "अजून मोजलेले नाही",
   "fc.os.any": "Windows किंवा Linux",

@@ -14,6 +14,8 @@
   "fc.tier.entry": "Entry node",
   "fc.tier.client": "Client only",
   "fc.measured": "measured",
+  "fc.by_default": "by default",
+  "fc.with_paging": "with paging",
   "fc.estimated": "estimated",
   "fc.not_measured": "not measured yet",
   "fc.os.any": "Windows or Linux",

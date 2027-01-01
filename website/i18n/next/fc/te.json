@@ -14,6 +14,8 @@
   "fc.tier.entry": "ఎంట్రీ నోడ్",
   "fc.tier.client": "క్లయింట్ మాత్రమే",
   "fc.measured": "కొలిచినది",
+  "fc.by_default": "డిఫాల్ట్‌గా",
+  "fc.with_paging": "పేజింగ్‌తో",
   "fc.estimated": "అంచనా",
   "fc.not_measured": "ఇంకా కొలవలేదు",
   "fc.os.any": "Windows లేదా Linux",

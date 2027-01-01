@@ -100,7 +100,8 @@
       "conversations": {
         "value": 10,
         "kind": "M",
-        "source": "release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md"
+        "source": "release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md",
+        "default_without_paging": 3
       }
     },
     {

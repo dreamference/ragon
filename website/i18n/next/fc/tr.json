@@ -14,6 +14,8 @@
   "fc.tier.entry": "Giriş düğümü",
   "fc.tier.client": "Yalnızca istemci",
   "fc.measured": "ölçüldü",
+  "fc.by_default": "varsayılan olarak",
+  "fc.with_paging": "sayfalama ile",
   "fc.estimated": "tahmini",
   "fc.not_measured": "henüz ölçülmedi",
   "fc.os.any": "Windows veya Linux",

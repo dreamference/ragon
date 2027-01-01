@@ -141,6 +141,9 @@ def _assert_row_rendered(
             assert _format_num(cell["value"]) in tr_text, f"{code}: missing {field} value"
             marker = strings["fc.measured" if cell["kind"] == "M" else "fc.estimated"]
             assert marker in tr_text, f"{code}: missing {field} kind marker"
+            if field == "conversations" and "default_without_paging" in cell:
+                assert f"{cell['default_without_paging']}</span> {strings['fc.by_default']}" in tr_text
+                assert strings["fc.with_paging"] in tr_text
         else:
             assert strings["fc.not_measured"] in tr_text, f"{code}: missing not_measured"
 

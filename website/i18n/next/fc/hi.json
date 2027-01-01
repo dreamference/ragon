@@ -14,6 +14,8 @@
   "fc.tier.entry": "एंट्री नोड",
   "fc.tier.client": "केवल क्लाइंट",
   "fc.measured": "मापा गया",
+  "fc.by_default": "डिफ़ॉल्ट रूप से",
+  "fc.with_paging": "पेजिंग के साथ",
   "fc.estimated": "अनुमानित",
   "fc.not_measured": "अभी मापा नहीं गया",
   "fc.os.any": "Windows या Linux",

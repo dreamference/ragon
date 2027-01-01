@@ -14,6 +14,8 @@
   "fc.tier.entry": "Entry node wey dey",
   "fc.tier.client": "Na client only",
   "fc.measured": "dem check am",
+  "fc.by_default": "for default setting",
+  "fc.with_paging": "with paging",
   "fc.estimated": "na estimate",
   "fc.not_measured": "dem never check am",
   "fc.os.any": "Windows abi Linux",

@@ -14,6 +14,8 @@
   "fc.tier.entry": "Kumburin farko",
   "fc.tier.client": "Abokin ciniki kawai",
   "fc.measured": "an auna",
+  "fc.by_default": "ta tsohuwa",
+  "fc.with_paging": "tare da paging",
   "fc.estimated": "ƙiyasi",
   "fc.not_measured": "ba a auna ba tukuna",
   "fc.os.any": "Windows ko Linux",

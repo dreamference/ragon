@@ -14,6 +14,8 @@
   "fc.tier.entry": "エントリーノード",
   "fc.tier.client": "クライアント専用",
   "fc.measured": "実測",
+  "fc.by_default": "が既定値",
+  "fc.with_paging": "ページングあり",
   "fc.estimated": "推定",
   "fc.not_measured": "未計測",
   "fc.os.any": "Windows または Linux",

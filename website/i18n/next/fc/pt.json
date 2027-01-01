@@ -14,6 +14,8 @@
   "fc.tier.entry": "Nó de entrada",
   "fc.tier.client": "Apenas cliente",
   "fc.measured": "medido",
+  "fc.by_default": "por padrão",
+  "fc.with_paging": "com paginação",
   "fc.estimated": "estimado",
   "fc.not_measured": "ainda não medido",
   "fc.os.any": "Windows ou Linux",

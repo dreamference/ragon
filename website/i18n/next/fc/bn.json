@@ -14,6 +14,8 @@
   "fc.tier.entry": "এন্ট্রি নোড",
   "fc.tier.client": "শুধু ক্লায়েন্ট",
   "fc.measured": "পরিমাপকৃত",
+  "fc.by_default": "ডিফল্টভাবে",
+  "fc.with_paging": "পেজিং চালু থাকলে",
   "fc.estimated": "আনুমানিক",
   "fc.not_measured": "এখনও মাপা হয়নি",
   "fc.os.any": "Windows বা Linux",

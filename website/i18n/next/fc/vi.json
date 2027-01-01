@@ -14,6 +14,8 @@
   "fc.tier.entry": "Nút cơ bản",
   "fc.tier.client": "Chỉ máy khách",
   "fc.measured": "đã đo",
+  "fc.by_default": "theo mặc định",
+  "fc.with_paging": "khi bật phân trang",
   "fc.estimated": "ước tính",
   "fc.not_measured": "chưa đo",
   "fc.os.any": "Windows hoặc Linux",

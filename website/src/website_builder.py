@@ -896,6 +896,14 @@ class WebsiteBuilder:
                     if "conversations" in row
                     else na_html
                 )
+                default_sessions = row.get("conversations", {}).get("default_without_paging")
+                if default_sessions is not None:
+                    default_label = html.escape(strings["fc.by_default"])
+                    paging_label = html.escape(strings["fc.with_paging"])
+                    conv_cell = (
+                        f'<span class="fit-val">{default_sessions}</span> {default_label}, '
+                        f"{conv_cell} {paging_label}"
+                    )
             dates = html.escape(cls._fit_row_dates(row)) or "&mdash;"
             rows_html.append(
                 f"<tr>"

@@ -14,6 +14,8 @@
   "fc.tier.entry": "Einstiegsknoten",
   "fc.tier.client": "Nur Client",
   "fc.measured": "gemessen",
+  "fc.by_default": "standardmäßig",
+  "fc.with_paging": "mit Paging",
   "fc.estimated": "geschätzt",
   "fc.not_measured": "noch nicht gemessen",
   "fc.os.any": "Windows oder Linux",

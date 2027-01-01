@@ -14,6 +14,8 @@
   "fc.tier.entry": "عقدة أساسية",
   "fc.tier.client": "عميل فقط",
   "fc.measured": "مقاس",
+  "fc.by_default": "افتراضيًا",
+  "fc.with_paging": "مع ترحيل الذاكرة",
   "fc.estimated": "مقدّر",
   "fc.not_measured": "لم يُقَس بعد",
   "fc.os.any": "Windows أو Linux",

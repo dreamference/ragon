@@ -14,6 +14,8 @@
   "fc.tier.entry": "入门节点",
   "fc.tier.client": "仅客户端",
   "fc.measured": "实测",
+  "fc.by_default": "为默认值",
+  "fc.with_paging": "启用分页时",
   "fc.estimated": "估算",
   "fc.not_measured": "尚未实测",
   "fc.os.any": "Windows 或 Linux",

@@ -14,6 +14,8 @@
   "fc.tier.entry": "Nodi ya msingi",
   "fc.tier.client": "Mteja pekee",
   "fc.measured": "imepimwa",
+  "fc.by_default": "kwa chaguo-msingi",
+  "fc.with_paging": "kwa kutumia paging",
   "fc.estimated": "imekisiwa",
   "fc.not_measured": "haijapimwa bado",
   "fc.os.any": "Windows au Linux",

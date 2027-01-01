@@ -14,6 +14,8 @@
   "fc.tier.entry": "Начальный узел",
   "fc.tier.client": "Только клиент",
   "fc.measured": "измерено",
+  "fc.by_default": "по умолчанию",
+  "fc.with_paging": "с подкачкой страниц",
   "fc.estimated": "оценка",
   "fc.not_measured": "ещё не измерено",
   "fc.os.any": "Windows или Linux",
