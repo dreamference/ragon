@@ -485,6 +485,8 @@ fn consult_packet(
 #[derive(Default)]
 struct Diff {
     text: String,
+    /// The line that names each file of the whole diff, also of those cut out of `text`.
+    file_lines: String,
     hash: String,
     /// The time limit ended before git did: there is no diff, not an empty one.
     late: bool,
@@ -632,6 +634,8 @@ fn collect_sections(input: impl Read, before: Option<&BTreeMap<String, String>>)
         let section = capture_diff(key.as_slice().chain(SectionBody { sections: &mut sections, line: &mut line, next: 0 }))?;
         if before.and_then(|before| before.get(&header)) != Some(&section.hash) || section.submodule {
             text.push(&section.text);
+            result.file_lines.push_str(&header);
+            result.file_lines.push('\n');
         }
         result.submodule |= section.submodule;
         result.files.insert(header, section.hash);
@@ -739,6 +743,8 @@ fn collect_tree(
     diff.hash = tree_hash(&diff.files);
     if let Some(before) = before {
         for header in before.keys().filter(|header| !diff.files.contains_key(*header)) {
+            diff.file_lines.push_str(header);
+            diff.file_lines.push('\n');
             text.push(&format!("\n{header}\n[change reverted since the turn began]\n"));
         }
     }
@@ -857,9 +863,10 @@ fn last_written(file: &Path) -> Option<u64> {
     Some(crate::store::secs(meta.modified().ok()?).max(placed?))
 }
 
-/// Advice that asks for work on a file the session never touched or mentioned is dropped.
-fn related(answer: &mut Answer, items: &[Item], diff: &str) {
-    let mut haystack = String::from(diff);
+/// Advice that asks for work on a file that neither the session nor `shown`, the rest of what the advisor
+/// was given, names is dropped.
+fn related(answer: &mut Answer, items: &[Item], shown: &[&str]) {
+    let mut haystack = shown.join("\n");
     for item in items {
         match item {
             Item::User(t) | Item::Assistant(t) => haystack.push_str(t),
@@ -1077,7 +1084,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             failure.notice(env).or_else(general).map(|message| json!({"systemMessage": message}).to_string())
         }
         Ok(mut answer) => {
-            related(&mut answer, items, &current_diff.text);
+            related(&mut answer, items, &[&question, &ledger_text, &current_diff.file_lines, &current_diff.text]);
             let advice = answer.render();
             store.record_call(&session, kind, round, "answered", millis);
             match &consult_kind {
@@ -1221,6 +1228,15 @@ mod tests {
         let changed = capture_diff(bytes.as_slice()).unwrap();
         assert_eq!(changed.text, captured.text);
         assert_ne!(changed.hash, captured.hash);
+    }
+
+    #[test]
+    fn a_cut_diff_names_each_file_and_no_line_of_a_file_does() {
+        let text = "+diff --git a/quoted b/quoted\n".repeat(packet::DIFF_CAP_CHARS / 20);
+        let part = |name: &str| format!("diff --git a/{name} b/{name}\nindex 1..2\n\n{text}");
+        let captured = collect_sections([part("first"), part("middle"), part("last")].concat().as_bytes(), None).unwrap();
+        assert!(!captured.text.contains("a/middle"));
+        assert_eq!(captured.file_lines, "diff --git a/first b/first\ndiff --git a/middle b/middle\ndiff --git a/last b/last\n");
     }
 
     #[test]

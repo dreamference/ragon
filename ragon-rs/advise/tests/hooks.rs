@@ -546,7 +546,6 @@ fn accept_and_unsure_do_not_block() {
 }
 
 #[test]
-#[ignore = "bug #6174"]
 fn revise_on_a_ledger_file_still_blocks() {
     let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
     let b = session_box(&stub);
@@ -563,7 +562,6 @@ fn revise_on_a_ledger_file_still_blocks() {
 }
 
 #[test]
-#[ignore = "bug #6174"]
 fn revise_on_a_file_in_the_clipped_diff_still_blocks() {
     let file = "middle.txt";
     let stub = Stub::start(Mode::Normal, vec![ADVICE.replace("src/parser.py", file)]);
@@ -589,6 +587,19 @@ fn revise_on_a_file_in_the_clipped_diff_still_blocks() {
     let value: Value = serde_json::from_str(&block).unwrap();
     assert_eq!(value["decision"], "block");
     assert!(value["reason"].as_str().unwrap().contains("middle.txt:12"));
+}
+
+/// The second question quotes the first advice, so a file that only the advice named was shown again.
+#[test]
+fn a_finding_on_a_file_that_the_earlier_advice_named_is_passed_on() {
+    let first = ADVICE.replace("return early when the input is empty", "read conf/limits.toml");
+    let stub = Stub::start(Mode::Normal, vec![first, ADVICE.replace("src/parser.py", "conf/limits.toml")]);
+    let mut b = session_box(&stub);
+    ample_limits(&mut b);
+    assert!(stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false)).contains("read conf/limits.toml"));
+    let second = hook(&b, Event::PostToolUse, &failing_rollout(4), false);
+    assert!(packets(&stub)[1].1.contains("read conf/limits.toml"));
+    assert!(stuck_ok(&second).contains("conf/limits.toml:12"));
 }
 
 #[test]
