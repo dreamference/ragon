@@ -768,9 +768,7 @@ class AdminAccounts:
     def _user_remove(self, store: AccountsStore, admin: str, name: str) -> dict[str, Any]:
         user = self._active_person(store, name)
         out = AccountLifecycle(store).remove(user["username"], admin)
-        kept = ""
-        if self.groups_path.exists():
-            kept = AccountsGroups(self.groups_path).forget_removed(out["name"])
+        kept = AccountsGroups(self.groups_path).forget_removed(out["name"])
         return {
             "summary": out["message"] + kept,
             "fields": {"name": out["name"], "keptUntil": out["keptUntil"]},
@@ -780,13 +778,10 @@ class AdminAccounts:
         out = AccountLifecycle(store).purge_after_step_up(name, admin)
         username = out["name"]
         kept = ""
-        if (
-            self.groups_path.exists()
-            and not store.db.execute(
-                "SELECT 1 FROM users WHERE username_lower = ? AND removed IS NULL",
-                (username.lower(),),
-            ).fetchone()
-        ):
+        if not store.db.execute(
+            "SELECT 1 FROM users WHERE username_lower = ? AND removed IS NULL",
+            (username.lower(),),
+        ).fetchone():
             kept = AccountsGroups(self.groups_path).forget_removed(username)
         return {
             "summary": out["message"] + kept,

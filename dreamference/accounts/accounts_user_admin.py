@@ -107,7 +107,7 @@ class AccountsUserAdmin:
         if action == REMOVE:
             out = AccountLifecycle(self.store).remove(name, admin)
             groups = self.store.path.with_name(GROUPS_FILE)
-            kept = AccountsGroups(groups).forget_removed(name) if groups.exists() else ""
+            kept = AccountsGroups(groups).forget_removed(name)
             return {"message": out["message"] + kept}
         role = ROLE_ADMIN if action == PROMOTE else ROLE_USER
         self.store.set_role(name, role)

@@ -260,10 +260,14 @@ class AccountsGroups:
             username: The user name.
 
         Returns:
-            str: Empty, or the sentence to add to the removal's message when nothing was cleared.
+            str: Empty (also without a groups file), or the sentence to add to the removal's message
+                when nothing was cleared.
         """
         try:
+            self._path.stat()  # not exists(): from Python 3.14 on it hides a refused lookup
             self.forget_user(username)
+        except FileNotFoundError:
+            return ""
         except (OSError, AccountsError):
             return TEXT["kept"].format(name=username)
         return ""
