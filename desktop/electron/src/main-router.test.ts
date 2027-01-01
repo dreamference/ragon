@@ -1372,6 +1372,7 @@ const cases = {
   "send-queue/join": () => [{ id: queued.id, chat: thread }, value(null)],
   "send-queue/settle": () => [{ id: queued.id }, value({ back: [], unsure: false })],
   "send-queue/take": () => [{}, value([])],
+  "send-queue/restore": () => [{ ids: [queued.id], page: 0, done: false }, value([])],
   "worktree/handoff": (f) => {
     const { checkout, root } = worktreeFixture(f);
     f.prefs.write({ worktreeThreads: { [thread]: { checkout, location: "local" } } });

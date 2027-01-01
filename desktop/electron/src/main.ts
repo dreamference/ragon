@@ -1503,6 +1503,7 @@ export function createMessageHandler({
       case "send-queue/join":
       case "send-queue/settle":
       case "send-queue/take":
+      case "send-queue/restore":
         return hub.sends.handle(String(own.webContents.id), message, hasMessage);
       case "worktree/reservation": {
         const previous = message.reservation ? checkoutReservations.get(message.reservation) : undefined;

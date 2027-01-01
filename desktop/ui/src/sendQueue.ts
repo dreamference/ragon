@@ -75,6 +75,7 @@ export interface Port {
   join(id: string, chat: string): Promise<void>;
   settle(id: string, outcome: { error?: string | null }): Promise<Settled | null>;
   take(): Promise<ReturnedMessage[] | null>;
+  restore(ids: string[], page: number, done: boolean): Promise<string[] | null>;
 }
 
 /** What the page says about its messages. */
@@ -136,7 +137,8 @@ export class AppSendQueue<M> implements Sends<M> {
       const settled = await port.settle(id, failed ? { error: kind.reason(failed.error) } : {});
       if (!settled) throw new Error("the app's queue did not answer");
       if (settled.unsure) kind.unsure(message);
-      this.back(settled.back);
+      // Without an answer to this the app keeps them, for the window's next page.
+      await this.back(settled.back).catch(() => undefined);
     } catch {
       this.mine.delete(id);
       // One that was sent is settled in any case.
@@ -152,15 +154,24 @@ export class AppSendQueue<M> implements Sends<M> {
 
   /** Takes what came back for this window since. */
   async take(): Promise<void> {
-    this.back(await this.port.take() ?? []);
+    await this.back(await this.port.take() ?? []);
   }
 
-  private back(returned: ReturnedMessage[]): void {
+  /**
+   * The app keeps them until they are here. By now the composer may be in another window, or this may be the page before: it says which
+   * are still this page's. Nothing is waited for between its answer and `giveBack`.
+   */
+  private async back(offered: ReturnedMessage[]): Promise<void> {
+    if (!offered.length) return;
+    const [{ page }] = offered;
+    const ids = await this.port.restore(offered.map(({ id }) => id), page, false) ?? [];
+    const returned = offered.filter(({ id }) => ids.includes(id));
     if (!returned.length) return;
     this.kind.giveBack(returned.map((one) => {
       const own = this.mine.get(one.id);
       this.mine.delete(one.id);
       return { message: own ?? this.kind.unpack(one), error: this.kind.error(one.error) };
     }));
+    await this.port.restore(ids, page, true);
   }
 }
