@@ -1252,7 +1252,10 @@ async fn unbind_signal(identity: &str, owner: Option<&str>, gate: &str, codex_ho
         if let Some(owner) = owner {
             writeln!(
                 io.out,
-                "Accounts are disabled. Temporarily enable accounts on the node ([accounts] enabled = true or DREAMFERENCE_ACCOUNTS_ENABLED=1), then sign in as {owner} and retry `ragon signal remove`."
+                "Accounts are disabled. On the node, set [accounts] enabled = true in \
+                 ~/.config/dreamference/config.toml, run `ragon-admin server start`, then sign in as {owner} and retry `ragon signal remove`. \
+                 A non-empty DREAMFERENCE_ACCOUNTS_ENABLED in the server start environment overrides the file. Set it to 1 there to enable accounts. \
+                 After removal, you can restore the previous setting and run `ragon-admin server start` again."
             )?;
             return Ok(Outcome::done(1));
         }
