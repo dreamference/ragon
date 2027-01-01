@@ -562,7 +562,7 @@ def test_tests_cannot_reach_the_user_systemd():
         subprocess.run(["systemd-run", "--user", "--scope", "true"])
 
 
-def test_only_the_web_service_test_may_start_a_user_manager_of_its_own():
+def test_only_two_test_files_may_start_a_user_manager_of_their_own():
     import conftest
 
     def asked(name, argv):
@@ -576,12 +576,35 @@ def test_only_the_web_service_test_may_start_a_user_manager_of_its_own():
     ]
     file = "test_web_user_service.py"
     assert asked(file, own)
+    assert asked("test_code_index_scope.py", own)
     assert not asked("test_other.py", own)
     assert not asked(file, [*own, "extra"])
     assert not asked(file, [*own[:6], "XDG_RUNTIME_DIR=/run/user/1000", *own[7:]])
     assert not asked(file, [*own[:8], "/bin/sh", *own[9:]])
     assert not asked(file, " ".join(own))
     assert not asked(file, ["systemctl", "--user", "stop", "ragon-index-*"])
+
+
+def test_a_test_may_stop_index_scopes_only_in_a_user_manager_of_its_own(monkeypatch):
+    import conftest
+
+    def asked(name, argv, env):
+        request = SimpleNamespace(node=SimpleNamespace(path=Path(name)))
+        return conftest._stops_own_index_scopes(request, argv, env)
+
+    file = "test_code_index_scope.py"
+    stop = ["systemctl", "--user", "stop", "ragon-index-*"]
+    own = {"XDG_RUNTIME_DIR": "/tmp/rws-ab12_x"}
+    assert asked(file, stop, own)
+    assert not asked("test_code_index.py", stop, own)
+    assert not asked(file, [*stop[:3], "ragon-web.service"], own)
+    assert not asked(file, " ".join(stop), own)
+    assert not asked(file, stop, {})
+    assert not asked(file, stop, {"XDG_RUNTIME_DIR": "/run/user/1000"})
+    assert not asked(file, stop, {**own, "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1/bus"})
+    # Without an environment of its own the command gets the test's.
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1000")
+    assert not asked(file, stop, None)
 
 
 def _setup_fixture_indexer(tmp_path, monkeypatch):

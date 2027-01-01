@@ -719,6 +719,7 @@ def _refuse_real_docker(monkeypatch, request):
                 Path(str(program)).name in ("systemctl", "systemd-run")
                 and _changes_systemd(argv)
                 and not _throwaway_user_manager(request, argv)
+                and not _stops_own_index_scopes(request, argv, kwargs.get("env"))
             ):
                 raise AssertionError(
                     f"a test tried to run a real systemd command: {argv!r}; mock it"
@@ -3147,7 +3148,7 @@ def _changes_systemd(argv) -> bool:
     return bool(verbs) and verbs[0] not in READ_ONLY_SYSTEMCTL
 
 
-# The two systemd commands a test may run. tests/test_web_user_service.py starts a user manager of its
+# The systemd commands a test may run. Each file of USER_MANAGERS starts a user manager of its
 # own, in a scope that ends with it. The words name no unit of the machine's, and the manager's
 # runtime folder is one the test made.
 USER_MANAGER_SCOPE: tuple = (
@@ -3168,6 +3169,7 @@ APART_MANAGER_SCOPE: tuple = (
 )
 USER_MANAGERS: dict = {
     "test_web_user_service.py": USER_MANAGER_SCOPE,
+    "test_code_index_scope.py": USER_MANAGER_SCOPE,
     "test_accounts_service_unit.py": APART_MANAGER_SCOPE,
 }
 
@@ -3180,6 +3182,27 @@ def _throwaway_user_manager(request, argv) -> bool:
         return False
     return len(argv) == len(allowed) and all(
         re.fullmatch(pattern, str(word)) for pattern, word in zip(allowed, argv, strict=True)
+    )
+
+
+# What `server start` runs before a model load (VLLMServerManager._stop_index_scopes).
+STOP_INDEX_SCOPES: tuple = ("systemctl", "--user", "stop", "ragon-index-*")
+
+
+def _stops_own_index_scopes(request, argv, env) -> bool:
+    """Whether the command stops index scopes of the user manager the test itself started.
+
+    `systemctl --user` asks the manager of XDG_RUNTIME_DIR, and a session bus address would win.
+    """
+    import re
+
+    asked = os.environ if env is None else env
+    return (
+        request.node.path.name == "test_code_index_scope.py"
+        and isinstance(argv, (list, tuple))
+        and tuple(argv) == STOP_INDEX_SCOPES
+        and bool(re.fullmatch(r"/tmp/rws-[A-Za-z0-9_]+", str(asked.get("XDG_RUNTIME_DIR", ""))))
+        and "DBUS_SESSION_BUS_ADDRESS" not in asked
     )
 
 

@@ -1079,6 +1079,19 @@ jobs:
             export RAGON_REQUIRE_INDEXERS=1
           fi
           ~/.cargo/bin/cargo test --release --locked
+      # Tracker #7165: a model load ends the real index scopes before the load goes on, and the
+      # morning report counts the runs that left an index. A process enters a scope only from its
+      # own user manager's tree, so pytest is started there.
+      - name: Test the code index scopes and the morning report
+        if: runner.os == 'Linux'
+        run: |
+          set -o pipefail
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          RAGON_TEST_CODE_BINARY="$bin/ragon-code" systemd-run --user --scope --quiet \
+            python -m pytest -q -rs tests/test_code_index_scope.py 2>&1 | tee "$RUNNER_TEMP/code-index-scope.log"
+          grep -q '^2 passed in ' "$RUNNER_TEMP/code-index-scope.log" || { echo "::error::not both code index scope cases passed"; exit 1; }
       # Use the pinned, checksum-verified PDFium from Build ragon. That build can succeed
       # even if the runtime download fails, so verify the install stamp before testing. The
       # model-backed retrieval cases use the release build's pinned model, and the scanned pages its

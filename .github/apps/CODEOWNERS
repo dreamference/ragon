@@ -3843,3 +3843,5 @@
 /runs/5571.sh @dreamference/release
 /runs/5125.sh                                   @dreamference/quality
 /runs/6601.ps1                                  @dreamference/agent
+/tests/test_code_index_scope.py @dreamference/code-index
+/runs/7165.sh @dreamference/code-index
