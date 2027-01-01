@@ -488,7 +488,6 @@ def no_docker(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(empty))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7100: Windows adapter ignores PATH")
 def test_windows_docker_adapter_respects_the_absent_client(box, no_docker):
     script = box.docker.root / "bin" / "docker"
     run = _through_python(subprocess.run, script)

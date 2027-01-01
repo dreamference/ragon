@@ -7,6 +7,7 @@ and reads back the exact commands they issued. `exec` runs its command only when
 `FAKE_DOCKER_SERVER_PORT` names the port where a stand-in for the container's server (8000) listens.
 """
 
+import errno
 import json
 import os
 import pathlib
@@ -144,6 +145,18 @@ def _through_python(real, script: pathlib.Path):
 
     def call(argv, *args, **kwargs):
         if isinstance(argv, (list, tuple)) and argv and argv[0] == "docker":
+            environment = kwargs.get("env")
+            if environment is None:
+                environment = os.environ
+            search_path = environment.get("PATH", "").split(os.pathsep)
+            script_dir = os.path.normcase(os.path.abspath(script.parent))
+            if not any(
+                os.path.normcase(os.path.abspath(entry)) == script_dir
+                for entry in search_path
+                if entry
+            ):
+                # A fixture that removes FakeDocker must never reach an installed Docker.
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), argv[0])
             argv = [sys.executable, str(script), *argv[1:]]
         return real(argv, *args, **kwargs)
 
