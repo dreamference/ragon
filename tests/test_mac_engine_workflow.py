@@ -445,3 +445,17 @@ def test_the_engine_build_comment_sits_beside_the_engine_build():
     build = next(i for i, line in enumerate(lines) if "name: Build and pack the engine" in line)
     assert lines[build - 1].lstrip().startswith("#")
     assert "Builds the Metal ragon-serve" in "\n".join(lines[build - 3 : build])
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug #6885: the flag check fetches only Linux engine sources"
+)
+def test_engine_flags_workflow_fetches_both_native_release_pins():
+    steps = load("engine-flags.yml")["jobs"]["engine-flags"]["steps"]
+    fetch = next(
+        s["run"]
+        for s in steps
+        if s.get("name") == "Fetch the source used by each pinned server image"
+    )
+    assert ".github/release-engine-macos.json" in fetch
+    assert ".github/release-engine-windows.json" in fetch
