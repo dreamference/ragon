@@ -267,7 +267,6 @@ def test_unrepresentable_legacy_key_marks_key_inventory_unavailable(
     assert "node.user.keys" not in AdminAccounts(primary_env.home).lists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5268: damaged groups hide every Admin picker")
 def test_damaged_groups_hide_only_the_group_picker(primary_env: PrimaryAccountsEnv) -> None:
     """Independent account picks and device stop still work with damaged groups."""
     store = primary_env.open_store()

@@ -209,11 +209,14 @@ class AdminAccounts:
                 "node.user.invites": [
                     row["id"] for row in self._read_invites(store.db) if self._valid_pick(row["id"])
                 ],
-                "node.group.list": self._group_names(),
                 "node.user.devices": self._device_picks(store, users),
                 "node.user.sessions": self._session_picks(store, users),
                 "node.user.channels": self._channel_picks(store.db, users),
             }
+            try:
+                out["node.group.list"] = self._group_names()
+            except (OSError, AccountsError):
+                pass
             try:
                 keys = store.regular_key_inventory()
                 out["node.user.keys"] = [f"{row['user_id']}:{row['key_ref']}" for row in keys]
