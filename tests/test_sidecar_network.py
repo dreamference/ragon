@@ -240,3 +240,24 @@ def test_a_container_docker_cannot_inspect_has_no_other_networks_and_no_publishe
     docker(failing={("docker", "inspect"): "No such object"})
     assert SearxngSidecar.extra_networks() == []
     assert SearxngSidecar.published_address() == ""
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4726: a missing Docker client is not handled")
+def test_a_machine_without_a_docker_client_publishes_no_search(monkeypatch):
+    def missing(argv, **_kwargs):
+        raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+    monkeypatch.setattr("dreamference.chat.searxng_sidecar.subprocess.run", missing)
+    assert SearxngSidecar.published_address() == ""
+    assert SearxngSidecar.follow_bind_address()
+
+
+def test_a_docker_client_that_may_not_run_is_still_an_error(monkeypatch):
+    """Only a missing client means no container: any other fault leaves the port unknown."""
+
+    def refused(argv, **_kwargs):
+        raise PermissionError(13, "Permission denied", argv[0])
+
+    monkeypatch.setattr("dreamference.chat.searxng_sidecar.subprocess.run", refused)
+    with pytest.raises(PermissionError):
+        SearxngSidecar.published_address()
