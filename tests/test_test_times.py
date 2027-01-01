@@ -22,7 +22,7 @@ CASES = (
 )
 
 
-def run_case(tmp_path, script, args, names, scenario):
+def run_case(tmp_path, script, args, names, scenario, *, retry_error="assertion"):
     """Run a fixture suite and verify that the published data is strictly bounded."""
     selected = (
         names[:6] if scenario == "six-red" else names[:2] if scenario == "mixed" else names[:1]
@@ -59,10 +59,11 @@ def run_case(tmp_path, script, args, names, scenario):
     completed = subprocess.run(
         [*command, "--", *args], cwd=tmp_path, capture_output=True, check=False, timeout=90
     )
-    assert b"private-fixture-value" not in completed.stdout + completed.stderr
     assert record.is_file(), completed.returncode
     raw = record.read_text()
-    assert "private-fixture-value" not in raw
+    for value in ("private-fixture-value", "private-environment-value"):
+        assert value.encode() not in completed.stdout + completed.stderr
+        assert value not in raw
     data = json.loads(raw)
     assert set(data) == {"times", "retries"}
     by_name = {row["test"]: row for row in data["times"]}
@@ -79,7 +80,7 @@ def run_case(tmp_path, script, args, names, scenario):
         assert retry["issue"] == 123
         assert retry["try"] == 2
         assert retry["machine"] == "alpha"
-        assert retry["error"] == "assertion"
+        assert retry["error"] == retry_error
     return completed.returncode, by_name, data["retries"]
 
 
@@ -126,3 +127,81 @@ def test_pytest_release_cases(tmp_path, scenario, expected, retries):
     names = [f"test_fixture.py::test_{name}" for name, _, _ in cases]
     result = run_case(tmp_path, SCRIPT, ["test_fixture.py"], names, scenario)
     check_case(tmp_path, names, scenario, expected, retries, result)
+
+
+def test_two_failing_parameters_cannot_share_one_retry(tmp_path):
+    (tmp_path / "test_fixture.py").write_text(
+        """from pathlib import Path
+import pytest
+
+@pytest.mark.parametrize("value", ["example_a", "example_b"])
+def test_case(value):
+    marker = Path(value)
+    before = marker.exists()
+    with marker.open("a") as out:
+        out.write("x")
+    assert before
+"""
+    )
+    name = "test_fixture.py::test_case"
+    status, times, retries = run_case(tmp_path, SCRIPT, ["test_fixture.py"], [name], "flaky")
+    assert status == 1
+    assert times[name]["result"] == "red"
+    assert times[name]["tries"] == 1
+    assert not retries
+    assert [(tmp_path / name).read_text() for name in ("example_a", "example_b")] == ["x", "x"]
+
+
+def test_pytest_retry_that_collects_nothing_stays_red(tmp_path):
+    (tmp_path / "test_fixture.py").write_text(
+        """from pathlib import Path
+
+marker = Path("started")
+if not marker.exists():
+    def test_case():
+        marker.touch()
+        assert False
+"""
+    )
+    name = "test_fixture.py::test_case"
+    status, times, retries = run_case(
+        tmp_path, SCRIPT, ["test_fixture.py"], [name], "flaky", retry_error="crash"
+    )
+    assert status == 1
+    assert times[name]["result"] == retries[0]["result"] == "red"
+    assert times[name]["tries"] == 2
+    assert len(retries) == 1
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import os\ndef test_case():\n    os._exit(0)\n",
+        "raise RuntimeError('private-fixture-value')\n",
+        "",
+    ],
+    ids=("crash", "collection-error", "empty"),
+)
+def test_incomplete_pytest_run_stays_red(tmp_path, source):
+    (tmp_path / "test_fixture.py").write_text(source)
+    status, _, retries = run_case(tmp_path, SCRIPT, ["test_fixture.py"], [], "unlisted")
+    assert status == 1
+    assert not retries
+
+
+def test_retry_does_not_publish_environment_secret(tmp_path, monkeypatch):
+    monkeypatch.setenv("EXAMPLE_SECRET", "private-environment-value")
+    (tmp_path / "test_fixture.py").write_text(
+        """import os
+
+def test_case():
+    private = os.environ["EXAMPLE_SECRET"]
+    print(private)
+    assert False, private
+"""
+    )
+    name = "test_fixture.py::test_case"
+    status, times, retries = run_case(tmp_path, SCRIPT, ["test_fixture.py"], [name], "always-red")
+    assert status == 1
+    assert times[name]["result"] == retries[0]["result"] == "red"
+    assert len(retries) == 1

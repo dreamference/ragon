@@ -68,7 +68,53 @@ SEPARATOR: Final = "--"
 DOCS: Final = "--doc"
 CARGO: Final = "cargo"
 VITEST: Final = "vitest"
-LIBTEST_FLAGS: Final = frozenset({"--ignored", "--include-ignored", "--nocapture", "--show-output"})
+SKIP_FILTER: Final = "--skip"
+EXACT_FILTER: Final = "--exact"
+TEST_THREADS: Final = "--test-threads"
+CARGO_SWITCHES: Final = frozenset(
+    {
+        "--release",
+        "--locked",
+        "--offline",
+        "--frozen",
+        "--workspace",
+        "--all",
+        "--all-features",
+        "--no-default-features",
+        "--lib",
+        "--bins",
+        "--examples",
+        "--tests",
+        "--benches",
+        "--all-targets",
+        DOCS,
+        "--keep-going",
+        "--quiet",
+        "-q",
+        "--verbose",
+        "-v",
+        "-vv",
+    }
+)
+CARGO_OPTIONS: Final = frozenset(
+    {
+        "--package",
+        "-p",
+        "--bin",
+        "--example",
+        "--test",
+        "--bench",
+        "--exclude",
+        "--manifest-path",
+        "--features",
+        "-F",
+        "--profile",
+        "--target",
+        "--target-dir",
+        "--color",
+        "--config",
+    }
+)
 
 NATIVE_TARGET: Final = re.compile(
     r"--(?:lib|bins?|examples?|tests?|benches|bench|all-targets)(?:=|$)"
@@ -204,9 +250,56 @@ def _list_tests(command: list[str], cwd: Path) -> list[str]:
     ]
 
 
-def _doc_inventory(command: list[str]) -> list[BuildCase]:
+def _cargo_selection(args: list[str]) -> tuple[list[str], list[str]]:
+    build, filters = [], []
+    options = iter(args)
+    for arg in options:
+        flag, equals, _ = arg.partition("=")
+        if flag in CARGO_OPTIONS and not equals:
+            value = next(options, "")
+            if not value or value.startswith("-"):
+                raise ValueError("A Cargo option needs a value.")
+            build.extend((arg, value))
+        elif arg in CARGO_SWITCHES or flag in CARGO_OPTIONS or re.fullmatch(r"-(?:p|F).+", arg):
+            build.append(arg)
+        elif arg.startswith("-"):
+            raise ValueError("Unsupported Cargo option.")
+        elif filters:
+            raise ValueError("Only one filter is allowed before the Cargo separator.")
+        else:
+            filters.append(arg)
+    return build, filters
+
+
+def _libtest_selection(args: list[str]) -> tuple[list[str], list[str]]:
+    selectors, modes = [], []
+    options = iter(args)
+    for arg in options:
+        flag, equals, value = arg.partition("=")
+        if flag == SKIP_FILTER and not equals:
+            value = next(options, "")
+            if not value or value.startswith("-"):
+                raise ValueError("The libtest skip option needs a value.")
+            selectors.extend((arg, value))
+        elif arg == EXACT_FILTER or flag == SKIP_FILTER or not arg.startswith("-"):
+            selectors.append(arg)
+        elif arg in ("--ignored", "--include-ignored"):
+            modes.append(arg)
+        elif flag == TEST_THREADS:
+            if not equals:
+                value = next(options, "")
+            if not re.fullmatch(r"[1-9]\d*", value):
+                raise ValueError("The libtest thread count must be positive.")
+            modes.append(f"--test-threads={value}")
+        elif arg not in ("--nocapture", "--show-output", "--no-capture"):
+            raise ValueError("Unsupported libtest option.")
+        # Keep test output captured so it cannot interrupt libtest's result line.
+    return selectors, modes
+
+
+def _doc_inventory(command: list[str], selectors: list[str]) -> list[BuildCase]:
     inventory = []
-    for case in _list_tests(command, Path.cwd()):
+    for case in _list_tests([*command, *selectors], Path.cwd()):
         match = DOC_CASE.fullmatch(case)
         if match is None:
             raise ValueError("unrecognized Rust doctest name")
@@ -226,7 +319,9 @@ def _doc_inventory(command: list[str]) -> list[BuildCase]:
     return inventory
 
 
-def _native_inventory(command: list[str], flags: list[str]) -> tuple[list[BuildCase], bool]:
+def _native_inventory(
+    command: list[str], selectors: list[str], modes: list[str]
+) -> tuple[list[BuildCase], bool]:
     built = _process([*command, "--no-run", "--message-format=json"])
     if built.returncode:
         raise ValueError("Rust test build failed")
@@ -239,12 +334,14 @@ def _native_inventory(command: list[str], flags: list[str]) -> tuple[list[BuildC
         target = artifact["target"]
         has_docs |= target["doctest"]
         if executable := artifact["executable"]:
-            source = _relative(target["src_path"])
-            cwd = Path(artifact["manifest_path"]).parent
-            invocation = [executable, *flags]
+            cwd = Path(artifact["manifest_path"]).resolve().parent
+            source_path = Path(target["src_path"]).resolve()
+            root = Path.cwd() if source_path.is_relative_to(Path.cwd()) else cwd
+            source = source_path.relative_to(root).as_posix()
+            invocation = [executable, *modes]
             inventory.extend(
                 (f"{source}::{name}", invocation, name, cwd)
-                for name in _list_tests(invocation, cwd)
+                for name in _list_tests([*invocation, *selectors], cwd)
             )
     return inventory, has_docs
 
@@ -252,13 +349,15 @@ def _native_inventory(command: list[str], flags: list[str]) -> tuple[list[BuildC
 def _rust_case(spec: BuildCase) -> tuple[Case, bool]:
     source, command, name, cwd = spec
     start = time.monotonic()
-    invocation = command if command[0] == CARGO else [*command, "--exact", name]
+    invocation = command if command[0] == CARGO else [*command, EXACT_FILTER, name]
     process = _process(invocation, cwd=cwd)
     elapsed = time.monotonic() - start
+    result_line = re.compile(
+        rf"test {re.escape(name)}(?: - (?:should panic|compile(?: fail)?))?"
+        r" \.\.\. (ok|ignored|FAILED)(?:,.*)?"
+    )
     matches = [
-        line.removeprefix(f"test {name} ... ").partition(",")[0]
-        for line in process.stdout.splitlines()
-        if line.startswith(f"test {name} ... ")
+        match[1] for line in process.stdout.splitlines() if (match := result_line.fullmatch(line))
     ]
     match matches, process.returncode:
         case ["ok"], 0:
@@ -283,21 +382,18 @@ class RustRunner:
         split = (
             self.selection.index(SEPARATOR) if SEPARATOR in self.selection else len(self.selection)
         )
-        cargo_flags = self.selection[:split]
-        test_flags = self.selection[split + 1 :]
-        if any(arg.startswith(("--message-format", "--no-run")) for arg in cargo_flags):
-            raise ValueError("unsupported Cargo selector")
-        if not all(
-            arg in LIBTEST_FLAGS or re.fullmatch(r"--test-threads=[1-9]\d*", arg)
-            for arg in test_flags
-        ):
-            raise ValueError("unsupported libtest flags")
+        try:
+            cargo_flags, filters = _cargo_selection(self.selection[:split])
+            selectors, modes = _libtest_selection([*filters, *self.selection[split + 1 :]])
+        except ValueError as error:
+            sys.stderr.write(f"{error}\n")
+            raise
         command = [CARGO, "test", "--jobs", "1", *cargo_flags]
         if DOCS in cargo_flags:
-            return _doc_inventory([*command, SEPARATOR, *test_flags])
-        items, has_docs = _native_inventory(command, test_flags)
+            return _doc_inventory([*command, SEPARATOR, *modes], selectors)
+        items, has_docs = _native_inventory(command, selectors, modes)
         if has_docs and not any(NATIVE_TARGET.match(arg) for arg in cargo_flags):
-            items.extend(_doc_inventory([*command, DOCS, SEPARATOR, *test_flags]))
+            items.extend(_doc_inventory([*command, DOCS, SEPARATOR, *modes], selectors))
         return items
 
     def __call__(self, case: Case | None) -> Batch:
