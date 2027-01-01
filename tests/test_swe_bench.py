@@ -7028,11 +7028,13 @@ def test_merged_shards_link_scratch_without_the_symlink_privilege(
 
     junctions: list[tuple[Path, Path]] = []
     if sys.platform != "win32":
-        monkeypatch.setattr(
-            link_module,
-            "_junction",
-            lambda source, link: (junctions.append((source, link)), shutil.copytree(source, link)),
-        )
+
+        def fake_junction(source, link):
+            # A staged merge moves the run directory together with its scratch tree.
+            junctions.append((source, link.relative_to(link.parent.parent)))
+            shutil.copytree(source, link)
+
+        monkeypatch.setattr(link_module, "_junction", fake_junction)
 
     assert run(bench, name="s1", shard="1/2") == 0
     assert run(bench, name="s2", shard="2/2") == 0
@@ -7049,7 +7051,8 @@ def test_merged_shards_link_scratch_without_the_symlink_privilege(
             assert link_module.is_junction(linked)
             assert linked.resolve() == expected.resolve()
         else:
-            assert (expected.resolve(), linked) in junctions
+            assert (expected.resolve(), linked.relative_to(merged.directory)) in junctions
+            assert linked.is_dir()
     assert (
         SweBenchReport.summary(merged)["resolved"]
         == SweBenchReport.summary(s1)["resolved"] + SweBenchReport.summary(s2)["resolved"]

@@ -200,7 +200,6 @@ def test_a_merge_that_leaves_out_a_shard_of_the_list_says_so(capsys):
     assert "Shard(s) 3 of 3 are not in the merge" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6857: failed merges publish partial runs")
 def test_a_failed_merge_leaves_no_run_and_can_be_retried(monkeypatch):
     first = shard("a", ["i1"], index=1)
     shard("b", ["i2"], index=2)

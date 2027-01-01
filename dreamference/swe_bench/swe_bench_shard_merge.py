@@ -18,7 +18,9 @@ directory first.
 
 import json
 import shutil
+import tempfile
 from collections import Counter
+from pathlib import Path
 from typing import Any, Final
 
 from dreamference.link_or_copy import is_link, link_or_copy
@@ -79,20 +81,27 @@ class SweBenchShardMerge:
             print(f"⚠️  {note}")  # noqa: T201 — swe-bench merge's console output
         target = SweBenchRunStore(name)
         merged = cls.manifest(name, stores, manifests)
-        target.write_manifest(merged)
-        for store in stores:
-            cls.copy_files(store, target)
-        target.predictions_path.write_text(
-            "".join(
-                json.dumps(prediction) + "\n"
-                for store in stores
-                for prediction in store.predictions()
+        # Keep the stage on the same filesystem and its manifest out of the run listing.
+        with tempfile.TemporaryDirectory(prefix=".merge-", dir=target.directory.parent) as temp:
+            staged = SweBenchRunStore(name)
+            staged.directory = Path(temp) / name
+            staged.write_manifest(merged)
+            for store in stores:
+                cls.copy_files(store, staged)
+            staged.predictions_path.write_text(
+                "".join(
+                    json.dumps(prediction) + "\n"
+                    for store in stores
+                    for prediction in store.predictions()
+                )
             )
-        )
-        cls.join_gate_records(stores, target)
-        for variant, record in gradings.items():
-            record[FORM_KEY] = SweBenchForm.of({}, merged)
-            target.write_grading(1, record, variant)
+            cls.join_gate_records(stores, staged)
+            for variant, record in gradings.items():
+                record[FORM_KEY] = SweBenchForm.of({}, merged)
+                staged.write_grading(1, record, variant)
+            if target.directory.exists() or target.directory.is_symlink():
+                raise FileExistsError(target.directory)
+            staged.directory.rename(target.directory)
         instances = sum(len(manifest.get("instances", [])) for manifest in manifests)
         print(  # noqa: T201 — swe-bench merge's console output
             f"✅ {name}: {len(stores)} shard(s), {instances} instance(s), {len(target.predictions())} prediction(s); "
@@ -147,7 +156,8 @@ class SweBenchShardMerge:
         """
         if not RUN_NAME.fullmatch(name):
             return f"{name!r} is not a run's name (letters, digits, '.', '_' and '-')."
-        if SweBenchRunStore(name).manifest() is not None or name in runs:
+        target = SweBenchRunStore(name).directory
+        if target.exists() or target.is_symlink() or name in runs:
             return f"a run named {name} exists already."
         if len(set(runs)) != len(runs) or len(runs) < MIN_RUNS:
             return "name two or more different runs."
