@@ -191,6 +191,22 @@ describe("T15 shared renderer", () => {
   });
 });
 
+it.fails.each([null, "outside-the-inventory"])("bug #4231: Admin reports an unknown primary (%s)", async primary => {
+  const transport = await connectAdmin(async ({ type }) => type === "admin/nodes"
+    ? { status: 200, body: { primary, nodes: [{ id: "n", name: "Node One" }] } }
+    : { status: 200, body: { actions: {} } }, false);
+  const props = { node: transport.nodes[0], session: admin, transport, openJob: noop };
+  const dashboard = render(h(AdminPage, { ...props, area: "dashboard" }));
+  const nodes = render(h(AdminPage, { ...props, area: "nodes" }));
+  const audit = render(h(AdminPage, { ...props, area: "audit" }));
+
+  expect(dashboard).toContain("Node One");
+  expect.soft(dashboard).not.toContain("<span>Primary ·");
+  expect.soft(nodes).toContain("does not say which node is the primary");
+  expect.soft(audit).toContain("does not say which node is the primary");
+  expect.soft(audit).not.toContain('data-admin-control="audit.search"');
+});
+
 describe("A21 audit area wiring", () => {
   const transport = mockPrimary();
   const node = transport.nodes[0];
