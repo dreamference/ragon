@@ -7,7 +7,12 @@ start_run 6295 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 require_linux
 prepare_run_python
 cd "$RUN_REPO"
-run_pytest 46 \
+run_pytest 53 \
+    tests/test_accounts_thread_move.py::test_retry_after_database_replacement_preserves_later_work \
+    tests/test_accounts_thread_move.py::test_legacy_restore_preserves_recipient_edit \
+    tests/test_accounts_thread_move.py::test_stopped_restore_preserves_hidden_rowid \
+    tests/test_accounts_thread_move.py::test_restore_recovers_hot_journal_of_retry \
+    tests/test_accounts_thread_move.py::test_rows_only_stopped_manifest_explains_manual_recovery \
     tests/test_accounts_thread_move.py::test_restore_refuses_without_writing_when_home_or_root_changed_since_move \
     tests/test_accounts_thread_move.py::test_a_stopped_restore_and_a_record_without_after_can_still_be_restored \
     tests/test_accounts_thread_move.py::test_restore_preserves_same_count_edits \

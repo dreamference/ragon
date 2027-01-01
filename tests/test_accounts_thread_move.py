@@ -1022,7 +1022,6 @@ def test_move_preserves_unicode_line_separators_in_index_files(tmp_path):
         assert all(json.loads(one)["session_id"] for one in lines)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6295: a restore compares counts and rows, not files")
 def test_restore_accepts_legacy_unicode_index_counts(tmp_path):
     home, root = _home(tmp_path), tmp_path / "root"
     AccountsThreadMove.prepare_root(home, root, "7")
@@ -1206,7 +1205,8 @@ def test_a_manifest_without_the_archived_rollouts_can_still_be_undone(tmp_path, 
     )
     # As a release that knew only sessions/ wrote it.
     if stopped:
-        record["rootContent"] = AccountsThreadMove._content(root, archived=False)
+        files = AccountsThreadMove._file_digests(root, archived=False)
+        record["rootContent"] = {"files": files}
     else:
         state = AccountsThreadMove._restore_state(home, root, archived=False)
         record = {**after, "afterContent": state}
@@ -1222,7 +1222,6 @@ def test_a_manifest_without_the_archived_rollouts_can_still_be_undone(tmp_path, 
     assert AccountsThreadMove.manifest(root)["threads"] == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6295: a restore compares counts and rows, not files")
 def test_legacy_restore_preserves_recipient_edit(tmp_path):
     home, root = _home(tmp_path), tmp_path / "root"
     AccountsThreadMove.prepare_root(home, root, "7")
@@ -1235,7 +1234,6 @@ def test_legacy_restore_preserves_recipient_edit(tmp_path):
     assert AccountsThreadMove._restore_state(home, root) == before
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6295: a restore compares counts and rows, not files")
 def test_stopped_restore_preserves_hidden_rowid(tmp_path):
     home, store, _, _, restore = _killed_move(tmp_path, 1)
     path = home / "thread_history_1.sqlite"
@@ -1248,7 +1246,6 @@ def test_stopped_restore_preserves_hidden_rowid(tmp_path):
     assert path.read_bytes() == before
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6295: a restore compares counts and rows, not files")
 def test_restore_recovers_hot_journal_of_retry(tmp_path):
     home = _home(tmp_path)
     path = home / "thread_history_1.sqlite"
@@ -1285,7 +1282,6 @@ os._exit(9)
     assert AccountsThreadMove.manifest(home) == before
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6295: a restore compares counts and rows, not files")
 def test_rows_only_stopped_manifest_explains_manual_recovery(tmp_path):
     home, _, _, _, _ = _killed_move(tmp_path, 1)
     manifest = tmp_path / "m1.json"
@@ -1322,7 +1318,6 @@ def test_rows_only_stopped_manifest_explains_manual_recovery(tmp_path):
     assert AccountsThreadMove._restore_state(home, root) == before
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6295: a restore writes the live files in place")
 @pytest.mark.parametrize("later", [None, "title", "removed_again"])
 def test_retry_after_database_replacement_preserves_later_work(tmp_path, later):
     home, root = _home(tmp_path), tmp_path / "root"
