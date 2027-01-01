@@ -428,6 +428,7 @@
 /tests/test_desk_check_real_tools.py              @dreamference/quality
 /tests/test_automation_run_one_real_app_server.py   @dreamference/quality
 /tests/test_heartbeat_real_app_server.py         @dreamference/quality
+/tests/test_automation_scheduler_real.py        @dreamference/quality
 /tests/test_sandbox_notice_real_app_server.py    @dreamference/quality
 /tests/test_ragon_sandbox_terminal_mac.py          @dreamference/quality
 /runs/4942.sh                                   @dreamference/quality
