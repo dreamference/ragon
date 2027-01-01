@@ -168,7 +168,7 @@ pub fn rg_installed() -> bool {
 }
 
 /// The directory a session works in: `-C`/`--cd` when given (relative to the current directory),
-/// else the current directory.
+/// else the current directory. What follows `--` is the prompt.
 ///
 /// The index is the repository's there, not the launcher's own directory: a night task or a
 /// SWE-bench instance runs `ragon exec -C <tree>` from elsewhere, and asking `ragon-code` in the
@@ -177,7 +177,7 @@ pub fn rg_installed() -> bool {
 pub fn session_dir(user_args: &[String]) -> PathBuf {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut chosen = None;
-    let mut args = user_args.iter();
+    let mut args = user_args.iter().take_while(|arg| *arg != "--");
     while let Some(arg) = args.next() {
         if arg == "-C" || arg == "--cd" {
             chosen = args.next().cloned();
@@ -400,6 +400,7 @@ mod tests {
         let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         assert_eq!(session_dir(&args(&["-C", "a", "--cd", "b"])), here.join("b"));
         assert_eq!(session_dir(&args(&["--cd=a", "-Cb"])), here.join("b"));
+        assert_eq!(session_dir(&args(&["exec", "-Ca", "--", "-Cb"])), here.join("a"), "a prompt is no flag");
     }
 
     #[test]
