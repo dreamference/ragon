@@ -952,7 +952,10 @@ def app_setup_check(tmp_path: Path, log: str = "") -> subprocess.CompletedProces
         pytest.skip("needs PowerShell and a shell script as the Setup; Windows runs the real tests")
 
     setup = tmp_path / "Ragon-Setup-9.9.9-x64.exe"
-    setup.write_text('#!/bin/sh\nprintf \'%s %s\\n\' "${0##*/}" "$*" >> "$RAGON_TEST_SETUP_RAN"\n', encoding="ascii")
+    setup.write_text(
+        '#!/bin/sh\nprintf \'%s %s\\n\' "${0##*/}" "$*" >> "$RAGON_TEST_SETUP_RAN"\n',
+        encoding="ascii",
+    )
     setup.chmod(0o755)
     helpers = (ROOT / "tests" / "windows" / "signed-release.ps1").read_text(encoding="utf-8")
     functions = ""
@@ -962,7 +965,9 @@ def app_setup_check(tmp_path: Path, log: str = "") -> subprocess.CompletedProces
     text = script()
     start = text.index("$Process = Start-Process -FilePath $AppSetup")
     end = "\n                }\n"
-    started = text[start : text.index(end, text.index('if ($AppResult -eq "ok")', start)) + len(end)]
+    started = text[
+        start : text.index(end, text.index('if ($AppResult -eq "ok")', start)) + len(end)
+    ]
     harness = tmp_path / "check.ps1"
     harness.write_text(
         '$ErrorActionPreference = "Stop"\n'
@@ -974,7 +979,11 @@ def app_setup_check(tmp_path: Path, log: str = "") -> subprocess.CompletedProces
         '$Record = Join-Path $Prefix "desktop-app"\n'
         "$AppDir = Join-Path $Prefix 'Ragon App'\n"
         '$Tag = "v9.9.9"\n'
-        "New-Item -ItemType Directory -Path $Prefix | Out-Null\n" + functions + started + log + "Assert-SetupRan\n",
+        "New-Item -ItemType Directory -Path $Prefix | Out-Null\n"
+        + functions
+        + started
+        + log
+        + "Assert-SetupRan\n",
         encoding="utf-8",
     )
     return subprocess.run(
@@ -986,7 +995,9 @@ def app_setup_check(tmp_path: Path, log: str = "") -> subprocess.CompletedProces
     )
 
 
-def test_the_windows_tests_accept_the_setup_started_as_install_ps1_starts_it(tmp_path: Path) -> None:
+def test_the_windows_tests_accept_the_setup_started_as_install_ps1_starts_it(
+    tmp_path: Path,
+) -> None:
     result = app_setup_check(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -994,13 +1005,23 @@ def test_the_windows_tests_accept_the_setup_started_as_install_ps1_starts_it(tmp
 @pytest.mark.parametrize(
     "log",
     [
-        pytest.param("Add-Content -LiteralPath $Ran -Value (Get-Content -LiteralPath $Ran)\n", id="twice"),
-        pytest.param('(Get-Content -Raw $Ran).Replace(" /S ", " ") | Set-Content -NoNewline $Ran\n', id="not-silent"),
-        pytest.param('(Get-Content -Raw $Ran).Replace("Ragon App", "Other") | Set-Content -NoNewline $Ran\n', id="elsewhere"),
+        pytest.param(
+            "Add-Content -LiteralPath $Ran -Value (Get-Content -LiteralPath $Ran)\n", id="twice"
+        ),
+        pytest.param(
+            '(Get-Content -Raw $Ran).Replace(" /S ", " ") | Set-Content -NoNewline $Ran\n',
+            id="not-silent",
+        ),
+        pytest.param(
+            '(Get-Content -Raw $Ran).Replace("Ragon App", "Other") | Set-Content -NoNewline $Ran\n',
+            id="elsewhere",
+        ),
         pytest.param("Remove-Item -LiteralPath $Ran\n", id="never"),
     ],
 )
-def test_the_windows_tests_still_refuse_another_start_of_the_setup(tmp_path: Path, log: str) -> None:
+def test_the_windows_tests_still_refuse_another_start_of_the_setup(
+    tmp_path: Path, log: str
+) -> None:
     result = app_setup_check(tmp_path, log)
     assert result.returncode != 0
     assert "FAILED: the Setup exe ran once, silently" in result.stdout + result.stderr
