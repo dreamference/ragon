@@ -819,7 +819,6 @@ def test_a_fault_found_while_a_renewal_runs_is_kept(rig: Rig) -> None:
     assert "does not have the two CAA records yet" in "\n".join(report.lines)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: the first state is written over a status")
 def test_a_fault_found_right_after_the_first_installation_is_kept(rig: Rig, monkeypatch) -> None:
     def look() -> None:
         rig.certificate.look_at_caa(NAME)
@@ -843,7 +842,6 @@ def test_a_fault_found_right_after_the_first_installation_is_kept(rig: Rig, monk
     assert record["not_after"] and record["issued_at"] == int(rig.now)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7188: the installation's time is kept as the look's")
 def test_the_first_state_keeps_the_time_of_the_good_look(rig: Rig) -> None:
     looked = int(rig.now)
     fetch = rig.authority.fetch

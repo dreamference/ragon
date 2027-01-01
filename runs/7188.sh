@@ -25,11 +25,13 @@ python3 -m pytest -q \
     "$certificate::test_an_interrupted_check_does_not_move_the_good_time" \
     "$certificate::test_a_check_beside_a_sent_notice_keeps_both" \
     "$certificate::test_a_fault_found_while_a_renewal_runs_is_kept" \
+    "$certificate::test_a_fault_found_right_after_the_first_installation_is_kept" \
+    "$certificate::test_the_first_state_keeps_the_time_of_the_good_look" \
     "$certificate::test_a_renewal_is_refused_while_the_caa_records_are_missing" \
     "$certificate::test_every_run_looks_at_the_caa_records_and_status_warns_at_once" \
     "$certificate::test_the_timers_run_sends_the_caa_notice_once_a_day" \
     "$certificate::test_an_unanswered_caa_check_raises_the_notice_once_a_day" \
     "$certificate::test_only_a_good_caa_check_moves_the_kept_time" \
     "$certificate::test_status_looks_at_the_caa_records_itself" | tee "$RUN_EVIDENCE/pytest.log"
-grep -Eq '^39 passed in ' "$RUN_EVIDENCE/pytest.log"
+grep -Eq '^41 passed in ' "$RUN_EVIDENCE/pytest.log"
 finish_run

@@ -84,6 +84,8 @@ class AcmeClient:
         self.sleep = sleep
         self.clock = clock
         self.kid: str | None = None
+        # When the name's CAA records were last seen to let this account in.
+        self.caa_ok: int | None = None
         self._directory: dict[str, Any] | None = None
         self._nonce: str | None = None
 

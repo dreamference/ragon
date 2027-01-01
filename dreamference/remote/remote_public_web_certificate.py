@@ -118,6 +118,7 @@ class PublicWebCertificate:
             self.clock,
         )
         require(name, client.register(), self.read_caa(name))
+        client.caa_ok = int(self.clock())
         return client
 
     def check_caa(self, name: str, *, staging: bool = False) -> AcmeClient:
@@ -177,14 +178,14 @@ class PublicWebCertificate:
         self._refuse_when_airgapped()
         client = client or self.check_caa(name, staging=staging)
         issued = client.obtain(name, self.store)
-        replaces = self.store.serving(name, staging=staging) is not None
-        self.store.install(name, issued.key_pem, issued.chain_pem, staging=staging)
         now = int(self.clock())
+        # Held from before the certificate is there: a status that sees it writes after this state.
         with self.store.state_lock():
             # A look at the CAA records while the authority worked may have found them wrong.
-            record = (
-                (self.store.state(name, staging=staging) or {}) if replaces else {"caa_ok": now}
-            )
+            record: dict[str, Any] = {"caa_ok": client.caa_ok}
+            if self.store.serving(name, staging=staging) is not None:
+                record = self.store.state(name, staging=staging) or {}
+            self.store.install(name, issued.key_pem, issued.chain_pem, staging=staging)
             self.store.save_state(
                 name,
                 {
