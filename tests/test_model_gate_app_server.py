@@ -98,7 +98,6 @@ def test_the_shared_server_is_a_user_unit_of_the_gates_user(systemd, folders):
     assert "SyslogIdentifier=ragon-app-server" in text
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5722: a downgraded relay retries without its module")
 def test_the_gate_relay_skips_start_when_the_installed_release_has_no_relay(systemd, tmp_path):
     assert ModelGate.start_app_server(8000)
     unit = unit_file().with_name(model_gate.RELAY_UNIT).read_text(encoding="utf-8")

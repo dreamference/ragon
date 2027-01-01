@@ -927,12 +927,22 @@ class ModelGate:
         """
         from dreamference.config.unit_log_directives import UnitLogDirectives
 
+        module = "dreamference.node.gate_app_server_relay"
+        # An older installed release may leave this unit behind without its Python module.
+        condition = " ".join(
+            cls.unit_word(part)
+            for part in (
+                sys.executable,
+                "-c",
+                f"import importlib.util; raise SystemExit(importlib.util.find_spec({module!r}) is None)",
+            )
+        )
         command = " ".join(
             cls.unit_word(part)
             for part in (
                 sys.executable,
                 "-m",
-                "dreamference.node.gate_app_server_relay",
+                module,
                 str(GATE_DIR / RUNTIME_DIR / RELAY_SOCKET),
                 str(cls.app_server_socket()),
             )
@@ -941,7 +951,8 @@ class ModelGate:
             "[Unit]\n"
             "Description=Ragon relay from the model gate to the shared app-server\n"
             "StartLimitIntervalSec=0\n\n"
-            "[Service]\n" + UnitLogDirectives.block("gate") + f"ExecStart={command}\n"
+            "[Service]\n" + UnitLogDirectives.block("gate") + f"ExecCondition={condition}\n"
+            f"ExecStart={command}\n"
             "Restart=on-failure\n"
             "RestartSec=10\n\n"
             "[Install]\n"
