@@ -13,11 +13,12 @@ from dreamference.config.port_claim import PortClaim
 
 IPV6_MARK: Final[str] = ":"
 ADMISSION_SECONDS: Final[float] = 0.05
-MAX_REFUSALS: Final[int] = 48
 READ_SECONDS: Final[float] = 15.0
 # How long and how much of a refused body is read and dropped after the refusal is sent.
 DRAIN_SECONDS: Final[float] = 1.0
 DRAIN_BYTES: Final[int] = 128 * 1024 * 1024
+# Refused connections being answered and drained at once.
+MAX_REFUSALS: Final[int] = 16
 BUSY_BODY: Final[bytes] = b'{"error":"sidecar busy"}'
 BUSY: Final[bytes] = (
     b"HTTP/1.0 503 Service Unavailable\r\nConnection: close\r\nContent-Type: application/json\r\n"
@@ -83,6 +84,10 @@ class SidecarHTTPServer(ThreadingHTTPServer):
         except RuntimeError:
             self._refusals.release()
             self._send_busy_now(request)
+        except BaseException:
+            self._refusals.release()
+            self.shutdown_request(request)
+            raise
 
     def _finish_refusal(self, request: socket.socket) -> None:
         try:
@@ -93,11 +98,9 @@ class SidecarHTTPServer(ThreadingHTTPServer):
     def _send_busy_now(self, request: socket.socket) -> None:
         """Try to send the refusal even when no drain worker is available."""
         try:
-            request.setblocking(False)
             with suppress(OSError):
+                request.setblocking(False)
                 request.sendall(BUSY)
-            with suppress(OSError):
-                request.recv(65536)
         finally:
             self.shutdown_request(request)
 
