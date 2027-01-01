@@ -31,8 +31,7 @@ if [[ ${1:-} == --keychain-fixture ]]; then
     [[ $RUN_PLATFORM == mac ]] || block_run 'the keychain fixture proof requires native macOS'
     run_case "$smoke" real_chromium_gates_hold_over_the_devtools_pipe
     run_case "$smoke" the_air_gap_ends_a_real_chromium_that_no_call_is_using
-    finish_run
-    exit 0
+    block_run 'keychain fixtures passed on macOS; the rest of the tracker acceptance is still required'
 fi
 
 [[ -x $unit ]] || block_run 'stage the prebuilt browser unit test executable'
