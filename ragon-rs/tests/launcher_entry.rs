@@ -30,6 +30,7 @@ fn ragon_child() {
     let words: Vec<String> = serde_json::from_str(&words).unwrap();
     let mut command = clap::Command::new("ragon")
         .subcommand(clap::Command::new("exec").arg(clap::Arg::new("prompt")))
+        .subcommand(clap::Command::new("app-server"))
         .subcommand(clap::Command::new("resume"))
         .subcommand(clap::Command::new("cloud").alias("cloud-tasks"))
         .subcommand(clap::Command::new("apply").alias("a").arg(clap::Arg::new("task").required(true)))
@@ -1045,6 +1046,29 @@ fn a_trusted_project_wins_over_the_defaults_of_a_read_only_config() {
             assert_eq!(unsaved[table], saved[table], "{trust}: {table}");
         }
     }
+}
+
+/// A server starts outside the trusted project. Its new thread still gets that project's settings.
+#[test]
+fn a_trusted_thread_wins_over_the_defaults_of_a_read_only_config() {
+    let project = machine().canonicalize().unwrap();
+    write(&project.join(".codex/config.toml"), OTHER_CHOICES);
+    let text = format!("[projects.'{}']\ntrust_level = \"trusted\"\n", project.display());
+    let (unsaved, saved, _) = unsaved_and_saved(&project, &text, &["app-server"], None);
+    assert_eq!(choices(&saved), [Some(false), Some(true), Some(true)]);
+    assert_eq!(choices(&unsaved), choices(&saved), "the file read-only");
+}
+
+/// An argument after the option terminator is the prompt, even if it starts with `-C`.
+#[test]
+fn a_prompt_does_not_change_the_read_only_config_project() {
+    let project = machine().canonicalize().unwrap();
+    std::fs::create_dir(project.join("other")).unwrap();
+    write(&project.join(".codex/config.toml"), OTHER_CHOICES);
+    let text = format!("[projects.'{}']\ntrust_level = \"trusted\"\n", project.display());
+    let (unsaved, saved, _) = unsaved_and_saved(&project, &text, &["exec", "--", "-Cother"], None);
+    assert_eq!(choices(&saved), [Some(false), Some(true), Some(true)]);
+    assert_eq!(choices(&unsaved), choices(&saved), "the file read-only");
 }
 
 /// A refusal an earlier launcher wrote is lifted from a file that can be written. In one that cannot, it
