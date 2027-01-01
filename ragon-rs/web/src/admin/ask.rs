@@ -2144,7 +2144,22 @@ fn states(said: &[String], value: &[String]) -> bool {
     (0..said.len()).any(|i| said[i] == *first && from(said, &value[1..], i + 1))
 }
 
-/// The facts of the node in view, or node-wide, whose whole value the answer states, word for word: an
+/// Recognize a direct statement of how long the audit is kept.
+fn states_audit_retention(answer: &str) -> bool {
+    static RETENTION: OnceLock<regex::Regex> = OnceLock::new();
+    let retention = RETENTION.get_or_init(|| {
+        regex::Regex::new(r"(?i)^(?:the )?(?:admin )?audit(?: log)? is (?:kept|retained) for ([0-9]+) days$")
+            .expect("audit retention pattern")
+    });
+    answer.split_inclusive(['.', ';', '!', '?']).any(|clause| {
+        let clause = clause.trim().trim_end_matches(['.', ';', '!']);
+        retention.captures(clause).is_some_and(|matched| {
+            matched[1].parse::<u32>() == Ok(AUDIT_RETENTION_DAYS)
+        })
+    })
+}
+
+/// The facts of the node in view, or node-wide, whose value the answer states: an
 /// answer that gives the version or the GPU's state cites where it was read even when the model listed
 /// nothing in `cite`. The value's words must come in order, at most `STATED_GAP` words apart, and a number
 /// right beside its neighbours ("0 sessions" is not stated by "0 problems, 3 sessions"). A
@@ -2165,6 +2180,9 @@ fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
         .iter()
         .filter(|fact| fact.node.as_deref().is_none_or(|node| node == question.node))
         .filter(|fact| {
+            if fact.id == "fact.audit.retention" && states_audit_retention(answer) {
+                return true;
+            }
             let words = fact_words(&fact.value);
             (words.len() >= 2 || words.iter().any(|word| has_digit(word))) && states(&said, &words)
         })
@@ -4658,7 +4676,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #4427"]
     fn an_audit_retention_answer_in_other_words_still_cites_the_retention_fact() {
         let q = question("audit", "How long is the admin audit kept?");
         let reply = checked(
@@ -4674,6 +4691,22 @@ mod tests {
             citations.iter().any(|citation| citation["id"] == "fact.audit.retention"),
             "evidence not cited: fact.audit.retention; {}", reply.body
         );
+    }
+
+    #[test]
+    fn a_different_duration_or_subject_does_not_cite_audit_retention() {
+        let q = question("audit", "How long is the admin audit kept?");
+        for answer in [
+            "The admin audit is kept for 30 days.",
+            "The admin audit is not kept for 90 days.",
+            "A backup is retained for 90 days.",
+            "Is the admin audit kept for 90 days?",
+            "The admin audit is kept for 90 days?",
+        ] {
+            let raw = json!({ "answer": answer }).to_string();
+            let reply = checked(reference(), &catalogue(), &q, &raw);
+            assert_eq!(reply.body["citations"], json!([]), "{answer}");
+        }
     }
 
     #[test]
