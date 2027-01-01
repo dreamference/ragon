@@ -436,6 +436,14 @@ def test_an_update_tells_once_that_the_copy_stopped_and_stays(machine, monkeypat
 # -- a restore that a power cut or a kill breaks off ------------------------------------------------
 
 
+requires_fork = pytest.mark.xfail(
+    sys.platform == "win32",
+    raises=AttributeError,
+    strict=True,
+    reason="bug #7258: native Windows has no os.fork",
+)
+
+
 # The exit code of a process that ends as in a power cut, without any clean-up.
 CUT = 137
 
@@ -506,6 +514,7 @@ FORMER = {"old": True, "restored": False, "password": "of-this-node"}
 
 @pytest.mark.parametrize("prepared", [False, True])
 @pytest.mark.parametrize("at", ["before the renames", "between the renames", "after the renames"])
+@requires_fork
 def test_interrupted_swap_finishes_move(broken_off, at, prepared):
     broken_off.cut(at)
     if prepared:
@@ -528,6 +537,7 @@ def test_interrupted_swap_finishes_move(broken_off, at, prepared):
         ("before enabling", None, True),
     ],
 )
+@requires_fork
 def test_interrupted_restore_finishes_role_and_config(
     broken_off, monkeypatch, at, former_role, fail_recovery
 ):
@@ -570,6 +580,7 @@ def test_interrupted_restore_finishes_role_and_config(
 
 
 @pytest.mark.parametrize("prepared", [False, True])
+@requires_fork
 def test_interrupted_swap_restores_former_directory(broken_off, prepared):
     broken_off.cut("between the renames")
     for building in beside(broken_off.data, "restoring"):
@@ -581,6 +592,7 @@ def test_interrupted_swap_restores_former_directory(broken_off, prepared):
     assert broken_off.start() == [FORMER]
 
 
+@requires_fork
 def test_a_swap_that_cannot_be_settled_keeps_the_forge_stopped(broken_off, monkeypatch, capsys):
     broken_off.cut("between the renames")
 
@@ -594,6 +606,7 @@ def test_a_swap_that_cannot_be_settled_keeps_the_forge_stopped(broken_off, monke
     assert broken_off.start() == [RESTORED], "the next start tries again"
 
 
+@requires_fork
 def test_a_second_restore_first_settles_the_one_that_was_broken_off(broken_off, monkeypatch):
     broken_off.cut("between the renames")
     seen = []
@@ -625,6 +638,7 @@ def test_a_restore_that_was_put_back_is_not_finished_later(broken_off, monkeypat
 
 
 @pytest.mark.parametrize("prepared", [False, True])
+@requires_fork
 def test_interrupted_rollback_puts_former_data_back_before_start(broken_off, monkeypatch, prepared):
     data = broken_off.data
     aside = data.with_name("data.before-20151027-063000")
@@ -682,6 +696,7 @@ def test_a_rollback_works_on_a_full_disk(broken_off, monkeypatch, fills_at):
 
 @pytest.mark.parametrize("fault", [errno.ENOSPC, errno.EIO])
 @pytest.mark.parametrize("fills_at", ["write_secret", "update_state"])
+@requires_fork
 def test_a_rollback_that_cannot_write_and_is_cut_off_is_finished(
     broken_off, monkeypatch, fills_at, fault
 ):
@@ -746,6 +761,7 @@ def fails_late(broken_off, monkeypatch):
 
 
 @pytest.mark.parametrize("put_back", [0, 1])
+@requires_fork
 def test_a_rollback_cut_off_among_the_settings_is_finished(
     broken_off, fails_late, monkeypatch, put_back
 ):
