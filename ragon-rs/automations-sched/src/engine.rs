@@ -287,6 +287,23 @@ fn saved_requests(store: &AutomationStore) -> Vec<ManualRun> {
     runs
 }
 
+/// Leaves a "run now" in the store for the loop that runs on it, which takes it on its next look, at
+/// most [`MAX_SLEEP_MS`] later. Returns the run id; `None` when no loop runs, and then nothing is left.
+///
+/// # Errors
+/// A request of this automation already waits, or the request could not be saved.
+pub fn leave_run_request(codex_home: &std::path::Path, automation_id: &str, now_ms: i64) -> Option<std::result::Result<String, String>> {
+    let store = AutomationStore::new(codex_home);
+    if crate::host::acquire_instance_lock(&store.sidecars_root().join(".scheduler.lock")).is_some() {
+        return None;
+    }
+    if saved_requests(&store).iter().any(|run| run.automation_id == automation_id) {
+        return Some(Err("a run of this automation is already waiting to start".to_string()));
+    }
+    let run = ManualRun { automation_id: automation_id.to_string(), run_id: ragon_automations::make_run_id(now_ms) };
+    Some(save_request(&store, &run).map(|()| run.run_id).map_err(|err| format!("the run request could not be saved: {err}")))
+}
+
 /// Requests from outside the loop (the API's `run`).
 #[derive(Default)]
 pub struct Control {
@@ -376,6 +393,8 @@ pub struct TickReport {
     pub missed: usize,
     /// Runs recorded `failed` because a restart interrupted them.
     pub interrupted: usize,
+    /// "Run now" requests that another process left in the store and this tick took.
+    pub taken: Vec<ManualRun>,
     /// Problems that did not stop the tick (an invalid RRULE).
     pub errors: Vec<String>,
     /// When the loop should tick next, at the latest.
@@ -598,12 +617,14 @@ impl Scheduler {
 
         // The saved requests are read on every tick; those already in the queue wait there.
         let mut requested = self.unrecorded_requests();
-        for manual in control.take_requested() {
+        let asked_here = control.take_requested();
+        for manual in &asked_here {
             if !requested.iter().any(|saved| saved.run_id == manual.run_id) {
-                requested.push(manual);
+                requested.push(manual.clone());
             }
         }
         requested.retain(|run| !self.queue.iter().any(|pending| pending.run_id.as_deref() == Some(run.run_id.as_str())));
+        report.taken = requested.iter().filter(|run| !asked_here.contains(run)).cloned().collect();
         for manual in requested {
             if self.queue.iter().any(|pending| pending.manual && pending.automation_id == manual.automation_id) {
                 // Accepted by the API under this id while another is queued: the id still gets its record.

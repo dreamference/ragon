@@ -962,9 +962,27 @@ fn cmd_run(env: &Environment, store: &AutomationStore, id: &str, json_out: bool)
                 return Output::err(1, format!("ragon automations run: {reason}\n"));
             }
 
-            let result = ApiClient::local_web(env).and_then(|mut client| {
-                client.request("POST", &format!("/api/automations/{id}/run"), Some(&json!({})))
-            });
+            let mut client = match ApiClient::local_web(env) {
+                Ok(client) => client,
+                Err(err) => return render_run_result(id, json_out, Err(err)),
+            };
+            let result = client.request("POST", &format!("/api/automations/{id}/run"), Some(&json!({})));
+            if result.is_err()
+                && client.nobody_listens()
+                && let Some(left) = ragon_automations_sched::engine::leave_run_request(&env.codex_home, id, env.now_ms)
+            {
+                return match left {
+                    Ok(run_id) if json_out => {
+                        let receipt = json!({ "accepted": true, "run_id": run_id, "left_for_scheduler": true });
+                        Output::ok(format!("{}\n", serde_json::to_string_pretty(&receipt).expect("JSON value")))
+                    }
+                    Ok(run_id) => Output::ok(format!(
+                        "Left run `{run_id}` of automation `{id}` for the scheduler, which takes it within {} seconds.\n",
+                        ragon_automations_sched::engine::MAX_SLEEP_MS / 1000
+                    )),
+                    Err(err) => Output::err(1, format!("ragon automations run: {err}\n")),
+                };
+            }
             render_run_result(id, json_out, result)
         }
         Err(AutomationError::NotFound(_)) => trigger_remote_run(env, id, None, json_out),

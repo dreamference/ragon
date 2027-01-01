@@ -70,7 +70,12 @@ fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachi
                 let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let (scheduler, machine) = &mut *guard;
                 match scheduler.tick(machine, &control, now) {
-                    Ok(report) => report.next_wake_ms,
+                    Ok(report) => {
+                        for run in &report.taken {
+                            eprintln!("ragon automations: took the requested run `{}` of automation `{}`", run.run_id, run.automation_id);
+                        }
+                        report.next_wake_ms
+                    }
                     Err(err) => {
                         eprintln!("ragon automations: tick failed: {err}");
                         now + MAX_SLEEP_MS

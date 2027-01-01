@@ -87,6 +87,8 @@ pub struct ApiClient {
     is_loopback_target: bool,
     /// Configured with plain HTTP: the first verified HTTPS connection is written down.
     remembers_https: bool,
+    /// The last request reached a server; a failure after that leaves its delivery open.
+    connected: bool,
 }
 
 impl ApiClient {
@@ -131,6 +133,7 @@ impl ApiClient {
             codex_home: env.codex_home.clone(),
             is_loopback_target,
             remembers_https: !endpoint.https,
+            connected: false,
         }))
     }
 
@@ -148,7 +151,13 @@ impl ApiClient {
             codex_home: env.codex_home.clone(),
             is_loopback_target: true,
             remembers_https: false,
+            connected: false,
         })
+    }
+
+    /// Whether the last request failed because nothing listens there, so that nobody can have taken it.
+    pub(crate) fn nobody_listens(&self) -> bool {
+        !self.connected && TcpStream::connect_timeout(&self.addr, CONNECT_TIMEOUT).is_err()
     }
 
     pub(crate) fn request_index(&mut self) -> Result<HttpReply, String> {
@@ -225,6 +234,7 @@ impl ApiClient {
     }
 
     pub fn request(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<HttpReply, String> {
+        self.connected = false;
         let addr = self.addr;
         verify_target_addr(self.is_loopback_target, self.credential.as_ref(), addr)?;
         if self.credential.is_none() && self.is_loopback_target && self.tls.is_none() {
@@ -242,6 +252,7 @@ impl ApiClient {
 
         let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
             .map_err(|err| format!("could not connect to {}: {err}", self.authority))?;
+        self.connected = true;
         let peer = stream.peer_addr().map_err(|err| err.to_string())?;
         let wire = self.prepare_wire_for_peer(method, path, &payload, peer)?;
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
@@ -963,6 +974,7 @@ mod tests {
                 codex_home: state.path().into(),
                 is_loopback_target,
                 remembers_https: false,
+                connected: false,
             };
             assert!(client.request("GET", "/api/automations", None).unwrap_err().contains("loopback"));
             assert!(

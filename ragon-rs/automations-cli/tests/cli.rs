@@ -2239,7 +2239,6 @@ impl Drop for Stopped {
 }
 
 #[test]
-#[ignore = "bug #6110"]
 fn run_admits_manual_run_against_standalone_serve_without_ragon_web() {
     use std::time::{Duration, Instant};
 
