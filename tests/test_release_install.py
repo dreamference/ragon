@@ -1852,7 +1852,6 @@ MOUSE = {"hid0": {"type": "Battery", "scope": "Device", "status": "Discharging"}
 
 
 @ONLY_LINUX
-@pytest.mark.xfail(strict=True, reason="bug #5572: a first machine gets no advice on its network")
 @pytest.mark.parametrize("terminal", ["1\n", None], ids=["asked", "unattended"])
 @pytest.mark.parametrize(
     "routes, supplies, seen",
@@ -1892,7 +1891,6 @@ def test_a_first_machine_is_advised_to_be_on_a_cable_and_to_stay_on(
 
 
 @ONLY_LINUX
-@pytest.mark.xfail(strict=True, reason="bug #5572: a first machine gets no advice on its network")
 @pytest.mark.parametrize("stuck", ["RAGON_NET_ROUTE", "RAGON_POWER_SUPPLY"])
 def test_a_machine_that_does_not_say_how_it_is_connected_is_set_up_all_the_same(
     tmp_path, release_server, stuck

@@ -1676,6 +1676,9 @@ GROW_NOTE="Add another machine to go faster"
 # The Mac's: it works alone or for a primary, and has no nodes of its own yet (FRONTDOOR OP25).
 ASK_ALONE_NOTE="It works alone for now: it can be added to a cluster, but it cannot have nodes yet."
 
+# A machine that can become the primary is told so first (FRONTDOOR 2.1.1).
+FIRST_ADVICE="The first node is the primary until an administrator moves it. Choose a machine connected by cable that stays on."
+
 INSTALL_KIND="first"   # first, or join: a node of a primary that is already there
 UNFINISHED=""          # a file that is there while the first install of a node on Linux is unfinished
 KIND_ANSWERED=0        # 1: somebody answered the question
@@ -1704,6 +1707,38 @@ waits_for_primary() {
 joins_cluster() {
     INSTALL_KIND="join"
     { mkdir -p "$NODE_CONFIG" && : > "$JOINING"; } 2>/dev/null || true
+}
+
+# Prints what the kernel says of this machine now: "wifi" when the route in use is over Wi-Fi, "battery" when
+# it runs on its battery. Reads files only, for at most two seconds: a battery's driver may never answer.
+network_and_power() {
+    timeout -k 1 2 bash -s -- "${RAGON_NET_ROUTE:-/proc/net/route}" "${RAGON_NET_CLASS:-/sys/class/net}" \
+        "${RAGON_POWER_SUPPLY:-/sys/class/power_supply}" 2>/dev/null <<'LOOK' || true
+# The default route that is up (flag 0001), refuses nothing (0200) and has the lowest metric.
+device="$(awk '$2 == "00000000" && $8 == "00000000" && $4 ~ /[13579BDF]$/ && $4 !~ /[2367ABEF]..$/ &&
+    (name == "" || $7 + 0 < metric) { name = $1; metric = $7 + 0 } END { print name }' "$1")"
+wifi=""; battery=""; mains=""
+if [ -n "$device" ] && { [ -e "$2/$device/phy80211" ] || [ -e "$2/$device/wireless" ]; }; then wifi=wifi; fi
+for supply in "$3"/*; do
+    # Not the battery of a mouse or a keyboard.
+    if [ "$(cat "$supply/scope")" = Device ]; then continue; fi
+    case "$(cat "$supply/type"):$(cat "$supply/online"):$(cat "$supply/status")" in
+        Mains:1:*|USB:1:*)     mains=1 ;;
+        Battery:*:Discharging) battery=battery ;;
+    esac
+done
+if [ -n "$mains" ]; then battery=""; fi
+echo $wifi $battery
+LOOK
+}
+# Advice only: it asks nothing and decides nothing.
+advise_first_machine() {
+    say "💡 $FIRST_ADVICE"
+    case "$(network_and_power)" in
+        "wifi battery") say "   This machine is on Wi-Fi and on battery." ;;
+        wifi)           say "   This machine is on Wi-Fi." ;;
+        battery)        say "   This machine is on battery." ;;
+    esac
 }
 
 # Sets both. A machine with a node id was set up before: it stays what it is, and one still waiting
@@ -1736,6 +1771,7 @@ ask_install_kind() {
     fi
     if [ "${RAGON_JOINS_CLUSTER:-0}" = 1 ] || [ "$HOST_SETUP" = 0 ]; then return 0; fi
     NEW_MACHINE=1
+    if [ "$MAC_NODE" = 0 ]; then advise_first_machine; fi
     # A regular output file would hide the question. Keep asking when piped through tee.
     [ ! -f /dev/stdout ] || return 0
     have_terminal || return 0
