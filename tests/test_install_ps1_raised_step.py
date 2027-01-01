@@ -119,6 +119,23 @@ def _powershell() -> str:
     pytest.skip("no PowerShell")
 
 
+@pytest.mark.xfail(strict=True, reason="bug #4934: the prompt fixture loses its empty rules array")
+def test_the_prompt_fixture_serializes_an_empty_firewall_rules_array() -> None:
+    harness = ROOT / "tests" / "windows" / "raised-step.tests.ps1"
+    result = subprocess.run(
+        [_powershell(), "-NoProfile", "-File", str(harness), "-Prompt", "-PayloadOnly"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if (
+        result.returncode
+        and "FAILED: prompt payload has an empty firewall rules array" not in result.stderr
+    ):
+        pytest.fail(result.stdout + result.stderr)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def _program(path: Path, word: str) -> str:
     path.write_text(f'#!/bin/sh\necho "{word} $0 $*"\necho "home=$HOME"\n', encoding="utf-8")
     path.chmod(0o755)

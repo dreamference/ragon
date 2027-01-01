@@ -13,14 +13,10 @@
 # change is made under Program Files and removed; that part is left out, and says so, when the folder is
 # there before the test. Writes under a temporary folder and in the step's own folder, and removes both;
 # with -Prompt the second one stays, for only an administrator can remove it.
-param([switch]$Prompt)
+param([switch]$Prompt, [switch]$PayloadOnly)
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-raised-step-test-" + [Guid]::NewGuid().ToString("N"))
-$Shell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
-$Setup = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Ragon Setup"
-$Made = @()
-$There = Test-Path -LiteralPath $Setup
 
 function Assert-True($Condition, [string]$What) {
     if (-not $Condition) { throw "FAILED: $What`n--- the step's log ---`n$($script:Lines -join "`n")" }
@@ -36,16 +32,20 @@ function New-Program([string]$File, [string]$Word) {
     if ($LASTEXITCODE -ne 0) { throw "the stand-in program did not compile" }
 }
 
+function Get-StepArguments([string]$Id) {
+    Get-RaisedStep ([ordered]@{
+        Id = $Id; InstallDir = $Install; AppDir = $null; Programs = $Sums; Rules = $(if ($Prompt) { @() } else { @($Ragon) })
+        User = "$env:USERDOMAIN\$env:USERNAME"; CodexHome = (Join-Path $Temp "codex home"); UserHome = $Temp
+        VllmHost = $null; Node = $null; ConfigPath = $null
+    })
+}
+
 # Runs the step as install.ps1 does, with $Between between the call's making and its run.
 function Invoke-Step([scriptblock]$Between) {
     $Id = [Guid]::NewGuid().ToString("N")
     $script:Folder = Join-Path $Setup $Id
     $script:Made += $script:Folder
-    $Arguments = Get-RaisedStep ([ordered]@{
-        Id = $Id; InstallDir = $Install; AppDir = $null; Programs = $Sums; Rules = $(if ($Prompt) { @() } else { @($Ragon) })
-        User = "$env:USERDOMAIN\$env:USERNAME"; CodexHome = (Join-Path $Temp "codex home"); UserHome = $Temp
-        VllmHost = $null; Node = $null; ConfigPath = $null
-    })
+    $Arguments = Get-StepArguments $Id
     & $Between
     $script:Exit = Invoke-RaisedStep $Shell $Arguments -Prompt:$Prompt
     $script:Lines = @()
@@ -62,10 +62,6 @@ function Get-Rules {
 }
 
 $Lines = @()
-$Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-$Admin = $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if ($Admin -eq [bool]$Prompt) { throw "run this as Administrator, or with -Prompt and not as Administrator" }
-
 $Ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Root "install.ps1"), [ref]$null, [ref]$null)
 $Text = @($Ast.FindAll({ param($N) $N -is [Management.Automation.Language.AssignmentStatementAst] -and
         $N.Left.Extent.Text -eq '$RaisedStep' }, $true))
@@ -74,6 +70,32 @@ $Function = @($Ast.FindAll({ param($N) $N -is [Management.Automation.Language.Fu
 if ($Text.Count -ne 1 -or $Function.Count -ne 1) { throw "install.ps1 should define the step once" }
 . ([ScriptBlock]::Create($Text[0].Extent.Text))
 . ([ScriptBlock]::Create($Function[0].Extent.Text))
+
+if ($PayloadOnly) {
+    $Install = $Temp
+    $Ragon = Join-Path $Install "ragon.exe"
+    $Sums = @{}
+    $Arguments = Get-StepArguments ([Guid]::NewGuid().ToString("N"))
+    $Encoded = ($Arguments -split " ")[-1]
+    $Command = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Encoded))
+    $Packed = [regex]::Match($Command, "FromBase64String\('([^']+)'\)").Groups[1].Value
+    $Payload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Packed)) | ConvertFrom-Json
+    if ($Prompt) {
+        Assert-True ($Payload.Rules -is [array] -and $Payload.Rules.Count -eq 0) "prompt payload has an empty firewall rules array"
+    } else {
+        Assert-True ($Payload.Rules -is [array] -and $Payload.Rules.Count -eq 1 -and $Payload.Rules[0] -eq $Ragon) "elevated payload has one firewall rule for ragon.exe"
+    }
+    return
+}
+
+$Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+$Admin = $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($Admin -eq [bool]$Prompt) { throw "run this as Administrator, or with -Prompt and not as Administrator" }
+$Shell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
+$Setup = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Ragon Setup"
+$Made = @()
+$There = Test-Path -LiteralPath $Setup
+
 $Expand = @($Ast.FindAll({ param($N) $N -is [Management.Automation.Language.FunctionDefinitionAst] -and
         $N.Name -eq "Expand-Checked" }, $true))
 if ($Expand.Count -ne 1) { throw "install.ps1 should define Expand-Checked once" }
