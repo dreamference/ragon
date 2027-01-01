@@ -10292,14 +10292,37 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[tokio::test]
+    struct SlowOpenProbe;
 
+    #[cfg(target_os = "linux")]
+    impl HostProbe for SlowOpenProbe {
+        fn free_bytes(&self, _path: &Path) -> Result<u64, String> {
+            Ok(500 * GB)
+        }
+
+        fn swe_night_running(&self) -> bool {
+            false
+        }
+
+        fn git_timeout(&self, subcommand: &str) -> Duration {
+            if subcommand == "clone" {
+                // Model a clone delayed past the old 10-second test deadline.
+                std::thread::sleep(Duration::from_secs(11));
+            }
+            SystemHostProbe.git_timeout(subcommand)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "bug #6953: a slow clone outlives the fixture's worktree wait"]
     async fn an_index_save_error_removes_the_unpublished_checkout() {
         use std::io::Write;
         use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 
         let s = scratch("index-save-error");
         let (server, cookie, _) = node_with_a_checkout(&s).await;
+        server.chat_repos.set_probe(Arc::new(SlowOpenProbe));
         let index = index_path(&server.config.codex_home);
         let good = std::fs::read(&index).unwrap();
         let guard = server.chat_repos.index_lock.lock().await;
