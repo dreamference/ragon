@@ -145,6 +145,18 @@ pub fn read(
         .ok_or_else(|| anyhow!("no collection named `{name}`"))?;
     let conn = store::open_ro(&crate::config::db_path(&name))?
         .ok_or_else(|| anyhow!("the collection `{name}` has not been indexed yet"))?;
+    read_from(&conn, collection, doc_id, id, locator, budget)
+}
+
+/// [`read`] in the opened index.
+fn read_from(
+    conn: &rusqlite::Connection,
+    collection: &Collection,
+    doc_id: &str,
+    id: i64,
+    locator: Option<&str>,
+    budget: usize,
+) -> Result<ReadOut> {
     let (rel, title, kind, pages, status): (String, String, String, Option<u32>, String) = conn
         .query_row(
             "SELECT path, title, kind, pages, status FROM documents WHERE id = ?",
@@ -389,6 +401,45 @@ fn clip(text: &str, budget: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn index_with_a_note(path: &std::path::Path) {
+        let conn = store::open_rw(path).unwrap();
+        conn.execute_batch(
+            "INSERT INTO documents(id, path, kind, size, mtime_ns, status, title)
+             VALUES (1, 'a.md', 'markdown', 1, 0, 'ok', 'a');
+             INSERT INTO units(doc_id, ord, loc, line_first, line_last, heading, text)
+             VALUES (1, 0, 'lines 1-1', 1, 1, '', 'The kettle is red.');",
+        )
+        .unwrap();
+    }
+
+    /// The writer starts after the index was looked at and dies before the document is read.
+    #[test]
+    fn a_writer_that_dies_after_the_look_does_not_hide_the_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("c.db");
+        index_with_a_note(&db);
+        let conn = store::open_ro(&db).unwrap().unwrap();
+        store::tests::run_a_dying_writer(&db);
+        let notes = Collection::new("notes", dir.path().into());
+        let out = read_from(&conn, &notes, "notes:1", 1, None, BUDGET_TOKENS).unwrap();
+        assert!(out.text.contains("The kettle is red."), "{}", out.text);
+        // Only an index without the document says so.
+        let missing = read_from(&conn, &notes, "notes:2", 2, None, BUDGET_TOKENS).unwrap_err();
+        assert_eq!(missing.to_string(), "no document notes:2");
+    }
+
+    #[test]
+    fn a_failing_query_is_not_a_missing_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("c.db");
+        index_with_a_note(&db);
+        let conn = store::open_rw(&db).unwrap();
+        conn.execute_batch("DROP TABLE documents").unwrap();
+        let notes = Collection::new("notes", dir.path().into());
+        let error = read_from(&conn, &notes, "notes:1", 1, None, BUDGET_TOKENS).unwrap_err();
+        assert!(!format!("{error:#}").contains("no document"), "{error:#}");
+    }
 
     #[test]
     fn page_zero_is_not_a_locator() {

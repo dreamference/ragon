@@ -83,6 +83,12 @@ pub fn locate(collections: &[Collection], text: &str) -> Result<Located> {
         .ok_or_else(|| anyhow!("no collection named `{name}`"))?;
     let conn = store::open_ro(&crate::config::db_path(&name))?
         .ok_or_else(|| anyhow!("the collection `{name}` has not been indexed yet"))?;
+    locate_in(&conn, collection, id)
+}
+
+/// [`locate`] in the opened index.
+fn locate_in(conn: &rusqlite::Connection, collection: &Collection, id: i64) -> Result<Located> {
+    let name = &collection.name;
     let (rel, kind, title): (String, String, String) = conn
         .query_row(
             "SELECT path, kind, title FROM documents WHERE id = ?",
@@ -118,6 +124,28 @@ pub fn locate(collections: &[Collection], text: &str) -> Result<Located> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The writer starts after the index was looked at and dies before the document is found.
+    #[test]
+    fn a_writer_that_dies_after_the_look_does_not_hide_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("c.db");
+        std::fs::write(dir.path().join("a.pdf"), "x").unwrap();
+        let writer = store::open_rw(&db).unwrap();
+        writer
+            .execute_batch(
+                "INSERT INTO documents(id, path, kind, size, mtime_ns, status, title)
+                 VALUES (1, 'a.pdf', 'pdf', 1, 0, 'ok', 'a')",
+            )
+            .unwrap();
+        drop(writer);
+        let conn = store::open_ro(&db).unwrap().unwrap();
+        store::tests::run_a_dying_writer(&db);
+        let notes = Collection::new("notes", dir.path().into());
+        assert_eq!(locate_in(&conn, &notes, 1).unwrap().rel, "a.pdf");
+        let missing = locate_in(&conn, &notes, 2).unwrap_err();
+        assert_eq!(missing.to_string(), "no document notes:2");
+    }
 
     #[test]
     fn links_and_ids_parse_and_name_no_path() {
