@@ -1610,7 +1610,11 @@ jobs:
           # The `/adapter` test drives the TUI on a pseudo-terminal.
           python -m pip install pyte pexpect
           python -m pytest tests/test_adapter_binary.py -q -rs | tee adapters.log
-          ! grep -E "[0-9]+ skipped" adapters.log
+          if grep -E "[0-9]+ skipped" adapters.log; then
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
       # What the sandbox of the built `ragon` refuses (a write outside the workspace, a read of a denied
       # path). A missing binary is a failure here, not a skip.
       - name: Test the sandbox of the built ragon
