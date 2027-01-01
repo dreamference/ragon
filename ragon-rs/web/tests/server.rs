@@ -3379,6 +3379,9 @@ async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_na
     assert!(spans[11..].iter().all(|s| s["outcome"] == "disconnected"), "{spans:?}");
 }
 
+#[cfg(unix)]
+const AT_HOME: &str = "LW_AT_HOME";
+
 /// Runs `test` alone in a process whose home, temporary folder and own folder are in `home`, and which has
 /// no air-gap level from the environment.
 #[cfg(unix)]
@@ -3398,6 +3401,7 @@ fn passes_at_home(test: &str, home: &Path) {
     }
     let child = child
         .args(["--exact", test, "--include-ignored", "--nocapture"])
+        .env(AT_HOME, "1")
         .env_remove(ragon_airgapped::ENV_VAR)
         .env_remove("DREAMFERENCE_CONFIG_PATH")
         .current_dir(home)
@@ -3418,11 +3422,22 @@ fn a_busy_temporary_folder_keeps_no_page_turn_from_its_mark() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn only_a_turn_in_a_known_folder_without_the_air_gap_says_that_it_may_leave() {
+    let home = Scratch { dir: quiet_folder::quiet_base().join(format!("lw-quiet-{}", auth::random_hex(4))) };
+    passes_at_home("turns_in_an_unknown_a_known_and_an_air_gapped_folder", &home.dir);
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
-async fn only_a_turn_in_a_known_folder_without_the_air_gap_says_that_it_may_leave() {
-    let _env = AIRGAP_ENV.lock().await;
-    let scratch = scratch("trace-export");
+#[ignore = "run by only_a_turn_in_a_known_folder_without_the_air_gap_says_that_it_may_leave"]
+async fn turns_in_an_unknown_a_known_and_an_air_gapped_folder() {
+    if std::env::var_os(AT_HOME).is_none() {
+        return;
+    }
+    let scratch = Scratch { dir: std::env::temp_dir().join("trace-export") };
+    std::fs::create_dir(&scratch.dir).unwrap();
     let _writer = telemetry_store::Store::start(&scratch.dir.join("t"));
     let (mut page, mut app_server, dir, server) = traced_page(&scratch, true).await;
     std::fs::write(server.config.codex_home.join("config.toml"), "[features]\ntelemetry = true\ntelemetry_export = true\n").unwrap();
