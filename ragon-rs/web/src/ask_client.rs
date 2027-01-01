@@ -24,6 +24,7 @@ struct Client {
     socket: Socket,
     next_call: u64,
     thread: Option<String>,
+    turn: Option<String>,
     /// Protocol messages that arrived while waiting for something else.
     backlog: Vec<Value>,
 }
@@ -92,6 +93,10 @@ impl Client {
     /// Sends a request and waits for its response.
     async fn request(&mut self, id: u64, method: &str, params: Value) -> Result<Value, String> {
         self.call(json!({ "type": "work/send", "message": { "id": id, "method": method, "params": params } })).await?;
+        self.response(id, method).await
+    }
+
+    async fn response(&mut self, id: u64, method: &str) -> Result<Value, String> {
         loop {
             let message = self.message().await?;
             if message.get("id") == Some(&json!(id)) && message.get("method").is_none() {
@@ -335,8 +340,30 @@ pub async fn ask(state: &Path, port: u16, question: &str, limit: Duration) -> Re
     headers.insert(header::ORIGIN, origin);
     headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).map_err(|err| err.to_string())?);
     let (socket, _) = tokio_tungstenite::client_async(request, stream).await.map_err(|err| format!("ragon web refused the bridge: {err}"))?;
-    let mut client = Client { socket, next_call: 0, thread: None, backlog: Vec::new() };
-    tokio::time::timeout(limit, conversation(&mut client, question)).await.map_err(|_| "no answer in time".to_string())?
+    let mut client = Client { socket, next_call: 0, thread: None, turn: None, backlog: Vec::new() };
+    match tokio::time::timeout(limit, conversation(&mut client, question)).await {
+        Ok(result) => result,
+        Err(_) => {
+            if let Some(thread) = client.thread.clone() {
+                // A deadline during turn/start can precede its reply. Give the bridge
+                // a bounded chance to name the turn and forward the interrupt.
+                let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                    let turn = match client.turn.take() {
+                        Some(turn) => turn,
+                        None => {
+                            let started = client.response(3, "turn/start").await?;
+                            started.pointer("/turn/id").and_then(Value::as_str).ok_or("turn/start named no turn")?.to_string()
+                        }
+                    };
+                    client.call(json!({
+                        "type": "work/send",
+                        "message": { "id": 4, "method": "turn/interrupt", "params": { "threadId": thread, "turnId": turn } }
+                    })).await
+                }).await;
+            }
+            Err("no answer in time".into())
+        }
+    }
 }
 
 async fn conversation(client: &mut Client, question: &str) -> Result<String, String> {
@@ -348,7 +375,8 @@ async fn conversation(client: &mut Client, question: &str) -> Result<String, Str
     let thread = started.pointer("/thread/id").and_then(Value::as_str).ok_or("thread/start named no thread")?.to_string();
     client.thread = Some(thread.clone());
     let input = json!([{ "type": "text", "text": question, "text_elements": [] }]);
-    client.request(3, "turn/start", json!({ "threadId": thread, "input": input })).await?;
+    let started = client.request(3, "turn/start", json!({ "threadId": thread, "input": input })).await?;
+    client.turn = started.pointer("/turn/id").and_then(Value::as_str).map(str::to_string);
     let mut answer = String::new();
     loop {
         let message = client.message().await?;
@@ -427,7 +455,7 @@ mod tests {
             let ask = async {
                 let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
                 let (socket, _) = tokio_tungstenite::client_async(format!("ws://{addr}/ws"), stream).await.unwrap();
-                let mut client = Client { socket, next_call: 0, thread: None, backlog: Vec::new() };
+                let mut client = Client { socket, next_call: 0, thread: None, turn: None, backlog: Vec::new() };
                 tokio::time::timeout(Duration::from_secs(2), conversation(&mut client, "A question"))
                     .await
                     .map_err(|_| "Ask waited until its deadline".to_string())
@@ -439,7 +467,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #7054: deadline drops the socket without interrupting the turn"]
     async fn ask_deadline_interrupts_its_turn() {
         let state = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
