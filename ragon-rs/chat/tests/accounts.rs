@@ -28,7 +28,7 @@ use ragon_chat::hub::OTHER_ACCOUNT;
 use ragon_chat::hub::Outbound;
 use serde_json::Value;
 use serde_json::json;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 /// What one stand-in link saw, and whether the hub dropped it (its command channel closed).
 #[derive(Clone, Default)]
@@ -40,6 +40,8 @@ struct Link {
     pause_web: Arc<Mutex<Option<(&'static str, Arc<Pause>)>>>,
     /// The hub's answers to the server's requests on this link: `(request id, result)`.
     responses: Arc<Mutex<Vec<(Value, Value)>>>,
+    /// Where set, `ragon web` has not yet said that it took those answers.
+    unconfirmed: Arc<Mutex<Option<Vec<oneshot::Sender<bool>>>>>,
 }
 
 #[derive(Default)]
@@ -135,7 +137,11 @@ fn serve_link(link: &Link, reply: Reply) -> AgentHandle {
                 }
                 AgentCommand::Respond { id, result, sent } => {
                     link.responses.lock().unwrap().push((id, result));
-                    if let Some(sent) = sent { let _ = sent.send(true); }
+                    match (sent, link.unconfirmed.lock().unwrap().as_mut()) {
+                        (Some(sent), Some(held)) => held.push(sent),
+                        (Some(sent), None) => { let _ = sent.send(true); }
+                        (None, _) => {}
+                    }
                 }
                 AgentCommand::WebRequest { method, path, reply: to, .. } => {
                     link.requests.lock().unwrap().push(format!("{method} {path}"));
@@ -614,6 +620,31 @@ async fn the_link_of_a_replaced_binding_waits_for_its_open_question() {
     until("the old link's end", || *old.closed.lock().unwrap()).await;
     let answers = old.responses.lock().unwrap().clone();
     assert_eq!((answers.len(), &answers[0].1["success"]), (1, &json!(false)));
+}
+
+/// A link that closes before `ragon web` took the decline leaves the request open, and it comes back as a
+/// new card on the new link (#6940).
+#[tokio::test]
+async fn the_link_of_a_replaced_binding_waits_until_its_decline_arrived() {
+    let bound = [("telegram:7", "account-one", "initial-key", "telegram:7")];
+    let mut rig = rig("replaced-declined", Some("account-one"), &bound, ok_script(), |_| {});
+    let approval = ask_delete(&mut rig).await;
+    let old = rig.link("initial-key").unwrap();
+    *old.unconfirmed.lock().unwrap() = Some(Vec::new());
+    let mut bindings = Bindings::load(&rig.dir);
+    bindings.bind("telegram", "7", Binding { username: "account-two".into(), key: "replacement-key".into(), chat: "telegram:7".into() });
+    bindings.save(&rig.dir).unwrap();
+    rig.inbound.send(text("telegram:7", "/new")).unwrap();
+    rig.inbound.send(text("telegram:7", "hello")).unwrap();
+    until("the new link", || rig.link("replacement-key").is_some()).await;
+    rig.inbound.send(Inbound::Answer { chat: "telegram:7".into(), approval, choice: 0 }).unwrap();
+    until("the decline", || !old.responses.lock().unwrap().is_empty()).await;
+    pause(200).await;
+    assert!(!*old.closed.lock().unwrap(), "the link closed before ragon web took the decline");
+    for sent in old.unconfirmed.lock().unwrap().take().unwrap() {
+        sent.send(true).unwrap();
+    }
+    until("the old link's end", || *old.closed.lock().unwrap()).await;
 }
 
 /// `/desk` while the accounts server does not answer says so, not that desk work is someone else's,
