@@ -4,7 +4,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
-use std::io::{Read as _, Write as _};
+use std::io::{Read as _, Seek as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -658,6 +658,7 @@ struct Child_ {
     automation_id: String,
     thread_id: Option<String>,
     night: bool,
+    early_stderr: Option<std::fs::File>,
     child: ragon_safegit::programs::Started,
 }
 
@@ -1103,22 +1104,29 @@ impl HostMachine {
         self.children.retain_mut(|entry| match entry.child.try_wait() {
             Ok(None) => true,
             Ok(Some(status)) => {
-                if entry.night
-                    && let Ok(mut rec) = store.load_run(&entry.automation_id, &entry.run_id)
-                    && matches!(rec.state, RunState::Starting | RunState::Running)
-                {
-                    rec.ended_at_ms = Some(now);
-                    if status.success() {
-                        rec.state = RunState::Done;
-                        rec.findings = false;
-                        rec.archived = true;
-                    } else {
-                        rec.state = RunState::Failed;
-                        rec.findings = true;
-                        rec.archived = false;
-                        rec.error = Some(format!("night runner exited with {status}"));
-                    }
-                    let _ = store.save_run(&rec);
+                if entry.night || !status.success() {
+                    let _ = store.edit_run(|| {
+                        let mut rec = store.load_run(&entry.automation_id, &entry.run_id).map_err(|_| ())?;
+                        if !matches!(rec.state, RunState::Starting | RunState::Running) {
+                            return Err(());
+                        }
+                        rec.ended_at_ms = Some(now);
+                        if status.success() {
+                            rec.state = RunState::Done;
+                            rec.findings = false;
+                            rec.archived = true;
+                        } else {
+                            rec.state = RunState::Failed;
+                            rec.findings = true;
+                            rec.archived = false;
+                            let runner = if entry.night { "night runner" } else { "automation runner" };
+                            rec.error = Some(
+                                entry.early_stderr.as_mut().and_then(stderr_tail)
+                                    .unwrap_or_else(|| format!("{runner} exited with {status}")),
+                            );
+                        }
+                        Ok(rec)
+                    });
                 }
                 false
             }
@@ -1327,6 +1335,7 @@ impl HostMachine {
             automation_id: file.id.clone(),
             thread_id: None,
             night: true,
+            early_stderr: None,
             child,
         });
         Ok(())
@@ -1583,10 +1592,16 @@ impl Machine for HostMachine {
         if let Some(sock) = &self.app_server_socket {
             command.env("RAGON_APP_SERVER_SOCKET", sock);
         }
+        // A pipe can fill during the run or stay open in a descendant after the runner exits.
+        let early_stderr = tempfile::tempfile().ok();
+        let stderr = early_stderr
+            .as_ref()
+            .and_then(|file| file.try_clone().ok())
+            .map_or_else(Stdio::null, Stdio::from);
         let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .spawn()
             .map_err(|err| format!("the runner could not be started: {err}"))?;
         let thread_id = (file.kind == AutomationKind::Heartbeat)
@@ -1597,6 +1612,7 @@ impl Machine for HostMachine {
             automation_id: file.id.clone(),
             thread_id,
             night: false,
+            early_stderr,
             child,
         });
         if let Some(held) = held {
@@ -1604,6 +1620,17 @@ impl Machine for HostMachine {
         }
         Ok(())
     }
+}
+
+fn stderr_tail(file: &mut std::fs::File) -> Option<String> {
+    let len = file.seek(std::io::SeekFrom::End(0)).ok()?;
+    file.seek(std::io::SeekFrom::Start(len.saturating_sub(4096))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(4096).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let reason = text.trim();
+    let skip = reason.chars().count().saturating_sub(500);
+    (!reason.is_empty()).then(|| reason.chars().skip(skip).collect())
 }
 
 fn has_rollout_for_thread(dir: &Path, thread_id: &str, depth: usize) -> bool {

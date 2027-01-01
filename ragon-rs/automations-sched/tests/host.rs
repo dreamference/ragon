@@ -947,7 +947,6 @@ fn place_rig(answer: &str) -> (tempfile::TempDir, host::HostMachine, ragon_autom
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #7221"]
 fn an_automation_runner_that_dies_early_records_its_error() {
     use ragon_automations::{AutomationStore, RunRecord, RunState};
     use ragon_automations_sched::engine::Machine;
