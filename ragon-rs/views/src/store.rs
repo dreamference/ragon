@@ -626,6 +626,16 @@ impl Store {
 
     /// Ends an erasure. `done` false, when the app-server kept the thread: everything stays.
     pub fn erase_end(&self, erase: Erase, done: bool, context: &Context) -> Result<Value, Refusal> {
+        self.erase_end_before_cleanup(erase, done, context, || {})
+    }
+
+    fn erase_end_before_cleanup(
+        &self,
+        erase: Erase,
+        done: bool,
+        context: &Context,
+        before_cleanup: impl FnOnce(),
+    ) -> Result<Value, Refusal> {
         let number = erase.session;
         self.change(context, |index| {
             if done {
@@ -637,6 +647,7 @@ impl Store {
             Ok(())
         })?;
         if done {
+            before_cleanup();
             // The index forgot the words first, so a failure here leaves a file that nothing reads; the
             // next start removes it.
             let _held = self.hold()?;
@@ -810,4 +821,55 @@ fn around(text: &str, words: &str) -> Option<String> {
     let at = lower[..lower.find(words)?].chars().count();
     let start = at.saturating_sub(FOUND_AROUND);
     Some(text.chars().skip(start).take(at - start + words.chars().count() + FOUND_AROUND).collect())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forgetting_home_preserves_the_next_messages_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let eraser = Store::open(dir.path()).unwrap();
+        let writer = Store::open(dir.path()).unwrap();
+        let context = Context { now: 1, home_after: None, sealed: &|_| false };
+        let matrix = View { messenger: "matrix".into(), identity: "owner".into(), topic: None };
+        let signal = View { messenger: "signal".into(), identity: "owner".into(), topic: None };
+
+        eraser.add_notes(
+            "fixture",
+            None,
+            "1",
+            vec![Note { id: "1".into(), text: "old history".into(), at: 0 }],
+            &context,
+        ).unwrap();
+        let erase = eraser.erase_begin(&matrix, None, "FORGET", &context).unwrap();
+        let write = || {
+            let reply = writer.command(&signal, "say", &json!({ "text": "first new message" }), &context).unwrap();
+            assert_eq!(reply["do"], "start");
+        };
+        let mut wrote = false;
+        eraser.erase_end_before_cleanup(erase, true, &context, || {
+            let lock = files::open_private(&dir.path().join("lock")).unwrap();
+            match lock.try_lock() {
+                Ok(()) => {
+                    drop(lock);
+                    write();
+                    wrote = true;
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(error) => panic!("checking the competing store lock: {error}"),
+            }
+        }).unwrap();
+        if !wrote {
+            write();
+        }
+
+        let history = writer.command(&signal, "history", &json!({}), &context)
+            .expect("forgetting Home deleted the first new message's history file");
+        let messages = history["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["text"], "first new message");
+    }
 }
