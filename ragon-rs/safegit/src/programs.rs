@@ -88,10 +88,23 @@ fn dropped_end(name: &OsStr) -> bool {
     matches!(name.as_encoded_bytes().last(), Some(b'.' | b' '))
 }
 
-/// `path` with only its full folders: for a program that looks up others by itself.
-pub fn full_path_only(path: Option<&OsStr>) -> OsString {
-    // Each folder came out of such a list, so it goes back into one.
-    std::env::join_paths(folders(path)).unwrap_or_default()
+/// `path` with only its full folders: for a program that looks up others by itself. Without a search
+/// path it is the system's own. Where none of its folders is full it is an error: an empty search
+/// path would mean the folder the program runs in.
+pub fn full_path_only(path: Option<&OsStr>) -> io::Result<OsString> {
+    let folders = folders(path.or(default_path()));
+    if folders.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "PATH names no folder in full. Put the full paths of the programs' folders on PATH.",
+        ));
+    }
+    std::env::join_paths(folders).map_err(io::Error::other)
+}
+
+/// Without a search path Unix has one of its own.
+fn default_path() -> Option<&'static OsStr> {
+    cfg!(unix).then(|| OsStr::new("/bin:/usr/bin"))
 }
 
 /// The first `name` that can be started in the full folders of `path`. `name` is a file name; one
@@ -157,9 +170,7 @@ pub fn find_with(name: &str, path: Option<&OsStr>) -> io::Result<PathBuf> {
 }
 
 fn search_folders(path: Option<&OsStr>) -> Vec<PathBuf> {
-    // Without a search path Unix has one of its own.
-    let path = path.or_else(|| cfg!(unix).then(|| OsStr::new("/bin:/usr/bin")));
-    let search = folders(path);
+    let search = folders(path.or(default_path()));
     #[cfg(windows)]
     let search = {
         let own = std::env::current_exe().ok().and_then(|own| own.parent().map(Path::to_path_buf));
@@ -629,7 +640,6 @@ mod tests {
     }
 
     /// An empty search path would mean the folder the command runs in.
-    #[ignore = "bug #5221"]
     #[test]
     fn a_search_path_that_names_no_folder_in_full_is_refused() {
         let said = |path: Option<&OsStr>| format!("{:?}", full_path_only(path));

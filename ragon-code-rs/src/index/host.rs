@@ -198,7 +198,7 @@ impl Host for SystemdHost {
             // The words of `argv` are looked up again: never in the folder this runs in.
             .env(
                 "PATH",
-                ragon_safegit::programs::full_path_only(std::env::var_os("PATH").as_deref()),
+                ragon_safegit::programs::full_path_only(std::env::var_os("PATH").as_deref())?,
             )
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)

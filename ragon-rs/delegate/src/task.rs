@@ -1381,7 +1381,7 @@ pub fn execute(
             argv.extend(py.iter().map(|p| p.to_string()));
             // ruff reads the copy's own config: the sandbox too.
             let spec = RunSpec {
-                argv: sandboxed(&env.ragon_bin, dir, dir, &argv),
+                argv: tri!(sandboxed(&env.ragon_bin, dir, dir, &argv)),
                 cwd: dir.clone(),
                 env: sandbox_env(),
                 stdin: None,
@@ -2521,6 +2521,8 @@ pub(crate) mod tests {
         git_in(&main, &["add", "-A", "-f"]);
         git_in(&main, &["commit", "-q", "-m", "base"]);
         git_in(&main, &["worktree", "add", "-q", "--detach", "../wt"]);
+        // The gates' tool: a machine that runs these tests need not have it.
+        put(&main, ".venv/bin/ruff", "");
         put(&base, "outside/a.py", "outside = 1\n");
         let wt = base.join("wt").canonicalize().unwrap();
         let env = test_env(&base);

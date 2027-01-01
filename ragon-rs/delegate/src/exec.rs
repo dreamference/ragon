@@ -351,7 +351,8 @@ pub fn main_checkout(worktree: &Path) -> Option<PathBuf> {
 
 /// The tool `name` for a worktree: the main checkout's virtual environment, else the absolute path on
 /// `PATH`. Never the worktree's own `.venv`: the model writes the worktree, so an interpreter
-/// there is the model's program.
+/// there is the model's program. A tool that is in neither stays a bare name, which [`sandboxed`]
+/// refuses.
 pub fn venv_tool(worktree: &Path, name: &str) -> String {
     venv_tool_for_platform(worktree, name, cfg!(windows))
 }
@@ -368,16 +369,18 @@ pub(super) fn venv_tool_for_platform(worktree: &Path, name: &str, windows: bool)
         }
     }
     // The venv folder names its interpreter `python`; on PATH it is `python3`.
-    absolute_program(if name == "python" { "python3" } else { name })
+    let name = if name == "python" { "python3" } else { name };
+    absolute_program(name).unwrap_or_else(|_| name.to_string())
 }
 
 /// `program` as an absolute path found on `PATH` (the sandbox's `PATH` is not the caller's), or
-/// unchanged when it already has a `/` or is not found.
-pub fn absolute_program(program: &str) -> String {
-    if program.contains('/') {
-        return program.to_string();
+/// unchanged when it is a path already. `Err` names a program that is not found.
+pub fn absolute_program(program: &str) -> Result<String, String> {
+    if program.contains('/') || Path::new(program).is_absolute() {
+        return Ok(program.to_string());
     }
-    ragon_safegit::programs::find(program).map_or_else(|_| program.to_string(), |found| found.display().to_string())
+    let found = ragon_safegit::programs::find(program).map_err(|error| error.to_string())?;
+    Ok(found.display().to_string())
 }
 
 /// The `ragon` that provides `ragon sandbox` (`DREAMFERENCE_DELEGATE_RAGON`, default `ragon`).
@@ -414,11 +417,12 @@ pub fn in_sandbox(ragon_bin: &str, worktree: &Path, argv: &[String]) -> Vec<Stri
 
 /// `argv` wrapped to run in [`sandbox_prefix`]'s sandbox, starting in `dir` (the worktree or a
 /// folder inside it). There is no host fallback: when the sandbox cannot start, the run fails.
-pub fn sandboxed(ragon_bin: &str, worktree: &Path, dir: &Path, argv: &[String]) -> Vec<String> {
+/// `Err` when the program is not found: a bare name would be looked up again inside the sandbox.
+pub fn sandboxed(ragon_bin: &str, worktree: &Path, dir: &Path, argv: &[String]) -> Result<Vec<String>, String> {
     sandboxed_on(cfg!(windows), ragon_bin, worktree, dir, argv)
 }
 
-fn sandboxed_on(windows: bool, ragon_bin: &str, worktree: &Path, dir: &Path, argv: &[String]) -> Vec<String> {
+fn sandboxed_on(windows: bool, ragon_bin: &str, worktree: &Path, dir: &Path, argv: &[String]) -> Result<Vec<String>, String> {
     let mut out = sandbox_prefix(ragon_bin, worktree);
     if windows {
         // `cmd.exe` would read a `&` or a `%` in a folder's name as its own.
@@ -426,7 +430,7 @@ fn sandboxed_on(windows: bool, ragon_bin: &str, worktree: &Path, dir: &Path, arg
         script.push_str(&powershell_word(&plain(dir)));
         script.push_str("; &");
         for (i, word) in argv.iter().enumerate() {
-            let word = if i == 0 { absolute_program(word) } else { word.clone() };
+            let word = if i == 0 { absolute_program(word)? } else { word.clone() };
             script.push(' ');
             script.push_str(&powershell_word(&word));
         }
@@ -434,15 +438,15 @@ fn sandboxed_on(windows: bool, ragon_bin: &str, worktree: &Path, dir: &Path, arg
         out.push(ragon_safegit::programs::powershell().display().to_string());
         out.extend(["-NoProfile", "-NonInteractive", "-Command"].map(String::from));
         out.push(script);
-        return out;
+        return Ok(out);
     }
     out.extend(["sh", "-c", "cd \"$1\" && shift && exec \"$@\"", "sh"].map(String::from));
     out.push(dir.display().to_string());
     if let Some((program, rest)) = argv.split_first() {
-        out.push(absolute_program(program));
+        out.push(absolute_program(program)?);
         out.extend(rest.iter().cloned());
     }
-    out
+    Ok(out)
 }
 
 /// `word` as PowerShell takes it unread. It ends a quoted word at a typographic quote too.
@@ -1120,7 +1124,7 @@ pub(crate) mod tests {
     #[test]
     fn sandboxed_commands_start_in_their_folder_inside_the_workspace_sandbox() {
         let words = ["/bin/cargo".into(), "test".into(), "x".into()];
-        let argv = sandboxed_on(false, "ragon", Path::new("/w"), Path::new("/w/crate"), &words);
+        let argv = sandboxed_on(false, "ragon", Path::new("/w"), Path::new("/w/crate"), &words).unwrap();
         assert_eq!(
             argv,
             [
@@ -1133,12 +1137,12 @@ pub(crate) mod tests {
 
     #[test]
     fn on_windows_the_sandbox_is_asked_for_windows_own_programs() {
-        let words = [r"C:\it's\cargo.exe".into(), "test".into(), "x y".into()];
+        let words = ["C:/it's/cargo.exe".into(), "test".into(), "x y".into()];
         let (wt, dir) = (Path::new(r"\\?\C:\w"), Path::new("\\\\?\\C:\\w\\R&D it\u{2019}s"));
-        let argv = sandboxed_on(true, "ragon", wt, dir, &words);
+        let argv = sandboxed_on(true, "ragon", wt, dir, &words).unwrap();
         let (shell, script) = (&argv[8], argv.last().unwrap());
         assert!(shell.ends_with("powershell.exe"), "{argv:?}");
-        let wanted = "Set-Location -LiteralPath 'C:\\w\\R&D it\u{2019}\u{2019}s'; & 'C:\\it''s\\cargo.exe' 'test' 'x y'; exit $LASTEXITCODE";
+        let wanted = "Set-Location -LiteralPath 'C:\\w\\R&D it\u{2019}\u{2019}s'; & 'C:/it''s/cargo.exe' 'test' 'x y'; exit $LASTEXITCODE";
         assert!(script.ends_with(wanted), "{script}");
         assert!(nothing_on(true)[0].ends_with("cmd.exe"), "{:?}", nothing_on(true));
     }
@@ -1166,7 +1170,7 @@ pub(crate) mod tests {
         let run = |argv: &[&str]| {
             let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
             let mut spec = RunSpec::new(&[], &wt, 60);
-            spec.argv = sandboxed("ragon", &wt, &dir, &argv);
+            spec.argv = sandboxed("ragon", &wt, &dir, &argv).unwrap();
             Inside.run(&spec).unwrap()
         };
         let cmd = ragon_safegit::programs::system("cmd.exe").display().to_string();

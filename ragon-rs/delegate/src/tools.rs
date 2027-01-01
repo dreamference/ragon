@@ -269,7 +269,7 @@ pub(crate) fn run_test_in(
         .clamp(1, MAX_TAIL_LINES);
     sandbox_check(runner, ragon_bin, &worktree)?;
     let spec = RunSpec {
-        argv: sandboxed(ragon_bin, &worktree, &dir, &argv),
+        argv: sandboxed(ragon_bin, &worktree, &dir, &argv)?,
         cwd: worktree,
         env: sandbox_env(),
         stdin: None,
@@ -658,7 +658,6 @@ pub(crate) mod tests {
     /// The sandbox has a search path of its own, so a bare name would be looked up again in there.
     /// The case runs again in a process whose search path holds no program
     /// but the git that pytest's target is checked with.
-    #[ignore = "bug #5221"]
     #[test]
     fn a_test_program_that_is_not_installed_is_named_and_nothing_is_started() {
         const CASE: &str = "RAGON_MISSING_PROGRAM_CASE";
@@ -738,8 +737,8 @@ pub(crate) mod tests {
     fn run_test_bounds_its_output_and_clamps_the_timeout() {
         let dir = scratch_worktree("rt-bound");
         let long = (0..500).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
-        let s = Script::new(vec![(CHECK, 0, String::new()), ("npm", 1, long)]);
-        let mut r = req(&dir, "npm", "ui.test");
+        let s = Script::new(vec![(CHECK, 0, String::new()), ("cargo", 1, long)]);
+        let mut r = req(&dir, "cargo", "ui_test");
         r.lines = Some(10_000);
         r.timeout_s = Some(999_999);
         let res = run_test(&r, &s, "ragon").unwrap();
@@ -1108,7 +1107,8 @@ pub(crate) mod tests {
         let run = |runner: &str, cwd: Option<&str>, target: &str| {
             let mut r = req(&dir, runner, target);
             r.cwd = cwd.map(String::from);
-            run_test(&r, &s, "ragon").is_ok()
+            // Where npm is not installed, a target that is taken ends at that.
+            run_test(&r, &s, "ragon").map_or_else(|error| error.contains("npm was not found"), |_| true)
         };
         let mut ran = Vec::new();
         for (cwd, target) in [

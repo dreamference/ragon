@@ -28,7 +28,7 @@ fn main() {
         _ => {}
     }
     if let Ok(case) = std::env::var(CASE) {
-        println!("named {}", absolute_program("tool"));
+        println!("named {}", absolute_program("tool").unwrap_or_else(|error| error));
         let mut spec = RunSpec::new(&["tool"], Path::new("."), 30);
         spec.batch = case != "plain";
         if let Some(path) = case.strip_prefix("path=") {
