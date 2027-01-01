@@ -1346,6 +1346,11 @@ jobs:
           test -x "$RAGON_MESSENGER_BIN"
           RAGON_MATRIX_LIVE=1 RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_matrix_homeserver.py 2>&1 | tee "$RUNNER_TEMP/matrix-homeserver.log"
           grep -q '^1 passed in ' "$RUNNER_TEMP/matrix-homeserver.log" || { echo "::error::the real homeserver case did not pass"; exit 1; }
+      - name: Messenger roles and changes against the built ragon
+        run: |
+          export RAGON_MESSENGER_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_MESSENGER_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_secondary.py tests/test_messenger_changes.py
       # Tracker #793: a due heartbeat, with no client open, through the built `ragon web`, runner and
       # app-server into its own chat. A missing binary fails under the release gate.
       - name: Heartbeat in its chat against the built ragon
