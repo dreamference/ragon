@@ -826,6 +826,19 @@ def test_a_pending_archive_names_its_source_as_the_rust_writer_does(tmp_path):
     assert previous.read_bytes() == b"over the limit\n"
 
 
+@pytest.mark.parametrize("left", [b"", b"\x1f\x8b\x08"], ids=["empty", "cut"])
+def test_a_pending_archive_that_was_never_finished_does_not_stop_rotation(tmp_path, left):
+    """Tracker #6601: a crash can leave a pending file without a whole header."""
+    previous, pending = tmp_path / "held.1.log", tmp_path / "held.rotation.pending"
+    previous.write_bytes(b"previous\n")
+    pending.write_bytes(left)
+    (tmp_path / "held.log").write_bytes(b"over the limit\n")
+    sink = LogFileSink(tmp_path, "held", max_bytes=8, clock=lambda: EPOCH)
+    assert sink.rotate() is True
+    assert not pending.exists()
+    assert previous.read_bytes() == b"previous\n"
+
+
 @pytest.mark.parametrize("code", [errno.EACCES, errno.EIO])
 def test_a_pending_copy_that_cannot_be_removed_is_a_delay_only_when_refused(
     tmp_path, monkeypatch, code

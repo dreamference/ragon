@@ -419,6 +419,25 @@ fn a_pending_archive_names_its_source() {
     assert!(head[10..].starts_with(format!("source-{source}\0").as_bytes()));
 }
 
+/// Tracker #6601: a crash can leave a pending file without a whole header.
+#[test]
+fn a_pending_archive_that_was_never_finished_does_not_stop_rotation() {
+    use std::fs;
+
+    for left in [&b""[..], &b"\x1f\x8b\x08"[..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let previous = dir.path().join("engine.1.log");
+        let pending = dir.path().join("engine.rotation.pending");
+        fs::write(&previous, b"previous\n").unwrap();
+        fs::write(&pending, left).unwrap();
+        fs::write(dir.path().join("engine.log"), b"under the limit\n").unwrap();
+        let mut sink = FileSink::new(dir.path(), "engine", Rotation::default());
+        assert!(sink.write(Level::Info, "next", 1_000));
+        assert!(!pending.exists());
+        assert_eq!(fs::read(&previous).unwrap(), b"previous\n");
+    }
+}
+
 /// A staged copy that cannot be removed is a quiet delay only where Windows refuses it; any other error is
 /// counted (tracker #6601).
 #[cfg(unix)]
