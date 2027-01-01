@@ -1097,7 +1097,6 @@ def test_the_windows_tests_still_refuse_another_start_of_the_setup(
     assert "FAILED: the Setup exe ran once, silently" in result.stdout + result.stderr
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6880: some Windows installer tests never run in CI")
 def test_every_windows_powershell_test_is_invoked_in_ci():
     workflows = (ROOT / ".github" / "workflows").glob("*.yml")
     commands = [
@@ -1114,7 +1113,6 @@ def test_every_windows_powershell_test_is_invoked_in_ci():
     assert not missing, missing
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6880: the desktop job bypasses install.ps1")
 def test_windows_desktop_job_installs_the_shipped_setup_via_install_ps1():
     job = yaml.safe_load(WINDOWS_YML.read_text(encoding="utf-8"))["jobs"]["desktop"]
     smoke = next(

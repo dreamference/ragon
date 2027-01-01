@@ -1570,14 +1570,30 @@ jobs:
         shell: pwsh
         run: |
           $setup = Get-ChildItem dist-desktop\Ragon-Setup-*.exe | Select-Object -First 1
-          $process = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -PassThru -Wait
-          if ($process.ExitCode -ne 0) { throw "the installer exited with $($process.ExitCode)" }
+          $kit = Join-Path $env:RUNNER_TEMP "ragon-desktop-installer"
+          $null = New-Item -ItemType Directory -Force "$kit\assets"
+          Copy-Item -Path clients\* -Destination "$kit\assets"
+          Copy-Item -LiteralPath $setup.FullName -Destination "$kit\assets"
+          python .github/scripts/sign_fake_release.py "$kit\assets" "$kit\keys"
+          if ($LASTEXITCODE) { throw "could not sign the installer fixture" }
+          $env:RAGON_INSTALL_DIR = "$kit\client\bin"
+          try {
+            & powershell -NoProfile -ExecutionPolicy Bypass -File "$kit\keys\install.ps1" -Source "$kit\assets" -Version "v$env:RAGON_VERSION" -NoPath -NoSandbox
+            if ($LASTEXITCODE) { throw "install.ps1 failed with exit $LASTEXITCODE" }
+          } finally {
+            Remove-Item Env:RAGON_INSTALL_DIR
+          }
           $installRoot = Join-Path $env:LOCALAPPDATA "Programs\Ragon"
           python scripts/check_windows_crt.py $installRoot
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installed = Join-Path $installRoot "App"
           $app = Join-Path $installed "Ragon.exe"
           if (-not (Test-Path $app)) { throw "no Ragon.exe in $installed" }
+          $clientVersion = [string](& "$kit\client\bin\ragon.exe" --version)
+          if ($LASTEXITCODE -or -not $clientVersion) { throw "the separately installed client did not report its version" }
+          $appClientVersion = [string](& "$installed\resources\ragon.exe" --version)
+          if ($LASTEXITCODE -or $clientVersion -ne $appClientVersion) { throw "the clients report different versions: $clientVersion and $appClientVersion" }
+          Remove-Item -Recurse -Force -LiteralPath $kit
           foreach ($name in "ragon", "codex-code-mode-host", "codex-windows-sandbox-setup", "codex-command-runner") {
             if (-not (Test-Path (Join-Path $installed "resources\$name.exe"))) { throw "the installed app has no $name.exe" }
           }
@@ -1857,3 +1873,13 @@ jobs:
       - name: install.ps1's refusals and parameters under Windows PowerShell 5.1
         shell: powershell
         run: .\tests\windows\install-refusals.tests.ps1
+      - name: Install from script text under PowerShell 5.1 and 7
+        shell: powershell
+        run: |
+          foreach ($Shell in "powershell", "pwsh") {
+            & $Shell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-scriptblock.tests.ps1
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+      - name: Installer Administrator step against changed programs
+        shell: powershell
+        run: .\tests\windows\raised-step.tests.ps1
