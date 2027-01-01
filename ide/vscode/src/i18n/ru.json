@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (на диске ↔ ваши несохранённые правки)",
   "requirementsUnread": "Ragon не смог прочитать {file}, поэтому всё, что этот файл может ограничить, отключено: {why}",
   "addFileToThreadTitle": "Добавить файл в беседу",
-  "addSelectionTitle": "Добавить выделенный фрагмент"
+  "addSelectionTitle": "Добавить выделенный фрагмент",
+  "attachNeedsImage": "Нужны изображение и домашняя папка.",
+  "attachTooLarge": "Предел — {limit} МБ.",
+  "attachEmpty": "Вложение пустое.",
+  "advisorNeedsFolder": "Советнику нужны Ragon и папка в этой рабочей области.",
+  "advisorNeedsQuestion": "Задайте советнику вопрос: /advisor <вопрос>.",
+  "requestField": "В запросе недопустимое значение поля {field}.",
+  "linkNotWeb": "Этот адрес нельзя открыть в браузере.",
+  "linkThread": "Ссылка должна относиться к существующей беседе.",
+  "linkLevelUnread": "Не удалось прочитать уровень airgapped.",
+  "linkAirgapped": "Уровень airgapped ограничивает открытие ссылок.",
+  "linkNotOpened": "Редактор не смог открыть этот адрес.",
+  "chooseFile": "Выберите файл внутри рабочей области.",
+  "chooseFolder": "Выберите папку внутри рабочей области."
 }

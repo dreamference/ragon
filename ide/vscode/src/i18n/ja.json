@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file}（ディスク上 ↔ 未保存の編集）",
   "requirementsUnread": "Ragon は {file} を読み取れなかったため、このファイルで制限できる機能はオフになっています: {why}",
   "addFileToThreadTitle": "スレッドにファイルを追加",
-  "addSelectionTitle": "選択範囲を追加"
+  "addSelectionTitle": "選択範囲を追加",
+  "attachNeedsImage": "画像とホームフォルダーが必要です。",
+  "attachTooLarge": "上限は {limit} MB です。",
+  "attachEmpty": "添付ファイルが空です。",
+  "advisorNeedsFolder": "アドバイザーには Ragon とこのワークスペース内のフォルダーが必要です。",
+  "advisorNeedsQuestion": "アドバイザーに質問してください: /advisor <質問>。",
+  "requestField": "リクエストの {field} の値が無効です。",
+  "linkNotWeb": "このアドレスはブラウザーで開けません。",
+  "linkThread": "リンクは有効なスレッドのものでなければなりません。",
+  "linkLevelUnread": "airgapped のレベルを読み取れませんでした。",
+  "linkAirgapped": "airgapped のレベルによりリンクを開くことが制限されています。",
+  "linkNotOpened": "エディターはこのアドレスを開けませんでした。",
+  "chooseFile": "ワークスペース内のファイルを選択してください。",
+  "chooseFolder": "ワークスペース内のフォルダーを選択してください。"
 }

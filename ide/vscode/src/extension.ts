@@ -1,7 +1,6 @@
 /** Ragon's VS Code extension: entry point. Registers the panel view, editor tab, child router, and auth watcher. */
 
 import fs from "node:fs";
-import { BlockList, isIP } from "node:net";
 import path from "node:path";
 import * as vscode from "vscode";
 import type { Run } from "../../../desktop/electron/src/account";
@@ -28,7 +27,7 @@ import {
 } from "./node";
 import { canonicalRoot, diffPathKey, DiffDocuments, DiffSession, diffSystem, type DiffSystem, nativeDiffsEnabled, OPEN_DIFF_COMMAND, relativeInside, UNDO_TURN_COMMAND } from "./diff";
 import { ApprovalSession, registerApprovals } from "./approvals";
-import { requirementsFault } from "../../../desktop/electron/src/ask";
+import { IMAGE_CAP, requirementsFault } from "../../../desktop/electron/src/ask";
 import { devContainersEnabled, INSTALL_COMMAND, offerInstall, placement } from "./container";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { applyContext, canonicalPath, collectContext, pathInside, type EditorApi, type IdeContext } from "./context";
@@ -97,40 +96,66 @@ function approvalsWaiting(documents: DiffDocuments): void {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const THREAD_ID = /^[A-Za-z0-9-]+$/;
 const UNKNOWN_ADVISOR = { state: "unknown", node: null, level: null } as const;
 
-const loopback = new BlockList();
-loopback.addSubnet("127.0.0.0", 8);
-loopback.addAddress("::1", "ipv6");
-
+/** This machine's own address; URL has already written every spelling of an IP address in its one short form. */
 function localAddress(url: string): boolean {
   const host = new URL(url).hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  const family = isIP(host);
-  return host === "localhost" || host.endsWith(".localhost")
-    || (family !== 0 && loopback.check(host, family === 4 ? "ipv4" : "ipv6"));
+  return host === "localhost" || host.endsWith(".localhost") || host === "::1"
+    || /^127(?:\.\d+){3}$/.test(host) || /^::ffff:7f[0-9a-f]{2}:[0-9a-f]+$/.test(host);
 }
 
 const touchesGit = (file: string): boolean =>
-  file.split(/[\\/]/).some((part) => /^(?:\.git|git~[0-9]+)[. ]*$/i.test(part));
+  file.split(/[\\/]/).some((part) => /^(?:\.git|git~[0-9]+)[. ]*(?::|$)/i.test(part));
 
 function within(root: string, file: string): boolean {
   const relative = path.relative(root, file);
   return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
 }
 
-/** Check both the requested name and what it resolves to, within the same open workspace. */
-function workspaceEntry(file: unknown, folder: boolean): string | null {
-  if (typeof file !== "string" || !path.isAbsolute(file) || touchesGit(file)) return null;
-  try {
-    const target = fs.realpathSync.native(file);
-    if (touchesGit(target)) return null;
-    const info = fs.statSync(target);
-    if (!(folder ? info.isDirectory() : info.isFile())) return null;
-    return (vscode.workspace.workspaceFolders ?? []).some(({ uri }) =>
-      uri.scheme === "file" && within(uri.fsPath, file) && within(canonicalPath(uri.fsPath), target)) ? target : null;
-  } catch {
-    return null;
+/** The name of `file` below the folder `root` (a real path), whichever spelling of that folder it starts with. */
+function nameBelow(root: string, file: string): string | null {
+  let name: string | null = null;
+  for (let at = file; ; at = path.dirname(at)) {
+    try {
+      if (path.relative(root, fs.realpathSync.native(at)) === "") name = path.relative(at, file);
+    } catch {
+      // Nothing of that name.
+    }
+    if (path.dirname(at) === at) return name;
   }
+}
+
+/** What `file` really is, when its name and every link on its way stay in one open workspace and outside Git's folder;
+ *  with `below`, only when it is named below that folder. */
+function workspaceEntry(file: unknown, folder: boolean, below?: string): string | null {
+  if (typeof file !== "string" || !path.isAbsolute(file) || touchesGit(file)) return null;
+  const named = path.resolve(file);
+  for (const { uri } of vscode.workspace.workspaceFolders ?? []) {
+    if (uri.scheme !== "file") continue;
+    try {
+      const root = canonicalPath(uri.fsPath);
+      const name = nameBelow(root, named);
+      if (name === null) continue;
+      if (below !== undefined && !within(below, named)) {
+        const top = nameBelow(root, below);
+        if (top === null || !within(path.join(root, top), path.join(root, name))) continue;
+      }
+      let at = root;
+      let target = fs.realpathSync.native(root);
+      const stays = name.split(path.sep).every((part) => {
+        at = path.join(at, part);
+        target = fs.realpathSync.native(at);
+        return within(root, target) && !touchesGit(target);
+      });
+      const info = fs.statSync(target);
+      if (stays && (folder ? info.isDirectory() : info.isFile())) return target;
+    } catch {
+      // Nothing of that name here.
+    }
+  }
+  return null;
 }
 
 interface DirectoryIdentity {
@@ -404,7 +429,7 @@ function attachSurface(
 
   function ensureAuthWatch(): void {
     if (disposed) return;
-    const home = codexHome(env);
+    const home = codexHome(env, platform);
     if (home && authAbove?.home !== home) {
       authAbove?.handle.close();
       const handle = watchAbove(home, () => ensureAuthWatch(), () => (authAbove = null));
@@ -541,54 +566,67 @@ function attachSurface(
           return next;
         }
         case "work/attach": {
-          const home = codexHome(env);
+          const home = codexHome(env, platform);
+          const strings = stringsFor(locale());
           if (!home || message.kind !== "image" || typeof message.name !== "string" || typeof message.data !== "string") {
-            throw new Error("An image and a home folder are required.");
+            throw new Error(strings.attachNeedsImage);
           }
+          const tooLong = message.data.length > Math.ceil(IMAGE_CAP / 3) * 4;
+          const bytes = tooLong ? 0 : Buffer.from(message.data, "base64").length;
+          if (tooLong || bytes > IMAGE_CAP) {
+            throw new Error(fillText(strings.attachTooLarge, { limit: String(IMAGE_CAP >> 20) }));
+          }
+          if (bytes === 0) throw new Error(strings.attachEmpty);
           return writeWorkAttachment(home, { kind: "image", name: message.name, data: message.data });
         }
         case "work/advisor-status":
         case "work/advise": {
-          const found = resolveBinary();
+          const status = message.type === "work/advisor-status";
+          const strings = stringsFor(locale());
+          const refused = (reason: string) => (status ? UNKNOWN_ADVISOR : { ok: false, reason });
+          const thread = message.thread ?? null;
           const requested = message.cwd === null ? workspaceFolder() : message.cwd;
+          const question = status ? "" : message.question;
+          const wrong = thread !== null && (typeof thread !== "string" || !THREAD_ID.test(thread)) ? "thread"
+            : requested !== null && typeof requested !== "string" ? "cwd"
+              : typeof question !== "string" ? "question" : null;
+          if (wrong) return refused(fillText(strings.requestField, { field: wrong }));
+          const found = resolveBinary();
           const folder = workspaceEntry(requested, true);
-          const thread = typeof message.thread === "string" ? message.thread : null;
-          if (!found || !folder) {
-            return message.type === "work/advisor-status" ? UNKNOWN_ADVISOR
-              : { ok: false, reason: "The advisor needs Ragon and a folder in this workspace." };
-          }
-          const chat = { cwd: folder, thread };
-          return message.type === "work/advisor-status" ? advisorStatus(found.path, chat, runAdvisor)
-            : advise(found.path, typeof message.question === "string" ? message.question : "", chat, undefined, runAdvisor);
+          if (!found || !folder) return refused(strings.advisorNeedsFolder);
+          const chat = { cwd: folder, thread: thread as string | null };
+          if (status) return advisorStatus(found.path, chat, runAdvisor);
+          if (!(question as string).trim()) return refused(strings.advisorNeedsQuestion);
+          return advise(found.path, question as string, chat, undefined, runAdvisor);
         }
         case "open/url": {
+          const strings = stringsFor(locale());
           const url = webUrl(message.url);
           if (!url || ((options.remoteName ?? (() => vscode.env.remoteName))() && localAddress(url))) {
-            throw new Error("This address cannot be opened in the browser.");
+            throw new Error(strings.linkNotWeb);
           }
           const found = resolveBinary();
           const thread = message.thread ?? null;
-          if (thread !== null && (typeof thread !== "string" || !/^[A-Za-z0-9-]+$/.test(thread))) {
-            throw new Error("The link must belong to a valid thread.");
-          }
+          if (thread !== null && (typeof thread !== "string" || !THREAD_ID.test(thread))) throw new Error(strings.linkThread);
           const folder = workspaceFolder();
-          if (!found || (folder && !workspaceEntry(folder, true))) throw new Error("The air-gapped level could not be read.");
+          if (!found || (folder && !workspaceEntry(folder, true))) throw new Error(strings.linkLevelUnread);
           const levels = await Promise.all([null, ...(folder ? [folder] : [])]
             .map((place) => checkAirgapped(found.path, thread, env, place)));
-          if (levels.some(countsAsAirgapOn) || disposed) throw new Error("Opening a link is restricted by the air-gapped level.");
-          if (!await vscode.env.openExternal(vscode.Uri.parse(url))) throw new Error("The editor could not open this address.");
+          if (levels.some(countsAsAirgapOn) || disposed) throw new Error(strings.linkAirgapped);
+          if (!await vscode.env.openExternal(vscode.Uri.parse(url))) throw new Error(strings.linkNotOpened);
           return url;
         }
         case "editor/open": {
           const { root, path: requested, line } = message;
+          const strings = stringsFor(locale());
           if (typeof root !== "string" || !path.isAbsolute(root) || typeof requested !== "string" || touchesGit(requested)) {
-            throw new Error("Choose a file inside the workspace.");
+            throw new Error(strings.chooseFile);
           }
-          const named = path.resolve(root, requested);
-          const file = workspaceEntry(named, false);
-          if (!within(root, named) || !file || !within(canonicalPath(root), file)) {
-            throw new Error("Choose a file inside the workspace.");
+          if (line !== undefined && line !== null && typeof line !== "number") {
+            throw new Error(fillText(strings.requestField, { field: "line" }));
           }
+          const file = workspaceEntry(path.resolve(root, requested), false, root);
+          if (!file) throw new Error(strings.chooseFile);
           const selection = typeof line === "number" && Number.isSafeInteger(line) && line >= 1
             ? new vscode.Range(line - 1, 0, line - 1, 0) : undefined;
           await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(file), selection ? { selection } : undefined);
@@ -596,7 +634,7 @@ function attachSurface(
         }
         case "open/editor": {
           const folder = workspaceEntry(message.dir, true);
-          if (!folder) throw new Error("Choose a folder inside the workspace.");
+          if (!folder) throw new Error(stringsFor(locale()).chooseFolder);
           await vscode.commands.executeCommand("revealInExplorer", vscode.Uri.file(folder));
           return null;
         }

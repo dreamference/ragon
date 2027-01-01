@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (en disco ↔ sus ediciones sin guardar)",
   "requirementsUnread": "Ragon no pudo leer {file}, así que lo que puede restringir está desactivado: {why}",
   "addFileToThreadTitle": "Añadir archivo a la conversación",
-  "addSelectionTitle": "Añadir selección"
+  "addSelectionTitle": "Añadir selección",
+  "attachNeedsImage": "Se necesitan una imagen y una carpeta personal.",
+  "attachTooLarge": "El límite es de {limit} MB.",
+  "attachEmpty": "El archivo adjunto está vacío.",
+  "advisorNeedsFolder": "El asesor necesita Ragon y una carpeta de este espacio de trabajo.",
+  "advisorNeedsQuestion": "Pregunta algo al asesor: /advisor <pregunta>.",
+  "requestField": "La solicitud tiene un valor no válido para {field}.",
+  "linkNotWeb": "Esta dirección no se puede abrir en el navegador.",
+  "linkThread": "El enlace debe pertenecer a un hilo válido.",
+  "linkLevelUnread": "No se pudo leer el nivel de airgapped.",
+  "linkAirgapped": "El nivel de airgapped restringe la apertura de enlaces.",
+  "linkNotOpened": "El editor no pudo abrir esta dirección.",
+  "chooseFile": "Elige un archivo dentro del espacio de trabajo.",
+  "chooseFolder": "Elige una carpeta dentro del espacio de trabajo."
 }

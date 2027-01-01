@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (trên đĩa ↔ chỉnh sửa chưa lưu của bạn)",
   "requirementsUnread": "Ragon không đọc được {file}, nên những gì tệp này có thể hạn chế đang bị tắt: {why}",
   "addFileToThreadTitle": "Thêm tệp vào cuộc trò chuyện",
-  "addSelectionTitle": "Thêm phần đã chọn"
+  "addSelectionTitle": "Thêm phần đã chọn",
+  "attachNeedsImage": "Cần có một hình ảnh và một thư mục chính.",
+  "attachTooLarge": "Giới hạn là {limit} MB.",
+  "attachEmpty": "Tệp đính kèm trống.",
+  "advisorNeedsFolder": "Cố vấn cần Ragon và một thư mục trong không gian làm việc này.",
+  "advisorNeedsQuestion": "Hãy hỏi cố vấn điều gì đó: /advisor <câu hỏi>.",
+  "requestField": "Yêu cầu có giá trị không hợp lệ cho {field}.",
+  "linkNotWeb": "Không thể mở địa chỉ này trong trình duyệt.",
+  "linkThread": "Liên kết phải thuộc về một cuộc trò chuyện hợp lệ.",
+  "linkLevelUnread": "Không thể đọc mức airgapped.",
+  "linkAirgapped": "Mức airgapped hạn chế việc mở liên kết.",
+  "linkNotOpened": "Trình soạn thảo không thể mở địa chỉ này.",
+  "chooseFile": "Hãy chọn một tệp trong không gian làm việc.",
+  "chooseFolder": "Hãy chọn một thư mục trong không gian làm việc."
 }

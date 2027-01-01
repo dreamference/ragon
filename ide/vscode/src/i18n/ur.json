@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (ڈسک پر ↔ آپ کی غیر محفوظ ترامیم)",
   "requirementsUnread": "Ragon {file} کو نہیں پڑھ سکا، اس لیے جن چیزوں کو یہ محدود کر سکتی ہے وہ بند ہیں: {why}",
   "addFileToThreadTitle": "تھریڈ میں فائل شامل کریں",
-  "addSelectionTitle": "منتخب حصہ شامل کریں"
+  "addSelectionTitle": "منتخب حصہ شامل کریں",
+  "attachNeedsImage": "ایک تصویر اور ایک ہوم فولڈر درکار ہیں۔",
+  "attachTooLarge": "حد {limit} MB ہے۔",
+  "attachEmpty": "منسلکہ خالی ہے۔",
+  "advisorNeedsFolder": "مشیر کو Ragon اور اس ورک اسپیس کا ایک فولڈر درکار ہے۔",
+  "advisorNeedsQuestion": "مشیر سے کچھ پوچھیں: /advisor <سوال>۔",
+  "requestField": "درخواست میں {field} کی قدر غلط ہے۔",
+  "linkNotWeb": "یہ پتہ براؤزر میں نہیں کھولا جا سکتا۔",
+  "linkThread": "لنک کا کسی درست تھریڈ سے تعلق ہونا چاہیے۔",
+  "linkLevelUnread": "airgapped کی سطح پڑھی نہیں جا سکی۔",
+  "linkAirgapped": "airgapped کی سطح لنک کھولنے کو محدود کرتی ہے۔",
+  "linkNotOpened": "ایڈیٹر یہ پتہ نہیں کھول سکا۔",
+  "chooseFile": "ورک اسپیس کے اندر کی کوئی فائل منتخب کریں۔",
+  "chooseFolder": "ورک اسپیس کے اندر کا کوئی فولڈر منتخب کریں۔"
 }

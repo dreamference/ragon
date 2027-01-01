@@ -3767,7 +3767,7 @@ else if (question === "never answer") {
     expect(shown.map(({ args }) => (args[0] as Uri).fsPath)).toEqual([path.join(real, "src")]);
   });
 
-  test.fails("invalid attachments are refused without writing in the workspace or home (bug #5892)", async () => {
+  test("invalid attachments are refused without writing in the workspace or home (bug #5892)", async () => {
     const { home, project, send } = hostPanel();
     for (const [attachment, text] of [
       [{ kind: "file", data: "QQ==" }, "Une image et un dossier personnel sont requis."],
@@ -3783,7 +3783,7 @@ else if (question === "never answer") {
     expect(fs.existsSync(path.join(project, "shot.png"))).toBe(false);
   });
 
-  test.fails("the advisor refuses an outside cwd or empty question without starting a run (bug #5892)", async () => {
+  test("the advisor refuses an outside cwd or empty question without starting a run (bug #5892)", async () => {
     const { home, project, log, send } = hostPanel();
     await expect(send({ type: "work/advisor-status", cwd: home, thread: null }))
       .resolves.toEqual({ state: "unknown", node: null, level: null });
@@ -3794,13 +3794,13 @@ else if (question === "never answer") {
     expect(fs.existsSync(log)).toBe(false);
   });
 
-  test.fails("external links require both air-gap checks and a non-loopback web address in remote windows (bug #5892)", async () => {
+  test("external links require both air-gap checks and a non-loopback web address in remote windows (bug #5892)", async () => {
     const airgapped = vi.fn<NonNullable<ExtensionOptions["airgapped"]>>();
     const { project, send } = hostPanel({ airgapped, remoteName: () => "ssh-remote" });
     airgapped.mockImplementation(async (_ragon, _thread, _env, place) =>
       place === project ? { level: "on", source: "project" } : { level: "off", source: "default" });
     const open = (url: string) => send({ type: "open/url", url, thread: "t1" });
-    for (const url of ["https://user:pw@example.com", "file:///tmp/fixture", "http://localhost.", "http://127.0.0.2", "http://[::ffff:127.0.0.2]"]) {
+    for (const url of ["https://user:pw@example.com", "file:///tmp/fixture", "http://localhost.", "http://127.0.0.2", "http://127.1", "http://[::1]", "http://[::ffff:127.0.0.2]"]) {
       await expect(open(url)).rejects.toThrow("Cette adresse ne peut pas être ouverte dans le navigateur.");
     }
     await expect(open("https://example.com")).rejects.toThrow("Le niveau airgapped restreint l’ouverture des liens.");
@@ -3810,22 +3810,23 @@ else if (question === "never answer") {
     expect(registered.externalUrls).toEqual([]);
   });
 
-  test.fails("a link of no valid thread, with no ragon, or that the editor does not open is refused in the editor's language (bug #5892)", async () => {
+  test("a link of no valid thread, with no ragon, or that the editor does not open is refused in the editor's language (bug #5892)", async () => {
     const link = { type: "open/url", url: "https://example.com" };
     const { send } = hostPanel();
     for (const thread of [7, "", "t1 --yes"]) {
       await expect(send({ ...link, thread })).rejects.toThrow("Le lien doit appartenir à une conversation valide.");
     }
-    const without = hostPanel({ findRagon: () => null });
-    await expect(without.send({ ...link, thread: null })).rejects.toThrow("Le niveau airgapped n’a pas pu être lu.");
-    expect(registered.externalUrls).toEqual([]);
     const opening = vi.spyOn(vscodeEnv, "openExternal").mockResolvedValue(false);
     onTestFinished(() => opening.mockRestore());
     await expect(send({ ...link, thread: null })).rejects.toThrow("L’éditeur n’a pas pu ouvrir cette adresse.");
     expect(opening).toHaveBeenCalledOnce();
+    const without = hostPanel({ findRagon: () => null });
+    await expect(without.send({ ...link, thread: null })).rejects.toThrow("Le niveau airgapped n’a pas pu être lu.");
+    expect(opening).toHaveBeenCalledOnce();
+    expect(registered.externalUrls).toEqual([]);
   });
 
-  test.fails("editor requests refuse escapes, Git metadata and the wrong entry type (bug #5892)", async () => {
+  test("editor requests refuse escapes, Git metadata and the wrong entry type (bug #5892)", async () => {
     const { home, project, shown, send } = hostPanel();
     fs.writeFileSync(path.join(home, "private.txt"), "fixture");
     fs.mkdirSync(path.join(project, ".git"));
@@ -3840,7 +3841,7 @@ else if (question === "never answer") {
     expect(shown()).toEqual([]);
   });
 
-  test.fails("a workspace opened through a link is the same workspace by its real name, and the reverse (bug #5892)", async () => {
+  test("a workspace opened through a link is the same workspace by its real name, and the reverse (bug #5892)", async () => {
     const { temp, project, real, log, shown, send } = hostPanel();
     const link = path.join(temp, "link");
     linkFolder(project, link);
@@ -3860,7 +3861,7 @@ else if (question === "never answer") {
     }
   });
 
-  test.fails("editor/open follows a link that stays in the workspace when root is the file's own folder (bug #5892)", async () => {
+  test("editor/open follows a link that stays in the workspace when root is the file's own folder (bug #5892)", async () => {
     const { project, real, shown, send } = hostPanel();
     fs.mkdirSync(path.join(project, "sub"));
     linkFolder(path.join(project, "src"), path.join(project, "sub", "folder"));
@@ -3875,7 +3876,7 @@ else if (question === "never answer") {
       .rejects.toThrow("Choisissez un fichier dans l’espace de travail.");
   });
 
-  test.fails("a path that leaves the workspace or enters Git's folder on its way is refused, also when it comes back (bug #5892)", async () => {
+  test("a path that leaves the workspace or enters Git's folder on its way is refused, also when it comes back (bug #5892)", async () => {
     const { home, project, log, shown, send } = hostPanel();
     fs.mkdirSync(path.join(project, ".git"));
     for (const [name, place] of [["out", home], ["meta", path.join(project, ".git")]]) {
@@ -3890,7 +3891,7 @@ else if (question === "never answer") {
     expect(fs.existsSync(log)).toBe(false);
   });
 
-  test.fails("a stream of Git's folder is another spelling of it (bug #5892)", async () => {
+  test("a stream of Git's folder is another spelling of it (bug #5892)", async () => {
     const { project, shown, send } = hostPanel();
     for (const name of [".git::$DATA", "GIT~1:$DATA", ".GIT. ::$DATA"]) {
       // On Windows such a name is a stream; elsewhere it is an ordinary file, which shows that the name is refused.
@@ -3900,7 +3901,7 @@ else if (question === "never answer") {
     expect(shown()).toEqual([]);
   });
 
-  test.fails("the home folder is the one of the platform the panel runs on (bug #5892)", async () => {
+  test("the home folder is the one of the platform the panel runs on (bug #5892)", async () => {
     const folders = { HOME: "posix", USERPROFILE: "profile" };
     const platform = windows ? "linux" : "win32";
     const base = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-host-home-"));
@@ -3915,10 +3916,10 @@ else if (question === "never answer") {
     expect(watched).toContain(home);
   });
 
-  test.fails("a field of the wrong type is refused and nothing runs (bug #5892)", async () => {
+  test("a field of the wrong type is refused and nothing runs (bug #5892)", async () => {
     const { project, log, shown, send } = hostPanel();
     const question = { type: "work/advise", question: "Which way?", cwd: project, thread: "t1" };
-    for (const [field, values] of Object.entries({ thread: [7, {}, false, "", "t1 --yes"], cwd: [7, {}, false], question: [7, {}, null] })) {
+    for (const [field, values] of Object.entries({ thread: [7, {}, false, "", "t1 --yes"], cwd: [7, {}, false, undefined], question: [7, {}, null] })) {
       for (const value of values) {
         await expect(send({ ...question, [field]: value })).resolves
           .toEqual({ ok: false, reason: `La demande contient une valeur non valide pour ${field}.` });

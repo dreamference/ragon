@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (डिस्क ↔ आपके अनसेव्ड संपादन)",
   "requirementsUnread": "Ragon {file} नहीं पढ़ सका, इसलिए यह जिन चीज़ों पर रोक लगा सकती है वे बंद हैं: {why}",
   "addFileToThreadTitle": "थ्रेड में फ़ाइल जोड़ें",
-  "addSelectionTitle": "चुना हुआ अंश जोड़ें"
+  "addSelectionTitle": "चुना हुआ अंश जोड़ें",
+  "attachNeedsImage": "एक चित्र और एक होम फ़ोल्डर ज़रूरी हैं।",
+  "attachTooLarge": "सीमा {limit} MB है।",
+  "attachEmpty": "अटैचमेंट खाली है।",
+  "advisorNeedsFolder": "सलाहकार को Ragon और इस वर्कस्पेस का एक फ़ोल्डर चाहिए।",
+  "advisorNeedsQuestion": "सलाहकार से कुछ पूछें: /advisor <प्रश्न>।",
+  "requestField": "अनुरोध में {field} का मान अमान्य है।",
+  "linkNotWeb": "यह पता ब्राउज़र में नहीं खोला जा सकता।",
+  "linkThread": "लिंक किसी मान्य थ्रेड का होना चाहिए।",
+  "linkLevelUnread": "airgapped स्तर पढ़ा नहीं जा सका।",
+  "linkAirgapped": "airgapped स्तर लिंक खोलने पर रोक लगाता है।",
+  "linkNotOpened": "एडिटर यह पता नहीं खोल सका।",
+  "chooseFile": "वर्कस्पेस के अंदर की कोई फ़ाइल चुनें।",
+  "chooseFolder": "वर्कस्पेस के अंदर का कोई फ़ोल्डर चुनें।"
 }

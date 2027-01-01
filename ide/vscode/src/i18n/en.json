@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (on disk ↔ your unsaved edits)",
   "requirementsUnread": "Ragon could not read {file}, so what it can restrict is off: {why}",
   "addFileToThreadTitle": "Add file to thread",
-  "addSelectionTitle": "Add selection"
+  "addSelectionTitle": "Add selection",
+  "attachNeedsImage": "An image and a home folder are required.",
+  "attachTooLarge": "The limit is {limit} MB.",
+  "attachEmpty": "The attachment is empty.",
+  "advisorNeedsFolder": "The advisor needs Ragon and a folder in this workspace.",
+  "advisorNeedsQuestion": "Ask the advisor something: /advisor <question>.",
+  "requestField": "The request has an invalid value for {field}.",
+  "linkNotWeb": "This address cannot be opened in the browser.",
+  "linkThread": "The link must belong to a valid thread.",
+  "linkLevelUnread": "The air-gapped level could not be read.",
+  "linkAirgapped": "Opening a link is restricted by the air-gapped level.",
+  "linkNotOpened": "The editor could not open this address.",
+  "chooseFile": "Choose a file inside the workspace.",
+  "chooseFolder": "Choose a folder inside the workspace."
 }

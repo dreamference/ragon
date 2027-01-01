@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (على القرص ↔ تعديلاتك غير المحفوظة)",
   "requirementsUnread": "تعذّر على Ragon قراءة {file}، لذا فإن ما يمكنه تقييده متوقف: {why}",
   "addFileToThreadTitle": "إضافة ملف إلى المحادثة",
-  "addSelectionTitle": "إضافة التحديد"
+  "addSelectionTitle": "إضافة التحديد",
+  "attachNeedsImage": "يلزم وجود صورة ومجلد رئيسي.",
+  "attachTooLarge": "الحد الأقصى هو {limit} ميغابايت.",
+  "attachEmpty": "المرفق فارغ.",
+  "advisorNeedsFolder": "يحتاج المستشار إلى Ragon وإلى مجلد في مساحة العمل هذه.",
+  "advisorNeedsQuestion": "اسأل المستشار شيئًا: /advisor <السؤال>.",
+  "requestField": "يحتوي الطلب على قيمة غير صالحة للحقل {field}.",
+  "linkNotWeb": "لا يمكن فتح هذا العنوان في المتصفح.",
+  "linkThread": "يجب أن ينتمي الرابط إلى محادثة صالحة.",
+  "linkLevelUnread": "تعذرت قراءة مستوى airgapped.",
+  "linkAirgapped": "مستوى airgapped يقيّد فتح الروابط.",
+  "linkNotOpened": "تعذر على المحرر فتح هذا العنوان.",
+  "chooseFile": "اختر ملفًا داخل مساحة العمل.",
+  "chooseFolder": "اختر مجلدًا داخل مساحة العمل."
 }

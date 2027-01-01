@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (a faifai ↔ gyare-gyarenka da ba a ajiye ba)",
   "requirementsUnread": "Ragon bai iya karanta {file} ba, don haka abin da zai iya taƙaitawa a kashe yake: {why}",
   "addFileToThreadTitle": "Ƙara fayil zuwa tattaunawa",
-  "addSelectionTitle": "Ƙara zaɓaɓɓen rubutu"
+  "addSelectionTitle": "Ƙara zaɓaɓɓen rubutu",
+  "attachNeedsImage": "Ana buƙatar hoto da babban fayil na gida.",
+  "attachTooLarge": "Iyakar ita ce MB {limit}.",
+  "attachEmpty": "Abin da aka haɗa babu komai a ciki.",
+  "advisorNeedsFolder": "Mai ba da shawara yana buƙatar Ragon da babban fayil a wannan wurin aiki.",
+  "advisorNeedsQuestion": "Tambayi mai ba da shawara wani abu: /advisor <tambaya>.",
+  "requestField": "Buƙatar tana da ƙima mara inganci ta {field}.",
+  "linkNotWeb": "Ba za a iya buɗe wannan adireshin a burauza ba.",
+  "linkThread": "Dole hanyar haɗin ta kasance ta tattaunawa mai inganci.",
+  "linkLevelUnread": "Ba a iya karanta matakin airgapped ba.",
+  "linkAirgapped": "Matakin airgapped yana taƙaita buɗe hanyoyin haɗi.",
+  "linkNotOpened": "Editan bai iya buɗe wannan adireshin ba.",
+  "chooseFile": "Zaɓi fayil a cikin wurin aiki.",
+  "chooseFolder": "Zaɓi babban fayil a cikin wurin aiki."
 }

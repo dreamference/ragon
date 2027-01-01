@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (Datenträger ↔ Ihre ungespeicherten Änderungen)",
   "requirementsUnread": "Ragon konnte {file} nicht lesen. Was diese Datei einschränken kann, ist daher ausgeschaltet: {why}",
   "addFileToThreadTitle": "Datei zum Thread hinzufügen",
-  "addSelectionTitle": "Auswahl hinzufügen"
+  "addSelectionTitle": "Auswahl hinzufügen",
+  "attachNeedsImage": "Ein Bild und ein Benutzerordner sind erforderlich.",
+  "attachTooLarge": "Die Grenze liegt bei {limit} MB.",
+  "attachEmpty": "Der Anhang ist leer.",
+  "advisorNeedsFolder": "Der Berater braucht Ragon und einen Ordner in diesem Arbeitsbereich.",
+  "advisorNeedsQuestion": "Fragen Sie den Berater etwas: /advisor <Frage>.",
+  "requestField": "Die Anfrage enthält einen ungültigen Wert für {field}.",
+  "linkNotWeb": "Diese Adresse kann nicht im Browser geöffnet werden.",
+  "linkThread": "Der Link muss zu einer gültigen Unterhaltung gehören.",
+  "linkLevelUnread": "Die airgapped-Stufe konnte nicht gelesen werden.",
+  "linkAirgapped": "Die airgapped-Stufe schränkt das Öffnen von Links ein.",
+  "linkNotOpened": "Der Editor konnte diese Adresse nicht öffnen.",
+  "chooseFile": "Wählen Sie eine Datei im Arbeitsbereich.",
+  "chooseFolder": "Wählen Sie einen Ordner im Arbeitsbereich."
 }

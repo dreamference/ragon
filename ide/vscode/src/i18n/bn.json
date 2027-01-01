@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (ডিস্কে ↔ আপনার অসংরক্ষিত সম্পাদনা)",
   "requirementsUnread": "Ragon {file} পড়তে পারেনি, তাই এটি যা সীমিত করতে পারে তা বন্ধ আছে: {why}",
   "addFileToThreadTitle": "থ্রেডে ফাইল যোগ করুন",
-  "addSelectionTitle": "নির্বাচিত অংশ যোগ করুন"
+  "addSelectionTitle": "নির্বাচিত অংশ যোগ করুন",
+  "attachNeedsImage": "একটি ছবি ও একটি হোম ফোল্ডার প্রয়োজন।",
+  "attachTooLarge": "সীমা {limit} MB।",
+  "attachEmpty": "সংযুক্তিটি খালি।",
+  "advisorNeedsFolder": "পরামর্শদাতার Ragon এবং এই ওয়ার্কস্পেসের একটি ফোল্ডার প্রয়োজন।",
+  "advisorNeedsQuestion": "পরামর্শদাতাকে কিছু জিজ্ঞাসা করুন: /advisor <প্রশ্ন>।",
+  "requestField": "অনুরোধে {field}-এর মান অবৈধ।",
+  "linkNotWeb": "এই ঠিকানা ব্রাউজারে খোলা যাবে না।",
+  "linkThread": "লিঙ্কটি একটি বৈধ থ্রেডের হতে হবে।",
+  "linkLevelUnread": "airgapped স্তর পড়া যায়নি।",
+  "linkAirgapped": "airgapped স্তর লিঙ্ক খোলা সীমিত করে।",
+  "linkNotOpened": "এডিটর এই ঠিকানা খুলতে পারেনি।",
+  "chooseFile": "ওয়ার্কস্পেসের ভেতরের একটি ফাইল বেছে নিন।",
+  "chooseFolder": "ওয়ার্কস্পেসের ভেতরের একটি ফোল্ডার বেছে নিন।"
 }

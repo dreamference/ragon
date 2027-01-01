@@ -55,5 +55,18 @@
   "dirtyCompareTitle": "{file} (kwenye diski ↔ marekebisho yako ambayo hayajahifadhiwa)",
   "requirementsUnread": "Ragon haikuweza kusoma {file}, kwa hivyo inachoweza kuzuia kimezimwa: {why}",
   "addFileToThreadTitle": "Ongeza faili kwenye mazungumzo",
-  "addSelectionTitle": "Ongeza sehemu iliyochaguliwa"
+  "addSelectionTitle": "Ongeza sehemu iliyochaguliwa",
+  "attachNeedsImage": "Picha na folda ya nyumbani zinahitajika.",
+  "attachTooLarge": "Kikomo ni MB {limit}.",
+  "attachEmpty": "Kiambatisho ni kitupu.",
+  "advisorNeedsFolder": "Mshauri anahitaji Ragon na folda katika eneo hili la kazi.",
+  "advisorNeedsQuestion": "Muulize mshauri jambo: /advisor <swali>.",
+  "requestField": "Ombi lina thamani batili ya {field}.",
+  "linkNotWeb": "Anwani hii haiwezi kufunguliwa kwenye kivinjari.",
+  "linkThread": "Kiungo lazima kiwe cha mazungumzo halali.",
+  "linkLevelUnread": "Kiwango cha airgapped hakikuweza kusomwa.",
+  "linkAirgapped": "Kiwango cha airgapped kinazuia kufungua viungo.",
+  "linkNotOpened": "Kihariri hakikuweza kufungua anwani hii.",
+  "chooseFile": "Chagua faili ndani ya eneo la kazi.",
+  "chooseFolder": "Chagua folda ndani ya eneo la kazi."
 }
