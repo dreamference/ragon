@@ -15,6 +15,7 @@ Invoke-IssueRun '6601' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
         'windows_rotation_keeps_out_a_reader_that_comes_during_compression',
         'a_pending_copy_of_the_previous_log_is_not_a_generation',
         'a_pending_generation_is_kept_when_the_next_one_begins_with_its_bytes',
+        'a_pending_archive_that_was_never_finished_does_not_evict_a_generation',
         'a_pending_archive_beside_an_unreadable_previous_log_stays') {
         Invoke-Logged "$case.log" cargo.exe @('test', '--manifest-path', $manifest, '--test', 'behaviour', '-j', '4', $case, '--', '--exact')
         Assert-CargoPass "$case.log" $case
@@ -24,7 +25,7 @@ Invoke-IssueRun '6601' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
     Assert-CargoPass 'refusal.log' $case
     Push-Location -LiteralPath $checkout
     try {
-        Invoke-RunPytest 'pytest' 14 @('tests/test_logging_writer.py', '-k',
+        Invoke-RunPytest 'pytest' 15 @('tests/test_logging_writer.py', '-k',
             'tried_once_a_second or compressed_for_nothing or error_and_not_a_delay or stays_behind or a_pending_')
     } finally {
         Pop-Location

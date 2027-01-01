@@ -218,9 +218,9 @@ impl FileSink {
         let pending = self.pending_archive();
         let second = self.numbered(2, true);
         let result = (|| {
-            // A copy of a log that is still there was left before the live one was renamed: no generation yet
-            // (tracker #6601). While another handle keeps it from being removed, nothing is shifted.
-            if pending.try_exists()? && is_copy(&self.numbered(1, false), &pending)? {
+            // An unfinished archive or a copy left before the live rename takes no slot (tracker #6601).
+            // While another handle keeps it from being removed, nothing is shifted.
+            if pending.try_exists()? && discard_pending(&self.numbered(1, false), &pending)? {
                 if let Err(error) = fs::remove_file(&pending) {
                     #[cfg(windows)]
                     if refused(&error) {
@@ -344,33 +344,38 @@ fn source_name(file: &File) -> io::Result<Option<String>> {
     Ok((number != 0).then(|| format!("source-{number}")))
 }
 
-/// Whether the archive `pending` was made of `plain`, the file that is there now, and all it holds is still
-/// in it. An archive that names no source, from an older version, counts as a generation of its own.
-fn is_copy(plain: &Path, pending: &Path) -> io::Result<bool> {
+/// A damaged archive or a copy of the log still at `.1.log` takes no retention slot.
+fn discard_pending(plain: &Path, pending: &Path) -> io::Result<bool> {
     let mut plain = match File::open(plain) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        file => file?,
+        Ok(file) => Some(file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
     };
-    let mut archive = flate2::read::GzDecoder::new(File::open(pending)?);
+    let mut archive = flate2::read::MultiGzDecoder::new(File::open(pending)?);
+    let name = archive.header().and_then(|header| header.filename()).map(<[u8]>::to_vec);
     let (mut kept, mut here) = (vec![0; 1 << 16], vec![0; 1 << 16]);
     loop {
         let length = match archive.read(&mut kept) {
             Ok(0) => {
+                let Some(plain) = plain else { return Ok(archive.header().is_none()) };
                 let source = source_name(&plain)?;
-                let named = archive.header().and_then(|header| header.filename());
-                return Ok(source.is_some_and(|source| named == Some(source.as_bytes())));
+                return Ok(source.is_some_and(|source| name.as_deref() == Some(source.as_bytes())));
             }
             Ok(length) => length,
-            // Not an archive this crate finished: nothing to compare.
-            Err(error) if error.raw_os_error().is_none() => return Ok(false),
+            Err(error) if error.raw_os_error().is_none() => return Ok(true),
             Err(error) => return Err(error),
         };
-        match plain.read_exact(&mut here[..length]) {
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
-            read => read?,
-        }
-        if kept[..length] != here[..length] {
-            return Ok(false);
+        // A mismatch rules out a copy, but the rest must still pass decompression and its checksum.
+        if let Some(file) = &mut plain {
+            match file.read_exact(&mut here[..length]) {
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => plain = None,
+                read => {
+                    read?;
+                    if kept[..length] != here[..length] {
+                        plain = None;
+                    }
+                }
+            }
         }
     }
 }

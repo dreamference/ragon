@@ -8,7 +8,7 @@ import shutil
 import time
 import zlib
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from stat import S_ISREG
 from typing import IO, Final
@@ -315,30 +315,33 @@ class LogFileSink:
             ):
                 shutil.copyfileobj(source, out, length=1 << 20)
 
-    def _is_copy(self, pending: Path) -> bool:
-        """Whether the pending archive was made of the previous log that is there now, and all it holds is in it.
-
-        An archive that names no source, from an older version, counts as a generation of its own.
-        """
-        try:
-            plain = self._own("1.log").open("rb")
-        except FileNotFoundError:
-            return False
-        with plain, pending.open("rb") as file, gzip.open(file) as archive:
+    def _discard_pending(self, pending: Path) -> bool:
+        """A damaged archive or a copy of the log still at .1.log takes no retention slot."""
+        with ExitStack() as stack:
+            try:
+                plain = stack.enter_context(self._own("1.log").open("rb"))
+            except FileNotFoundError:
+                plain = None
+            file = stack.enter_context(pending.open("rb"))
+            name = self._source_name(plain).encode() if plain is not None else b""
+            head = file.read(GZIP_NAME_AT + len(name) + 1)
+            if not head.startswith(b"\x1f\x8b"):
+                return True  # gzip also accepts a zero-byte file as end of input
+            file.seek(0)
+            archive = stack.enter_context(gzip.open(file))
+            same = plain is not None
             while True:
                 try:
                     kept = archive.read(1 << 20)
                 except (gzip.BadGzipFile, EOFError, zlib.error):
-                    return False  # not an archive this writer finished: nothing to compare
+                    return True
                 if not kept:
                     break
-                if plain.read(len(kept)) != kept:
-                    return False
-            name = self._source_name(plain).encode()
-            file.seek(0)
-            head = file.read(GZIP_NAME_AT + len(name) + 1)
+                if same and plain is not None and plain.read(len(kept)) != kept:
+                    same = False
             return (
-                bool(name)
+                same
+                and bool(name)
                 and head[3:4] == bytes([GZIP_NAME_ONLY])
                 and head[GZIP_NAME_AT:] == name + b"\0"
             )
@@ -347,9 +350,9 @@ class LogFileSink:
         """Move the files up by one; True while another handle delays that."""
         pending = self._own("rotation.pending")
         second = self._own("2.log.gz")
-        # A copy of a log that is still there was left before the live one was renamed: no generation yet
-        # (tracker #6601). While another handle keeps it from being removed, nothing is shifted.
-        if pending.exists() and self._is_copy(pending):
+        # An unfinished archive or a copy left before the live rename takes no slot (tracker #6601).
+        # While another handle keeps it from being removed, nothing is shifted.
+        if pending.exists() and self._discard_pending(pending):
             try:
                 pending.unlink()
             except PermissionError:
