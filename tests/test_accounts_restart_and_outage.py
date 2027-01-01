@@ -82,58 +82,66 @@ def texts(thread):
     return said
 
 
-def test_a_person_goes_on_in_their_thread_after_the_node_restarted(primary, homes):
-    """Sign in, ask, restart the accounts service, the gate and the app-server, resume and ask on."""
+async def begin(node, token, question):
+    """The thread a person starts with `question`."""
+    rpc = await session(node, token)
+    thread = (await rpc.call("thread/start", {"cwd": str(node.home)}))["result"]["thread"]["id"]
+    await turn(rpc, thread, question)
+    await rpc.close()
+    return thread
+
+
+async def go_on(node, token, thread, question):
+    """Resumes `thread` and asks `question` there; the thread as it was before."""
+    rpc = await session(node, token)
+    resumed = await rpc.call("thread/resume", {"threadId": thread})
+    assert "error" not in resumed, resumed
+    await turn(rpc, thread, question)
+    await rpc.close()
+    assert resumed["result"]["thread"]["id"] == thread
+    return texts(resumed["result"]["thread"])
+
+
+@pytest.fixture
+def serving(primary, homes):
+    """Opens the gate and the app-server behind it, which keeps its threads in one home."""
     home = homes / "app-server"
-    write_config(home, primary.model.server_port)
+    port = primary.model.server_port
+    write_config(home, port)
     folder = short_socket_dir()
     socket = folder / "app-server.sock"
 
-    def serving():
+    def start():
         socket.unlink(missing_ok=True)
-        listen = ("--listen", f"unix://{socket}")
-        return app_server(
-            RAGON, home, *listen, wait_for=socket.exists, model_port=primary.model.server_port
-        )
-
-    def reopen_gate():
         primary.stop_gate()
         primary.start_gate(str(socket))
+        listen = ("--listen", f"unix://{socket}")
+        return app_server(RAGON, home, *listen, wait_for=socket.exists, model_port=port)
 
-    async def first(token):
-        rpc = await session(primary, token)
-        thread = (await rpc.call("thread/start", {"cwd": str(home)}))["result"]["thread"]["id"]
-        await turn(rpc, thread, "the first question")
-        await rpc.close()
-        return thread
+    yield start
+    shutil.rmtree(folder, ignore_errors=True)
 
-    async def after(token, thread):
-        rpc = await session(primary, token)
-        resumed = await rpc.call("thread/resume", {"threadId": thread})
-        assert "error" not in resumed, resumed
-        await turn(rpc, thread, "the second question")
-        await rpc.close()
-        return resumed["result"]["thread"]
 
-    try:
-        tokens, other = primary.sign_in("alice"), primary.sign_in("bob")
-        before = people(primary, tokens, other)
-        assert [each["username"] for each in before] == ["alice", "bob"]
-        reopen_gate()
-        with serving():
-            thread = asyncio.run(first(tokens["access_token"]))
-        primary.stop_gate()
-        primary.stop_accounts()
-        assert not primary.accounts_listens(), "the stopped accounts service still answers"
-        primary.start_accounts()
-        reopen_gate()
-        with serving():
-            resumed = asyncio.run(after(tokens["access_token"], thread))
-            with pytest.raises(ConnectionError, match="401"):
-                asyncio.run(session(primary, "not-a-session"))
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
-    assert resumed["id"] == thread and texts(resumed) == ["the first question", "done"]
+def restart_accounts(node):
+    node.stop_gate()
+    node.stop_accounts()
+    assert not node.accounts_listens(), "the stopped accounts service still answers"
+    node.start_accounts()
+
+
+def test_a_person_goes_on_in_their_thread_after_the_node_restarted(primary, serving):
+    """Sign in, ask, restart the accounts service, the gate and the app-server, resume and ask on."""
+    tokens, other = primary.sign_in("alice"), primary.sign_in("bob")
+    before = people(primary, tokens, other)
+    assert [each["username"] for each in before] == ["alice", "bob"]
+    with serving():
+        thread = asyncio.run(begin(primary, tokens["access_token"], "the first question"))
+    restart_accounts(primary)
+    with serving():
+        said = asyncio.run(go_on(primary, tokens["access_token"], thread, "the second question"))
+        with pytest.raises(ConnectionError, match="401"):
+            asyncio.run(session(primary, "not-a-session"))
+    assert said == ["the first question", "done"]
     (request,) = asked(primary.model, "the second question")
     assert "the first question" in json.dumps(request["input"]), "the model lost the history"
     assert people(primary, tokens, other) == before
@@ -141,6 +149,30 @@ def test_a_person_goes_on_in_their_thread_after_the_node_restarted(primary, home
     status, renewed = primary.call("POST", "/oauth/token", body={**grant, "client_id": "codex-cli"})
     assert status == 200, renewed
     assert people(primary, renewed, other) == before
+
+
+def test_a_second_person_goes_on_too_and_may_join_the_first_ones_thread(primary, serving):
+    """The other account's own turns over the same restart, and one in the first person's thread.
+
+    Any signed-in user may attach to any session (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md, answer 3).
+    """
+    alice, bob = (primary.sign_in(name)["access_token"] for name in ("alice", "bob"))
+    with serving():
+        first = asyncio.run(begin(primary, alice, "a question of alice"))
+        second = asyncio.run(begin(primary, bob, "a question of bob"))
+    restart_accounts(primary)
+    with serving():
+        own = asyncio.run(go_on(primary, bob, second, "bob goes on"))
+        joined = asyncio.run(go_on(primary, bob, first, "bob joins in"))
+        after = asyncio.run(go_on(primary, alice, first, "alice goes on"))
+    assert own == ["a question of bob", "done"], "a foreign turn is in the thread"
+    assert joined == ["a question of alice", "done"]
+    assert after == ["a question of alice", "done", "bob joins in", "done"]
+    (request,) = asked(primary.model, "bob goes on")
+    assert "a question of bob" in json.dumps(request["input"]), "the model lost the history"
+    assert "a question of alice" not in json.dumps(request["input"]), "two threads were mixed"
+    (request, _) = asked(primary.model, "bob joins in")
+    assert "a question of alice" in json.dumps(request["input"]), "the model lost the history"
 
 
 def ask_gate(node, token, question):
