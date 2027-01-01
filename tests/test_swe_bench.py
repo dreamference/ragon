@@ -1231,10 +1231,10 @@ def _install_universal_index_builder(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def bench(tmp_path_factory, monkeypatch, _bench_clock):
+def bench(tmp_path, monkeypatch, _bench_clock):
     """A machine after `setup`: dataset snapshot, image tags, runtime, and the stand-ins."""
-    docker = FakeDocker(tmp_path_factory.mktemp("bench"))
-    _install_universal_index_builder(docker.root, monkeypatch)
+    _install_universal_index_builder(tmp_path, monkeypatch)
+    docker = FakeDocker(tmp_path)
     harness = FakeHarness()
     monkeypatch.setattr(
         SweBenchDocker, "run", classmethod(lambda cls, *a, **k: docker.run(*a, **k))
@@ -1300,7 +1300,7 @@ def bench(tmp_path_factory, monkeypatch, _bench_clock):
             )
         return subprocess.CompletedProcess(command, 0, "ragon-index-x-codebase-memory: ok\n", "")
 
-    installed = docker.root / "installed" / "ragon-code"
+    installed = tmp_path / "installed" / "ragon-code"
     installed.parent.mkdir()
     installed.write_text("binary", encoding="utf-8")
     monkeypatch.setattr(SweBenchCodeIndex, "execute", staticmethod(fake_ragon_code))
@@ -1318,7 +1318,10 @@ def bench(tmp_path_factory, monkeypatch, _bench_clock):
         "disk_usage",
         lambda path: types.SimpleNamespace(total=4 << 40, used=2 << 40, free=2 << 40),
     )
-    monkeypatch.setenv("CODEX_HOME", str(docker.root / "codex-home"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    # The harness nests its report folders below the results: a short root keeps them within the
+    # path limit of a Windows machine without long paths.
+    monkeypatch.setattr(swe_bench_settings, "RESULTS_DIR", Path(os.environ["HOME"], "results"))
     assert str(swe_bench_settings.CACHE_DIR).startswith(os.environ["HOME"]), (
         "the suite must not see the real cache"
     )
@@ -7009,7 +7012,6 @@ def test_a_negative_image_chunk_or_a_malformed_shard_is_refused(bench, capsys):
     assert SweBenchRunStore("r1").manifest() is None
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4675: the grader's report folders are too deep")
 def test_grading_fixture_leaves_room_for_windows_report_paths(bench, monkeypatch):
     from dreamference.night_shift.night_shift_host import NightShiftHost
 
