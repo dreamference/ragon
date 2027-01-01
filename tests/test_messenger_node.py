@@ -24,6 +24,7 @@ from messenger_node import (
     TelegramApi,
     until,
 )
+from messenger_people import Telegram
 from test_messenger_round_trip import endpoint
 
 PHONE, OTHER = 7, 8
@@ -174,6 +175,15 @@ def test_a_message_without_words_is_refused_as_at_telegram():
     with TelegramApi() as api:
         status, _ = call(api, "sendMessage", chat_id=PHONE, text="")
         assert status == 400 and api.messages.empty()
+
+
+def test_a_message_that_telegram_turns_down_is_not_on_the_phone():
+    with Telegram() as api:
+        api.refuses = lambda _method, body: "card" in json.dumps(body)
+        assert call(api, "sendMessage", chat_id=PHONE, text="a card")[0] == 400
+        assert call(api, "sendMessage", chat_id=PHONE, text="a notice")[0] == 200
+        assert api.messages.get(timeout=5)["text"] == "a notice"
+        assert [body["text"] for body in api.finished("")] == ["a notice"]
 
 
 def test_two_sessions_that_poll_at_once_are_counted():

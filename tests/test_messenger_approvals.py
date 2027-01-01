@@ -48,6 +48,9 @@ def test_a_telegram_card_runs_the_command_once_after_a_yes_only(telegram_node):
     node, telegram = telegram_node
     question, card = ask_for_command(node, telegram)
     telegram.press(card, APPROVE, user=8)  # nobody paired this one
+    wrong_topic = dict(card, message_thread_id=999)
+    assert wrong_topic != card
+    telegram.press(wrong_topic, APPROVE)
     telegram.press(card, DECLINE)
     telegram.wait_for_call("editMessageText", "Declined.")
     telegram.wait_for(node.reply_to(question))
@@ -83,7 +86,7 @@ def test_a_telegram_card_of_an_earlier_pairing_runs_nothing(telegram_node):
 
 def test_a_card_that_telegram_does_not_take_is_declined(telegram_node):
     node, telegram = telegram_node
-    telegram.refuses = lambda _method, body: "reply_markup" in body
+    telegram.refuses = lambda method, body: method == "sendMessage" and "reply_markup" in body
     question = desk(node)
     telegram.say(question)
     telegram.wait_for("could not be shown here, so it was declined")
@@ -97,7 +100,12 @@ def test_a_card_that_telegram_does_not_take_is_declined(telegram_node):
 
 @pytest.mark.parametrize(
     ("answer", "ran"),
-    [("✅\ufe0f", 1), ("❌", 0), ("> an older line\n\nyes", 1), ("no", 0)],
+    [
+        ("✅\ufe0f", 1),
+        ("❌", 0),
+        ("> an older line\n\nyes", 1),
+        ("> an older line\n\nno", 0),
+    ],
     ids=["check-mark", "cross", "typed-yes-in-a-reply", "typed-no"],
 )
 def test_a_matrix_answer_decides_about_the_command(claim, tmp_path, answer, ran):
@@ -111,7 +119,7 @@ def test_a_matrix_answer_decides_about_the_command(claim, tmp_path, answer, ran)
         if answer[0] in "✅❌":
             matrix.react(card, answer)
         else:
-            matrix.say(answer)
+            matrix.say(answer, reply_to=card)
         matrix.wait_for("Approved." if ran else "Declined.")
         matrix.wait_for(node.reply_to(question))
         assert runs(node) == ran
@@ -126,7 +134,7 @@ def test_a_discord_button_decides_about_the_command(claim, tmp_path):
             discord.say(question)
             card = discord.wait_until_said(CARD)
             assert runs(node) == 0, "it ran before the answer"
-            discord.press(card, button, user="200000000000000008")  # nobody paired this one
+            discord.press(card, APPROVE, user="200000000000000008")  # unpaired
             discord.press(card, button)
             discord.wait_until_said(node.reply_to(question))
             assert runs(node) == ran

@@ -40,11 +40,14 @@ def test_stop_on_telegram_ends_the_answer_in_its_topic(claim, tmp_path, way):
         kept = telegram.wait_for(first_words(question))
         assert "stopped" in json.dumps(kept) and kept["message_thread_id"] == 77
 
-        node.server.release.set()
         drafts = len(telegram.drafts(first_words(question)))
-        after = node.question()
+        after = node.question(HOLD)
         telegram.say(after, **topic)
-        assert telegram.wait_for(node.reply_to(after))["message_thread_id"] == 77
+        fresh = telegram.wait_for_draft(first_words(after))
+        assert fresh["message_thread_id"] == 77 and fresh["draft_id"] != draft["draft_id"]
+        node.server.release.set()
+        whole = telegram.wait_for(first_words(after))
+        assert node.reply_to(after) in json.dumps(whole) and whole["message_thread_id"] == 77
         assert len(telegram.drafts(first_words(question))) == drafts, "the stopped draft went on"
         assert not telegram.finished(node.reply_to(question)), "the rest of the answer came"
 

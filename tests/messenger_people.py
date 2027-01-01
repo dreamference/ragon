@@ -4,11 +4,16 @@
 an answer. The rest are the messengers' stand-ins with buttons, reactions, topics and groups.
 """
 
+import base64
 import json
 import ssl
+import subprocess
 import time
 from contextlib import contextmanager
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
+from pathlib import Path
+from threading import Thread
 from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 
@@ -141,6 +146,88 @@ def running(claim, tmp_path, *, settings="", **options):
         yield node
 
 
+class Forge(ThreadingHTTPServer):
+    """A node's own git forge with one repository, for a group's folder.
+
+    The list of repositories comes from its API and the clone over HTTP, each with the phone's token.
+    `env` is what the node's supervisor tells `ragon web`, which then looks for the forge's port.
+    """
+
+    REPO = "team/site"
+    TOKEN = "forge-fixture-token"
+
+    def __init__(self, folder):
+        super().__init__(("127.0.0.1", 0), ForgeHandler)
+        self.files, self.node_dir = folder / "repositories", folder / "node"
+        state = self.node_dir / "node"
+        state.mkdir(parents=True)
+        forge = {"id": "forge", "state": "running", "port": self.server_port}
+        (state / "sidecars-state.json").write_text(json.dumps([forge]))
+        self.env = {"RAGON_NODE_DIR": str(self.node_dir), "RAGON_NODE_STATE_DIR": str(state)}
+        source, bare = folder / "source", self.files / f"{self.REPO}.git"
+        person = ["-c", "user.name=t", "-c", "user.email=t@example.test"]
+        for command in (
+            ["init", "-q", "-b", "main", str(source)],
+            ["-C", str(source), *person, "commit", "-q", "--allow-empty", "-m", "start"],
+            ["clone", "-q", "--bare", str(source), str(bare)],
+            ["-C", str(bare), "update-server-info"],
+        ):
+            subprocess.run(["git", *command], check=True)
+
+    def __enter__(self):
+        Thread(target=self.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        self.shutdown()
+        self.server_close()
+
+    def give_to(self, node, messenger, group):
+        """`group folder set`, as the owner does it; returns the checkout.
+
+        The node knows the group's checkout already and lost its folder: it clones and makes the work
+        tree anew. Only for a checkout it does not know it wants 155 GB free, more than a test may ask.
+        """
+        (node.codex_home / "web" / "forge-phone-token").write_text(self.TOKEN + "\n")
+        known = node.codex_home / "chat-repos"
+        known.mkdir(mode=0o700)
+        record = {"thread": "group-checkout", "repo": self.REPO, "bridge": messenger, "chat": group}
+        record |= {"dir": str(known / self.REPO / f"{messenger}-group-checkout"), "base": "main"}
+        record |= {"device": "", "read_only": False, "created": 1, "last_used": 1}
+        (known / "index.json").write_text(json.dumps([record]))
+        said = node.ragon("chat", messenger, "group", "folder", "set", group, self.REPO)
+        checkout = Path(said.partition(" now run in ")[2].partition(", a checkout of ")[0])
+        assert (checkout / ".git").exists(), f"no checkout: {said!r}"
+        return checkout
+
+
+class ForgeHandler(SimpleHTTPRequestHandler):
+    def __init__(self, request, address, server):
+        super().__init__(request, address, server, directory=str(server.files))
+
+    def log_message(self, message_format, *args):
+        return
+
+    def do_GET(self):
+        phone = base64.b64encode(f"ragon-phone:{Forge.TOKEN}".encode()).decode()
+        given = self.headers.get("Authorization")
+        if given not in (f"token {Forge.TOKEN}", f"Basic {phone}"):
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="forge"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path.startswith("/api/v1/"):
+            site = {"full_name": Forge.REPO, "default_branch": "main"}
+            site |= {"permissions": {"push": True}}
+            body = json.dumps({"data": [site] if self.path.endswith("&page=1") else []}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            super().do_GET()
+
+
 def start_matrix(node):
     """A paired Matrix chat; its bridge is `ragon chat serve`."""
     matrix = MatrixRooms(node.server)
@@ -189,6 +276,7 @@ class Telegram(TelegramApi):
         super().__init__()
         self.RequestHandlerClass = TelegramPeopleHandler
         self.topics = count(41)
+        self.delivered = []
         self.gone = set()  # topics somebody deleted
         self.refuses = lambda _method, _body: False  # a call Telegram turns down
 
@@ -252,14 +340,14 @@ class Telegram(TelegramApi):
 
     def finished(self, text):
         """The finished messages that hold `text`."""
-        return self.calls("sendRichMessage", text) + self.calls("sendMessage", text)
+        return [body for body in self.delivered if text in json.dumps(body)]
 
 
 class TelegramPeopleHandler(TelegramHandler):
     """The calls about topics, and Telegram's refusals."""
 
     def reply(self, status, body):
-        method, sent = self.path.rsplit("/", 1)[-1], self.last_call()
+        method, sent = self.path.rsplit("/", 1)[-1], self.call_body
         if method == "getMe" and status == 200:
             body["result"] |= {"has_topics_enabled": True}
         elif method == "createForumTopic":
@@ -268,12 +356,9 @@ class TelegramPeopleHandler(TelegramHandler):
             status, body = refusal("message thread not found")
         elif sent and self.server.refuses(method, sent):
             status, body = refusal("the message was not taken")
+        if status == 200 and method in ("sendMessage", "sendRichMessage"):
+            self.server.delivered.append(sent)
         super().reply(status, body)
-
-    def last_call(self):
-        """This call's parameters: `do_POST` noted them just now; a poll is not noted."""
-        method = self.path.rsplit("/", 1)[-1]
-        return next((body for name, body in reversed(self.server.sent) if name == method), {})
 
 
 def refusal(why):
@@ -375,8 +460,10 @@ class MatrixRooms:
         joined = {"summary": {"m.joined_member_count": members}, "timeline": {"events": [event]}}
         self.server.events.append({"next_batch": str(number), "rooms": {"join": {room: joined}}})
 
-    def say(self, text):
+    def say(self, text, *, reply_to=None):
         content = {"msgtype": "m.text", "body": text}
+        if reply_to is not None:
+            content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
         self.event("m.room.message", content, room=round_trip.ROOM, sender=self.MEMBER)
 
     def tag(self, text, *, user):
@@ -384,10 +471,10 @@ class MatrixRooms:
         content["m.mentions"] = {"user_ids": [round_trip.BOT]}
         self.event("m.room.message", content, room=self.TEAM, sender=user)
 
-    def react(self, card, key):
+    def react(self, card, key, *, room=round_trip.ROOM, user=MEMBER):
         relation = {"rel_type": "m.annotation", "event_id": card, "key": key}
         content = {"m.relates_to": relation}
-        self.event("m.reaction", content, room=round_trip.ROOM, sender=self.MEMBER)
+        self.event("m.reaction", content, room=room, sender=user)
 
     def shown(self, text, room=round_trip.ROOM):
         """The (event id, content) of the bot's messages in `room` that hold `text`."""

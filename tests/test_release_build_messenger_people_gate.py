@@ -22,7 +22,7 @@ def test_the_step_runs_after_the_build_and_before_packaging_and_cannot_be_skippe
 
 
 @pytest.mark.parametrize(
-    ("switches", "end"), [({}, "23 skipped"), ({"RAGON_RELEASE_GATE": "1"}, "20 failed, 3 errors")]
+    ("switches", "end"), [({}, "25 skipped"), ({"RAGON_RELEASE_GATE": "1"}, "22 failed, 3 errors")]
 )
 def test_without_a_binary_all_cases_skip_and_fail_under_the_gate(switches, end):
     hidden = {"PYTEST_ADDOPTS", "RAGON_MESSENGER_BIN", "RAGON_RELEASE_GATE"}
@@ -38,10 +38,10 @@ def test_without_a_binary_all_cases_skip_and_fail_under_the_gate(switches, end):
 @pytest.mark.parametrize(
     ("summary", "status", "passes"),
     [
-        ("23 passed in 99.90s", 0, True),
-        ("23 skipped in 0.14s", 0, False),
-        ("22 passed, 1 skipped in 2.00s", 0, False),
-        ("23 passed in 99.90s", 1, False),
+        ("25 passed in 99.90s", 0, True),
+        ("25 skipped in 0.14s", 0, False),
+        ("24 passed, 1 skipped in 2.00s", 0, False),
+        ("25 passed in 99.90s", 1, False),
     ],
 )
 def test_the_step_needs_all_cases_passed(tmp_path, summary, status, passes):

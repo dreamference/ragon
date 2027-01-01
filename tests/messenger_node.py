@@ -415,6 +415,7 @@ class TelegramHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        self.call_body = body
         method = self.path.rsplit("/", 1)[-1]
         if self.path != f"/bot{TelegramApi.TOKEN}/{method}":
             return self.reply(401, {"ok": False, "error_code": 401, "description": "Unauthorized"})
@@ -423,11 +424,11 @@ class TelegramHandler(BaseHTTPRequestHandler):
         with self.server.changed:
             self.server.sent.append((method, body))
             number = 1000 + len(self.server.sent)
-        if method in FINISHED:
-            if not isinstance(body.get("chat_id"), int) or not rendered(body).strip():
-                why = "Bad Request: message text is empty"
-                return self.reply(400, {"ok": False, "error_code": 400, "description": why})
-            self.server.messages.put(body)
+        if method in FINISHED and (
+            not isinstance(body.get("chat_id"), int) or not rendered(body).strip()
+        ):
+            why = "Bad Request: message text is empty"
+            return self.reply(400, {"ok": False, "error_code": 400, "description": why})
         result = True
         if method == "getMe":
             result = {"id": 55, "is_bot": True, "first_name": "Box", "username": "box_test_bot"}
@@ -479,6 +480,9 @@ class TelegramHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        # Only what Telegram took is on the phone.
+        if status == 200 and self.path.rsplit("/", 1)[-1] in FINISHED:
+            self.server.messages.put(self.call_body)
 
 
 class Call:
@@ -939,11 +943,11 @@ def accounts_service(tmp_path, checks=None):
 
 
 @contextmanager
-def running(claim, tmp_path, *, tap=False) -> Iterator[MessengerNode]:
+def running(claim, tmp_path, *, tap=False, web_env=None) -> Iterator[MessengerNode]:
     """A node with accounts, its user signed in and `ragon web` up.
 
     With `tap` the app-server is started here and `node.tap` keeps its requests; without, `ragon web`
-    starts it by itself.
+    starts it by itself. `web_env` is added to the environment of `ragon web` alone.
     """
     binary = built_ragon()
     home = tmp_path / "home"
@@ -988,6 +992,7 @@ def running(claim, tmp_path, *, tap=False) -> Iterator[MessengerNode]:
             front = Path(runtime) / "ragon" / "app-server.sock"
             node.tap = stack.enter_context(AppServerTap(front, upstream))
         serve = ["web", "serve", "--port", str(port), "--accounts-port", str(accounts)]
-        web = stack.enter_context(round_trip.foreground(binary, serve, home, node.env))
+        web_env = {**node.env, **(web_env or {})}
+        web = stack.enter_context(round_trip.foreground(binary, serve, home, web_env))
         round_trip.wait_for_web(web, node.codex_home / "web")
         yield node

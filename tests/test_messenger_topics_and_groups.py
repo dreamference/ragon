@@ -1,9 +1,10 @@
 """Topics and groups: every question gets its own answer where it was asked, and a stranger's has no tools.
 
-On a node with accounts, through the built bridge, web server and app-server; only the messengers and
-the model are stand-ins. In a group the paired owner's tag runs on the node's own link, and a tag of
-somebody nobody named on the answers-only link. Run with RAGON_MESSENGER_BIN pointing to a built release
-executable, `ragon-signal` beside it. Tracker #6866.
+On a node with accounts, through the built bridge, web server and app-server; only the messengers, the
+forge and the model are stand-ins. In a group the paired owner's tag runs on the node's own link, and a
+tag of somebody nobody named on the answers-only link. A named member's task works in the group's own
+folder, on a messenger whose groups may have one. Run with RAGON_MESSENGER_BIN pointing to a built
+release executable, `ragon-signal` beside it. Tracker #6866.
 """
 
 import json
@@ -11,7 +12,7 @@ import json
 import messenger_people as people
 import pytest
 from messenger_node import HOLD, until
-from messenger_people import RICH, first_words
+from messenger_people import RICH, RUN, first_words
 
 pytestmark = pytest.mark.installed_binary
 
@@ -131,6 +132,57 @@ def test_a_matrix_room_answers_its_owner_and_a_stranger_apart(claim, tmp_path):
         assert_separate(node, member, stranger)
 
 
+ONLY_MEMBERS = "Only the owner or a named member of this group can approve"
+
+
+def test_a_named_members_task_in_a_matrix_room_works_in_the_rooms_folder(claim, tmp_path):
+    team, member = people.MatrixRooms.TEAM, "@colleague:example.test"
+    with (
+        people.Forge(tmp_path) as forge,
+        people.running(
+            claim, tmp_path, settings=GROUPS.format("matrix"), web_env=forge.env
+        ) as node,
+    ):
+        node.ragon("chat", "matrix", "group", "allow", team, "Team")
+        node.ragon("chat", "matrix", "group", "members", "add", team, member)
+        done = forge.give_to(node, "matrix", team) / "group-task"
+        node.server.command = f"echo done >> {done.name}"  # in the folder that the task runs in
+        matrix = people.start_matrix(node)
+        task = node.question(RUN)
+        matrix.tag(task, user=member)
+        card, _ = matrix.wait_for("wants to run", team)
+        matrix.react(card, "✅", room=team, user=matrix.STRANGER)
+        matrix.wait_for(ONLY_MEMBERS, team)
+        assert not done.exists(), "a stranger approved it"
+        matrix.react(card, "✅", room=team, user=member)
+        matrix.wait_for(node.reply_to(task), team)
+        assert done.read_text() == "done\n"
+
+
+def test_a_discord_channel_gets_no_folder_and_answers_its_named_member_apart(claim, tmp_path):
+    """Discord's servers read the messages, so no code goes there: a member's task is a question."""
+    channel, member = people.Discord.CHANNEL, "200000000000000009"
+    with (
+        people.running(claim, tmp_path, settings=GROUPS.format("discord")) as node,
+        people.Discord(tmp_path / "tls") as discord,
+    ):
+        group = ("chat", "discord", "group")
+        node.ragon(*group, "allow", channel, "Team")
+        node.ragon(*group, "members", "add", channel, member)
+        with pytest.raises(AssertionError, match="cannot have a folder"):
+            node.ragon(*group, "folder", "set", channel, people.Forge.REPO)
+        people.start_discord(node, discord)
+        discord.join_server()
+        named, stranger = node.question(), node.question("And of Spain?")
+        discord.tag(named, user=member)
+        discord.tag(stranger, user="200000000000000008")
+        for question in (named, stranger):
+            discord.wait_until_said(node.reply_to(question), channel)
+        assert_separate(node, named, stranger)
+        assert f"Member 1: {named}" in json.dumps(people.requests_with(node, named))
+        assert "Member" not in json.dumps(people.requests_with(node, stranger)[0]["input"][-1])
+
+
 def test_a_stranger_in_a_signal_group_gets_an_answer_without_tools(claim, tmp_path):
     settings = "[features]\nmessenger_groups = true\n"
     with (
@@ -142,7 +194,8 @@ def test_a_stranger_in_a_signal_group_gets_an_answer_without_tools(claim, tmp_pa
         owners, stranger = node.question(), node.question("And of Spain?")
         signal.say(owners)
         signal.wait_for(node.reply_to(owners))
-        signal.tag("somebody-else", stranger)
+        tagged = signal.tag("somebody-else", stranger)
         answer = signal.wait_for(node.reply_to(stranger))
         assert answer["groupId"] == signal.TEAM
+        assert (answer["quoteAuthor"], answer["quoteTimestamp"]) == ("somebody-else", tagged)
         assert_separate(node, owners, stranger)
