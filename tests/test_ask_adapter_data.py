@@ -121,11 +121,12 @@ print(json.dumps(sorted(reads)))
         encoding="utf-8",
     )
     assert result.returncode == 0, result.stderr[-2000:]
-    library = (Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve())
+    # The generator also opens the folder it stages the corpus in, to clear it; this test made its parent, empty.
+    own = (Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve(), tmp_path.resolve())
     read = {
         path
         for path in json.loads(result.stdout)
-        if not any(Path(path).is_relative_to(prefix) for prefix in library)
+        if not any(Path(path).is_relative_to(prefix) for prefix in own)
     }
     root = os.path.realpath(ROOT)
     names = subprocess.run(
