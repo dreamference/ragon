@@ -3071,6 +3071,32 @@ mod tests {
     }
 
     #[test]
+    fn discard_refuses_a_same_size_edit_in_the_index_clock_tick() {
+        let fixture = Fixture::new("same-size-staged-edit");
+        let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        let checkout = &session.checkout;
+        let file = checkout.join("auth.py");
+        let index = run_git(checkout, &["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+        // Model a filesystem where the stat data matches after the edit. The original index
+        // and the staged file share a timestamp, so Git must compare the contents.
+        run_git(checkout, &["config", "core.trustctime", "false"]);
+        let tick = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        let times = std::fs::FileTimes::new().set_modified(tick);
+        std::fs::write(&file, "staged\n").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_times(times).unwrap();
+        run_git(checkout, &["add", "auth.py"]);
+        std::fs::File::options().write(true).open(index).unwrap().set_times(times).unwrap();
+        std::fs::write(&file, "edited\n").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_times(times).unwrap();
+
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_staged_stays(&fixture, &session, &lines);
+        assert_eq!(code, 1, "{lines:?}");
+    }
+
+    #[test]
     fn discard_from_inside_is_refused_while_only_the_index_has_a_staged_version() {
         for (name, work) in [("inside-staged-only", None), ("inside-staged-then-edited", Some("edited\n"))] {
             let fixture = Fixture::new(name);
