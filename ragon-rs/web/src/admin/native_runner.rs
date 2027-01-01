@@ -3216,10 +3216,11 @@ mod cancel_tests;
 
 #[cfg(test)]
 mod tests {
-    /// Bug #6462: each `mach_host_self` hands out one more reference to the host port.
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     #[test]
     fn mac_admin_offers_picture_input_only_from_64_gb() {
+        use super::{action_mac_settings, json, mac_pictures};
+
         let home = tempfile::tempdir().unwrap();
         let read = |gb| action_mac_settings(home.path(), Some(gb), "settings.get", &json!({"section":"server"}));
         let write = |gb, on| action_mac_settings(home.path(), Some(gb), "settings.set",
@@ -3242,6 +3243,8 @@ mod tests {
         assert_eq!(read(64)["fields"]["fields"][0]["value"], false);
     }
 
+    /// Bug #6462: each `mach_host_self` hands out one more reference to the host port.
+    #[cfg(target_os = "macos")]
     #[test]
     fn reading_the_memory_again_keeps_no_further_host_port_reference() {
         unsafe extern "C" {
