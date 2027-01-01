@@ -27,7 +27,7 @@ NAMES = {
 # renews at both: above PUBLIC_RENEW_DAYS by the CA's information alone, below it either way.
 LIFETIMES = (45, 20)
 REFUSAL = (
-    "Could not validate ARI replaces field: requester account did not request the certificate "
+    "Could not validate ARI 'replaces' field :: requester account did not request the certificate "
     "being replaced by this order"
 )
 
