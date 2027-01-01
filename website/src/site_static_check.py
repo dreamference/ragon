@@ -89,6 +89,11 @@ ID_REFERENCES: Final[tuple[str, ...]] = (
 
 # Elements whose text no reader sees, and those that start a new line of text.
 UNSEEN_TAGS: Final[frozenset[str]] = frozenset({"title", "script", "style", "template", "noscript"})
+# Elements that have no content and no end tag.
+VOID_TAGS: Final[frozenset[str]] = frozenset(
+    ("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta")
+    + ("param", "source", "track", "wbr")
+)
 UNSEEN_ATTRS: Final[frozenset[str]] = frozenset({"hidden"})
 UNSEEN_STYLE: Final[re.Pattern[str]] = re.compile(r"display:none|visibility:hidden")
 HEADING_TAG: Final[re.Pattern[str]] = re.compile(r"h[1-6]")
@@ -123,6 +128,11 @@ class VisibleText(HTMLParser):
         self._unseen = ""
         self._depth = 0
 
+    @property
+    def unclosed(self) -> str:
+        """The element that is not shown and has not ended yet, or an empty string."""
+        return self._unseen
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Start a line, a row or a link; leave out an element that is not shown."""
         values = {name: value or "" for name, value in attrs}
@@ -131,13 +141,15 @@ class VisibleText(HTMLParser):
             return
         style = re.sub(r"\s", "", values.get("style", "").lower())
         if tag in UNSEEN_TAGS or UNSEEN_ATTRS & values.keys() or UNSEEN_STYLE.search(style):
-            self._unseen, self._depth = tag, 1
+            if tag not in VOID_TAGS:
+                self._unseen, self._depth = tag, 1
         elif tag in {"html"}:
             self.language = values.get("lang", "en").split("-")[0].lower()
         elif tag in {"tr"}:
             self.text, self._in_row = self.text + "\n| ", True
         elif tag in {"a"}:
             self._links.append(values.get("href", ""))
+            self.text += " ["
         elif HEADING_TAG.fullmatch(tag):
             self.text += "\n# "
         elif tag in LINE_TAGS:
@@ -154,7 +166,7 @@ class VisibleText(HTMLParser):
             # No line end here: the white space up to the next row would be an empty line, which ends a table.
             self._in_row = False
         elif tag in {"a"} and self._links:
-            self.text += f" ({self._links.pop()}) "
+            self.text += f"]({self._links.pop()}) "
         elif tag in LINE_TAGS or HEADING_TAG.fullmatch(tag):
             self.text += " " if self._in_row else "\n"
 
@@ -179,7 +191,12 @@ def check_hosted_figures(name: str, text: str) -> list[str]:
     page = VisibleText()
     page.feed(text)
     page.close()
-    return notes.hosted_figure_problems(name, page.text, page.language)
+    problems = notes.hosted_figure_problems(name, page.text, page.language)
+    if page.unclosed:
+        problems.append(
+            f"{name}: hidden <{page.unclosed}> is never closed, so the text after it is not checked"
+        )
+    return problems
 
 
 class PageScan(HTMLParser):

@@ -75,6 +75,13 @@ HOSTED_DISCLOSURES: Final[dict[str, str]] = {
     "ha": "Alkaluman samfuran da ake gudanarwa a gajimare sun fito ne daga masu wallafa su. Ba mu auna su ba.",
     "tr": "Barındırılan modellerin rakamları yayıncılarından alınmıştır. Bunları biz ölçmedik.",
 }
+# The title of the table column that gives each figure's source. The English one counts in every language.
+SOURCE_COLUMNS: Final[dict[str, str]] = {
+    "en": "Source", "zh": "来源", "hi": "स्रोत", "es": "Fuente", "ar": "المصدر", "fr": "Source",
+    "bn": "উৎস", "pt": "Fonte", "id": "Sumber", "ur": "ماخذ", "ru": "Источник", "de": "Quelle",
+    "ja": "出典", "pcm": "Source", "mr": "स्रोत", "vi": "Nguồn", "te": "మూలం", "sw": "Chanzo",
+    "ha": "Tushe", "tr": "Kaynak",
+}  # fmt: skip
 # The models only their provider serves. Names and benchmarks stay as they are in every language, so a block is
 # recognised by them and not by a mark that a translation or a rendering can lose with the disclosure.
 HOSTED_MODEL: Final[re.Pattern] = re.compile(
@@ -91,6 +98,11 @@ BENCHMARK_EDITION: Final[re.Pattern] = re.compile(
     re.I,
 )
 WEB_LINK: Final[re.Pattern] = re.compile(r"https?://[^\s)>\"]+")
+# A Markdown link, not an image: its text and its target. A reference link's definition: its name and its target.
+LINK: Final[re.Pattern] = re.compile(r"(?<!!)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*<?([^\s)>]*)[^)]*\)")
+REFERENCE: Final[re.Pattern] = re.compile(r"(?<!!)\[([^\[\]]+)\](?:\[([^\[\]]*)\])?(?![\[(:])")
+DEFINITION: Final[re.Pattern] = re.compile(r"^ {0,3}\[([^\[\]]+)\]:[ \t]*<?([^\s>]+)", re.M)
+CELL_BORDER: Final[re.Pattern] = re.compile(r"(?<!\\)\|")
 # Numbers that are not a result: a version, a price, a size or a speed.
 NOT_A_RESULT: Final[re.Pattern] = re.compile(
     r"\d+(?:\.\d+){2,}|[$€£]\s?\d[\d.,]*|\d[\d.,]*\s?(?:USD|[KMGT]i?B|[KMB]|ms|s|tok/s)(?![A-Za-z])"
@@ -301,13 +313,55 @@ def _shows_hosted_result(line: str, header: str) -> bool:
     return bool(RESULT.search(rest) or (header and CELL_RESULT.search(rest)))
 
 
+def _inline_references(text: str) -> str:
+    """A text whose reference links are written as inline links."""
+    targets = {_words(name).lower(): target for name, target in DEFINITION.findall(text)}
+
+    def inline(link: re.Match[str]) -> str:
+        target = targets.get(_words(link[2] or link[1]).lower())
+        return f"[{link[1]}]({target})" if target else link[0]
+
+    return REFERENCE.sub(inline, text) if targets else text
+
+
+def _links_to_source(text: str) -> bool:
+    """Whether a text has a web link that is not just a model's or a benchmark's name made a link."""
+    for label, target in LINK.findall(text):
+        named = HOSTED_MODEL.sub("", BENCHMARK_EDITION.sub("", WEB_LINK.sub("link", label)))
+        if WEB_LINK.match(target) and re.search(r"\w", named):
+            return True
+    return bool(WEB_LINK.search(LINK.sub("", text)))
+
+
+def _has_source(line: str, header: str, language: str) -> bool:
+    """Whether the hosted figure of a line, or of a table row under its header, has its source link.
+
+    In a table the link stands in the source column or in the figure's own cell; in running text, in the
+    figure's sentence or in one that starts with the source word right after it.
+    """
+    titles = {SOURCE_COLUMNS["en"].lower(), SOURCE_COLUMNS.get(language, "").lower()}
+    if header:
+        names = [_words(LINK.sub(r"\1", name)).lower() for name in CELL_BORDER.split(header)]
+        for column, cell in enumerate(CELL_BORDER.split(line)):
+            if column < len(names) and names[column] in titles and WEB_LINK.search(cell):
+                return True
+            if _shows_hosted_result(f"|{cell}|", line + header) and _links_to_source(cell):
+                return True
+        return False
+    words = "|".join(re.escape(title) for title in titles if title)
+    sentences = re.split(rf"(?:(?<=[.!?؟।۔])\s+|(?<=[。！？])\s*)(?!(?i:[\[*_]*(?:{words})\b))", line)
+    shown = [sentence for sentence in sentences if _shows_hosted_result(sentence, "")]
+    return all(_links_to_source(sentence) for sentence in shown or [line])
+
+
 def hosted_figure_problems(name: str, text: str, language: str = "en") -> list[str]:
     """Check that hosted models' benchmark figures stand with their disclosure, source and edition.
 
     A block is a table, or the lines of text, that gives such figures; it ends at the next table or
     heading. Each block needs the language's sentence of ``HOSTED_DISCLOSURES`` after it or directly
-    before it, and one sentence serves one block. Each line or row with such a figure needs a web link
-    and a benchmark edition, its own or its table header's. Code blocks and comments do not count.
+    before it, and one sentence serves one block. Each line or row with such a figure needs a web link as
+    its source (``_has_source``) and a benchmark edition, its own or its table header's. Code blocks and
+    comments do not count.
 
     Args:
         name: The file, for the messages.
@@ -324,7 +378,7 @@ def hosted_figure_problems(name: str, text: str, language: str = "en") -> list[s
         False  # a block lacks it; it stands ready for the next; this one has it
     )
     fence: str | None = None
-    for raw in [*HTML_COMMENT.sub("", text).splitlines(), "# "]:
+    for raw in [*_inline_references(HTML_COMMENT.sub("", text)).splitlines(), "# "]:
         previous, fence = fence, _fence_after(raw, fence)
         if previous or fence:
             continue
@@ -343,7 +397,7 @@ def hosted_figure_problems(name: str, text: str, language: str = "en") -> list[s
             bare = not covered
             model = HOSTED_MODEL.search(line) or HOSTED_MODEL.search(header)
             where = f'{name}: block "{heading}": {model.group(0) if model else ""}'
-            if not WEB_LINK.search(line + header):
+            if not _has_source(line, header, language):
                 problems.append(f"{where} has no source link")
             if not BENCHMARK_EDITION.search(line + header):
                 problems.append(f"{where} names no benchmark edition")

@@ -18,6 +18,7 @@ on:
       - "mkdocs.yml"
       - "scripts/site_quality.py"
       - "scripts/docs_quality.py"
+      - "scripts/release_notes.py"
       - ".github/workflows/docs.yml"
   release:
     types: [published]
