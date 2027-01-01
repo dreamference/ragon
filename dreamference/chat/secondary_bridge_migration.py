@@ -26,6 +26,12 @@ SIGNAL_UNIT_PREFIX: Final = "SIGNAL-UNIT "
 SIGNAL_UNIT: Final = re.compile(r"ragon-signal(?:@([a-z][a-z0-9-]{0,11}))?\.service")
 SIGNAL_STOPPED_OPTION: Final = "--signal-stopped"
 _CHAT_UNIT: Final = "ragon-chat.service"
+# Under the home; `ragon update` keeps the same file (ragon-rs/src/update_bridges.rs).
+MATRIX_UNFINISHED: Final = ".local/share/dreamference/matrix-stop-unfinished"
+_MATRIX_UNSURE: Final = (
+    "⚠️  Docker or Tailscale does not say whether the Matrix homeserver is off here. "
+    "Run `ragon-admin matrix stop`, then look at `docker ps` and `tailscale serve status`.\n"
+)
 
 
 def _systemctl(*args: str) -> subprocess.CompletedProcess[str]:
@@ -101,36 +107,71 @@ def _answer(*command: str) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
-def _homeserver_is_on(home: Path) -> bool:
+def _homeserver_is_on(home: Path) -> bool | None:
     """Whether the homeserver runs or Tailscale offers it, whatever its units say.
 
-    Where it was set up and Docker does not answer, it counts as running.
+    None where Docker or Tailscale does not answer and the other one names nothing: then it may be
+    on. Ragon's own files say that it was set up here; without them no silence counts, and an offer
+    on that port is not Ragon's.
     """
-    set_up = _unit_file(home, PROXY_SOCKET_UNIT).exists()
-    if shutil.which("docker"):
-        found = _answer("docker", "ps", "--quiet", "--filter", f"name=^{MATRIX_CONTAINER}$")
-        if set_up if found is None else found.strip():
-            return True
-    served = _answer("tailscale", "serve", "status", "--json") if set_up else None
-    return PROXY_URL.removeprefix("http://") in (served or "")
+    set_up = (
+        _unit_file(home, PROXY_SOCKET_UNIT).exists()
+        or (home / ".ragon/chat/matrix-admin.json").exists()
+    )
+
+    def names(wanted: str, *command: str) -> bool | None:
+        if not shutil.which(command[0]):
+            return False
+        said = _answer(*command)
+        return None if said is None else wanted in said
+
+    runs = names(
+        MATRIX_CONTAINER,
+        *("docker", "ps", "--format", "{{.Names}}", "--filter", f"name=^{MATRIX_CONTAINER}$"),
+    )
+    if not set_up:
+        return runs is True
+    offered = names(PROXY_URL.removeprefix("http://"), "tailscale", "serve", "status", "--json")
+    if runs or offered:
+        return True
+    return None if None in (runs, offered) else False
 
 
 def _stop_matrix(home: Path) -> bool | None:
-    """Stops what is on of the Matrix bridge: None when nothing was, else whether all is off."""
+    """Stops what is on of the Matrix bridge: None when nothing was, else whether all is off.
+
+    Until that is known, a file makes the next start, provisioning or update go on with it.
+    """
+    unfinished = home / MATRIX_UNFINISHED
     matrix_units = (PROXY_SOCKET_UNIT, TLS_SERVICE_UNIT, PROXY_SERVICE_UNIT)
     units = [unit for unit in matrix_units if _on(home, unit)]
-    if not units and not _homeserver_is_on(home):
+    on = _homeserver_is_on(home)
+    if not units and not on and not unfinished.exists():
+        if on is None:
+            sys.stderr.write(_MATRIX_UNSURE)
         return None
+    try:
+        unfinished.touch()
+    except OSError as error:
+        sys.stderr.write(f"⚠️  Could not write {unfinished.name}: {error}\n")
     disabled = [_disable(unit) for unit in units]
-    # It says itself what it did; what counts is what runs afterwards.
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        MatrixHomeserver.stop()
+    # What an earlier run began may be off by now, and port 443 offered for something else.
+    if units or on is not False:
+        # It says itself what it did; what counts is what runs afterwards.
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            MatrixHomeserver.stop()
     left = _homeserver_is_on(home)
-    if left:
+    if left is None:
+        sys.stderr.write(_MATRIX_UNSURE)
+    elif left:
         sys.stderr.write(
             "⚠️  The Matrix homeserver may still run here. Run `ragon-admin matrix stop`.\n"
         )
-    return all(disabled) and not left
+    if left is not False or not all(disabled):
+        return False
+    with contextlib.suppress(OSError):
+        unfinished.unlink()
+    return True
 
 
 def _stop_user_bridges(home: Path) -> tuple[list[tuple[str, str]], bool]:
