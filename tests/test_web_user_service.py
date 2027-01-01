@@ -20,7 +20,7 @@ import tempfile
 import time
 import urllib.request
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Thread
 
@@ -368,7 +368,7 @@ def test_the_enabled_night_runs_through_the_release_web_scheduler(
     web = run(night_release_binary, "web", "start", "--port", str(port))
     assert f"http://{LOOPBACK}:{port}/" in web, web
     try:
-        start = (datetime.now(UTC) + timedelta(seconds=90)).replace(second=0, microsecond=0)
+        start = (datetime.now().astimezone() + timedelta(seconds=90)).replace(second=0, microsecond=0)
         end = start + timedelta(minutes=5)
         window = f"{start:%H:%M}-{end:%H:%M}"
         assert f"Night Shift enabled: {window}" in run(admin, "night", "enable", "--window", window)
