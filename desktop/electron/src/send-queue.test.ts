@@ -222,6 +222,62 @@ it("does not keep an incognito message whose page is loaded again during the loo
   expect(hub.sends.busy).toBe(false);
 });
 
+const offered = {
+  "the answer to its own message": async () => {
+    await put("1", "A");
+    return (await settle("1", "A", "refused")).back;
+  },
+  "the answer to its question what came back": async () => {
+    hub.show("1", CHAT, true);
+    hub.open("3", "full");
+    hub.show("3", CHAT);
+    await put("3", "A", { chat: null });
+    await say("3", { type: "send-queue/join", id: "A", chat: CHAT });
+    hub.close("3");
+    return say<ReturnedMessage[]>("1", { type: "send-queue/take" });
+  },
+};
+/** The page says that it puts these back now, and then that it has: what it may, and what counted. */
+const restore = (window: string, back: ReturnedMessage[], done = false) =>
+  say<string[]>(window, { type: "send-queue/restore", ids: back.map(({ id }) => id), page: back[0].page, done });
+const changes = [["its page is loaded again", "1", () => hub.pageGone("1")], ["another window takes the composer", "2", takeOver]] as const;
+
+it.each(Object.keys(offered).flatMap((way) => changes.map((change) => [way, ...change] as const)))(
+  "keeps a message until its page has it: %s is not read yet when %s (#7013)", async (way, _, now, change) => {
+    const late = await offered[way as keyof typeof offered]();
+    expect(late.map(({ id }) => id)).toEqual(["A"]);
+    change();
+    expect(told(now)).toBe(true);
+    const back = await say<ReturnedMessage[]>(now, { type: "send-queue/take" });
+    expect(back.map(({ id }) => id)).toEqual(["A"]);
+    // The page before reads its answer only now.
+    expect(await restore("1", late)).toEqual([]);
+    expect(await restore("1", late, true)).toEqual([]);
+    expect(await restore(now, back)).toEqual(["A"]);
+    expect(await restore(now, back, true)).toEqual(["A"]);
+    hub.pageGone(now);
+    expect([await take("1"), await take("2"), hub.sends.busy]).toEqual([[], [], false]);
+  });
+
+it("gives a message again when its page is loaded again while it puts it back, and not to the page before (#7013)", async () => {
+  const late = await offered["the answer to its own message"]();
+  expect(await restore("1", late)).toEqual(["A"]);
+  hub.pageGone("1");
+  const back = await say<ReturnedMessage[]>("1", { type: "send-queue/take" });
+  expect(await restore("1", late, true)).toEqual([]);
+  expect(await restore("1", back)).toEqual(["A"]);
+});
+
+it("lets a page put a message back once, and no other window while it does (#7013)", async () => {
+  const back = await offered["the answer to its own message"]();
+  expect(await restore("1", back, true)).toEqual([]);
+  expect([await restore("1", back), await restore("1", back)]).toEqual([["A"], []]);
+  takeOver();
+  expect([told("2"), await take("2"), await restore("2", back)]).toEqual([false, [], []]);
+  expect(await restore("1", back, true)).toEqual(["A"]);
+  expect(told("2")).toBe(false);
+});
+
 it("settles by the server's answer alone what the page before had on its way (#6311)", async () => {
   await put("1", "A");
   const asked = ask("1", "A");

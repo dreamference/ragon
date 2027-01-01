@@ -27,6 +27,8 @@ let dir: string;
 let arrived: Request[];
 let reservation: Promise<unknown> | null;
 let up: boolean;
+/** An answer of the app's queue that the page gets only when `go` is called: the queue has given it (`given`) before. */
+let late: { type: string; given: boolean; wait: Promise<void>; go: () => void } | null;
 
 const say = (channel: string, payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel, payload } }));
 /** What the server says goes through the real routing, to the page if it is for it. */
@@ -54,7 +56,20 @@ function answer(method: string, params: Record<string, unknown>): unknown {
   }
 }
 
+const holdAnswer = (type: string) => {
+  let go = () => {};
+  const wait = new Promise<void>((resolve) => { go = resolve; });
+  return (late = { type, given: false, wait, go });
+};
+
 async function first(message: Sent): Promise<unknown> {
+  if (late && !late.given && message.type === late.type) {
+    const { wait } = late;
+    const reply = await hub.sends.handle(page.id, message as unknown as SendQueueMessage, async () => page.has);
+    late.given = true;
+    await wait;
+    return reply ?? null;
+  }
   if (message.type === "git/enclosing") return dir;
   if (message.type.startsWith("git/")) return null;
   if (message.type !== "worktree/reservation") return undefined;
@@ -95,7 +110,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: unknown) => (String(url).endsWith("/ragon/v1/setup")
     ? new Response(JSON.stringify({ accounts: false, local: true })) : new Response("{}", { status: 404 })));
   dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-send-windows-")));
-  [arrived, reservation, up] = [[], null, true];
+  [arrived, reservation, up, late] = [[], null, true, null];
   installMain(dir, other, first);
   if (hub.sends) hub.sends.changed = tellWindows;
 });
@@ -233,6 +248,57 @@ it("a refused message goes to the window that has the composer by now (#6311)", 
   expect(box().value).toBe("first");
   expect(host.textContent).toContain("refused");
 });
+
+/** A message that was not sent is on its way back to window 1, whose page gets the answer named only later. */
+async function comesBackLate(type: string) {
+  const held = holdAnswer(type);
+  if (type === "send-queue/take") {
+    hub.open("2", "full");
+    hub.show("2", CHAT);
+    void putFrom("2", "first");
+  }
+  await open("1");
+  if (type === "send-queue/take") await act(async () => { hub.show("1", CHAT, true); hub.close("2"); tellWindows(); });
+  else {
+    await send("first");
+    await act(async () => fromServer({ id: arrived[0].id, error: { code: -1, message: "before this message was sent" } }));
+  }
+  await until(() => held.given);
+  expect(box().value).toBe("");
+  return () => act(async () => held.go());
+}
+
+it.each(["send-queue/settle", "send-queue/take", "send-queue/restore"])(
+  "a message whose page is loaded again before it reads %s is in the new page's composer (#7013)", async (type) => {
+    const go = await comesBackLate(type);
+    close();
+    hub.pageGone("1");
+    await go();
+    await open("1");
+    await until(() => box().value);
+    expect(box().value).toBe("first");
+    expect(host.textContent).toContain("before this message was sent");
+    await until(() => !hub.sends.busy);
+    // It has it for good: nothing is left for a page after it.
+    hub.pageGone("1");
+    expect([hub.sends.busy, hub.state("1").returned === true]).toEqual([false, false]);
+  });
+
+it.each(["send-queue/settle", "send-queue/take"])(
+  "a message goes only to the window that has the composer when the page before reads %s (#7013)", async (type) => {
+    const go = await comesBackLate(type);
+    await otherWindow("3", true);
+    await go();
+    await pause();
+    expect([box()?.value ?? "", host.textContent!.includes("before this message was sent")]).toEqual(["", false]);
+    close();
+    await open("3");
+    await act(async () => { hub.show("3", CHAT, true); tellWindows(); });
+    await until(() => box()?.value);
+    expect(box().value).toBe("first");
+    hub.pageGone("3");
+    expect(hub.sends.busy).toBe(false);
+  });
 
 it("another account's message is not shown, and a new chat's is listed (#6311)", async () => {
   hub.open("2", "full");
