@@ -3682,6 +3682,67 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    async fn assert_preparation_after_separator(
+        name: &str,
+        command: Command,
+        words: &[&str],
+        expected: &str,
+    ) {
+        const CHILD: &str = "RAGON_TEST_PREPARATION_AFTER_SEPARATOR";
+        if std::env::var_os(CHILD).is_some() {
+            // The fixture has no primary, even when the build host itself runs a node service.
+            ragon_node_locator::set_service_primary(|| None);
+            let args = ["ragon"].into_iter().chain(words.iter().copied()).map(OsString::from).collect();
+            let error = prepare_args(&command, args).await.expect_err("preparation was skipped");
+            assert!(error.to_string().contains(expected), "{error:#}");
+            return;
+        }
+
+        // Startup changes process-wide settings. Give it a fresh home and a process of its own.
+        let home = tempfile::tempdir().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--include-ignored"])
+            .env_clear()
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("CODEX_HOME", home.path())
+            .env("DREAMFERENCE_RAGON_AIRGAPPED", "off")
+            .current_dir(home.path())
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && output.contains("test result: ok. 1 passed"), "{output}");
+    }
+
+    #[test]
+    #[ignore = "bug #7257: a literal help argument skips cloud preparation"]
+    async fn literal_help_does_not_skip_cloud_preparation() {
+        let mut command = Command::new("ragon").subcommand(
+            Command::new("cloud").subcommand(Command::new("exec").arg(clap::Arg::new("prompt").required(true))),
+        );
+        command.build();
+        assert_preparation_after_separator(
+            "tests::literal_help_does_not_skip_cloud_preparation",
+            command,
+            &["cloud", "exec", "--", "--help"],
+            "Cloud tasks require a Ragon primary",
+        )
+        .await;
+    }
+
+    #[test]
+    #[ignore = "bug #7257: a literal version argument skips executor preparation"]
+    async fn literal_version_does_not_skip_executor_preparation() {
+        assert_preparation_after_separator(
+            "tests::literal_version_does_not_skip_executor_preparation",
+            codex_like(),
+            &["exec-server", "--remote", "invalid-address", "--", "--version"],
+            "the saved sign-in is sent only to the primary it belongs to",
+        )
+        .await;
+    }
+
     #[test]
     fn cloud_and_apply_receive_the_primary_gate_backend_url() {
         let raw: Vec<OsString> = ["ragon", "apply", "task_42"].iter().map(OsString::from).collect();
