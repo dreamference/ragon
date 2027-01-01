@@ -585,6 +585,33 @@ fn the_preview_of_a_second_answer_replaces_the_first() {
 }
 
 
+fn check_failed_stage(stream: bool) {
+    let home = tempfile::tempdir().unwrap();
+    let body = r#"{"error":"the stage program exited 1"}"#;
+    let reply = format!("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    let (url, pair) = replies(vec![reply.clone(), reply]);
+    let mut env = env(home.path(), &url, LONG, false);
+    env.stream = stream;
+    env.queue_wait = Duration::from_secs(2);
+    let _ = hook(&env);
+    assert_eq!(pair.join().unwrap().len(), 1, "a failed stage was retried");
+    assert_eq!(outcome(home.path()), "error");
+    let log = std::fs::read_to_string(home.path().join("s.log")).unwrap();
+    assert!(log.contains("engine error: the stage program exited 1"), "{log}");
+}
+
+#[test]
+#[ignore = "bug #4778: a failed stage is retried as busy (#4782)"]
+fn a_failed_whole_answer_is_logged_without_retrying() {
+    check_failed_stage(false);
+}
+
+#[test]
+#[ignore = "bug #4778: a failed stage is retried as busy (#4782)"]
+fn a_failed_streamed_answer_is_logged_without_retrying() {
+    check_failed_stage(true);
+}
+
 fn check_incomplete_reasoning(stream: bool, as_event: bool) {
     let home = tempfile::tempdir().unwrap();
     // Only the reason code is public. A peer's diagnostic must never become the notice.
