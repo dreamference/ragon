@@ -2301,6 +2301,10 @@ fn valid_index_record(record: &Value) -> bool {
 }
 
 fn upsert_index_entry(home: &Path, record: &Value) -> std::io::Result<Value> {
+    upsert_index_with(home, record, atomic_write_json)
+}
+
+fn upsert_index_with(home: &Path, record: &Value, write: impl Fn(&Path, &Value) -> std::io::Result<()>) -> std::io::Result<Value> {
     let projected = index_projection(record);
     let id = projected["id"].as_str().unwrap_or_default();
     let _held = hold_store(home, "index")?;
@@ -2311,7 +2315,7 @@ fn upsert_index_entry(home: &Path, record: &Value) -> std::io::Result<Value> {
     } else {
         entries.push(projected.clone());
     }
-    save_index(home, &entries)?;
+    write(&index_path(home), &Value::Array(entries))?;
     Ok(projected)
 }
 
@@ -2327,7 +2331,7 @@ fn job_op(home: &Path, op: &str, request: &Value) -> Value {
         "job.claimed" => job_claimed(home, request),
         "job.receipt" => job_receipt(home, request, false),
         "job.reserve" => job_receipt(home, request, true),
-        "job.index" | "job.repair" => job_index_op(home, op, request),
+        "job.index" | "job.repair" => job_index_with(home, op, request, atomic_write_json),
         "job.unknown" => job_unknown_op(home, request),
         "job.start" => job_start_op(home, request),
         "job.list" => job_list_op(home, request),
@@ -2471,7 +2475,8 @@ fn job_receipt(home: &Path, request: &Value, reserve: bool) -> Value {
     json!({ "ok": true, "node": node, "job": Value::Null })
 }
 
-fn job_index_op(home: &Path, op: &str, request: &Value) -> Value {
+/// `job.index` and `job.repair`, with `write` for what puts the two stores on disk.
+fn job_index_with(home: &Path, op: &str, request: &Value, write: impl Fn(&Path, &Value) -> std::io::Result<()>) -> Value {
     let Some(record) = request.get("record").filter(|v| valid_index_record(v)) else {
         return refused(BAD_REQUEST_MSG, "request");
     };
@@ -2509,11 +2514,11 @@ fn job_index_op(home: &Path, op: &str, request: &Value) -> Value {
         );
         binding = Some((held, receipts));
     }
-    let Ok(entry) = upsert_index_entry(home, record) else {
+    let Ok(entry) = upsert_index_with(home, record, &write) else {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
     };
     if let Some((_held, receipts)) = &binding
-        && save_receipts(home, receipts).is_err()
+        && write(&receipts_path(home), &Value::Object(receipts.clone())).is_err()
     {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
     }
@@ -4226,6 +4231,100 @@ mod tests {
             let _ = std::fs::remove_dir_all(&home);
         }
         assert!(wrong.is_empty(), "bug #4977:\n{}", wrong.join("\n"));
+    }
+
+    /// Tracker #4977: a start or a member's row that cannot be written down leaves every file as it was,
+    /// a file that was not there included.
+    #[test]
+    #[ignore = "bug #4977"]
+    fn jobs_4977_what_cannot_be_written_down_leaves_nothing_behind() {
+        let node = "11111111-1111-4111-8111-111111111111";
+        let admin = json!({ "id": "u1", "username": "sample" });
+        let row = json!({ "id": "0123456789abcdef", "node": node, "action": "chat.stop", "admin": admin,
+            "started": "2026-12-01T00:00:00Z", "ended": null, "state": "done" });
+        let (key, other) = ("ab".repeat(32), "cd".repeat(32));
+        let bound = json!({ &other: { "node": node, "action": "chat.stop", "job": "0123456789abcdef" } });
+        let start = json!({ "op": "job.start", "node": node, "action": "diag.bundle", "inputs": { "node": node },
+            "requestKey": key, "admin": admin });
+        let mut added = row.clone();
+        added["id"] = json!("fedcba9876543210");
+        let bind = json!({ "op": "job.index", "record": added, "requestKey": key });
+        let mut wrong = Vec::new();
+        for request in [start, bind] {
+            for full in ["index.json", "receipts.json"] {
+                for (index, receipts) in [(None, None), (Some(json!([row])), None), (Some(json!([row])), Some(bound.clone()))] {
+                    let home = temp_home("full-disk");
+                    for (path, kept) in [(index_path(&home), &index), (receipts_path(&home), &receipts)] {
+                        if let Some(kept) = kept {
+                            atomic_write_json(&path, kept).unwrap();
+                        }
+                    }
+                    let write = |path: &Path, value: &Value| {
+                        if path.ends_with(full) {
+                            return Err(std::io::Error::other("the disk is full"));
+                        }
+                        atomic_write_json(path, value)
+                    };
+                    let answer = match request["op"].as_str() {
+                        Some("job.start") => job_start_with(&home, &request, write),
+                        _ => job_index_with(&home, "job.index", &request, write),
+                    };
+                    let mut files: Vec<String> = std::fs::read_dir(jobs_dir(&home)).unwrap()
+                        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                        .filter(|name| !name.starts_with('.'))
+                        .collect();
+                    files.sort();
+                    let mut expected = Vec::new();
+                    expected.extend(index.is_some().then_some("index.json"));
+                    expected.extend(receipts.is_some().then_some("receipts.json"));
+                    let kept = read_json_file(&index_path(&home)) == index && read_json_file(&receipts_path(&home)) == receipts;
+                    if answer["summary"] != BUSY_UNREADABLE_MSG || files != expected || !kept {
+                        wrong.push(format!("{} with {expected:?}, {full} not written: {files:?} {:?}: {answer}", request["op"], load_index(&home)));
+                    }
+                    let _ = std::fs::remove_dir_all(&home);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "bug #4977:\n{}", wrong.join("\n"));
+    }
+
+    /// Tracker #4977: when the receipts cannot be put back either, no row stays and the same request completes.
+    #[test]
+    #[ignore = "bug #4977"]
+    fn jobs_4977_a_receipt_that_stays_behind_is_completed_by_the_same_request() {
+        let node = "11111111-1111-4111-8111-111111111111";
+        let admin = json!({ "id": "u1", "username": "sample" });
+        let (key, other) = ("ab".repeat(32), "cd".repeat(32));
+        let bound = json!({ &other: { "node": node, "action": "chat.stop", "job": "0123456789abcdef" } });
+        let start = json!({ "op": "job.start", "node": node, "action": "diag.bundle", "inputs": { "node": node },
+            "requestKey": key, "admin": admin });
+        let bind = json!({ "op": "job.index", "requestKey": key, "record": {
+            "id": "fedcba9876543210", "node": node, "action": "chat.stop", "admin": admin,
+            "started": "2026-12-01T00:00:00Z", "ended": null, "state": "running" } });
+        for (request, from) in [(&start, "index.json"), (&start, "receipts.json"), (&bind, "index.json"), (&bind, "receipts.json")] {
+            let home = temp_home("stays-behind");
+            atomic_write_json(&receipts_path(&home), &bound).unwrap();
+            let full = std::cell::Cell::new(false);
+            // The disk is full from this file on.
+            let write = |path: &Path, value: &Value| {
+                full.set(full.get() || path.ends_with(from));
+                if full.get() {
+                    return Err(std::io::Error::other("the disk is full"));
+                }
+                atomic_write_json(path, value)
+            };
+            let answer = match request["op"].as_str() {
+                Some("job.start") => job_start_with(&home, request, write),
+                _ => job_index_with(&home, "job.index", request, write),
+            };
+            assert_eq!(answer["summary"], BUSY_UNREADABLE_MSG, "{answer}");
+            assert!(!index_path(&home).exists(), "bug #4977: {} left {:?} when {from} was not written", request["op"], load_index(&home));
+            let again = run_one(&home, request);
+            assert_eq!(again["ok"], true, "{again}");
+            assert_eq!(load_index(&home).len(), 1, "{}", request["op"]);
+            assert!(receipts_to_change(&home).unwrap().contains_key(&other), "{}", request["op"]);
+            let _ = std::fs::remove_dir_all(&home);
+        }
     }
 
     /// Tracker #4977: no other process changes the index between a start's check of it and its row.
