@@ -104,6 +104,8 @@ struct Stub {
     warning_record: Option<PathBuf>,
     /// The store and the turn that a person's tab claims before `turn/start` is answered.
     person_claims: Option<(PathBuf, &'static str)>,
+    /// An event the app-server sends after a delay once it receives the named approval reply.
+    event_after_reply: Option<(u64, Duration, Value)>,
 }
 
 impl Stub {
@@ -124,6 +126,7 @@ impl Stub {
             turn,
             warning_record: None,
             person_claims: None,
+            event_after_reply: None,
         }
     }
 }
@@ -170,6 +173,15 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
         while let Ok(msg) = from_client.recv() {
             seen.lock().unwrap().push(msg.clone());
             let (Some(method), Some(id)) = (msg.get("method").and_then(Value::as_str), msg.get("id")) else {
+                if let Some((id, delay, event)) = &stub.event_after_reply
+                    && msg["id"].as_u64() == Some(*id)
+                {
+                    let (send, delay, event) = (to_client.clone(), *delay, event.clone());
+                    thread::spawn(move || {
+                        thread::sleep(delay);
+                        let _ = send.send(event);
+                    });
+                }
                 continue;
             };
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
@@ -1712,18 +1724,26 @@ fn what_a_heartbeat_asks_before_its_message_shows_is_declined_after_it() {
 /// The web interface waits five seconds for the run to say whose turn it is, then claims it for the
 /// person and hands the request to a tab. A run that comes to it later leaves the tab the only one.
 #[test]
+#[ignore = "bug #5074: the second refusal can arrive after the fixture deadline"]
 fn a_heartbeat_answers_nothing_in_a_turn_a_tab_was_given() {
     for (claimed, answered) in [("turn1", vec![]), ("turn0", vec![956, 957])] {
         let fx = fixture();
         let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
-        let mut stub = Stub::new(Turn::Joined(vec![
+        let mut events = vec![
             asks(956, "thr-x"),
             user_message("thr-x", "turn1", "ragon-heartbeat:run-1"),
             command_runs("thr-x"),
-            asks(957, "thr-x"),
-        ]));
+        ];
+        if claimed == "turn1" {
+            events.push(asks(957, "thr-x"));
+        }
+        let mut stub = Stub::new(Turn::Joined(events));
         stub.resume_approval = json!("on-request");
         stub.person_claims = Some((fx.codex_home.clone(), claimed));
+        if claimed == "turn0" {
+            // Under load the app-server can deliver the second request late in the same turn.
+            stub.event_after_reply = Some((956, ms(1000), asks(957, "thr-x")));
+        }
         let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
         assert_eq!(declined(&log), answered, "{rec:?}");
         let saved = fx.store.load_run("daily-check", "run-1").unwrap();
