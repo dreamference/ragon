@@ -3656,3 +3656,4 @@
 /desktop/ui/.npmrc @dreamference/desktop
 /ide/vscode/.npmrc @dreamference/desktop
 /ide/vscode/scripts/setup-signer.cjs @dreamference/desktop
+/.github/dependency-count-approvals.json @dreamference/security
