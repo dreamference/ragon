@@ -861,7 +861,9 @@ def _admin_case(tmp_path: Path, case: str, report: dict | str | None, ended: int
     made.write_text(report if isinstance(report, str) else json.dumps(report))
     target = tmp_path / "release-check" / f"admin-{case}" / "report.json"
     copy = "" if report is None else f"cp {made} {target}"
-    (tools / "bwrap").write_text(f"#!/bin/sh\n{copy}\nexit {ended}\n")
+    (tools / "bwrap").write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/namespace-args"\n{copy}\nexit {ended}\n'
+    )
     (tools / "bwrap").chmod(0o755)
     script = _provisioned_machine(tmp_path)
     shutil.copy(MACHINE.with_name("release_check_admin_verdict.py"), script.parent)
@@ -882,6 +884,37 @@ def _admin_case(tmp_path: Path, case: str, report: dict | str | None, ended: int
         timeout=60,
     )
     return done.returncode, done.stdout
+
+
+class AdminDoorPathTooLongError(AssertionError):
+    """The Admin primary's home makes the door socket exceed Linux's path limit."""
+
+
+@linux_only
+@pytest.mark.xfail(
+    strict=True, raises=AdminDoorPathTooLongError, reason="bug #6946: door path exceeds SUN_LEN"
+)
+def test_admin_primary_home_fits_the_door_socket(tmp_path: Path) -> None:
+    from dreamference.node.cluster_door import WEB_SOCKET
+
+    runner = tmp_path / ("runner-" + "x" * 44)
+    runner.mkdir()
+    report = _report("local", TO_THE_BROWSER, status="passed")
+    code, out = _admin_case(runner, "local", report, 0)
+    assert code == 0, out
+    args = (runner / "namespace-args").read_text().splitlines()
+    command = args[args.index("admin-inside") + 1 :]
+    case, kind, base, *home = command
+    assert (case, kind) == ("local", "local")
+    outer_home = Path(base) / "primary"
+    inner_home = Path(home[0]) if home else outer_home
+    socket_path = inner_home / WEB_SOCKET.removeprefix("~/")
+    if len(os.fsencode(socket_path)) > 107:
+        raise AdminDoorPathTooLongError(f"{socket_path} exceeds the 107-byte Unix socket limit")
+    assert outer_home.is_dir()
+    assert any(
+        args[i : i + 3] == ["--bind", str(outer_home), str(inner_home)] for i in range(len(args))
+    )
 
 
 def _gate_address(gate: subprocess.Popen[str]) -> str:
