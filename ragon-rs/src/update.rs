@@ -2038,7 +2038,10 @@ fn replace_version(file: &Path, line: &str) -> std::io::Result<()> {
     let record = is_file.then(|| std::fs::read_to_string(&path).ok()).flatten().and_then(|text| Record::parse(&text).ok());
     // Without a whole record the folder must still be install.sh's own: another package's `VERSION` stays.
     if record.is_none() && !is_install_sh_folder(&file) {
-        return Ok(());
+        if cfg!(windows) {
+            return Ok(());
+        }
+        return Err(std::io::Error::other("ownership could not be verified"));
     }
     if let Some(record) = record.filter(|record| !record.made(Path::new("")).contains_key(Path::new("VERSION"))) {
         if record.value_of("older").is_none() {
@@ -5422,7 +5425,6 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #4707: a legacy custom install keeps a stale VERSION silently"]
     fn a_legacy_custom_install_warns_when_its_version_stays_stale() {
         const CHILD_BIN: &str = "RAGON_TEST_LEGACY_CUSTOM_INSTALL_BIN";
         if let Some(bin) = std::env::var_os(CHILD_BIN) {
