@@ -783,9 +783,30 @@ impl Lock {
     }
 }
 
+/// Whether the open `file` is still the one at `path`.
+#[cfg(unix)]
+fn is_at(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let held = file.metadata()?;
+    Ok(if_present(fs::symlink_metadata(path))?
+        .is_some_and(|there| (there.dev(), there.ino()) == (held.dev(), held.ino())))
+}
+
+/// Take the lock of the open `file`. One that an uninstall has removed or replaced at `path` meanwhile is
+/// refused: nobody else would see it.
 pub(crate) fn take(file: File, path: &Path) -> Result<Lock> {
     match file.try_lock() {
-        Ok(()) => Ok(Lock(file)),
+        Ok(()) => {
+            let lock = Lock(file);
+            #[cfg(unix)]
+            if !is_at(&lock.0, path).map_err(|error| at(path, error))? {
+                return Err(at(
+                    path,
+                    "the lock file was removed or replaced meanwhile; nothing was changed, run this again",
+                ));
+            }
+            Ok(lock)
+        }
         Err(TryLockError::WouldBlock) => {
             Err("another update or rollback is running; nothing was changed".into())
         }
@@ -986,7 +1007,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #5105: the open lock may no longer be at its path"]
     fn taking_a_lock_refuses_a_replaced_file() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().canonicalize().unwrap().join("lock");
