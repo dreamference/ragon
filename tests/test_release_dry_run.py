@@ -525,6 +525,59 @@ def test_dry_runs_always_build_and_run_suites() -> None:
     assert jobs["report"]["steps"][0]["run"].rstrip().endswith("exit 1")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the Ubuntu workflow's Bash gate")
+def test_a_release_line_dispatch_opens_the_dry_run_gate(tmp_path: Path) -> None:
+    dry_run = workflow("release-dry-run.yml")
+    assert "workflow_dispatch" in trigger(dry_run)
+    check = next(step for step in dry_run["jobs"]["gate"]["steps"] if step.get("id") == "check")
+    output = tmp_path / "github-output"
+    env = {
+        "PATH": os.environ["PATH"],
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/next/0.9.13",
+        "GITHUB_REF_NAME": "next/0.9.13",
+        "GITHUB_RUN_NUMBER": "42",
+        "GITHUB_OUTPUT": str(output),
+    }
+    result = subprocess.run(
+        ["bash", "-e", "-c", check["run"]],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert outputs["run"] == "true"
+
+
+def test_release_line_dispatch_checks_have_no_branch_conditions() -> None:
+    # Reporting and optional attestation can depend on the branch. A build or proof
+    # must run the same checks for a dispatch on a release line as on main.
+    root = "release-dry-run.yml"
+    pending = [root]
+    checked: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in checked:
+            continue
+        checked.add(name)
+        for job_id, job in workflow(name)["jobs"].items():
+            if name == root and job_id in {"report", "attest"}:
+                continue
+            uses = str(job.get("uses", ""))
+            prefix = "./.github/workflows/"
+            if uses.startswith(prefix):
+                pending.append(uses.removeprefix(prefix))
+            for node in [job, *job.get("steps", [])]:
+                condition = str(node.get("if", ""))
+                assert not re.search(r"\bgithub\.ref(?:_name)?\b", condition), (
+                    f"{name}/{job_id}: a branch can skip a proof: {condition}"
+                )
+
+
 def test_the_report_opens_updates_and_closes_one_issue() -> None:
     report = workflow("release-dry-run.yml")["jobs"]["report"]
     assert report["needs"] == ["gate", "build", "suites", "e2e-remote", "codex-tests"]
