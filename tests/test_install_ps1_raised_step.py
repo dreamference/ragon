@@ -119,7 +119,6 @@ def _powershell() -> str:
     pytest.skip("no PowerShell")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4934: the prompt fixture loses its empty rules array")
 def test_the_prompt_fixture_serializes_an_empty_firewall_rules_array() -> None:
     harness = ROOT / "tests" / "windows" / "raised-step.tests.ps1"
     result = subprocess.run(

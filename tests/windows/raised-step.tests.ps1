@@ -34,7 +34,7 @@ function New-Program([string]$File, [string]$Word) {
 
 function Get-StepArguments([string]$Id) {
     Get-RaisedStep ([ordered]@{
-        Id = $Id; InstallDir = $Install; AppDir = $null; Programs = $Sums; Rules = $(if ($Prompt) { @() } else { @($Ragon) })
+        Id = $Id; InstallDir = $Install; AppDir = $null; Programs = $Sums; Rules = @(if (-not $Prompt) { $Ragon })
         User = "$env:USERDOMAIN\$env:USERNAME"; CodexHome = (Join-Path $Temp "codex home"); UserHome = $Temp
         VllmHost = $null; Node = $null; ConfigPath = $null
     })
