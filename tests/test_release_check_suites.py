@@ -404,7 +404,9 @@ def test_the_browser_suite_is_armed_by_the_workflow_with_the_candidate_and_a_run
     assert steps.index(unpack) < gate and steps.index(runner) < gate
 
 
-def test_the_release_requires_the_real_engine_web_proof_of_its_own_candidate(tmp_path: Path) -> None:
+def test_the_release_requires_the_real_engine_web_proof_of_its_own_candidate(
+    tmp_path: Path,
+) -> None:
     """#6895: no release without Ask in a browser, on the candidate this run built and a real engine."""
     steps = _workflow_steps()
     found = [s for s in steps if "--only web-candidate" in s.get("run", "")]
@@ -439,7 +441,9 @@ def test_the_release_requires_the_real_engine_web_proof_of_its_own_candidate(tmp
         command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120, check=False
     )
     assert done.returncode == 1, done.stdout + done.stderr
-    assert "web-candidate: FAIL (not armed: RAGON_ASK_ENGINE_PORT, RAGON_ASK_CONF_ARGS" in done.stdout
+    assert (
+        "web-candidate: FAIL (not armed: RAGON_ASK_ENGINE_PORT, RAGON_ASK_CONF_ARGS" in done.stdout
+    )
 
 
 def test_the_browser_suite_needs_both_switches_and_the_binary_is_checked_as_the_candidate(
