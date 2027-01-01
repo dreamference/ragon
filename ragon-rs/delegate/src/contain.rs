@@ -7,14 +7,15 @@
 //!   loses its parent (`PR_SET_CHILD_SUBREAPER`), so when it has no child any more, nothing is left.
 //!   The kernel tells it when this process ends (`PR_SET_PDEATHSIG`).
 //! - Windows: the command starts inside a Job Object, before its first instruction. The system ends
-//!   what is in the job when its last handle closes, and only this process has one.
+//!   what is in the job when its last handle closes, and only this process has one. This process is
+//!   in such a job too: a command is born in it, and ends with this process before it is in its own.
 //! - macOS: the kernel numbers processes in the order they start, never uses a number again, and
 //!   keeps with each the number of the one that started it, also when that one has ended
 //!   (`p_puniqueid`, "set on fork/spawn, doesn't change if reparented"). [`family`] looks at every
 //!   process there is: the run is over when each one younger than the command is shown to come from
 //!   another. One whose origin is lost is an error. One that cannot be read counts as young, unless
-//!   it was there before the command, with the same start. A [`guard`] ends the family when this
-//!   process ends first.
+//!   it was there before the command, with the same start. A [`guard`] ends the family first, or
+//!   alone when this process ends before the command.
 //! - Other systems give no such proof: nothing is started there.
 //!
 //! What a service of the system starts when asked (systemd, a container engine) is no child of the
@@ -42,7 +43,7 @@ pub struct Contained {
     family: family::Family,
     /// Stops when this is dropped.
     #[cfg(target_os = "macos")]
-    _guard: guard::Guard,
+    guard: guard::Guard,
 }
 
 impl Contained {
@@ -288,7 +289,7 @@ impl Contained {
         });
         let mut child = cmd.spawn()?;
         match guard.command() {
-            Ok(own) => Ok(Self { child, family: family::Family::of(own, before), _guard: guard }),
+            Ok(own) => Ok(Self { child, family: family::Family::of(own, before), guard }),
             Err(e) => {
                 // SAFETY: the group is the one this command was started in.
                 unsafe {
@@ -313,6 +314,14 @@ impl Contained {
     pub fn settle(&mut self, disposable: Option<&Path>) -> Result<(), String> {
         let group = -(self.child.id() as i32);
         let (child, family) = (&mut self.child, &mut self.family);
+        // The guard looks more often than `family` and may know one whose parent that has never met.
+        // What it leaves is met below, also when it does not answer.
+        self.guard.ask();
+        Self::within(|| {
+            // It meets the command until that is waited for.
+            let _ = child.try_wait();
+            self.guard.has_ended()
+        });
         let gone = Self::within(|| {
             // SAFETY: the group is the one this command was started in.
             let sent = unsafe { libc::kill(group, libc::SIGKILL) };
@@ -344,13 +353,14 @@ impl Contained {
     }
 }
 
-/// Ends a command's family when this process ends first, on macOS, which has no signal for that and
-/// no job: a forked child that learns who belongs to the command until then. One that has left the
-/// command's session, and whose parent ended between two looks, it cannot tell from a stranger.
+/// Ends a command's family when it is asked to or when this process ends first, on macOS, which has
+/// no signal for that and no job: a forked child that learns who belongs to the command until then.
+/// One that has left the command's session, and whose parent ended between two looks, it cannot tell
+/// from a stranger.
 #[cfg(target_os = "macos")]
 mod guard {
     use std::ffi::c_int;
-    use std::io::{self, Read};
+    use std::io::{self, Read, Write};
     use std::os::fd::{AsRawFd, RawFd};
     use std::os::unix::net::UnixStream;
     use std::ptr::null_mut;
@@ -409,6 +419,19 @@ mod guard {
             let mut own = [0; 8];
             (&self.line).read_exact(&mut own)?;
             Ok(u64::from_ne_bytes(own))
+        }
+
+        /// Has the guard end all it knows of the command, and then itself ([`Self::has_ended`]).
+        pub fn ask(&self) {
+            // A guard that is gone is met by `has_ended`.
+            let _ = (&self.line).write_all(&[1]);
+            let _ = self.line.set_nonblocking(true);
+        }
+
+        /// It says nothing more: its end closes the line.
+        pub fn has_ended(&self) -> bool {
+            let read = (&self.line).read(&mut [0]);
+            !read.is_err_and(|e| matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted))
         }
     }
 
@@ -512,10 +535,12 @@ mod guard {
             let n = unsafe { libc::proc_listallpids(self.pids.as_mut_ptr().cast(), bytes) };
             let n = usize::try_from(n).ok().filter(|n| *n > 0 && *n < self.pids.len())?;
             let mut met = 0;
+            // When another has the command's pid, a session of that number is not the command's.
+            let own_session = unique(self.command).is_none_or(|now| now.id == self.own);
             for pid in self.pids[..n].iter().filter(|pid| **pid > 0) {
                 if let Some(found) = unique(*pid).filter(|found| found.id >= self.own) {
                     // SAFETY: a plain system call.
-                    let in_session = unsafe { libc::getsid(*pid) } == self.command;
+                    let in_session = own_session && unsafe { libc::getsid(*pid) } == self.command;
                     seen[met] = Seen { pid: *pid, id: found.id, parent: found.parent, in_session };
                     met += 1;
                 }
@@ -583,11 +608,11 @@ mod kin {
             Self { seen: vec![Seen::default(); processes], known, len: 0, looks: 0 }
         }
 
-        /// Learns who belongs to the command `own` while the runner lives, then ends them all.
+        /// Learns who belongs to the command `own` until the runner asks or ends, then ends them all.
         pub fn guard(&mut self, own: u64, system: &mut impl System) {
             self.known[0] = (own, 0);
             self.len = 1;
-            while system.runner_lives() {
+            while system.runner_lives() && !system.asked() {
                 self.look(system);
                 system.pause(20);
             }
@@ -598,7 +623,14 @@ mod kin {
                     None => nobody = 0,
                     Some(n) => {
                         let ours = self.seen[..n].iter().filter(|found| self.at(found.id).is_some());
-                        let met = ours.map(|found| system.kill(found.pid)).count();
+                        let mut met = 0;
+                        for found in ours {
+                            met += 1;
+                            // Its pid may be another's by now.
+                            if system.now(found.pid) == Some(found.id) {
+                                system.kill(found.pid);
+                            }
+                        }
                         nobody = if met == 0 { nobody + 1 } else { 0 };
                     }
                 }
@@ -850,6 +882,7 @@ impl Contained {
         cmd.configure(|cmd| {
             cmd.creation_flags(CREATE_SUSPENDED);
         });
+        job::hold_this_process()?;
         cmd.spawn()
     }
 
@@ -890,6 +923,7 @@ mod job {
     use std::io;
     use std::os::windows::io::AsRawHandle;
     use std::process::Child;
+    use std::sync::{Mutex, PoisonError};
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -910,6 +944,7 @@ mod job {
             returned: *mut u32,
         ) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
     }
     #[link(name = "ntdll")]
     unsafe extern "system" {
@@ -945,11 +980,35 @@ mod job {
 
     pub struct Job(*mut c_void);
 
+    /// Puts this process in a job that ends with it, once. All it starts from then on is born there.
+    pub fn hold_this_process() -> io::Result<()> {
+        static HELD: Mutex<bool> = Mutex::new(false);
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*held {
+            // SAFETY: the handle of this process is always there.
+            let job = Job::with(unsafe { GetCurrentProcess() })?;
+            // Closing it would end this process: the system does that after its end.
+            std::mem::forget(job);
+            *held = true;
+        }
+        Ok(())
+    }
+
     impl Job {
         /// A job around a child that was started suspended, which then runs.
         pub fn around(child: &Child) -> io::Result<Self> {
             let process = child.as_raw_handle();
-            // SAFETY: an unnamed job with default attributes; the child's handle lives as long as `child`.
+            let job = Self::with(process)?;
+            // SAFETY: the child's handle lives as long as `child`.
+            if unsafe { NtResumeProcess(process) } < 0 {
+                return Err(io::Error::other("it could not be started in its job"));
+            }
+            Ok(job)
+        }
+
+        /// A job that holds `process` and ends with its handle.
+        fn with(process: *mut c_void) -> io::Result<Self> {
+            // SAFETY: an unnamed job with default attributes; the caller has the process open.
             unsafe {
                 let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
                 if handle.is_null() {
@@ -967,9 +1026,6 @@ mod job {
                 }
                 if AssignProcessToJobObject(handle, process) == 0 {
                     return Err(io::Error::last_os_error());
-                }
-                if NtResumeProcess(process) < 0 {
-                    return Err(io::Error::other("it could not be started in its job"));
                 }
                 Ok(job)
             }
@@ -1124,7 +1180,7 @@ mod tests {
         cmd.args(["30"]);
         let mut contained = super::Contained::spawn(&mut cmd).unwrap();
         let id = |pid| super::family::unique(pid).unwrap().id;
-        let (guard, command) = (contained._guard.pid, contained.child.id() as i32);
+        let (guard, command) = (contained.guard.pid, contained.child.id() as i32);
         assert!(id(guard) < id(command));
         contained.end(None).unwrap();
     }
