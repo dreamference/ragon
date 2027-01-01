@@ -3,7 +3,7 @@
 set -euo pipefail
 export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 export RUN_HEAD="${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}"
-export RUN_ISSUE=7126 RUN_PLATFORM="${RUN_PLATFORM:-$(uname -s)}"
+export RUN_ISSUE=7126 RUN_PLATFORM="${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]' | sed 's/^darwin$/mac/')}"
 export RUN_EVIDENCE="${RUN_EVIDENCE:-$(mktemp -d)}"
 source "$RUN_REPO/runs/common.bash"
 start_run 7126 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
