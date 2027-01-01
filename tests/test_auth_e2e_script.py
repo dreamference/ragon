@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import urllib.request
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
@@ -572,39 +573,75 @@ def test_e9_checks_the_signed_in_dashboard_not_the_api() -> None:
         helper.cmd_forgejo(_FakeRun(_forgejo_responder('{"message": "Only signed in user"}')))
 
 
-def test_e8_sends_the_session_cookie_with_the_bearer_on_ragon_web(
+@pytest.mark.xfail(strict=True, reason="bug #5271: web open prints a bare address")
+def test_e8_signs_in_through_the_web_form_and_hands_over_its_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     helper = _helper()
-    monkeypatch.setattr(helper, "session_cookie", lambda run: "ragon_session=abc")
+    web = "https://localhost:19100"
+    cookie = "ragon_browser_device_1=fixture"
+    monkeypatch.setattr(helper, "isolated_web", lambda run: nullcontext(web), raising=False)
+    monkeypatch.setattr(
+        helper.subprocess,
+        "run",
+        lambda argv, **_: subprocess.CompletedProcess(argv, 0, helper.WEB + "\n", ""),
+    )
 
     def respond(call: dict[str, Any]) -> tuple[int, Any, Any]:
-        url, has_cookie = call["url"], call["headers"].get("Cookie") == "ragon_session=abc"
+        url = call["url"]
+        has_cookie = call["headers"].get("Cookie") == cookie
         signed_in = has_cookie and call["bearer"] == "tok"
-        answer: tuple[int, Any] = (200, None)
-        if url.endswith("/account"):
-            answer = (200 if has_cookie else 401, None)
-        elif url.endswith("/api/auth/login"):
-            good = isinstance(call["body"], dict) and call["body"].get("password") == "pw"
-            answer = (200, {"access_token": "tok"}) if good else (401, None)
-        elif url.endswith("/ragon/v1/users/me/keys"):
-            answer = (200 if signed_in else 401, None)
-        elif url.endswith("/ragon/v1/users/me"):
-            answer = (200, {"username": "e2e-user"}) if signed_in else (401, None)
-        return answer[0], answer[1], {}
+        if url == f"{web}/api/admin/v1/access/logins":
+            assert call["headers"]["Origin"] == web
+            assert call["method"] == "POST"
+            assert call["body"]["username"] == "e2e-user"
+            assert call["body"]["remember_device"] is True
+            return (
+                (
+                    200,
+                    {"access_token": "tok", "refresh_token": "refresh"},
+                    {"Set-Cookie": f"{cookie}; Secure; HttpOnly"},
+                )
+                if call["body"]["password"] == "pw"
+                else (401, None, {})
+            )
+        if url == f"{web}/api/admin/v1/access/session":
+            assert call["headers"]["Origin"] == web
+            assert call["method"] == "POST" and signed_in
+            assert call["body"] == {"refresh_token": "refresh"}
+            return 200, {"username": "e2e-user"}, {}
+        # The legacy origin answers the sign-in page too, but its bare URL opens no account.
+        pages = {
+            "/signin": 200,
+            "/signin.js": 200,
+            "/account": 200 if has_cookie else 401,
+            "/account.js": 200 if has_cookie else 401,
+            "/ragon/v1/users/me/keys": 200 if signed_in else 401,
+            "/?": 401,
+        }
+        path = url.removeprefix(web).removeprefix(helper.WEB)
+        if path == "/ragon/v1/users/me":
+            return (200, {"username": "e2e-user"}, {}) if signed_in else (401, None, {})
+        return pages.get(path, 404), None, {}
 
     fake = _FakeRun(respond)
     helper.cmd_web(fake)
-    api = [call for call in fake.calls if "/ragon/v1/users/me" in call["url"]]
-    assert [call["headers"].get("Cookie") for call in api[:2]] == [
-        "ragon_session=abc",
-        "ragon_session=abc",
+    assert [(call["method"], call["url"].removeprefix(web)) for call in fake.calls] == [
+        ("GET", "/signin"),
+        ("GET", "/signin.js"),
+        ("GET", "/account"),
+        ("POST", "/api/admin/v1/access/logins"),
+        ("POST", "/api/admin/v1/access/logins"),
+        ("POST", "/api/admin/v1/access/session"),
+        ("GET", "/account"),
+        ("GET", "/account.js"),
+        ("GET", "/ragon/v1/users/me"),
+        ("GET", "/ragon/v1/users/me/keys"),
+        ("GET", "/ragon/v1/users/me"),
     ]
-    assert api[0]["bearer"] == "tok" and api[1]["bearer"] == "tok"
-    # The refusal check runs in the same signed-in context: a request without the cookie is
-    # refused by ragon web whatever the bearer is, so it proves nothing about the accounts service.
-    refused = api[-1]
-    assert refused["bearer"] != "tok" and refused["headers"].get("Cookie") == "ragon_session=abc"
+    # Keep the signed-in browser context when testing refusal by the Account API.
+    refused = fake.calls[-1]
+    assert refused["bearer"] != "tok" and refused["headers"].get("Cookie") == cookie
 
 
 # --- E7 driven on a test client, E11 by the Discord test bot -------------------------------------
