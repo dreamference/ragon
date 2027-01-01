@@ -121,6 +121,18 @@ def test_a_gif_is_refused_in_every_place_and_route(gate):
     assert gate.engine.counted == []
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #2168: text is read as an image")
+def test_the_recorded_engine_treats_a_text_prompt_as_text(gate):
+    gate.engine.server.reads_pictures = True
+    url = "data:image/gif;base64," + base64.b64encode(GIFS["sound"]).decode()
+    messages = [{"role": "user", "content": url}]
+    status, _, body = gate.call(
+        "POST", "/v1/chat/completions", {"model": MODEL, "messages": messages}
+    )
+    assert status == 200, body
+    assert gate.engine.generated[-1]["messages"] == messages
+
+
 @pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/responses"])
 def test_the_openai_routes_pass_on_the_engines_refusal_of_a_gif(gate, path):
     """The engine names the types it reads itself, so the gate adds nothing there."""
