@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { readProgram } from "../../shared/leader";
-import { findRagon } from "../../ui/src/admin/liveRagon";
+import { findRagon } from "../../shared/live-ragon";
 
 const INITIAL_HOME = os.homedir();
 
@@ -24,7 +24,8 @@ export function realRagon({ allowRagonBin = false } = {}): string | null {
   const named = process.env.RAGON_REAL_BIN?.trim() || (allowRagonBin ? process.env.RAGON_BIN?.trim() : undefined);
   const found = named
     ? fs.existsSync(named) ? named : null
-    : findRagon({ ...process.env, RAGON_BIN: undefined, RAGON_RELEASE_GATE: undefined });
+    // Windows stores the variable as `Path`, and a copy reads it by that name only.
+    : findRagon({ ...process.env, PATH: process.env.PATH, RAGON_BIN: undefined, RAGON_RELEASE_GATE: undefined });
   const sources = allowRagonBin ? "RAGON_REAL_BIN, RAGON_BIN, or a checkout build on PATH" : "RAGON_REAL_BIN or a checkout build on PATH";
   if (!found && (requireReal() || requireRealDocs())) {
     const why = requireReal() ? "RAGON_REQUIRE_REAL=1" : "RAGON_REAL_DOCS=1";

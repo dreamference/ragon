@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { realRagon } from "./real-ragon";
 
 // The real lookup, with a fixed build key: a copied source has no Git directory to tell its own.
-vi.mock(import("../../ui/src/admin/liveRagon"), async (original) => {
+vi.mock(import("../../shared/live-ragon"), async (original) => {
   const real = await original();
   return { ...real, findRagon: (env) => real.findRagon(env, () => "this-checkout") };
 });
@@ -61,7 +61,7 @@ it("takes the PATH launcher built from this checkout", () => {
 });
 
 // On Windows any case reads the variable, and a copy of the environment holds only the name it is stored by.
-it.fails("takes it also where Windows stores the variable as Path (bug #5158)", () => {
+it("takes it also where Windows stores the variable as Path (bug #5158)", () => {
   const program = builtHere();
   const own = process.env;
   const { PATH, ...rest } = own;
@@ -76,7 +76,7 @@ it.fails("takes it also where Windows stores the variable as Path (bug #5158)", 
 });
 
 // Run scripts copy desktop/electron and desktop/shared alone: an import from elsewhere stops their test files from loading.
-it.fails("loads from desktop/electron and desktop/shared alone (bug #5158)", () => {
+it("loads from desktop/electron and desktop/shared alone (bug #5158)", () => {
   const desktop = path.resolve(__dirname, "../..");
   const files = [path.join(__dirname, "real-ragon.ts")];
   for (const file of files) {

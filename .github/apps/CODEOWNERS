@@ -2050,6 +2050,7 @@
 /tests/sidecar_conformance_controls.py           @dreamference/quality
 /desktop/ui/src/admin/pages/nodes/pairing/       @dreamference/desktop
 /desktop/ui/src/admin/liveRagon.ts                @dreamference/desktop
+/desktop/shared/live-ragon.ts                    @dreamference/desktop
 /desktop/ui/src/admin/liveRagon.test.ts           @dreamference/desktop
 /runs/4955.sh                                    @dreamference/desktop
 /tests/test_advisor_real.py                     @dreamference/nodes
