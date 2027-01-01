@@ -942,9 +942,10 @@ impl Primary {
             }
             let Ok(Some(bytes)) = read_up_to(response, REPLY_LIMIT).await else { return Err(Refused::Unreachable) };
             let value: Value = serde_json::from_slice(&bytes).map_err(|_| Refused::Unreachable)?;
-            let items = value.get("bindings").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            let items = value.get("bindings").and_then(Value::as_array).ok_or(Refused::Unreachable)?;
             listed.extend(items.iter().map(|b| (text(b, "id"), text(b, "chat_kind"), text(b, "chat_identity"))));
-            let Some(next) = value.get("next").and_then(Value::as_str) else { return Ok(listed) };
+            let Some(next) = value.get("next") else { return Ok(listed) };
+            let next = next.as_str().ok_or(Refused::Unreachable)?;
             // A page that leads nowhere: part of the list is never shown as the whole.
             if items.is_empty() || asked.get(1).is_some_and(|(_, after)| after == next) {
                 return Err(Refused::Unreachable);
