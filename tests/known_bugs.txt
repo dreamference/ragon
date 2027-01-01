@@ -33,3 +33,6 @@
 5892 ide/vscode/src/extension.test.ts::a stream of Git's folder is another spelling of it (bug #5892)
 5892 ide/vscode/src/extension.test.ts::the home folder is the one of the platform the panel runs on (bug #5892)
 5892 ide/vscode/src/extension.test.ts::a field of the wrong type is refused and nothing runs (bug #5892)
+5892 ide/vscode/src/extension.test.ts::a paste removes old day folders and leaves a file or a link of such a name (bug #5892)
+5892 ide/vscode/src/extension.test.ts::a paste gets the next number when the desktop app takes its name just before the write (bug #5892)
+5892 desktop/ui/src/AppEditor.test.tsx::the path menu opens a file at a Windows drive root in that root (bug #5892)
