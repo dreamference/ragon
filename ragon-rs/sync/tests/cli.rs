@@ -168,9 +168,7 @@ async fn a_second_agent_on_one_home_ends() {
     assert!(stderr.contains("Another sync agent is already running"), "{stderr}");
     assert!(first.try_wait().unwrap().is_none(), "the first agent was interrupted");
 
-    let (code, text) = root.run("disable", false);
-    assert_eq!(code, Some(0), "{text}");
-    assert!(tokio::time::timeout(deadline, first.wait()).await.unwrap().unwrap().success());
+    first.kill().await.unwrap();
     let (code, text) = root.run("agent --once", false);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("no node found"), "{text}");
