@@ -634,6 +634,31 @@ def test_hardware_kfd_carveout_stuck_vram_and_sparse_head_failures(
     assert "missing-sparse-head" in rows_ns["G1"][1]
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5281: the Avahi file passes G2")
+def test_g2_requires_client_discovery_evidence(tmp_path: Path, stand_in: str) -> None:
+    fs_root = _write_fake_strix_fs(tmp_path / "fs")
+    evidence = _write_full_evidence(tmp_path / "evidence")
+    (evidence / "G2.env").unlink()
+
+    code, rows, _, _ = _run_gate(
+        tmp_path,
+        "--stage",
+        "short",
+        "--engine-url",
+        stand_in,
+        "--evidence",
+        str(evidence),
+        "--candidate",
+        CANDIDATE,
+        env_overrides={
+            "AMD_LINUX_FS": str(fs_root),
+            "AVAHI_BROWSE": str(tmp_path / "missing-browse"),
+        },
+    )
+    assert rows["G2"][0] == "fail", rows["G2"]
+    assert code == 1
+
+
 def test_avahi_egress_and_candidate_mismatch_failures(tmp_path: Path, stand_in: str) -> None:
     """Wrong Avahi TXT, failing egress audit, or candidate SHA mismatch exits 1."""
     fs_root = _write_fake_strix_fs(tmp_path / "fs", _FakeStrixSpec(avahi_txt="platform=gb10"))
