@@ -14,9 +14,17 @@ pytestmark = pytest.mark.skipif(PWSH is None, reason="needs PowerShell 7 (pwsh)"
 def accepts(expected: str, printed: str) -> bool:
     script = str(ROOT / "runs" / "windows-replay.ps1").replace("'", "''")
     result = subprocess.run(
-        [PWSH, "-NoProfile", "-NonInteractive", "-Command",
-         f". '{script}'; try {{ Assert-ReplayVersion '{expected}' '{printed}' }} catch {{ exit 3 }}; exit 0"],
-        capture_output=True, text=True, timeout=120, check=False,
+        [
+            PWSH,
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            f". '{script}'; try {{ Assert-ReplayVersion '{expected}' '{printed}' }} catch {{ exit 3 }}; exit 0",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
     )
     assert result.returncode in (0, 3), (result.stdout, result.stderr)
     return result.returncode == 0
