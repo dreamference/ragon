@@ -1007,6 +1007,30 @@ async fn a_server_that_serves_one_account_refuses_every_other_account() {
     assert!(server.login.has_session());
 }
 
+/// The refusal of a binding key names the key's own account, so its bridge can tell when that one is served. It
+/// never names the account that is served, and nobody but a binding key's bridge is told anything (bug #6912).
+#[tokio::test]
+async fn a_refused_binding_key_is_told_its_own_account_and_no_other() {
+    let (server, dir) = server_without_account("refused-name").await;
+    own_primary::runs_on(&server, &dir.0);
+    let answer = async |path: &str, token: &str| {
+        let request = req("GET", path).header(header::AUTHORIZATION, format!("Bearer {token}")).body(Body::empty()).unwrap();
+        let response = server::router(server.clone()).oneshot(request).await.unwrap();
+        let account = response.headers().get("x-ragon-refused-account").map(|value| value.to_str().unwrap().to_string());
+        (response.status(), account)
+    };
+    for path in ["/ws", "/ws/answers"] {
+        assert_eq!(answer(path, "sk-ragon-bk1").await, (StatusCode::FORBIDDEN, Some("7".into())), "{path}: nobody is served");
+    }
+    own_primary::sign_in(&dir.0, &server.config.codex_home, "7", "at1");
+    for path in ["/ws", "/ws/answers"] {
+        assert_eq!(answer(path, "sk-ragon-bk-other").await, (StatusCode::FORBIDDEN, Some("8".into())), "{path}: user 7 is served");
+        for token in ["bt1", "sk-ragon-nobody"] {
+            assert_eq!(answer(path, token).await, (StatusCode::UNAUTHORIZED, None), "{path}: {token}");
+        }
+    }
+}
+
 /// A phone bridge's binding key of an account this server does not serve is told so on every call of
 /// a bridge, whoever is served: another person, a service key, nobody. It may still read the user level that
 /// says whether it may speak. A server that cannot tell, because its own store or the accounts service
