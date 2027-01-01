@@ -29,7 +29,7 @@ fixture=$(mktemp -d)
   ide/vscode desktop/ui desktop/electron/src desktop/shared website/src/languages.json ragon-rs/web) > "$fixture/source.tar"
 tar -xf "$fixture/source.tar" -C "$fixture"
 cd "$fixture/ide/vscode"
-npm ci --no-audit --no-fund > "$fixture/install.log" 2>&1 || { tail -n 25 "$fixture/install.log"; exit 1; }
+npm ci --ignore-scripts --no-audit --no-fund > "$fixture/install.log" 2>&1 || { tail -n 25 "$fixture/install.log"; exit 1; }
 NO_COLOR=1 npm test -- src/extension.test.ts -t 'bug #5766' > "$fixture/check.log" 2>&1 || { tail -n 25 "$fixture/check.log"; exit 1; }
 tail -n 15 "$fixture/check.log"
 grep -Eq '^ *Tests +1 passed([[:space:]]|$)' "$fixture/check.log"

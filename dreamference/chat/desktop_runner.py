@@ -180,9 +180,12 @@ class DesktopRunner:
             if cls.packages_current(directory):
                 continue
             _say(f"📦 Installing {what}...")
-            if not cls._npm(["ci", "--no-audit", "--no-fund"], directory):
+            if not cls._npm(["ci", "--ignore-scripts", "--no-audit", "--no-fund"], directory):
                 return False
             cls.mark_installed(directory)
+        electron = ELECTRON_DIR / "node_modules" / "electron"
+        if (electron / "package.json").is_file() and not (electron / "path.txt").is_file():
+            return cls._npm(["run", "setup:electron"], ELECTRON_DIR)
         return True
 
     @classmethod

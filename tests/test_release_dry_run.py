@@ -561,7 +561,7 @@ def test_electron_is_fetched_once_before_any_desktop_test() -> None:
         electron = [s for s in steps if s.get("working-directory") == "desktop/electron"]
         lines = "\n".join(str(s["run"]) for s in electron).splitlines()
         script = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
-        fetch = script.index("node node_modules/electron/install.js")
+        fetch = script.index("node scripts/setup-electron.cjs")
         assert script.index("npm ci") < fetch < script.index("npm test"), name
         assert all(m.start() > fetch for m in re.finditer(r"npm test|vitest", script)), name
 

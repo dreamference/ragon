@@ -251,7 +251,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm ci
+          npm ci --ignore-scripts
           npm run typecheck
       - name: Work window frontend tests
         if: ${{ matrix.part == '3/3' }}
@@ -265,8 +265,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm ci
-          node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
+          npm ci --ignore-scripts
+          node scripts/setup-electron.cjs || { sleep 15; node scripts/setup-electron.cjs; }
           npm run typecheck
       - name: Main process unit tests
         if: ${{ matrix.part == '3/3' }}

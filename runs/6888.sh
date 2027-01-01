@@ -16,7 +16,7 @@ fi
 if [[ ${RUN_PYTHON_READY:-} == 1 ]]; then select_run_python; else prepare_run_python pexpect==4.9.0 pyte==0.8.2; fi
 if [[ -z ${RAGON_E2E_PLAYWRIGHT_DIR:-} ]]; then
     RAGON_E2E_PLAYWRIGHT_DIR=$fixture/playwright
-    npm install --prefix "$RAGON_E2E_PLAYWRIGHT_DIR" playwright@1.63.0 2>&1 | tee "$RUN_EVIDENCE/npm.log"
+    npm install --ignore-scripts --prefix "$RAGON_E2E_PLAYWRIGHT_DIR" playwright@1.63.0 2>&1 | tee "$RUN_EVIDENCE/npm.log"
     export PLAYWRIGHT_BROWSERS_PATH="$fixture/browsers"
     "$RAGON_E2E_PLAYWRIGHT_DIR/node_modules/.bin/playwright" install chromium 2>&1 | tee -a "$RUN_EVIDENCE/npm.log"
 else

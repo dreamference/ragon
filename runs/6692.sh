@@ -15,8 +15,8 @@ unset GIT_CONFIG_GLOBAL XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_H
 cd "$fixture/source/desktop/ui"
 install_js
 cd "$fixture/source/desktop/electron"
-npm ci --no-audit --no-fund
-node node_modules/electron/install.js
+npm ci --ignore-scripts --no-audit --no-fund
+node scripts/setup-electron.cjs
 runner=()
 if [[ $(uname -s) == Linux ]]; then
     electron_bin="$PWD/node_modules/electron/dist/electron"

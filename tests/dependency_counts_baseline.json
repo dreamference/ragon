@@ -1,0 +1,12 @@
+{
+  "javascript": {
+    "desktop/electron/package-lock.json": 261,
+    "desktop/ui/package-lock.json": 222,
+    "dreamference/cli/code_index_pins/package-lock.json": 65,
+    "ide/vscode/package-lock.json": 285,
+    "ragon-rs/desk-env/pins/package-lock.json": 52,
+    "tests/claude_sessions/package-lock.json": 122,
+    "tests/client_smokes/package-lock.json": 354,
+    "tests/vendor_sdks/package-lock.json": 9
+  }
+}

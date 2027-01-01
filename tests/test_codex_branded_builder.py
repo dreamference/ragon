@@ -1345,7 +1345,7 @@ def test_ragon_is_not_built_without_the_ui_it_serves(tmp_path, capsys):
         patch.object(builder_module.subprocess, "call", side_effect=fake_call),
     ):
         assert CodexBrandedBuilder.build_web_ui() == str(ui / "dist")
-    assert calls == [["ci", "--no-audit", "--no-fund"], ["run", "build"]]
+    assert calls == [["ci", "--ignore-scripts", "--no-audit", "--no-fund"], ["run", "build"]]
 
     with (
         patch.object(builder_module, "BUILD_CACHE_DIR", str(tmp_path / "cache")),

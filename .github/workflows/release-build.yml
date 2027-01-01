@@ -476,7 +476,7 @@ jobs:
           RAGON_RELEASE_GATE: "1"
           RAGON_REQUIRE_REAL: "1"
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run typecheck
           npm test
       # bubblewrap and the AppArmor profile that lets it alone create its namespaces, before any test
@@ -499,11 +499,11 @@ jobs:
           RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon
           RAGON_RELEASE_GATE: "1"
         run: |
-          npm ci
+          npm ci --ignore-scripts
           # Electron 42's package has no install step: the binary is fetched the first time anything
           # requires `electron`, and vitest's parallel workers raced each other to fetch it. Once,
           # here, with one retry, before any test; a no-op when it is already there.
-          node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
+          node scripts/setup-electron.cjs || { sleep 15; node scripts/setup-electron.cjs; }
           npm run typecheck
           test -x "$RAGON_REAL_BIN"
           cargo build --locked --manifest-path ../../ragon-rs/update-rollback/Cargo.toml --target-dir "$RUNNER_TEMP/desktop-rescue-fixture" --example rescue_fixture
@@ -1223,7 +1223,7 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npx playwright install --with-deps chromium
           browser="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
           browser="$(realpath -e "$browser")"
@@ -1778,7 +1778,7 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
         run: |
-          npm install --prefix "$RUNNER_TEMP/pw" playwright@1.63.0 typescript@5
+          npm install --ignore-scripts --prefix "$RUNNER_TEMP/pw" playwright@1.63.0 typescript@5
           pip install pytest
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
@@ -1949,7 +1949,7 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npx playwright install --with-deps chromium
           browser="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
           browser="$(realpath -e "$browser")"

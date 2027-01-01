@@ -12,7 +12,7 @@ npm test -- src/FileTree.test.tsx src/DeskView.test.tsx -t '#5810' \
 expect_vitest_passes "$RUN_EVIDENCE/tree.json" 2 '#5810'
 
 cd ../electron
-npm ci --no-audit --no-fund >>"$RUN_EVIDENCE/npm.log" 2>&1
+npm ci --ignore-scripts --no-audit --no-fund >>"$RUN_EVIDENCE/npm.log" 2>&1
 npm run package >"$RUN_EVIDENCE/package.log" 2>&1
 xvfb-run -a npm run e2e -- '(^|/)app\.e2e\.ts$' -g '#5810' 2>&1 | tee "$RUN_EVIDENCE/window.log"
 expect_playwright_passes "$RUN_EVIDENCE/window.log" 1

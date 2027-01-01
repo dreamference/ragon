@@ -3995,3 +3995,19 @@
 /ragon-docs-rs/src/extract/sheets_ods.rs             @dreamference/local-index
 /ragon-docs-rs/src/extract/sheets_xls.rs             @dreamference/local-index
 /runs/5779.sh                                      @dreamference/local-index
+
+/tests/test_dependency_locks.py @dreamference/quality
+/dreamference/cli/code_index_pins/.npmrc @dreamference/agent
+/ragon-rs/desk-env/pins/.npmrc @dreamference/agent
+/desktop/electron/.npmrc @dreamference/desktop
+/desktop/electron/scripts/setup-electron.cjs @dreamference/desktop
+/desktop/ui/.npmrc @dreamference/desktop
+/ide/vscode/.npmrc @dreamference/desktop
+/ide/vscode/scripts/setup-signer.cjs @dreamference/desktop
+/.github/dependency-count-approvals.json @dreamference/security
+/tests/claude_sessions/.npmrc @dreamference/quality
+/tests/client_smokes/.npmrc @dreamference/quality
+/tests/vendor_sdks/.npmrc @dreamference/quality
+/tests/dependency_counts_baseline.json @dreamference/quality
+/scripts/dependency_counts.py @dreamference/quality
+/runs/5564.sh @dreamference/release

@@ -29,7 +29,7 @@ fixture=$(mktemp -d)
   desktop website/src/languages.json ragon-rs/web ragon-rs/tests/fixtures) > "$fixture/source.tar"
 tar -xf "$fixture/source.tar" -C "$fixture"
 cd "$fixture/desktop/ui"
-npm ci --no-audit --no-fund > "$fixture/install.log" 2>&1 || { tail -n 25 "$fixture/install.log"; exit 1; }
+npm ci --ignore-scripts --no-audit --no-fund > "$fixture/install.log" 2>&1 || { tail -n 25 "$fixture/install.log"; exit 1; }
 status=0
 NO_COLOR=1 npm test -- src/AppShortcuts.test.tsx -t 'bug #5751' > "$fixture/check.log" 2>&1 || status=1
 tail -n 30 "$fixture/check.log"

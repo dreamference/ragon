@@ -157,7 +157,7 @@ jobs:
         run: |
           (cd ragon-docs-rs && ~/.cargo/bin/cargo test --release --locked --test index)
           cd desktop/electron
-          npm ci
+          npm ci --ignore-scripts
           test -x "$RAGON_DIR/ragon-docs"
           # The index runs its workers under bubblewrap in scopes of a systemd user manager.
           sudo apt-get update -q
@@ -174,7 +174,7 @@ jobs:
         continue-on-error: true
         working-directory: desktop/electron
         run: |
-          npm ci
+          npm ci --ignore-scripts
           RAGON_RELEASE_GATE=1 RAGON_BIN="$RAGON_BIN" npx vitest run src/nodes.discovery.real.test.ts
 
       # b-ide-02, tracker #152: the VS Code extension against the built ragon and the CI mock model.

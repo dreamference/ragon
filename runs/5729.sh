@@ -14,7 +14,7 @@ if ! PYTHONPATH=$PWD "$RAGON_PYTHON" -c 'from dreamference.accounts import Accou
     export RAGON_PYTHON=$fixture/python/bin/python
     "$RAGON_PYTHON" -m pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
 fi
-(cd desktop/ui && npm ci --no-audit --no-fund && npm run build) > "$RUN_EVIDENCE/ui-build.log" 2>&1
+(cd desktop/ui && npm ci --ignore-scripts --no-audit --no-fund && npm run build) > "$RUN_EVIDENCE/ui-build.log" 2>&1
 (
     cd desktop/electron
     npm ci --ignore-scripts --no-audit --no-fund

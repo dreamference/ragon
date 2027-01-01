@@ -19,7 +19,7 @@ export RAGON_E2E_RAGON RAGON_E2E_REQUIRE=1
 if [[ -z ${RAGON_E2E_PLAYWRIGHT_DIR:-} ]]; then
     RAGON_E2E_PLAYWRIGHT_DIR="$fixture/playwright"
     export PLAYWRIGHT_BROWSERS_PATH="$fixture/browsers"
-    npm install --prefix "$RAGON_E2E_PLAYWRIGHT_DIR" --no-audit --no-fund playwright@1.63.0
+    npm install --ignore-scripts --prefix "$RAGON_E2E_PLAYWRIGHT_DIR" --no-audit --no-fund playwright@1.63.0
     "$RAGON_E2E_PLAYWRIGHT_DIR/node_modules/.bin/playwright" install chromium
 fi
 export RAGON_E2E_PLAYWRIGHT_DIR

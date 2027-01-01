@@ -131,7 +131,7 @@ jobs:
           set -euo pipefail
           # an absolute browser cache: the tests run with a fresh HOME, so the default cache would be empty
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
-          npm ci
+          npm ci --ignore-scripts
           npx playwright install chromium
           {
             echo "RAGON_E2E_PLAYWRIGHT_DIR=$PWD"

@@ -1459,18 +1459,18 @@ jobs:
           RAGON_RELEASE_GATE: "1"
         run: |
           set -euo pipefail
-          npm ci
+          npm ci --ignore-scripts
           npm test
       - name: Build the app
         working-directory: desktop/electron
         shell: bash
         run: |
           set -euo pipefail
-          npm ci
+          npm ci --ignore-scripts
           # Electron 42's package has no install step: the binary is fetched the first time anything
           # requires `electron`, and vitest's parallel workers raced each other to fetch it. Once,
           # here, with one retry, before any test; a no-op when it is already there.
-          node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
+          node scripts/setup-electron.cjs || { sleep 15; node scripts/setup-electron.cjs; }
           npm run typecheck
           npm run package
           # The built bundles hold no credential: fails, never skips, when one is missing.

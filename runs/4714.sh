@@ -7,7 +7,7 @@ start_run 4714 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 copy_source desktop ragon-rs/web || exit 1
 cd "$fixture/source/desktop/electron"
 install_js > "$RUN_EVIDENCE/npm.log" 2>&1 || exit 1
-node node_modules/electron/install.js >> "$RUN_EVIDENCE/npm.log" 2>&1 || exit 1
+node scripts/setup-electron.cjs >> "$RUN_EVIDENCE/npm.log" 2>&1 || exit 1
 # A path without a program: only the hooks of the tests keep it from the code under test.
 RAGON_BIN="$fixture/no-launcher-here/ragon" npm test -- src/ipc-account.test.ts src/primary.test.ts \
     --reporter=json --outputFile="$RUN_EVIDENCE/tests.json" || exit 1

@@ -15,7 +15,8 @@
     "build": "tsc --noEmit -p . && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --external:./ipc --alias:smol-toml=./node_modules/smol-toml --outfile=dist/extension.js && esbuild src/ipc.ts src/context.ts --platform=node --format=cjs --target=node20 --outdir=dist && node scripts/panel.mjs",
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",
-    "package": "bash scripts/package.sh",
+    "setup:signer": "node scripts/setup-signer.cjs",
+    "package": "npm run setup:signer && bash scripts/package.sh",
     "test:ide-link": "node test/ide-link/run.cjs",
     "test:ide-link:app-server": "node test/ide-link/run-app-server.cjs"
   },

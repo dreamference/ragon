@@ -15,7 +15,7 @@ part() {
     local failed=0
     cd "$1" || return 1
     shift
-    [ -d node_modules ] || ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund || return 1
+    [ -d node_modules ] || ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund || return 1
     npm run typecheck || { echo "FAILED: types"; failed=1; }
     npx vitest run "$@" || { echo "FAILED: tests"; failed=1; }
     return $failed

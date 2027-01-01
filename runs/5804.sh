@@ -17,6 +17,6 @@ cleanup_run() {
 source "$RUN_REPO/runs/common.bash"
 start_run "5804" 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 cd "$RUN_REPO/desktop/ui"
-[[ -x node_modules/.bin/vitest ]] || npm ci --no-audit --no-fund
+[[ -x node_modules/.bin/vitest ]] || npm ci --ignore-scripts --no-audit --no-fund
 npm test -- src/AppShortcuts.test.tsx src/contrast.test.ts src/theme.test.ts src/styles.test.ts
 finish_run

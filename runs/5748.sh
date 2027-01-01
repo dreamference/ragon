@@ -29,7 +29,7 @@ fixture=$(mktemp -d)
   desktop/ui desktop/electron/src desktop/shared website/src/languages.json ragon-rs/web ragon-rs/tests/fixtures) > "$fixture/source.tar"
 tar -xf "$fixture/source.tar" -C "$fixture"
 cd "$fixture/desktop/ui"
-npm ci --no-audit --no-fund > "$fixture/install.log" 2>&1 || { tail -n 25 "$fixture/install.log"; exit 1; }
+npm ci --ignore-scripts --no-audit --no-fund > "$fixture/install.log" 2>&1 || { tail -n 25 "$fixture/install.log"; exit 1; }
 NO_COLOR=1 npm test -- src/CommandMenu.test.tsx src/ProjectDialog.test.tsx \
   src/admin/palette/paletteKey.test.ts -t 'bug #5748' > "$fixture/check.log" 2>&1 || { tail -n 25 "$fixture/check.log"; exit 1; }
 tail -n 15 "$fixture/check.log"

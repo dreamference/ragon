@@ -813,6 +813,8 @@ class GitHub:
 class Git:
     """The local repository the commits come from."""
 
+    OWNER_APPROVALS = ".github/dependency-count-approvals.json"
+
     def __init__(self, cwd: Path) -> None:
         self.cwd = cwd
 
@@ -841,6 +843,18 @@ class Git:
     def text(self, *args: str) -> str:
         """Run git and return its output as stripped text."""
         return self.run(*args).decode().strip()
+
+    def require_owner_approval_ledger_unchanged(self, revision_range: str | None = None) -> None:
+        """Refuse staged ledger changes or any ledger change in a publish series."""
+        path = f":(top,literal){self.OWNER_APPROVALS}"
+        if revision_range is None:
+            changed = self.run("diff", "--cached", "--no-renames", "--name-only", "--", path)
+        else:
+            changed = self.run(
+                "log", "--full-history", "-m", "-1", "--format=%H", revision_range, "--", path
+            )
+        if changed:
+            raise Refusal(f"only the owner can change {self.OWNER_APPROVALS}")
 
     def commits(self, base: str, head: str) -> list[str]:
         """Return the commits of base..head, oldest first, refusing merges and an empty range."""
@@ -979,6 +993,7 @@ class Publisher:
         Returns:
             The new head's commit id on GitHub.
         """
+        self.git.require_owner_approval_ledger_unchanged(f"{base}..{head}")
         commits = self.git.commits(base, head)
         series = []
         for commit in commits:
@@ -1040,6 +1055,7 @@ class Publisher:
         Returns:
             The new commit's id.
         """
+        self.git.require_owner_approval_ledger_unchanged()
         cleaned = with_ragon_trailers(self.guard.clean(message), ragon_tokens, made_with)
         login, email = self.github.identity(team)
         stamp = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%S+0000")
@@ -1147,8 +1163,11 @@ class Publisher:
         When GitHub lacks `base`, the series is rebuilt from its nearest first-parent ancestor GitHub
         has; the rebuild is deterministic, so chained branches share GitHub commits.
         """
+        self.git.require_owner_approval_ledger_unchanged(f"{base}..{head}")
         token = self.github.installation_token(team, repo)
         start = self.published_base(repo, base, token)
+        if start != self.git.text("rev-parse", f"{base}^{{commit}}"):
+            self.git.require_owner_approval_ledger_unchanged(f"{start}..{base}")
         # Check every message and the series' shape before anything is built or sent.
         rebuilt = self.reauthor(team, start, head, repo, token)
         count = len(self.git.text("rev-list", f"{start}..{head}").splitlines())
@@ -1958,6 +1977,7 @@ def run_queue(run: Run) -> None:
     held = [*([] if run.args.repo == DEFAULT_REPO else ["--repo", run.args.repo]), *run.args.held]
     if run.args.held[0] == "publish":
         step = parser().parse_args(["--now", *held])
+        run.git.require_owner_approval_ledger_unchanged(f"{step.base}..{step.head}")
         if step.via == "api":
             run.publisher().check_new_branch(
                 step.team, step.repo, run.guard.name(step.branch), step.base

@@ -9,7 +9,7 @@ copy_source desktop ragon-rs/web ragon-rs/tests/fixtures ragon-rs/vectors \
 cd "$fixture/source/desktop/ui"
 export RAGON_OVERSIZE_ATTACHMENT="$fixture/oversized.csv"
 node -e 'const fs = require("node:fs"); const file = process.argv[1]; fs.writeFileSync(file, "name,quantity\n"); fs.truncateSync(file, 200 * 1024 * 1024)' "$RAGON_OVERSIZE_ATTACHMENT"
-npm ci --no-audit --no-fund >"$RUN_EVIDENCE/npm.log" 2>&1
+npm ci --ignore-scripts --no-audit --no-fund >"$RUN_EVIDENCE/npm.log" 2>&1
 npm test -- src/bridge.test.ts src/appSignedOut.test.tsx -t '#6120' --maxWorkers=2 \
     --reporter=default --reporter=json --outputFile.json="$RUN_EVIDENCE/vitest.json" | tee "$RUN_EVIDENCE/vitest.log"
 expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 12 '#6120'

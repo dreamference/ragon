@@ -50,7 +50,7 @@ fi
 out="ragon-vscode-$version.vsix"
 
 if [[ ! -x node_modules/.bin/tsc || ! -x node_modules/.bin/vsce || ! -x node_modules/.bin/esbuild ]]; then
-  echo "❌ the build tools are not installed: run npm ci in $here first" >&2
+  echo "❌ the build tools are not installed: run npm ci --ignore-scripts in $here first" >&2
   exit 1
 fi
 

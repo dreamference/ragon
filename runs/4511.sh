@@ -12,7 +12,7 @@ start_run 4511 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 
 copy_source ide desktop ragon-rs contracts dreamference
 cd "$fixture/source/ide/vscode"
-npm ci --no-audit --no-fund >"$RUN_EVIDENCE/npm.log" 2>&1 || exit 1
+npm ci --ignore-scripts --no-audit --no-fund >"$RUN_EVIDENCE/npm.log" 2>&1 || exit 1
 # By name, so a filter that matches nothing does not pass.
 NO_COLOR=1 npx vitest run src/extension.test.ts -t 'other case of its drive letter \(#4511\)' --maxWorkers=2 2>&1 | tee "$RUN_EVIDENCE/drive.log"
 grep -Eq 'Tests +1 passed' "$RUN_EVIDENCE/drive.log" || exit 1

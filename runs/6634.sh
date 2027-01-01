@@ -9,7 +9,7 @@ start_run 6634 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 
 copy_source ide desktop ragon-rs contracts dreamference
 cd "$fixture/source/ide/vscode"
-npm ci --no-audit --no-fund >"$RUN_EVIDENCE/npm.log" 2>&1 || exit 1
+npm ci --ignore-scripts --no-audit --no-fund >"$RUN_EVIDENCE/npm.log" 2>&1 || exit 1
 # Real folders are removed and made again; by name, so a filter that matches nothing does not pass.
 NO_COLOR=1 npx vitest run src/extension.test.ts -t '\(#6634\)|\(F3\)' --maxWorkers=2 2>&1 | tee "$RUN_EVIDENCE/ide.log"
 grep -Eq 'Tests +4 passed' "$RUN_EVIDENCE/ide.log" || exit 1

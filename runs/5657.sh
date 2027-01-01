@@ -32,5 +32,5 @@ fixture=$(mktemp -d)
 tar -xf "$fixture/source.tar" -C "$fixture"
 chmod -R u+w "$fixture/desktop" "$fixture/ragon-rs"
 export ELECTRON_SKIP_BINARY_DOWNLOAD=1
-(cd "$fixture/desktop/ui" && npm ci --no-audit --no-fund)
+(cd "$fixture/desktop/ui" && npm ci --ignore-scripts --no-audit --no-fund)
 (cd "$fixture/desktop/ui" && npm test -- src/appWorktrees.test.tsx -t '#5657')

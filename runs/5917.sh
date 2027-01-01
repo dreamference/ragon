@@ -22,7 +22,7 @@ cargo test --manifest-path ragon-rs/automations-sched/Cargo.toml --test api "$na
 expect_cargo_pass "$RUN_EVIDENCE/automation.log" "$name"
 cd "$fixture/source/desktop/electron"
 install_js > "$RUN_EVIDENCE/npm.log" 2>&1
-node node_modules/electron/install.js >> "$RUN_EVIDENCE/npm.log" 2>&1
+node scripts/setup-electron.cjs >> "$RUN_EVIDENCE/npm.log" 2>&1
 npm test -- src/worktree.test.ts -t 'handoff preserves the source and branch' \
     --reporter=json --outputFile="$RUN_EVIDENCE/desktop.json"
 check_vitest "$RUN_EVIDENCE/desktop.json" 1

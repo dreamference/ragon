@@ -16,7 +16,7 @@ trap finish EXIT
 node --experimental-transform-types -e 0
 python3 -m pytest -q tests/test_company_login_window.py
 for package in ui electron; do
-    ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --prefix "desktop/$package" --no-audit --no-fund
+    ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --ignore-scripts --prefix "desktop/$package" --no-audit --no-fund
 done
 for package in electron ui; do
     (

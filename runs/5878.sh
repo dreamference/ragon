@@ -25,7 +25,7 @@ if [ ! -x "$repo/desktop/ui/node_modules/.bin/vitest" ]; then
     tar -C "$repo" --exclude=node_modules -cf "$fixture/source.tar" desktop ragon-rs/vectors ragon-rs/web/policy.json ragon-rs/web/admin-rest.json
     tar -xf "$fixture/source.tar" -C "$fixture"
     repo=$fixture
-    (cd "$repo/desktop/ui" && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund)
+    (cd "$repo/desktop/ui" && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund)
 fi
 cd "$repo/desktop/ui"
 ./node_modules/.bin/vitest run src/nodesilence.test.tsx -t "silent-node progress uses the selected Desktop language"

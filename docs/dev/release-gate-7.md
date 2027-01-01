@@ -12,7 +12,7 @@ then run Vitest with the package in place.
 
 ```sh
 python -m pytest -q tests/test_desk_env.py tests/test_desk_save_http.py tests/test_desk_save_verbs.py tests/test_desk_limits_0911.py tests/test_desk_gate_cli.py tests/test_release_build_desk_sandbox_gate.py tests/test_desk_bundle_build.py
-(cd desktop/ui && npm ci --ignore-scripts) && (cd ide/vscode && npm ci && npm run package && npx vitest run)
+(cd desktop/ui && npm ci --ignore-scripts) && (cd ide/vscode && npm ci --ignore-scripts && npm run package && npx vitest run)
 python -m pytest -q tests/browser_sites tests/test_browser_eval.py
 python -m pytest -q tests/test_automation_vectors.py tests/test_automations_cli.py
 ```
