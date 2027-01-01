@@ -1037,13 +1037,24 @@ def test_a_name_typed_with_the_doors_port_leads_to_the_model_port(paired_by, mon
 def test_an_address_or_a_name_of_the_home_network_is_not_kept(typed, paired_by):
     paired_by(typed)
     assert AccountsSecondary.find_primary(PRIMARY_ID) is None
-    assert not AccountsSecondary.ca_path(PRIMARY_ID).exists()
+    assert not AccountsSecondary.name_path(PRIMARY_ID).exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7116: address pairing does not pin the accounts CA")
-def test_pairing_by_address_pins_the_approved_accounts_authority(paired_by, certified):
+def test_pairing_by_address_pins_the_approved_accounts_authority(paired_by, certified, monkeypatch):
     _, approved = certified
+    unit = AccountsService.unit_dir() / "ragon-accounts.service"
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text(AccountsService.unit_text())
+    calls = []
+
+    def systemctl(*args):
+        calls.append(args)
+        return 0
+
+    monkeypatch.setattr(AccountsService, "systemctl", systemctl)
     paired_by("127.0.0.1")
+    assert calls[-1] == ("try-restart", unit.name)
+    assert "--secondary" in unit.read_text()
     pin = AccountsSecondary.ca_path(PRIMARY_ID)
     assert pin.is_file()
     assert pin.read_bytes() == approved

@@ -23,6 +23,7 @@ from dreamference.accounts.accounts_secondary import (
     INFO_PATH,
     AccountsSecondary,
 )
+from dreamference.accounts.accounts_service import AccountsService
 from dreamference.config.ports import DEFAULT_MODEL_PORT, DOOR_PORT
 from dreamference.node.cluster_name import ClusterName
 from dreamference.node.join_transport import (
@@ -524,9 +525,9 @@ class SecondaryPairing:
                 return cls._say((cls._not_finished(error), 1))
             if not left:
                 try:
-                    cls._keep_name(call, record)
+                    cls._keep_accounts_trust(call, record)
                 except OSError as error:
-                    return cls._say((cls._name_not_kept(error), 1))
+                    return cls._say((cls._accounts_trust_not_kept(error), 1))
                 SecondaryPairingRecord.clear()
                 return cls._say((cls._joined(record), 0))
         # Refused now, which also takes back a key that an earlier attempt staged here.
@@ -589,9 +590,9 @@ class SecondaryPairing:
                 with suppress(OSError):  # The membership stands without the name.
                     cls._remember_cluster(call, record.primary_id)
                 try:
-                    cls._keep_name(call, record)
+                    cls._keep_accounts_trust(call, record)
                 except OSError as error:
-                    result = cls._name_not_kept(error), 1
+                    result = cls._accounts_trust_not_kept(error), 1
         except KeyboardInterrupt:
             result = ("\nStopped. The approval stands: " + cls._again(), 130)
         except (OSError, ValueError, http.client.HTTPException) as error:
@@ -609,9 +610,9 @@ class SecondaryPairing:
         return f"The pairing is not finished ({cls._printable(error)}). Please " + cls._again()
 
     @classmethod
-    def _name_not_kept(cls, error: OSError) -> str:
+    def _accounts_trust_not_kept(cls, error: OSError) -> str:
         return (
-            "This machine is now a member, but the name of its primary could not be saved "
+            "This machine is now a member, but its primary's accounts settings could not be saved "
             f"({cls._printable(error)}). Please " + cls._again()
         )
 
@@ -662,19 +663,16 @@ class SecondaryPairing:
         return f"The primary could not finish the pairing (status {status}). Please " + cls._again()
 
     @classmethod
-    def _keep_name(cls, call: Wire, record: SecondaryPairingRecord) -> None:
-        """Keeps the DNS name the primary was asked at, for a network without announcements.
+    def _keep_accounts_trust(cls, call: Wire, record: SecondaryPairingRecord) -> None:
+        """Pins the approved accounts authority and keeps an eligible DNS name with it.
 
-        An IP address may change, and a name of the home network is announced there anyway. The
-        authority is pinned with the name, and only the one that was approved with the request: the
-        one `call` was checked by. Another one that is pinned here stays, without the name.
+        An IP address or a local name may change and is resolved through discovery. Another
+        authority already pinned here stays in place.
 
         Raises:
-            OSError: The name could not be saved.
+            OSError: The authority, name or accounts service settings could not be saved.
         """
         name = record.address.rstrip(".").lower()
-        if not DNS_NAME.fullmatch(name) or not BEYOND_HOME.fullmatch(name):
-            return
         authority = call.authority if isinstance(call, VerifiedCall) else b""
         if not cls._approved(authority, record):
             return
@@ -692,9 +690,11 @@ class SecondaryPairing:
                 ModelGateTls.write_private(pin, authority)
             elif not cls._approved(pin.read_bytes(), record):
                 return
-            ModelGateTls.write_private(
-                name_file, AccountsSecondary.gate_url(name, port).encode("ascii")
-            )
+            if DNS_NAME.fullmatch(name) and BEYOND_HOME.fullmatch(name):
+                ModelGateTls.write_private(
+                    name_file, AccountsSecondary.gate_url(name, port).encode("ascii")
+                )
+            AccountsService.follow_role()
 
     @staticmethod
     def _approved(pem: bytes, record: SecondaryPairingRecord) -> bool:
