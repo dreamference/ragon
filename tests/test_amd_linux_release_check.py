@@ -119,6 +119,9 @@ echo '{"data":[{"id":"'"${FAKE_MODEL:-m1}"'"}]}'
 # real one, for the tests that open a real socket.
 FAKE_SS = r"""#!/bin/bash
 . "$FAKE_BOX/lib.sh"
+if [ "${FAKE_SIGNAL_AT:-}" = preflight ] && compgen -G "$TMPDIR/*" >/dev/null; then
+  : > "$FAKE_BOX/preflight-had-tempdir"
+fi
 fire preflight
 [ -z "${FAKE_SS_RC:-}" ] || exit "$FAKE_SS_RC"
 [ -z "${FAKE_REAL_SS:-}" ] || exec "$FAKE_REAL_SS" "$@"
@@ -766,7 +769,18 @@ def _default_signals() -> None:
 @linux_only
 @pytest.mark.parametrize("to", ["pid", "group"])
 @pytest.mark.parametrize("name", ["INT", "TERM", "HUP"])
-@pytest.mark.parametrize("stage", [*UNDONE, *FINISHED])
+@pytest.mark.parametrize(
+    "stage",
+    [
+        pytest.param(
+            stage,
+            marks=pytest.mark.xfail(strict=True, reason="bug #5864: preflight allocates logs"),
+        )
+        if stage == "preflight"
+        else stage
+        for stage in (*UNDONE, *FINISHED)
+    ],
+)
 def test_a_signal_at_any_stage_leaves_nothing_behind(box, stage, name, to):
     """The signal goes to the shell on the box (`kill PID`, a dropped ssh) or to all it runs."""
     env, _, tmp = box
@@ -794,6 +808,8 @@ def test_a_signal_at_any_stage_leaves_nothing_behind(box, stage, name, to):
     assert list((tmp / "tmp").iterdir()) == [], out.stdout + out.stderr
     if stage in UNDONE:
         assert out.returncode != 0 and "PASS" not in out.stdout
+    if stage == "preflight":
+        assert not (tmp / "boxstate" / "preflight-had-tempdir").exists()
 
 
 def test_the_check_names_what_the_product_names():
