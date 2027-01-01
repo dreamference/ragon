@@ -14,7 +14,7 @@ export CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0
 name=ragon_web_ask_reports_a_failed_completion_with_or_without_partial_text
 log="$RUN_EVIDENCE/server.log"
 cargo test --manifest-path "$fixture/source/ragon-rs/web/Cargo.toml" \
-    -j "${CARGO_BUILD_JOBS:-4}" --test server "$name" -- --exact --include-ignored \
+    -j "${CARGO_BUILD_JOBS:-4}" --test server "$name" -- --exact \
     > "$log" 2>&1 || { tail -n 25 "$log"; exit 1; }
 expect_cargo_pass "$log" "$name"
 finish_run

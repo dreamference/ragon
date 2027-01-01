@@ -22,7 +22,6 @@
 4446 ragon-rs/image-search/src/config.rs::unnamed_image_search_does_not_take_a_port_from_either_of_two_services
 6951 tests/test_first_sign_in_by_address.py::test_a_one_time_code_signs_in_at_a_primary_reached_by_another_address
 6901 tests/test_night_shift_migrate.py::test_a_scheduled_night_records_why_it_could_not_start
-7126 ragon-rs/web/tests/server.rs::ragon_web_ask_reports_a_failed_completion_with_or_without_partial_text
 7166 tests/test_docs_session_built.py::test_an_index_that_fails_to_describe_itself_is_named
 7166 tests/test_docs_session_built.py::test_the_first_file_can_be_searched_without_a_restart
 7167 desktop/electron/src/docs.test.ts::finds in each of two projects with long ids that one's own files (bug #7167, D16)

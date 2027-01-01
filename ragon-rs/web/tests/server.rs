@@ -2005,7 +2005,6 @@ async fn ragon_web_ask_signs_in_like_a_browser_and_runs_one_ask_thread() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "bug #7126"]
 async fn ragon_web_ask_reports_a_failed_completion_with_or_without_partial_text() {
     let mut unexpected = Vec::new();
     for deltas in [vec![], vec!["Partial answer"]] {
