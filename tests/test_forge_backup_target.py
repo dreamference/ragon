@@ -30,12 +30,17 @@ from dreamference.node.node_primary_only import NodePrimaryOnly
 NAME = "forge-20151027-063000"
 
 
-def whole_set(name: str, note: bytes = b"") -> dict[str, bytes]:
+def whole_set(
+    name: str,
+    note: bytes = b"",
+    *,
+    sql: bytes = b"CREATE TABLE `user` (`id` INTEGER PRIMARY KEY, `name` TEXT);\n",
+) -> dict[str, bytes]:
     """The files of the smallest set that restores, of a forge without repositories."""
     dump = io.BytesIO()
     with tarfile.open(fileobj=dump, mode="w:gz") as archive:
         for member, data in (
-            ("forgejo-db.sql", b"CREATE TABLE `user` (`id` INTEGER PRIMARY KEY, `name` TEXT);\n"),
+            ("forgejo-db.sql", sql),
             ("custom/conf/app.ini", b"[security]\nSECRET_KEY = kept\n"),
         ):
             info = tarfile.TarInfo(member)
@@ -625,6 +630,40 @@ def test_a_received_set_that_cannot_restore_takes_no_good_one_away(held, files, 
     assert ForgeBackup.check(good) == 0 and (good / "note").read_bytes() == b"first"
     assert code == 2 and "refused" in capsys.readouterr().out
     assert [item.name for item in good.parent.iterdir()] == [held]
+
+
+@pytest.mark.parametrize("destination", ["node", "folder"])
+@pytest.mark.parametrize("defect", ["sql", "refs"])
+def test_a_staged_set_must_restore_before_publication(tmp_path, capsys, destination, defect):
+    files = whole_set(NAME, b"second")
+    if defect == "sql":
+        files = whole_set(NAME, b"second", sql=b"CREATE TABLE")
+        reason = "database could not be rebuilt"
+    else:
+        files["manifest.json"] = json.dumps(
+            {"refs": {"project.git": {"refs/heads/main": "a" * 40}}}
+        ).encode()
+        reason = "refs different"
+
+    if destination == "node":
+        assert ForgeBackup.receive(NAME, packed(NAME, whole_set(NAME, b"older"))) == 0
+        assert ForgeBackup.receive(NAME, packed(NAME, whole_set(NAME, b"first"))) == 0
+        good = ForgeBackup.received_dir() / NAME
+        assert (good / "note").read_bytes() == b"first"
+        assert ForgeBackup.check(good) == 0
+        assert ForgeBackup.receive(NAME, packed(NAME, files)) == 2
+        assert reason in capsys.readouterr().out
+    else:
+        folder = tmp_path / "share"
+        good = write_set(folder / "forge-20151027-060000", whole_set(NAME, b"first"))
+        ForgeBackup.configure(folder=folder)
+        source = write_set(tmp_path / NAME, files)
+        with pytest.raises(RuntimeError, match=reason):
+            ForgeBackup.copy_to_folder(source, folder)
+        assert not (folder / NAME).exists()
+
+    assert (good / "note").read_bytes() == b"first"
+    assert ForgeBackup.check(good) == 0
 
 
 def test_a_folder_given_to_another_node_during_a_copy_is_left_alone(tmp_path, monkeypatch):
