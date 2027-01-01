@@ -11,6 +11,7 @@
 //! drive the hub through a scripted stand-in on the same two channels.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use futures::StreamExt;
 use ragon_log::telemetry;
 use ragon_log::telemetry::Channel;
 use ragon_log::telemetry::TurnTraces;
+use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -45,14 +47,14 @@ pub const ANSWERS_LOST: &str = "ragon/answers-lost";
 
 /// The event a keyed link sends when `ragon web` refuses its binding key with 403 (the key's account
 /// is not the one this home belongs to): `{"method": FORBIDDEN_EVENT, "params": {"key": <key>, "state":
-/// <ragon web's state folder>, "account": <the user id it served before the refused attempt, or null>}}`.
+/// <ragon web's state folder, an `OsString`>, "account": <the user id of the key's account, or null>}}`.
 pub const FORBIDDEN_EVENT: &str = "ragon/forbidden";
 
 /// The error every request of a refused keyed link gets, until its next attempt.
 pub const FORBIDDEN_ERROR: &str = "ragon web on this machine does not serve this account (403)";
 
 /// How long a refused keyed link waits before it asks `ragon web` again: the home's account can
-/// change, so the link is not left dead, but it does not loop either. What is asked of it once another
+/// change, so the link is not left dead, but it does not loop either. What is asked of it once the key's
 /// account is served ends the wait.
 pub const FORBIDDEN_RETRY: Duration = Duration::from_secs(600);
 
@@ -62,15 +64,11 @@ fn served_account(state: &Path) -> Option<String> {
     ragon_web_server::server::served_account_in(state, state.parent()?)
 }
 
-/// Whether `ragon web` serves another account than `then`. Nobody, or a sign-in that cannot be read, is no
-/// other account: there is nothing to ask it again for.
-fn serves_another(state: &Path, then: Option<&str>) -> bool {
-    served_account(state).is_some_and(|now| Some(now.as_str()) != then)
-}
-
-/// [`serves_another`] since the refusal that the `params` of a [`FORBIDDEN_EVENT`] tell of.
+/// Whether `ragon web` serves the refused account now, by the `params` of a [`FORBIDDEN_EVENT`]: whatever was
+/// served in between, it is worth asking again. Nobody, or a sign-in that cannot be read, is not that account.
 pub(crate) fn refusal_outdated(params: &Value) -> bool {
-    params.get("state").and_then(Value::as_str).is_some_and(|state| serves_another(Path::new(state), params.get("account").and_then(Value::as_str)))
+    let Some(account) = params.get("account").and_then(Value::as_str) else { return false };
+    OsString::deserialize(&params["state"]).is_ok_and(|state| served_account(Path::new(&state)).as_deref() == Some(account))
 }
 
 /// When the bridge accepted a messenger's message, and as which component of the telemetry schema
@@ -243,7 +241,20 @@ pub struct WebTarget {
 
 type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
-async fn open(target: &WebTarget, path: &str) -> Result<(Socket, u16, String), String> {
+/// Why there is no connection to `ragon web`.
+enum NoLink {
+    /// It answered 403; for a binding key, with the user id of the key's account.
+    Forbidden(Option<String>),
+    Failed(String),
+}
+
+impl From<String> for NoLink {
+    fn from(err: String) -> Self {
+        NoLink::Failed(err)
+    }
+}
+
+async fn open(target: &WebTarget, path: &str) -> Result<(Socket, u16, String), NoLink> {
     let port = ragon_web_server::cli::running_port(&target.state);
     if ragon_web_server::cli::probe(&target.state, port).is_none()
         && let Some(ragon) = &target.ragon
@@ -271,8 +282,10 @@ async fn open(target: &WebTarget, path: &str) -> Result<(Socket, u16, String), S
     };
     headers.insert(name, HeaderValue::from_str(value).map_err(|err| err.to_string())?);
     let (socket, _) = tokio_tungstenite::client_async(request, stream).await.map_err(|err| match err {
-        tokio_tungstenite::tungstenite::Error::Http(response) if response.status().as_u16() == 403 => FORBIDDEN_ERROR.to_string(),
-        err => format!("ragon web refused the bridge: {err}"),
+        tokio_tungstenite::tungstenite::Error::Http(response) if response.status().as_u16() == 403 => {
+            NoLink::Forbidden(response.headers().get(ragon_web_server::server::REFUSED_ACCOUNT_HEADER).and_then(|id| id.to_str().ok()).map(str::to_string))
+        }
+        err => NoLink::Failed(format!("ragon web refused the bridge: {err}")),
     })?;
     Ok((socket, port, cookie))
 }
@@ -439,7 +452,7 @@ impl Session {
     }
 }
 
-async fn connect(target: &WebTarget, path: &str, events: &mpsc::UnboundedSender<Value>, channels: &Channels) -> Result<Session, String> {
+async fn connect(target: &WebTarget, path: &str, events: &mpsc::UnboundedSender<Value>, channels: &Channels) -> Result<Session, NoLink> {
     let (socket, port, cookie) = open(target, path).await?;
     let traces = channels.iter().filter_map(|c| Some((c.component(), c.turns("messenger.accept", "messenger.forward")?.without_sizes()))).collect();
     let mut session = Session { socket, port, cookie, next_call: 0, next_id: 0, calls: HashMap::new(), requests: HashMap::new(), acks: HashMap::new(), traces };
@@ -492,17 +505,20 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
     // What ended the wait of a refused link: the first thing asked over the next connection.
     let mut held: Option<AgentCommand> = None;
     loop {
-        // Read before the attempt: a sign-in that overtakes the refusal, or the word of it, still differs.
-        let served = target.key.as_ref().and_then(|_| served_account(&target.state));
         let mut session = match connect(&target, path, &events, &channels).await {
             Ok(session) => session,
             Err(err) => {
                 // A keyed link that `ragon web` refuses with 403 serves another account: say so once to
                 // the hub and ask again only after a long wait, not in a loop.
+                let (err, account) = match err {
+                    NoLink::Forbidden(account) => (FORBIDDEN_ERROR.to_string(), account),
+                    NoLink::Failed(err) => (err, None),
+                };
                 let forbidden = target.key.is_some() && err == FORBIDDEN_ERROR;
+                let refusal = json!({ "key": target.key, "state": target.state.clone().into_os_string(), "account": account });
                 let wait = if forbidden { FORBIDDEN_RETRY } else { backoff };
                 if forbidden {
-                    let _ = events.send(json!({ "method": FORBIDDEN_EVENT, "params": { "key": target.key, "state": target.state.to_string_lossy(), "account": served } }));
+                    let _ = events.send(json!({ "method": FORBIDDEN_EVENT, "params": refusal }));
                 } else {
                     eprintln!("ragon chat: could not reach ragon web ({err}); retrying in {}s", backoff.as_secs());
                 }
@@ -517,7 +533,7 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
                         () = &mut deadline => break,
                         command = commands.recv() => match command {
                             None => return,
-                            Some(command) if forbidden && serves_another(&target.state, served.as_deref()) => {
+                            Some(command) if forbidden && refusal_outdated(&refusal) => {
                                 held = Some(command);
                                 break;
                             }

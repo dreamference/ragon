@@ -1735,8 +1735,8 @@ impl Hub {
         }
     }
 
-    /// Whether `ragon web` refused this chat's binding key lately (it serves another account), and serves
-    /// nobody else since: after a new sign-in the message at hand goes to the link, which asks again.
+    /// Whether `ragon web` refused this chat's binding key lately (it serves another account), and still
+    /// does not serve the chat's: after its sign-in the message at hand goes to the link, which asks again.
     fn chat_refused(&self, chat: &str) -> bool {
         let Some(binding) = crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)).cloned() else { return false };
         self.refused.get(&binding.key).is_some_and(|(at, refusal)| at.elapsed() < crate::agent::FORBIDDEN_RETRY && !crate::agent::refusal_outdated(refusal))
