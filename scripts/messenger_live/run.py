@@ -530,8 +530,8 @@ def run_suite(
         _say(f"Release marker {gate.marker_path()}: {marker}")
     if send_notice and code != 0:
         notify(run, md_path)
-    # The run after a merge tests main's build: the night's check of the release is still owed.
-    if whole and run.build.get("source") != gate.SOURCE_MERGED:
+    # Only an attempt that reached the published kit counts for the nightly clock.
+    if whole and run.build.get("source") == SOURCE_RELEASE:
         gate.note_nightly_run()
     # The last act: what stops the run before it is reported by the unit's OnFailure=.
     if os.environ.get("INVOCATION_ID"):

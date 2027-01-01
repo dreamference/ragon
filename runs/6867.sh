@@ -8,7 +8,7 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6867 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 cd "$RUN_REPO"
 prepare_run_python
-run_pytest 128 tests/test_messenger_live_verdicts.py
+run_pytest 133 tests/test_messenger_live_verdicts.py
 run_pytest 4 \
     tests/test_auth_e2e_discord.py::test_another_sentence_of_the_bridge_is_a_failure_at_once \
     tests/test_auth_e2e_discord.py::test_the_status_line_and_a_growing_draft_are_not_the_answer

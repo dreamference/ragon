@@ -177,11 +177,18 @@ class SignalRpc:
         raise RuntimeError(f"signal-cli did not answer {method}")
 
     def find_bridge(self) -> int | None:
-        """Finds the bridge's device on the account: the linked device whose name starts "Ragon"."""
-        for device in self.request("listDevices", {}) or []:
-            if str(device.get("name") or "").startswith("Ragon"):
-                self.bridge_device = int(device["id"])
-                self.bridge_name = str(device["name"])
+        """Selects the account's only linked Ragon device before the run checks its unit."""
+        devices = [
+            device
+            for device in self.request("listDevices", {}) or []
+            if str(device.get("name") or "").startswith("Ragon")
+        ]
+        if len(devices) > 1:
+            raise ValueError("multiple linked devices named Ragon; cannot tell which bridge to check")
+        if devices:
+            (device,) = devices
+            self.bridge_name = str(device["name"])
+            self.bridge_device = int(device["id"])
         return self.bridge_device
 
     def send(self, text: str) -> float:
@@ -567,7 +574,7 @@ class SignalSuite:
     def run_all(self) -> None:
         """Runs every check in one fresh thread, and leaves a fresh thread for the owner afterwards."""
         began = time.monotonic()
-        if self.rpc.find_bridge() is None:
+        if self.rpc.bridge_device is None:
             # The run needs the owner (exit 3, the release marker stays): never a quiet pass.
             self.run.blocked["signal"] = (
                 "owner re-link needed: no linked device named Ragon on the account"
