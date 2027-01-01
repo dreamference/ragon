@@ -1,0 +1,255 @@
+// @vitest-environment happy-dom
+// A message on its way when another window takes the composer, when its own window is closed, and when the agent ends before it
+// answers (tracker #6311). <App /> is the real one, and so are the main process's windows and send queue (windows.ts, send-queue.ts);
+// the other window is played by its messages, and the server by `arrived` and `answerTo`.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import type { SendQueueMessage } from "../../electron/src/send-queue";
+import { hub, installMain, page, settled, type Sent } from "./desktopMain.testkit";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+vi.setConfig({ testTimeout: 30_000 });
+
+const CHAT = "thread-0";
+type Request = { id: string | number; method: string; params: Record<string, unknown> };
+const CARRY = ["turn/start", "turn/steer", "thread/queue/add"];
+
+let host: HTMLDivElement;
+let root: Root | null = null;
+let dir: string;
+/** The messages the server has got, and what the checkout's reservation waits for. */
+let arrived: Request[];
+let reservation: Promise<unknown> | null;
+let up: boolean;
+
+const say = (channel: string, payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel, payload } }));
+/** What the server says goes through the real routing, to the page if it is for it. */
+const fromServer = (payload: unknown) => {
+  const routed = hub.incoming(payload);
+  for (const { to, payload: told } of [routed, ...(routed.also ?? [])]) if (to === "all" || to === page.id) say("work://message", told);
+};
+const tellWindows = () => say("windows", hub.state(page.id));
+const answerTo = (request: Request, turn: string | null) => act(async () => {
+  fromServer({ id: request.id, result: turn ? { turn: { id: turn, items: [], status: "inProgress", error: null } } : {} });
+});
+const textOf = (request: Request) => (request.params.input as { text?: string }[]).map(({ text }) => text ?? "").join("");
+const picturesOf = (request: Request) => (request.params.input as { path?: string }[]).flatMap(({ path: file }) => (file ? [path.posix.basename(file)] : []));
+
+function answer(method: string, params: Record<string, unknown>): unknown {
+  const thread = { id: CHAT, preview: CHAT, cwd: dir, createdAt: 1, updatedAt: 1, name: CHAT, turns: [], status: { type: "idle" }, modelProvider: "ragon", source: "vscode" };
+  switch (method) {
+    case "thread/list": return { data: [thread], nextCursor: null };
+    case "thread/read":
+    case "thread/resume": return { thread: { ...thread, id: String(params.threadId) } };
+    case "config/read": return { config: { desktop: { "ragon-worktree-mode": "local" } } };
+    case "configRequirements/read": return { requirements: null };
+    case "fs/readDirectory": return { entries: [] };
+    default: return method.endsWith("/list") ? { data: [] } : {};
+  }
+}
+
+async function first(message: Sent): Promise<unknown> {
+  if (message.type === "git/enclosing") return dir;
+  if (message.type.startsWith("git/")) return null;
+  if (message.type !== "worktree/reservation") return undefined;
+  if (message.operation !== "use") return null;
+  await reservation;
+  return "reservation";
+}
+
+async function other(message: Sent): Promise<unknown> {
+  switch (message.type) {
+    case "prefs/read": return { welcomed: true, followUp: "queue" };
+    case "prefs/write": return message.values;
+    case "work/start": up = true; return { served_model: "test-model", started: true, ask_root: path.join(dir, "ask") };
+    case "work/target": return { cwd: null };
+    case "env/list": return { found: [], problems: [] };
+    case "app/home": return path.join(dir, "elsewhere");
+    case "folder/check": return true;
+    case "work/attach": return { path: `/pictures/${String(message.name)}` };
+    case "project/knowledge-list": return [];
+    case "window/state": return hub.state(page.id);
+    case "window/showing": hub.show(page.id, message.thread as string | null); return hub.state(page.id);
+    case "work/send": {
+      if (!up) throw new Error("the agent's server is not running");
+      const { send, reply } = hub.outgoing(page.id, message.message);
+      if (reply) say("work://message", reply);
+      const request = send as Request | null;
+      if (!request?.method || request.id === undefined) return null;
+      if (CARRY.includes(request.method)) arrived.push(request);
+      else queueMicrotask(() => fromServer({ id: request.id, result: answer(request.method, request.params) }));
+      return null;
+    }
+    default: return message.type.startsWith("cloud/") ? { enabled: false, environments: [], tasks: [], cursor: null } : null;
+  }
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.stubGlobal("fetch", async (url: unknown) => (String(url).endsWith("/ragon/v1/setup")
+    ? new Response(JSON.stringify({ accounts: false, local: true })) : new Response("{}", { status: 404 })));
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-send-windows-")));
+  [arrived, reservation, up] = [[], null, true];
+  installMain(dir, other, first);
+  if (hub.sends) hub.sends.changed = tellWindows;
+});
+
+afterEach(async () => {
+  close();
+  await settled();
+  delete window.electronBridge;
+  delete window.ragonWindowType;
+  vi.unstubAllGlobals();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const box = () => host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+const chips = () => [...host.querySelectorAll(".attachment-name")].map((name) => name.textContent);
+const pause = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+const until = (what: () => unknown) => vi.waitFor(async () => { await pause(); expect(what()).toBeTruthy(); }, { timeout: 10_000, interval: 1 });
+
+function close(): void {
+  if (!root) return;
+  const open = root;
+  root = null;
+  act(() => open.unmount());
+  host.remove();
+}
+
+/** The page of window `id`, with the chat in front. */
+async function open(id: string): Promise<void> {
+  close();
+  page.id = id;
+  host = document.body.appendChild(document.createElement("div"));
+  window.location.hash = "#work";
+  const { App } = await import("./App");
+  root = createRoot(host);
+  await act(async () => root!.render(<App />));
+  const row = () => [...host.querySelectorAll<HTMLElement>(".project:not(.permanent) .thread-title, .project:not(.permanent) .thread")]
+    .find((element) => element.textContent?.includes(CHAT));
+  await until(row);
+  await act(async () => row()!.click());
+  await until(() => hub.owner(CHAT) !== null && (box() || hub.owner(CHAT) !== id));
+  await pause();
+}
+
+async function send(words: string, picture?: string): Promise<void> {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), words);
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  if (picture) {
+    await act(async () => {
+      box().dispatchEvent(Object.assign(new Event("paste", { bubbles: true, cancelable: true }), {
+        clipboardData: { files: [new File(["x"], picture, { type: "image/png" })], getData: () => "" },
+      }));
+    });
+  }
+  await act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  await pause();
+}
+
+/** Another window, which is not drawn: it shows the chat and has its composer if it asks for it. */
+const otherWindow = (id: string, takes: boolean) => act(async () => {
+  hub.open(id, "full");
+  hub.show(id, CHAT, takes);
+  tellWindows();
+});
+const sendFrom = (id: string, message: SendQueueMessage) => hub.sends?.handle(id, message, async () => null);
+const putFrom = (id: string, words: string, more: object = {}) => sendFrom(id, { type: "send-queue/put",
+  message: { id: words, chat: CHAT, account: null, incognito: false, message: true, words, files: [], about: { view: "work" }, ...more } });
+const hold = () => { let go = () => {}; reservation = new Promise<void>((resolve) => { go = resolve; }); return () => act(async () => go()); };
+
+it("a message sent before another window took the composer goes to the agent, with its picture (#6311)", async () => {
+  await open("1");
+  const go = hold();
+  await send("first", "first.png");
+  await otherWindow("2", true);
+  const second = putFrom("2", "second");
+  let turn = false;
+  void Promise.resolve(second).then(() => { turn = true; });
+  await go();
+  await until(() => arrived.length);
+  expect([textOf(arrived[0]), picturesOf(arrived[0]), turn]).toEqual(["first", ["first.png"], false]);
+  await answerTo(arrived[0], "turn-1");
+  await pause();
+  expect(turn).toBe(true);
+  expect(host.textContent).not.toContain("another window:");
+});
+
+it("a message sent after taking the composer waits for the other window's, and joins its turn (#6311)", async () => {
+  hub.open("2", "full");
+  hub.show("2", CHAT);
+  void putFrom("2", "first");
+  await open("1");
+  await act(async () => { hub.show("1", CHAT, true); tellWindows(); });
+  await send("second");
+  expect(arrived).toEqual([]);
+  const first = hub.outgoing("2", { id: 1, method: "turn/start", params: { threadId: CHAT, clientUserMessageId: "first", input: [] } }).send as Request;
+  await answerTo(first, "turn-1");
+  await act(async () => { await sendFrom("2", { type: "send-queue/settle", id: "first" }); });
+  await until(() => arrived.length);
+  // This window has not heard of that turn yet.
+  expect([arrived[0].method, textOf(arrived[0])]).toEqual(["thread/queue/add", "second"]);
+});
+
+it("a message whose window was closed before it went is in the other window's composer, with its picture (#6311)", async () => {
+  await open("1");
+  const go = hold();
+  await send("first", "first.png");
+  await send("second");
+  close();
+  hub.open("2", "full");
+  hub.close("1");
+  await go();
+  await open("2");
+  await until(() => box().value);
+  expect([box().value, chips(), arrived]).toEqual(["first\n\nsecond", ["first.png"], []]);
+  expect(host.textContent).toContain("window was closed");
+  // And it can be sent from there.
+  await act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  await until(() => arrived.length);
+  expect([textOf(arrived[0]), picturesOf(arrived[0])]).toEqual(["first\n\nsecond", ["first.png"]]);
+});
+
+it("a refused message goes to the window that has the composer by now (#6311)", async () => {
+  await open("1");
+  await send("first");
+  await otherWindow("2", true);
+  await act(async () => fromServer({ id: arrived[0].id, error: { code: -1, message: "refused" } }));
+  await pause();
+  expect(box()?.value ?? "").toBe("");
+  const back = await sendFrom("2", { type: "send-queue/take" }) as { words: string; error: string }[];
+  expect(back.map(({ words, error }) => [words, error])).toEqual([["first", "refused"]]);
+});
+
+it("another account's message is not shown, and a new chat's is listed (#6311)", async () => {
+  hub.open("2", "full");
+  hub.show("2", CHAT);
+  void putFrom("2", "somebody else's", { account: "another account" });
+  void putFrom("2", "of a new chat", { chat: null, about: { view: "work", choice: null, projectName: null, place: { folder: dir, project: null, checkout: false, turn: 9, held: null } } });
+  await open("1");
+  await act(async () => { hub.close("2"); tellWindows(); });
+  await until(() => host.textContent!.includes("Not sent"));
+  expect(host.textContent).toContain("of a new chat");
+  expect([box().value, host.textContent!.includes("somebody else's")]).toEqual(["", false]);
+  expect(host.textContent).toContain("thrown away");
+});
+
+it.each([[false, "first"], [null, "first"], [true, ""]])("a message the agent had not answered when it ended comes back only if it has not got it: %s (#6311)", async (has, expected) => {
+  await open("1");
+  await send("first");
+  expect(arrived).toHaveLength(1);
+  page.has = has;
+  await act(async () => { up = false; hub.reset(); say("work://restart", null); });
+  await until(() => up && !hub.sends?.busy);
+  expect(box().value).toBe(expected);
+  expect(arrived).toHaveLength(1);
+  if (has === null) expect(host.textContent).toContain("cannot be told");
+});

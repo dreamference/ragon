@@ -3319,6 +3319,31 @@ describe("worktrees", { timeout: 120_000 }, () => {
       await failed(turn, "the model is not there");
       expect(box.value).toBe("beside it\n\ntyped since");
     });
+
+    it.each([true, false])("goes after the side chat's message before it, which was taken: %s (#6311)", async (taken) => {
+      await open(4);
+      await openChat();
+      await sendNow("/side");
+      const box = await vi.waitFor(() => { const found = host.querySelector<HTMLTextAreaElement>(".side-chat textarea"); expect(found).not.toBeNull(); return found!; });
+      const send = async (words: string) => {
+        await act(async () => type(box, words));
+        await click(host.querySelector('button[aria-label="Send to the side chat"]'));
+      };
+      const sends = () => requests.filter(({ method }) => ["turn/start", "turn/steer", "thread/queue/add"].includes(method));
+      const turn = heldAnswer("turn/start");
+      await send("first beside");
+      await send("second beside");
+      await turn.asked();
+      await settle();
+      expect(sends()).toHaveLength(1);
+      if (taken) await turn.make();
+      else await failed(turn, "the model is not there");
+      await settle();
+      // Each is there once: the second one with the turn of the first, or as the first message when that did not go.
+      expect(sends()).toHaveLength(2);
+      expect(JSON.stringify(sends()[1].params)).toContain("second beside");
+      expect(box.value).toBe(taken ? "" : "first beside");
+    });
   });
 
   describe("a kept message belongs to one account and one incognito question (#3795)", () => {

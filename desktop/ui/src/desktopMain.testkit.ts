@@ -7,6 +7,8 @@ import path from "node:path";
 
 import * as git from "../../electron/src/git";
 import * as userFs from "../../electron/src/userfs";
+import type { SendQueueMessage } from "../../electron/src/send-queue";
+import { WindowHub } from "../../electron/src/windows";
 import * as worktree from "../../electron/src/worktree";
 
 /** An authoritative reading for window tests exercising actions on a node with accounts off. */
@@ -42,11 +44,18 @@ export async function settled(timeoutMs = 20_000): Promise<void> {
 
 type Other = (message: Sent) => Promise<unknown> | undefined;
 
+/** The real windows and send queue of the main process (windows.ts), which window the page under test is, and what the server says of a message it has not answered. */
+export let hub: WindowHub;
+export const page = { id: "1", has: null as boolean | null };
+
 /** `worktreeHome`: where `worktree/create` puts checkouts when the page names no root. `first` may answer before the real code. */
 export function installMain(worktreeHome: string | null, other: Other = () => undefined, first: (message: Sent) => unknown = () => undefined): void {
   const rootOf = (given: unknown) => (typeof given === "string" && given ? worktree.checkWorktreeRoot(given) : worktree.defaultRoot(worktreeHome ?? ""));
   const checked = async (root: unknown) => git.checkRoot(root);
   window.ragonWindowType = "electron";
+  hub = new WindowHub();
+  hub.open("1", "full");
+  Object.assign(page, { id: "1", has: null });
   window.electronBridge = {
     sendMessageFromView: async (raw: unknown) => {
       pending++;
@@ -61,6 +70,8 @@ export function installMain(worktreeHome: string | null, other: Other = () => un
       sent.push(message);
       const stood = await first(message);
       if (stood !== undefined) return stood;
+      // A message that waits for its turn has started nothing (`settled`).
+      if (message.type.startsWith("send-queue/")) return hub.sends?.handle(page.id, message as unknown as SendQueueMessage, async () => page.has);
       running++;
       try {
         return await real(message);

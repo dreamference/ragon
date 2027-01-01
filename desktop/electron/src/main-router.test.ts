@@ -629,6 +629,8 @@ function spawnFixture() {
 
 const fixturePrint = "a".repeat(64);
 
+const queued = { id: "message-1", chat: thread, account: null, incognito: false, message: true, words: "words", files: [], about: null };
+
 const cases = {
   "account/state": ({ home }) => {
     stubRagon(home, [["login", "status", "--json"], '{"reachable":true,"accounts":true,"setup":false,"signedIn":true,"apiKey":false,"primaryId":"node-1","user":"fixture"}']);
@@ -1127,6 +1129,11 @@ const cases = {
   "worktree/reservation": ({ home }) => [
     { operation: "use", thread, roots: [home] }, value(expect.any(String)),
   ],
+  "send-queue/put": () => [{ message: queued }, value({ turn: null })],
+  "send-queue/files": () => [{ id: queued.id, files: [] }, value(null)],
+  "send-queue/join": () => [{ id: queued.id, chat: thread }, value(null)],
+  "send-queue/settle": () => [{ id: queued.id }, value({ back: [], unsure: false })],
+  "send-queue/take": () => [{}, value([])],
   "worktree/handoff": (f) => {
     const { checkout, root } = worktreeFixture(f);
     f.prefs.write({ worktreeThreads: { [thread]: { checkout, location: "local" } } });
@@ -1889,6 +1896,45 @@ it("reserves a move against another window's hand-off and Send on the same check
   await release(other, elsewhere);
   await release(own, move);
   await expect(claim(other, "use", "second-thread", [home])).resolves.toEqual(expect.any(String));
+});
+
+it("refuses a move of a chat whose message another window still sends (#6311)", async () => {
+  const { handle, own, home, hub } = fixture();
+  hub.open("2", "full");
+  const other = { ...own, webContents: { id: 2 } } as BrowserWindow;
+  await handle({ type: "send-queue/put", message: queued }, own);
+  const move = () => handle({ type: "worktree/reservation", operation: "move", thread, roots: [home] }, other);
+  await expect(move()).rejects.toThrow("Stop the turn");
+  await handle({ type: "send-queue/settle", id: queued.id }, own);
+  await expect(move()).resolves.toEqual(expect.any(String));
+});
+
+it.each(["the chat", "the queue", "neither", "no answer"])("asks the next server for a message the last one did not answer: %s (#6311)", async (where) => {
+  const f = fixture();
+  const { handle, own, hub } = f;
+  f.deliver.mockImplementation((message) => { if (message.channel === "work://message") hub.incoming(message.payload); });
+  const { input, child } = startChild(f);
+  // The request cannot go out: it keeps its turn.
+  await handle({ type: "send-queue/put", message: queued }, own);
+  const message = { id: 5, method: "turn/start", params: { threadId: thread, input: [], clientUserMessageId: queued.id } };
+  await expect(handle({ type: "work/send", message }, own)).rejects.toThrow("not running");
+  await handle({ type: "work/start" }, own);
+  await handle({ type: "work/send", message }, own);
+  expect(input.mock.calls.map(([line]) => JSON.parse(String(line))).at(-1)).toMatchObject({ method: "turn/start", params: { clientUserMessageId: queued.id } });
+  hub.reset();
+  await expect(handle({ type: "send-queue/settle", id: queued.id, error: "ended" }, own)).resolves.toEqual({ back: [], unsure: true });
+  await handle({ type: "work/send", message: { id: 6, method: "initialize" } }, own);
+  child.stdout.write(JSON.stringify({ id: "1␟6", result: {} }) + "\n");
+  await vi.waitFor(() => expect(hub.state("1").returned).toBe(true));
+  const taken = handle({ type: "send-queue/take" }, own) as Promise<{ error: string }[]>;
+  const asked = (method: string) => input.mock.calls.map(([line]) => JSON.parse(String(line))).find((sent) => sent.method === method);
+  await vi.waitFor(() => expect(asked("thread/queue/list")).toBeTruthy());
+  const turns = [{ items: [{ type: "userMessage", clientId: where === "the chat" ? queued.id : null }] }];
+  const reply = (method: string, result: object) => child.stdout.write(JSON.stringify({ id: asked(method).id, ...(where === "no answer" ? { error: { message: "no" } } : { result }) }) + "\n");
+  reply("thread/read", { thread: { turns } });
+  reply("thread/queue/list", { data: where === "the queue" ? [{ id: "q", clientUserMessageId: queued.id }] : [] });
+  const errors = (await taken).map(({ error }) => error);
+  expect(errors).toEqual(where === "neither" ? [expect.stringContaining("before it had")] : where === "no answer" ? [expect.stringContaining("cannot be told")] : []);
 });
 
 it("tells a window opened during a handoff of the earlier cut-off one once that handoff ended", async () => {
