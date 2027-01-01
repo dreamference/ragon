@@ -1,0 +1,164 @@
+diff --git a/codex-rs/exec/tests/suite/auth_env.rs b/codex-rs/exec/tests/suite/auth_env.rs
+--- a/codex-rs/exec/tests/suite/auth_env.rs
++++ b/codex-rs/exec/tests/suite/auth_env.rs
+@@ -195 +195,84 @@ async fn exec_bootstrap_rejects_redirected_oauth_and_cloud_policy() -> anyhow::R
+ }
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn exec_asks_when_every_new_token_looks_expired() -> anyhow::Result<()> {
++    // To a clock that is ahead, every new token looks like this one: expired (`exp` is in 2001).
++    let token = |id: u64| {
++        format!(
++            "{}.{}.c2ln{id:04}",
++            "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0",
++            "eyJleHAiOjEwMDAwMDAwMDAsImh0dHBzOi8vYXBpLm9wZW5haS5jb20vYXV0aCI6eyJjaGF0Z3B0X3BsYW5fdHlwZSI6InBsdXMiLCJjaGF0Z3B0X3VzZXJfaWQiOiJ1c2VyIiwiY2hhdGdwdF9hY2NvdW50X2lkIjoid29ya3NwYWNlIn19",
++        )
++    };
++    let test = test_codex_exec();
++    let accounts = start_mock_server().await;
++    let inference = start_mock_server().await;
++    std::fs::write(
++        test.home_path().join("auth.json"),
++        serde_json::to_vec(&json!({
++            "auth_mode": "chatgpt",
++            "tokens": {"id_token": token(0), "access_token": token(0),
++                       "refresh_token": "refresh-token", "account_id": "workspace"},
++            "last_refresh": "2000-01-01T00:00:00Z",
++        }))?,
++    )?;
++    std::fs::write(
++        test.home_path().join("config.toml"),
++        format!(
++            "chatgpt_base_url = '{}/backend-api/'\ncli_auth_credentials_store = 'file'\n",
++            accounts.uri()
++        ),
++    )?;
++    let grants = std::sync::atomic::AtomicU64::new(0);
++    Mock::given(method("POST"))
++        .and(path("/oauth/token"))
++        .respond_with(move |_: &wiremock::Request| {
++            let id = grants.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
++            ResponseTemplate::new(200).set_body_json(json!({
++                "access_token": token(id), "refresh_token": format!("refresh-token-{id}"),
++            }))
++        })
++        .mount(&accounts)
++        .await;
++    Mock::given(method("GET"))
++        .and(path("/backend-api/wham/config/bundle"))
++        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
++        .mount(&accounts)
++        .await;
++    let question = mount_sse_once_match(
++        &inference,
++        wiremock::matchers::any(),
++        sse(vec![ev_completed("answer")]),
++    )
++    .await;
++
++    let output = test
++        .cmd_with_server(&inference)
++        .env_remove(codex_login::CODEX_API_KEY_ENV_VAR)
++        .env(
++            codex_login::REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR,
++            format!("{}/oauth/token", accounts.uri()),
++        )
++        .timeout(std::time::Duration::from_secs(60))
++        .arg("--skip-git-repo-check")
++        .arg("is the clock right?")
++        .output()?;
++
++    let renewals = accounts
++        .received_requests()
++        .await
++        .unwrap()
++        .iter()
++        .filter(|request| request.url.path() == "/oauth/token")
++        .count();
++    let questions = question.requests().len();
++    // Startup makes four sign-in managers (one in exec, three in the in-process app server), and
++    // each may renew once.
++    assert!(
++        (1..=4).contains(&renewals) && questions == 1 && output.status.success(),
++        "renewals: {renewals}, questions sent: {questions}, {}: {}",
++        output.status,
++        String::from_utf8_lossy(&output.stderr)
++    );
++    Ok(())
++}
+diff --git a/codex-rs/login/tests/suite/auth_refresh.rs b/codex-rs/login/tests/suite/auth_refresh.rs
+--- a/codex-rs/login/tests/suite/auth_refresh.rs
++++ b/codex-rs/login/tests/suite/auth_refresh.rs
+@@ -390,2 +390,72 @@ async fn auth_refreshes_when_access_token_is_near_expiry() -> Result<()> {
+
++#[serial_test::serial(auth_env)]
++#[tokio::test]
++async fn auth_renews_once_when_every_new_token_looks_expired() -> Result<()> {
++    skip_if_no_network!(Ok(()));
++
++    // A clock that is 55 minutes ahead sees each new one-hour token like this.
++    let server = MockServer::start().await;
++    let grants = std::sync::atomic::AtomicUsize::new(0);
++    Mock::given(method("POST"))
++        .and(path("/oauth/token"))
++        .respond_with(move |_: &wiremock::Request| {
++            let grant = grants.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as i64;
++            ResponseTemplate::new(200).set_body_json(json!({
++                "access_token": access_token_with_expiration(Utc::now() + Duration::seconds(3 + grant)),
++                "refresh_token": format!("refresh-token-{grant}"),
++            }))
++        })
++        .mount(&server)
++        .await;
++
++    let ctx = RefreshTokenTestContext::new(&server).await?;
++    let expiring = access_token_with_expiration(Utc::now() + Duration::seconds(1));
++    ctx.write_auth(&AuthDotJson {
++        auth_mode: Some(AuthMode::Chatgpt),
++        openai_api_key: None,
++        tokens: Some(build_tokens(&expiring, INITIAL_REFRESH_TOKEN)),
++        last_refresh: Some(Utc::now() - Duration::days(1)),
++        agent_identity: None,
++        personal_access_token: None,
++        bedrock_api_key: None,
++        bedrock_access_keys: None,
++    })
++    .await?;
++    let other_process = AuthManager::shared(
++        ctx.codex_home.path().to_path_buf(),
++        /*enable_codex_api_key_env*/ false,
++        AuthCredentialsStoreMode::File,
++        /*forced_chatgpt_workspace_id*/ None,
++        /*chatgpt_base_url*/ None,
++        AuthKeyringBackendKind::default(),
++        codex_login::test_support::transport_default_auth_route_config(),
++    )
++    .await;
++    let changes = ctx.auth_manager.auth_change_receiver();
++    let before = *changes.borrow();
++
++    // Callers at the same moment share the renewal, and later ones do not renew again.
++    tokio::join!(ctx.auth_manager.auth(), ctx.auth_manager.auth());
++    for _ in 0..3 {
++        ctx.auth_manager.auth().await;
++    }
++    assert_eq!(server.received_requests().await.unwrap().len(), 1);
++    assert_eq!(*changes.borrow() - before, 1);
++
++    // Another process takes the new token from the file.
++    for _ in 0..3 {
++        other_process.auth().await;
++    }
++    assert_eq!(server.received_requests().await.unwrap().len(), 1);
++    assert_eq!(
++        other_process.auth_cached().unwrap().get_token_data()?,
++        ctx.load_auth()?.tokens.unwrap()
++    );
++
++    // A refused token is renewed at once.
++    ctx.auth_manager.refresh_token().await?;
++    assert_eq!(server.received_requests().await.unwrap().len(), 2);
++    Ok(())
++}
++
+ #[serial_test::serial(auth_env)]

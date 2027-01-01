@@ -4048,3 +4048,4 @@
 /codex-tests/patches/0075-tests-bound-auth-setup.patch @dreamference/agent
 /codex-patches/0104-bound-auth-setup.patch @dreamference/agent
 /runs/6991.sh @dreamference/agent
+/codex-tests/patches/0076-tests-bound-auth-renewal.patch @dreamference/agent
