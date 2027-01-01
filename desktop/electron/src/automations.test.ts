@@ -567,6 +567,28 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  it.fails("saves locally when the Web record is missing and its default port is busy (bug #7064)", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const webDir = privateWebDir(codexHome);
+    fs.writeFileSync(path.join(webDir, "token"), "fixture-token\n");
+    const probe = vi.spyOn(net, "createConnection").mockImplementation(() => {
+      const socket = new net.Socket();
+      process.nextTick(() => socket.emit("connect"));
+      return socket;
+    });
+    try {
+      const daily = { id: "after-stop", kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
+      const save = await automationsRequest(codexHome, home, "POST", "/api/automations", daily, undefined, "linux");
+      expect(save).not.toHaveProperty("not_run_here");
+      expect(fs.existsSync(path.join(codexHome, "automations", daily.id, "automation.toml"))).toBe(true);
+      expect(probe).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(webDir, "app-logins"))).toBe(false);
+    } finally {
+      probe.mockRestore();
+      cleanup();
+    }
+  });
+
   it("refuses a Mac schedule after its Web listener stops despite a recent tick (bug #6620, bug #6926)", async () => {
     const { home, codexHome, cleanup } = tempHome();
     const defaultPort = 3100;
