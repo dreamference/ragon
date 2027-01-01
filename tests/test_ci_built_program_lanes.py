@@ -82,6 +82,67 @@ def test_the_scanned_page_test_cannot_skip_in_the_release_build() -> None:
     assert 'print(f"ocr-dir={OCR_DIR}")' in assets["run"]
 
 
+@posix
+@pytest.mark.parametrize(
+    ("name", "ran", "skipped"),
+    [
+        (
+            "Direct exec-server of the built ragon",
+            "test result: ok. 2 passed; 0 failed; 0 ignored",
+            "test result: ok. 0 passed; 0 failed; 2 ignored",
+        ),
+        (
+            "Test /worktree apply of the built ragon",
+            "1 passed in 30.00s",
+            "1 skipped in 0.01s",
+        ),
+    ],
+)
+def test_a_skipped_proof_of_the_built_ragon_fails_the_release_build(
+    tmp_path: Path, name: str, ran: str, skipped: str
+) -> None:
+    """Run the step with a stand-in `python` and `cargo` that print what the tests answered."""
+    found = step("release-build.yml", "ragon", name)
+    assert "if" not in found
+    names = order("release-build.yml", "ragon")
+    assert names.index("Build ragon") < names.index(name) < names.index("Package")
+    home = tmp_path / "home"
+    (home / ".cache/dreamference/ragon-codex/src/codex-rs").mkdir(parents=True)
+    cargo = home / ".cargo" / "bin" / "cargo"
+    cargo.parent.mkdir(parents=True)
+    python = tmp_path / "python"
+    python.write_text('#!/bin/sh\n[ "$1" = -c ] && echo /bin/true || echo "$ANSWER"\n')
+    cargo.write_text('#!/bin/sh\necho "$ANSWER"\n')
+    for program in (python, cargo):
+        program.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(home),
+        "RUNNER_TEMP": str(tmp_path),
+    }
+
+    def status(answer: str) -> int:
+        command = ["bash", "-e", "-c", found["run"]]
+        done = subprocess.run(command, cwd=tmp_path, env={**env, "ANSWER": answer}, check=False)
+        return done.returncode
+
+    assert status(ran) == 0
+    assert status(skipped) != 0
+
+
+def test_the_release_build_runs_the_patch_and_worktree_tests() -> None:
+    """The named tests are in the files the steps run, and the direct exec-server's are asked for."""
+    sandbox = step("release-build.yml", "ragon", "Test the sandbox of the built ragon")
+    assert "if" not in sandbox
+    assert sandbox["env"]["RAGON_RELEASE_GATE"] == "1"
+    assert "pytest tests/test_sandbox_binary.py -q" in sandbox["run"]
+    worktree = step("release-build.yml", "ragon", "Test /worktree apply of the built ragon")["run"]
+    file, _, test = worktree.split('pytest "')[1].split('"')[0].partition("::")
+    assert f"def {test}(" in (ROOT / file).read_text(encoding="utf-8")
+    direct = step("release-build.yml", "ragon", "Direct exec-server of the built ragon")["run"]
+    assert "-p ragon-launcher --test direct_executor -- --ignored" in direct
+
+
 @pytest.mark.parametrize(
     ("workflow", "job_name", "name", "channel"),
     [

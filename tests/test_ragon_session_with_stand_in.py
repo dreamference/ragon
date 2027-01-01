@@ -369,3 +369,43 @@ def test_airgapped_default_on_and_off_save_the_level_new_sessions_start_at(sessi
         session.pause(1)
         given = session.command("default-off")
         assert model.probes == ["/probe/default-off"], given
+
+
+def test_a_worktree_sessions_edit_reaches_the_checkout_only_with_apply(ragon, model):
+    """`/worktree on`, a new session, one edit there, then `/worktree apply`."""
+
+    def git(*args: str) -> str:
+        who = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+        return subprocess.run(
+            ["git", *who, *args], cwd=project, check=True, capture_output=True, text=True
+        ).stdout
+
+    with tempfile.TemporaryDirectory(prefix="ragon-worktree-", dir="/var/tmp") as made:
+        root = Path(made).resolve()
+        project, codex_home, _ = ragon_home(root)
+        notes = project / "notes.txt"
+        notes.write_text("first\n", encoding="utf-8")
+        git("init", "-q", "-b", "main")
+        git("add", "-A")
+        git("commit", "-qm", "start")
+        with started_session(ragon, model, root=root) as session:
+            session.submit("/worktree on")
+            session.shows("Worktree mode on")
+        # The next session starts from the settings this one saved; the helper adds the trust again.
+        saved = (codex_home / "config.toml").read_text(encoding="utf-8")
+        trust = f'\n[projects."{project}"]\ntrust_level = "trusted"\n'
+        assert trust in saved, saved
+        with started_session(
+            ragon, model, root=root, config=saved.replace(trust, "\n")
+        ) as session:
+            session.submit(f"{RUN} pwd; echo second >> notes.txt")
+            session.wait_for(lambda: len(model.tool_outputs()) == 1, "result of the edit")
+            session.pause(3)
+            [told] = model.tool_outputs()
+            assert str(codex_home) in told, told  # the folder the command ran in
+            assert notes.read_text(encoding="utf-8") == "first\n"
+            assert git("status", "--porcelain") == ""
+            session.submit("/worktree apply")
+            session.shows("as uncommitted changes")
+            assert notes.read_text(encoding="utf-8") == "first\nsecond\n"
+            assert git("status", "--porcelain") == " M notes.txt\n"
