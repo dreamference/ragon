@@ -3675,7 +3675,7 @@ describe("IE-5: [features] ide_version_check gates work/start", () => {
 // The answers of specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §14.6, through the panel's bridge and the real dispatcher.
 describe.skipIf(process.platform === "win32")("the host requests of spec 14.6 (#5892)", () => {
   /** A panel over a workspace folder, a home of its own and a `ragon` that notes how it was run. */
-  function hostPanel() {
+  function hostPanel(overrides: ExtensionOptions = {}) {
     const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-host-requests-")));
     onTestFinished(() => fs.rmSync(temp, { recursive: true, force: true }));
     const [home, project, ragon, log] = ["home", "project", "ragon", "runs.log"].map((name) => path.join(temp, name));
@@ -3690,19 +3690,26 @@ case "$1 $2" in
 esac
 `, { mode: 0o755 });
     registered.workspaceFolders = [{ uri: Uri.file(project) }];
-    const { options } = createHarness({ codexHome: home, ragonPath: ragon });
-    activate(context, { ...options, workspaceFolder: () => project });
-    return { home, project, log, send: connectPreload(openSidebarView().webview).bridge.sendMessageFromView };
+    const { options, children } = createHarness({ codexHome: home, ragonPath: ragon });
+    activate(context, { ...options, workspaceFolder: () => project, ...overrides });
+    const view = openSidebarView();
+    return { home, project, log, children, view, send: connectPreload(view.webview).bridge.sendMessageFromView };
   }
 
   test.fails("work/attach stores a pasted image under the home folder and answers its path (bug #5892)", async () => {
-    const { home, send } = hostPanel();
+    const { home, children, send } = hostPanel();
     const image = Buffer.from("a picture");
     const answer = (await send({ type: "work/attach", name: "../shot.png", kind: "image", data: image.toString("base64") })) as { path: string; bytes: number };
     expect(answer.bytes).toBe(image.length);
     expect(path.relative(path.join(home, "attachments"), answer.path)).toMatch(/^\d{8}\/shot\.png$/);
     expect(fs.readFileSync(answer.path)).toEqual(image);
     expect(fs.statSync(answer.path).mode & 0o777).toBe(0o600);
+    await send({ type: "work/start" });
+    const turn = { id: 1, method: "turn/start", params: {
+      threadId: "t1", input: [{ type: "localImage", path: answer.path }],
+    } };
+    await send({ type: "work/send", message: turn });
+    expect(children[0].written).toContainEqual(turn);
   });
 
   test.fails("work/advisor-status answers the launcher's node and level (bug #5892)", async () => {
@@ -3735,5 +3742,57 @@ esac
     expect(await send({ type: "open/editor", dir: path.join(project, "src"), editor: null })).toBeNull();
     const shown = registered.executions.filter(({ id }) => id === "revealInExplorer");
     expect(shown.map(({ args }) => (args[0] as Uri).fsPath)).toEqual([path.join(project, "src")]);
+  });
+
+  test.fails("invalid attachments are refused without writing in the workspace or home (bug #5892)", async () => {
+    const { home, project, send } = hostPanel();
+    for (const attachment of [{ kind: "file", data: "QQ==" }, { kind: "image", data: "" }]) {
+      await expect(send({ type: "work/attach", name: "shot.png", ...attachment }))
+        .rejects.toThrow(attachment.kind === "file" ? "An image" : "attachment is empty");
+    }
+    expect(fs.existsSync(path.join(home, "attachments"))).toBe(false);
+    expect(fs.existsSync(path.join(project, "shot.png"))).toBe(false);
+  });
+
+  test.fails("the advisor refuses an outside cwd or empty question without starting a run (bug #5892)", async () => {
+    const { home, project, log, send } = hostPanel();
+    await expect(send({ type: "work/advisor-status", cwd: home, thread: null }))
+      .resolves.toEqual({ state: "unknown", node: null, level: null });
+    await expect(send({ type: "work/advise", cwd: home, thread: null, question: "Can you help?" }))
+      .resolves.toMatchObject({ ok: false });
+    await expect(send({ type: "work/advise", cwd: project, thread: null, question: " " }))
+      .resolves.toMatchObject({ ok: false });
+    expect(fs.existsSync(log)).toBe(false);
+  });
+
+  test.fails("external links require both air-gap checks and a non-loopback web address in remote windows (bug #5892)", async () => {
+    const airgapped = vi.fn<NonNullable<ExtensionOptions["airgapped"]>>();
+    const { project, send } = hostPanel({ airgapped, remoteName: () => "ssh-remote" });
+    airgapped.mockImplementation(async (_ragon, _thread, _env, place) =>
+      place === project ? { level: "on", source: "project" } : { level: "off", source: "default" });
+    const open = (url: string) => send({ type: "open/url", url, thread: "t1" });
+    for (const url of ["https://user:pw@example.com", "file:///tmp/fixture", "http://localhost.", "http://127.0.0.2", "http://[::ffff:127.0.0.2]"]) {
+      await expect(open(url)).rejects.toThrow("cannot be opened");
+    }
+    await expect(open("https://example.com")).rejects.toThrow("air-gapped");
+    expect(airgapped.mock.calls.map(([, thread, , place]) => [thread, place])).toEqual([["t1", null], ["t1", project]]);
+    airgapped.mockResolvedValue({ level: "off", source: "unknown" });
+    await expect(open("https://example.com")).rejects.toThrow("air-gapped");
+    expect(registered.externalUrls).toEqual([]);
+  });
+
+  test.fails("editor requests refuse escapes, Git metadata and the wrong entry type (bug #5892)", async () => {
+    const { home, project, send } = hostPanel();
+    fs.writeFileSync(path.join(home, "private.txt"), "fixture");
+    fs.mkdirSync(path.join(project, ".git"));
+    fs.writeFileSync(path.join(project, ".git", "config"), "fixture");
+    fs.symlinkSync(home, path.join(project, "alias"));
+    for (const requested of ["../home/private.txt", "alias/private.txt", ".git/config", "src", "missing.txt"]) {
+      await expect(send({ type: "editor/open", root: project, path: requested })).rejects.toThrow("inside the workspace");
+    }
+    for (const dir of [home, path.join(project, "alias"), path.join(project, ".git"), path.join(project, "src", "a.ts")]) {
+      await expect(send({ type: "open/editor", dir })).rejects.toThrow("inside the workspace");
+    }
+    expect(registered.executions.filter(({ id }) => id === "vscode.open" || id === "revealInExplorer")).toEqual([]);
   });
 });
