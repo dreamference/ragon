@@ -362,7 +362,7 @@ def test_every_workflow_that_publishes_a_release_asks_the_gate():
     """The 0.9.12 promotion is older than the rule; the same file for another version is not."""
     publishes = re.compile(r"gh release (?:create|edit)(?![^\n]*--draft(?:\s|$))[^\n]*")
     open_paths = []
-    for path in sorted(WORKFLOWS.glob("*.yml")):
+    for path in sorted(WORKFLOWS.glob("*.y*ml")):
         for name, job in (_workflow(path.name).get("jobs") or {}).items():
             runs = [s.get("run", "") for s in job.get("steps", [])]
             publishing = [
