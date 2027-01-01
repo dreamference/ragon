@@ -509,6 +509,7 @@
 /.github/workflows/windows-node-folders.yml     @dreamference/quality
 /tests/test_windows_node_proof_workflow.py      @dreamference/quality
 /runs/4971.sh                                   @dreamference/quality
+/tests/test_run_script_4971.py                   @dreamference/quality
 /runs/4972.sh                                   @dreamference/quality
 /setup.py                                       @dreamference/release
 /pyproject.toml                                 @dreamference/release
