@@ -668,6 +668,7 @@ pub fn import_into_trust_store(pem: &str, node_id: &str) {
     let (pem, id, node) = (pem.to_string(), node_id.to_string(), node_id.to_string());
     let work = move || import_certificate(&pem, &id);
     at_most(TRUST_STORE_WAIT, std::thread::Builder::new(), work, move |why| {
+        let why = why.trim_end_matches('.');
         eprintln!("The certificate of {node} was not added to this account's trust store: {why}. A browser may warn about the node's page.");
     });
 }
@@ -1042,7 +1043,6 @@ mod bundle_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "bug #6582: the missing certutil notice ends with two full stops"]
     fn missing_certutil_notice_uses_one_full_stop() {
         const CHILD: &str = "RAGON_TEST_CERTUTIL_NOTICE_CHILD";
         if std::env::var_os(CHILD).is_some() {
@@ -1052,7 +1052,7 @@ mod bundle_tests {
 
         let home = tempfile::tempdir().unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "auth::pin::bundle_tests::missing_certutil_notice_uses_one_full_stop", "--ignored", "--nocapture"])
+            .args(["--exact", "auth::pin::bundle_tests::missing_certutil_notice_uses_one_full_stop", "--nocapture"])
             .env(CHILD, "1")
             .env("HOME", home.path())
             .env("PATH", home.path())
