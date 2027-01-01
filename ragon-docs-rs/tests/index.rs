@@ -3780,6 +3780,49 @@ fn add_and_reindex_do_not_report_an_index_that_never_starts() {
     assert!(!docs_dir.join("index.log").exists());
 }
 
+/// `remove` takes no index lock, so it can finish while a run waits for that lock. The waiting run
+/// then must not index the removed collection from the `docs.toml` it read before.
+#[test]
+fn a_run_that_waited_for_the_lock_does_not_index_a_removed_collection() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let docs_dir = ragon_docs::config::docs_dir();
+    std::fs::create_dir_all(&docs_dir).unwrap();
+    let lock = std::fs::File::create(docs_dir.join("index.lock")).unwrap();
+    lock.lock().unwrap();
+    for name in ["kept", "notes"] {
+        let folder = home.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(
+            folder.join("page.md"),
+            format!("# {name}\n\nAbout quartz.\n"),
+        )
+        .unwrap();
+        cli(&home, &["add", folder.to_str().unwrap(), "--name", name]);
+    }
+    let read_before = DocsToml::load().unwrap();
+    assert!(read_before.get("notes").is_some());
+
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let outcomes = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            let env = env(&host, &home, exe());
+            index::run_with_lock_wait(&env, &read_before, None, false, true)
+        });
+        cli(&home, &["remove", "notes"]);
+        drop(lock);
+        waiting.join().unwrap().unwrap()
+    });
+    assert!(
+        !ragon_docs::config::db_path("notes").exists(),
+        "the removed collection was indexed again: {outcomes:?}"
+    );
+    assert_eq!(outcomes, vec![("kept".to_string(), Outcome::Ok)]);
+}
+
 #[test]
 // The two commands are what is under test, and they are admitted against the host's memory.
 #[cfg(target_os = "linux")]
