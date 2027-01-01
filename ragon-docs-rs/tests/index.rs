@@ -1241,14 +1241,14 @@ fn scanned_pdf(picture: &image::GrayImage) -> Vec<u8> {
     let mut offsets = Vec::new();
     for (i, object) in objects.iter().enumerate() {
         offsets.push(out.len());
-        write!(out, "{} 0 obj\n", i + 1).unwrap();
+        writeln!(out, "{} 0 obj", i + 1).unwrap();
         out.extend_from_slice(object);
         out.extend_from_slice(b"\nendobj\n");
     }
     let xref = out.len();
     write!(out, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).unwrap();
     for offset in offsets {
-        write!(out, "{offset:010} 00000 n \n").unwrap();
+        writeln!(out, "{offset:010} 00000 n ").unwrap();
     }
     write!(
         out,
@@ -3610,6 +3610,7 @@ fn index_fixed(home: &Path, settings: &str, rebuild: bool) {
 }
 
 /// Asks `ready` until it holds, for at most `seconds`.
+#[cfg(target_os = "linux")]
 fn wait_for(what: &str, seconds: u64, mut ready: impl FnMut() -> bool) {
     let started = std::time::Instant::now();
     while !ready() {
@@ -3824,8 +3825,10 @@ fn the_index_worker_is_admitted_against_the_memory_the_test_gives_it() {
 }
 
 /// Kills the child when the test ends, however it ends.
+#[cfg(target_os = "linux")]
 struct Killed(Child);
 
+#[cfg(target_os = "linux")]
 impl Drop for Killed {
     fn drop(&mut self) {
         let _ = self.0.kill();
