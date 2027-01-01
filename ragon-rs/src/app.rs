@@ -1306,6 +1306,8 @@ mod tests {
         /// The primary's gate as the network search finds it.
         primary: Option<String>,
         slow_start: bool,
+        /// Whether the project says `on` from the search for the primary on.
+        closes: bool,
         searches: Requests,
         /// The text of each installer that ran.
         installs: std::sync::Mutex<Vec<String>>,
@@ -1330,6 +1332,7 @@ mod tests {
                 arch,
                 primary: None,
                 slow_start: false,
+                closes: false,
                 searches: Requests::default(),
                 installs: Default::default(),
             }
@@ -1387,6 +1390,7 @@ mod tests {
             find_app: &(dyn Fn() -> Option<PathBuf> + Sync),
         ) -> i32 {
             let (found, searches) = (self.primary.clone(), self.searches.clone());
+            let closes = self.closes.then(|| self.dir.path().join("test project/dreamference.toml"));
             let install = |installer: &Path, app: &Path| {
                 self.installs
                     .lock()
@@ -1405,6 +1409,9 @@ mod tests {
                 host: &|| None,
                 find_primary: Arc::new(move |_home, id| {
                     searches.lock().unwrap().push(id);
+                    if let Some(settings) = &closes {
+                        std::fs::write(settings, "ragon_airgapped = \"on\"\n").unwrap();
+                    }
                     let found = found.clone();
                     Box::pin(async move { Ok(found) })
                 }),
@@ -1670,6 +1677,40 @@ mod tests {
         crate::airgapped::note_launch_level(crate::airgapped::Level::On);
         let (argv, _) = handed_over(Some("root"), Some(Path::new("/w")), 0);
         assert_eq!(argv.contains(&FROM_SESSION.to_string()), !cfg!(target_os = "macos"));
+    }
+
+    /// #5092: an app that is refused after its primary was found was asked for once, and searched for once.
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_refused_after_the_search_keeps_its_one_search() {
+        let (pem, tls) = node_tls();
+        let (primary, asked) = node(Some(tls), release(PRIMARY_INSTALLERS)).await;
+        let (secondary, _) = node(None, vec![info("22222222-bbbb")]).await;
+        let mut machine = Machine::new("macos", "aarch64", true, &secondary);
+        machine.sign_in(&pem);
+        machine.primary = Some(primary);
+        machine.closes = true;
+        assert_eq!(machine.open(&[]).await, REFUSED);
+        assert_eq!(machine.searches(), [PRIMARY]);
+        assert!(!asked_for_an_installer(&asked), "{asked:?}");
+        machine.assert_nothing_opened();
+    }
+
+    /// #5092: whatever other programs do in the temporary folder, and without a pause.
+    #[cfg(unix)]
+    #[test]
+    fn a_busy_temporary_folder_keeps_no_app_from_its_installer() {
+        let temporary = std::env::temp_dir();
+        crate::quiet_folder::beside_a_busy_program(&temporary, || {
+            for case in [
+                "asks_all_that_decides_the_level_of_the_session",
+                "fresh_install_from_the_primary_opens_the_project",
+                "refused_after_the_search_keeps_its_one_search",
+            ] {
+                let name = format!("app::tests::desktop_installer_{case}");
+                crate::launcher_test_home::start(&name, &temporary, Duration::from_secs(120), false);
+            }
+        });
     }
 
     /// Another program's folder comes and goes in `folder` for a moment, as in the temporary folder of a
