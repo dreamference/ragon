@@ -289,6 +289,7 @@
 
 # Quality
 /tests/                                         @dreamference/quality
+/tests/test_benchmark_counters.py               @dreamference/benchmarks
 /tests/test_usage_limits_spec.py                 @dreamference/docs
 /tests/test_model_name_clients.py               @dreamference/quality
 /tests/test_cluster_authority_child.py          @dreamference/quality
