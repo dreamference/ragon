@@ -29,6 +29,9 @@ class _Docker:
         verb, target = command[1], command[-1]
         found = next((cid for cid, name in self.names.items() if target in (cid, name)), None)
         if verb == "ps":
+            if command[-2:] == ["--format", "{{.Names}}"]:
+                listed = "\n".join(name for cid, name in self.names.items() if cid in self.running)
+                return subprocess.CompletedProcess(command, 0, listed, "")
             key, wanted = target.split("=", 1)
             listed = "".join(
                 f"{cid[:12]}\n"

@@ -3659,8 +3659,7 @@ class VLLMServerManager:
             name != own and re.fullmatch(any_gate, name) for name in listed.stdout.split()
         )
 
-    @staticmethod
-    def _end_gate(port: int, end: Callable[[int], object]) -> None:
+    def _end_gate(self, port: int, end: Callable[[int], object]) -> None:
         """Takes the gate down with its engine: alone it would answer every request 502.
 
         Not on an advisor machine, where clients reach the half through it. The lock of the setup
@@ -3686,8 +3685,9 @@ class VLLMServerManager:
                 _say(f"🚦 The model gate on port {port} stays: the advisor is reached through it.")
                 return
             end(port)
-            ModelGate.stop_accounts()
-            ModelGate.stop_web()
+            if not self._another_gate_runs(port):
+                ModelGate.stop_accounts()
+                ModelGate.stop_web()
 
     def stop_server(
         self, port: int = DEFAULT_MODEL_PORT, *, container_id: str | None = None

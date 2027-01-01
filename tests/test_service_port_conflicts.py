@@ -771,19 +771,10 @@ class SharedUnitsStoppedError(AssertionError):
     """Ending a gate took down services that should still be available."""
 
 
-_shared_units_xfail = pytest.mark.xfail(
-    strict=True, raises=SharedUnitsStoppedError, reason="bug #7062"
-)
-
-
 @pytest.mark.parametrize("operation", ["stop", "remove"])
 @pytest.mark.parametrize(
     "docker_state",
-    [
-        pytest.param("another-gate", marks=_shared_units_xfail),
-        pytest.param("unknown", marks=_shared_units_xfail),
-        "last-gate",
-    ],
+    ["another-gate", "unknown", "last-gate"],
 )
 def test_explicit_gate_teardown_preserves_shared_units(monkeypatch, operation, docker_state):
     """Stop or remove the requested gate and keep shared services while another may be running."""
