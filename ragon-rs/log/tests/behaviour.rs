@@ -202,6 +202,56 @@ fn windows_rotation_blocked_rename_does_not_recompress_previous_log() {
     assert!(sink.pending_drop(4_100).is_none());
 }
 
+/// A program that opens the live log while the previous one is being compressed cannot stop the rotation
+/// any more, so the compression is not done for nothing (tracker #6601).
+#[cfg(windows)]
+#[test]
+fn windows_rotation_keeps_out_a_reader_that_comes_during_compression() {
+    use std::{fs, os::windows::fs::OpenOptionsExt, time::Instant};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("engine.log");
+    let previous = dir.path().join("engine.1.log");
+    let staged = dir.path().join("engine.rotation.tmp");
+    let mut sink = FileSink::new(dir.path(), "engine", Rotation { max_bytes: 8, ..Rotation::default() });
+    assert!(sink.write(Level::Info, "over the limit", 1_000));
+    // Large enough, and hard enough to compress, that the reader comes while it is being compressed.
+    let mut state = 1u32;
+    let noise: Vec<u8> = std::iter::repeat_with(|| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as u8
+    })
+    .take(48 << 20)
+    .collect();
+    fs::write(&previous, noise).unwrap();
+
+    let live = current.clone();
+    let reader = std::thread::spawn(move || {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !staged.exists() {
+            assert!(Instant::now() < end, "the previous log was never compressed");
+            std::thread::yield_now();
+        }
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(live);
+        let during = staged.exists();
+        // Kept until the rotation is over.
+        std::thread::sleep(Duration::from_secs(10));
+        (opened.is_ok(), during)
+    });
+    assert!(sink.write(Level::Info, "after rotation", 2_000));
+    let previous_now = fs::metadata(&previous).unwrap().len();
+    assert_eq!(reader.join().unwrap(), (false, true), "(the reader got in, it came during compression)");
+    assert_eq!(previous_now, "over the limit\n".len() as u64, "the live log was not rotated");
+    assert_eq!(fs::read_to_string(&current).unwrap(), "after rotation\n");
+    assert!(dir.path().join("engine.2.log.gz").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn rotation_write_failure_preserves_retained_archives() {

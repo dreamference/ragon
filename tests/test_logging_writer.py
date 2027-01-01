@@ -652,6 +652,79 @@ def test_rotation_archive_rename_failure_keeps_previous_log(tmp_path):
     sink.close()
 
 
+def test_a_live_log_that_cannot_be_moved_is_tried_once_a_second_and_loses_no_line(
+    tmp_path, monkeypatch
+):
+    """Tracker #6601: a handle that keeps the live log in place on Windows only delays the rotation."""
+    now = [EPOCH]
+    sink = LogFileSink(tmp_path, "held", max_bytes=8, clock=lambda: now[0])
+    previous = tmp_path / "held.1.log"
+    previous.write_bytes(b"previous\n")
+    tried, held = [], [True]
+    real_replace = Path.replace
+
+    def replace(self, target):
+        if self == sink.path:
+            tried.append(now[0])
+            if held[0]:
+                raise PermissionError(errno.EACCES, "a reader holds it")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    for line, step in (("first line", 0), ("same second", 0.5), ("next second", 0.5)):
+        now[0] += step
+        sink.write(line)
+    assert tried == [EPOCH, EPOCH + 1.0]
+    assert previous.read_bytes() == b"previous\n"
+    assert not (tmp_path / "held.rotation.pending").exists()
+
+    held[0] = False
+    now[0] += 1
+    sink.write("released")
+    assert previous.read_bytes() == b"first line\nsame second\nnext second\nreleased\n"
+    assert gzip.decompress((tmp_path / "held.2.log.gz").read_bytes()) == b"previous\n"
+    sink.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows keeps a file in place for a reader")
+@pytest.mark.parametrize("during", [False, True], ids=["before", "during"])
+def test_on_windows_a_reader_never_makes_the_previous_log_compressed_for_nothing(
+    tmp_path, monkeypatch, during
+):
+    """Tracker #6601: a reader without delete sharing, there before the rotation or during it."""
+    now = [EPOCH]
+    sink = LogFileSink(tmp_path, "held", max_bytes=8, clock=lambda: now[0])
+    previous = tmp_path / "held.1.log"
+    previous.write_bytes(b"previous\n")
+    sink.path.write_bytes(b"")
+    compressed, readers = [], []
+    real_open = gzip.open
+
+    def compress(*args, **kwargs):
+        compressed.append(now[0])
+        if during:
+            with pytest.raises(PermissionError):
+                readers.append(sink.path.open("rb"))  # Python opens without delete sharing
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(gzip, "open", compress)
+    if not during:
+        readers.append(sink.path.open("rb"))
+    sink.write("first line")
+    sink.write("second line")
+    if not during:
+        assert compressed == [] and previous.read_bytes() == b"previous\n"
+        readers.pop().close()
+        now[0] += 1
+        sink.write("released")
+        assert previous.read_bytes() == b"first line\nsecond line\nreleased\n"
+    else:
+        assert previous.read_bytes() == b"first line\n"
+    assert compressed == [now[0]]
+    assert not readers
+    sink.close()
+
+
 def test_log_file_rotate_reopens_when_the_lock_is_held_elsewhere(tmp_path, monkeypatch):
     import dreamference.config.log_file_sink as sink_module
 
