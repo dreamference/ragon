@@ -490,6 +490,18 @@ def test_the_crates_that_embed_the_app_server_raise_the_layout_depth():
         assert '+#![recursion_limit = "256"]' in part.splitlines()
 
 
+@pytest.mark.xfail(strict=True, reason="issue #5567: only patch sizes are checked")
+@pytest.mark.parametrize("filename", ["9900-count-probe.patch", "notes.diff", "extra.patch", "README"])
+def test_codex_patches_rejects_unexpected_files(tmp_path, monkeypatch, filename):
+    patch_dir = tmp_path / "codex-patches"
+    shutil.copytree(builder_module.CODEX_PATCH_DIR, patch_dir)
+    (patch_dir / filename).write_text("extra\n", encoding="utf-8")
+    monkeypatch.setattr(builder_module, "CODEX_PATCH_DIR", str(patch_dir))
+
+    with pytest.raises(AssertionError, match="patch count|unexpected file"):
+        test_the_patches_stay_small()
+
+
 def test_the_patches_stay_small():
     # Anything bigger than a hook or a one-line string belongs in ragon-rs/, which Cargo compiles
     # into the same binary; the patches are only the places Codex has to call it or say "Ragon".
