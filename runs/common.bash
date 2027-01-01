@@ -20,6 +20,10 @@ start_run() {
     absolute_fixture=$(cd "$fixture" && pwd -P) || return 1
     fixture=$absolute_fixture
     export CI=1 GIT_TERMINAL_PROMPT=0 TMPDIR="$fixture"
+    # A server started by an inherited sccache wrapper could outlive this temporary directory.
+    case ${RUSTC_WRAPPER:-} in
+        sccache|*/sccache|sccache.exe|*/sccache.exe) export RUSTC_WRAPPER= ;;
+    esac
 }
 
 # Read only the leading comments of the entry script. Bash 3.2 has no mapfile.

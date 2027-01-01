@@ -79,7 +79,6 @@ def test_export_codex_uses_its_own_checkout_when_source_is_linked(tmp_path: Path
     os.name == "nt" or shutil.which("bash") is None,
     reason="the shared run fixture needs Bash",
 )
-@pytest.mark.xfail(strict=True, reason="bug #5175: sccache inherits the disposable TMPDIR")
 def test_run_fixture_does_not_inherit_the_sccache_wrapper(tmp_path: Path) -> None:
     completed = subprocess.run(
         ["bash", str(COMMON.with_name("5175.sh"))],
