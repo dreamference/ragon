@@ -12,7 +12,7 @@
 //! environment that a node reads, so the machine's own node and settings decide nothing here.
 
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
@@ -288,6 +288,32 @@ impl Answer {
     }
 }
 
+/// A local server shows the sign-in form on the default accounts-enabled platforms.
+fn assert_local_page(node: &Node, page: &Answer) {
+    let (status, body) = if cfg!(target_os = "macos") {
+        (403, "this Mac keeps no accounts")
+    } else {
+        (401, "<html")
+    };
+    assert_eq!(page.status, status, "{}\n{}", page.body, node.output());
+    assert!(page.body.contains(body), "{}", page.body);
+}
+
+/// Local open follows the same accounts policy as the page.
+fn assert_local_open(node: &Node, pages: &str, accounts_configured: bool) {
+    let (code, out, err) = node.run("open --print-url", pages);
+    if cfg!(target_os = "macos") && !accounts_configured {
+        assert_eq!(code, 1, "{out}{err}");
+        assert!(err.contains("this Mac keeps no accounts"), "{out}{err}");
+        assert!(
+            !out.split_whitespace().any(|word| word.starts_with("http://") || word.starts_with("https://")),
+            "{out}{err}"
+        );
+    } else {
+        assert!(code == 0 && out.contains(&format!("{}:{}", Ipv4Addr::LOCALHOST, node.port)), "{out}{err}");
+    }
+}
+
 /// What pairing leaves on a node: the primary it follows and the cluster's certificate.
 fn pair(home: &Path) {
     let settings = home.join(".config/dreamference");
@@ -370,11 +396,9 @@ fn only_the_primary_serves_the_web_ui_and_the_other_node_sends_browsers_there() 
     let pages = format!("{PRIMARY_ID}={primary_url}");
     secondary.serve(&pages);
 
-    // The primary serves the page and answers.
+    // The primary handles its own page and API.
     let page = request(primary.port, "GET", "/");
-    // Signed out, the root is the sign-in page, which answers 401 with its HTML.
-    assert_eq!(page.status, 401, "{}", primary.output());
-    assert!(page.body.contains("<html") || page.body.contains("<!DOCTYPE") || page.body.contains("<!doctype"), "{}", page.body);
+    assert_local_page(&primary, &page);
     assert_eq!(request(primary.port, "GET", "/healthz").status, 401, "the primary's API asks for a credential");
 
     // The secondary says once where the web UI is.
@@ -382,8 +406,7 @@ fn only_the_primary_serves_the_web_ui_and_the_other_node_sends_browsers_there() 
     assert!(said.contains("This node is not the primary") && said.contains("node-7c1e0c7a") && said.contains(&format!("{primary_url}/")), "{said}");
     assert!(!said.contains("Ragon web server on"), "the secondary started no page server\n{said}");
 
-    // Every request to the secondary is sent on to the same path on the primary, and that lands on
-    // the primary's page.
+    // A browser request to the secondary is sent on to the same path on the primary.
     let sent = request(secondary.port, "GET", "/?code=12345678");
     assert_eq!(sent.status, 307, "{}", sent.body);
     assert_eq!(sent.header("location"), Some(format!("{primary_url}/").as_str()), "the query (a one-time code) is not passed on");
@@ -421,9 +444,8 @@ fn only_the_primary_serves_the_web_ui_and_the_other_node_sends_browsers_there() 
     assert!(code == 0 && out.contains(&format!("{primary_url}/")) && !out.contains("/pair"), "{out}{err}");
     let (code, out, _) = secondary.run("status", &pages);
     assert!(code == 0 && out.contains("node-7c1e0c7a"), "{out}");
-    // On the primary, `open` is its own one-time link, as before.
-    let (code, out, err) = primary.run("open --print-url", &pages);
-    assert!(code == 0 && out.contains(&format!("127.0.0.1:{}", primary.port)), "{out}{err}");
+    // The primary issues its own one-time link when accounts are available.
+    assert_local_open(&primary, &pages, false);
     drop((primary, secondary));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -685,7 +707,7 @@ fn a_single_node_retries_when_its_port_is_taken() {
     node.serve("");
 
     assert_ne!(node.port, taken_port);
-    assert_eq!(request(node.port, "GET", "/").status, 401);
+    assert_local_page(&node, &request(node.port, "GET", "/"));
     drop(occupied);
 }
 
@@ -697,10 +719,19 @@ fn a_single_node_serves_its_own_page_as_before() {
         let mut single = Node::new(&dir, name, advertise);
         single.serve(&format!("{PRIMARY_ID}=http://127.0.0.1:9"));
         assert!(single.output().contains("Ragon web server on"), "{}", single.output());
-        assert_eq!(request(single.port, "GET", "/").status, 401, "{name}: the sign-in page");
+        assert_local_page(&single, &request(single.port, "GET", "/"));
         assert_eq!(request(single.port, "GET", "/healthz").status, 401, "{name}");
-        let (code, out, err) = single.run("open --print-url", "");
-        assert!(code == 0 && out.contains(&format!("127.0.0.1:{}", single.port)), "{name}: {out}{err}");
+        assert_local_open(&single, "", false);
+    }
+    if cfg!(target_os = "macos") {
+        let accounts = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut single = Node::new(&dir, "named-accounts", None);
+        single.given.push(("RAGON_ACCOUNTS_URL".into(), format!("http://{}", accounts.local_addr().unwrap())));
+        single.serve("");
+        let page = request(single.port, "GET", "/");
+        assert_eq!(page.status, 401, "{}", page.body);
+        assert!(page.body.contains("<html"), "{}", page.body);
+        assert_local_open(&single, "", true);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -739,8 +770,7 @@ fn an_unpaired_node_serves_nothing_and_says_how_to_pair_until_it_is_paired() {
     assert_eq!(request(node.port, "GET", "/api/automations").status, 401, "the primary's work reaches its API again");
     for own in [r#"{"unpaired": true, "auth": "primary"}"#, r#"{"advertise": true}"#] {
         std::fs::write(&settings, own).unwrap();
-        let page = request(node.port, "GET", "/");
-        assert!(page.status == 401 && page.body.contains("<html"), "{own}: {} {}", page.status, page.body);
+        assert_local_page(&node, &request(node.port, "GET", "/"));
     }
     drop(node);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1037,7 +1067,7 @@ fn a_node_that_its_service_paired_is_closed_too() {
     std::fs::create_dir_all(&folder).unwrap();
     node.node_dir = Some(dir.clone());
     node.serve("");
-    let open = |node: &Node| assert_eq!(request(node.port, "GET", "/").status, 401, "it shows its sign-in page");
+    let open = |node: &Node| assert_local_page(node, &request(node.port, "GET", "/"));
     open(&node);
     std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
     open(&node);
@@ -1085,7 +1115,6 @@ fn a_server_goes_by_the_pairing_of_the_service_that_started_it() {
     use ragon_supervisor::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
     let dir = scratch("two-services");
     let policy = Policy::parse(include_str!("../../supervisor/sidecars/policy.json"), "policy").unwrap();
-    let mut wrong = Vec::new();
     for (case, paired) in ["node", "two"].into_iter().enumerate() {
         let root = dir.join(format!("root-{case}"));
         let state = root.join(paired);
@@ -1106,14 +1135,16 @@ fn a_server_goes_by_the_pairing_of_the_service_that_started_it() {
                 let mut node = Node::new(&dir, &format!("web-{case}-{service}-{}", data_root == &root), None);
                 node.given = ragon_supervisor::sidecar_run::base_env(&plan.unwrap());
                 node.serve("");
-                let status = request(node.port, "GET", "/").status;
-                if status != if service == paired { 403 } else { 401 } {
-                    wrong.push(format!("{paired} is paired, {service} started it in {data_root:?}: {status}"));
+                let page = request(node.port, "GET", "/");
+                if service == paired {
+                    assert_eq!(page.status, 403, "{paired} is paired, {service} started it in {data_root:?}: {}", page.body);
+                    assert!(page.body.contains("primary_only"), "{}", page.body);
+                } else {
+                    assert_local_page(&node, &page);
                 }
             }
         }
     }
-    assert!(wrong.is_empty(), "{wrong:#?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1303,7 +1334,7 @@ fn a_real_node_sends_browsers_to_the_primary_and_refuses_programs() {
     let mut later = Node::new(&dir, "later", Some(r#"{"advertise": true}"#));
     node.serve(&pages);
     later.serve(&pages);
-    assert_eq!(request(later.port, "GET", "/").status, 401, "a single box shows its sign-in page");
+    assert_local_page(&later, &request(later.port, "GET", "/"));
     pair(&later.home);
 
     for node in [&node, &later] {
@@ -1321,8 +1352,7 @@ fn a_real_node_sends_browsers_to_the_primary_and_refuses_programs() {
 
         // Out of the cluster again: it serves its own page, without a restart.
         std::fs::write(node.home.join(".config/dreamference/node-advertise.json"), r#"{"advertise": true}"#).unwrap();
-        let page = request_with(node.port, "GET", "/", &format!("Accept: {PAGE}\r\n"));
-        assert!(page.status == 401 && page.body.contains("<html"), "{}: {}", page.status, page.body);
+        assert_local_page(node, &request_with(node.port, "GET", "/", &format!("Accept: {PAGE}\r\n")));
     }
     drop((node, later));
     let _ = std::fs::remove_dir_all(&dir);
