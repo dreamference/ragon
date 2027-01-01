@@ -655,6 +655,22 @@ def test_an_earlier_runs_e11_is_not_this_runs_pass(tmp_path: Path) -> None:
     assert "[FAIL] E11:" in done.stdout
 
 
+@pytest.mark.parametrize(
+    ("said", "counts"),
+    [("", False), ("VERSION=1.2.2\n", False), ("note: 1.2.3\n", False), ("VERSION=1.2.3\n", True)],
+)
+def test_a_persons_e11_counts_for_the_version_it_names(
+    tmp_path: Path, said: str, counts: bool
+) -> None:
+    """Tracker #6867: a file with only RESULT=pass is of any earlier build."""
+    env, _, evidence = _fake(tmp_path)
+    (evidence / "E11.env").write_text(f"RESULT=pass\n{said}", encoding="utf-8")
+    env |= {"AUTH_E2E_REQUIRE_E11": "1", "AUTH_E2E_RELEASE_VERSION": "1.2.3"}
+    done = _gate(tmp_path, "--evidence", str(evidence), env=env)
+    assert done.returncode == (0 if counts else 1), done.stdout + done.stderr
+    assert ("[pass] E11:" if counts else "[FAIL] E11:") in done.stdout
+
+
 def test_a_required_e11_that_was_not_run_fails_the_gate(tmp_path: Path) -> None:
     env, _, evidence = _fake(tmp_path)
     (evidence / "E11.env").unlink()
