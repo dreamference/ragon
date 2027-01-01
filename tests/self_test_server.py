@@ -4,10 +4,17 @@ The second form of specs/DREAMFERENCE_RAGON_CHAT.md, ST-L: the same program over
 so that nobody else can connect to it, with an empty home `self-test/<run id>`. All that it writes
 goes there, and the folder goes with the run. The ticket is its only credential. It is handed over in
 the environment and is in no file. `tests/test_self_test_gate.py` holds what this rests on.
+
+`self-test/self-test.sqlite3` records the runs (ST-30). A run is in it before its folder is made, with
+a lease that only its living program renews (ST-26). So a start knows from the record alone which
+runs are over, and which folders are theirs (ST-32).
 """
 
 import shutil
-from collections.abc import Iterable, Iterator
+import sqlite3
+import threading
+import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -30,22 +37,66 @@ SETTINGS = (
 )
 
 
-def clear(home: Path, ended: Iterable[str]) -> None:
-    """Removes the folders of these runs: real folders directly in `self-test/`, and no others."""
-    for run_id in ended:
+LEASE_S, RENEW_S = 90, 30
+
+
+@contextmanager
+def record(home: Path) -> Iterator[sqlite3.Connection]:
+    """The record of the runs, for one writer at a time; an exception undoes what was written."""
+    runs = home / "self-test"
+    runs.mkdir(mode=0o700, exist_ok=True)
+    if runs.is_symlink():
+        raise NotADirectoryError(f"{runs} is a link")
+    db = sqlite3.connect(runs / "self-test.sqlite3", timeout=30, isolation_level=None)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, lease_until REAL)")
+        yield db
+        db.execute("COMMIT")
+    finally:
+        db.close()
+
+
+def clear(home: Path, db: sqlite3.Connection) -> None:
+    """Removes the folders of the runs that are over: real folders directly in `self-test/`."""
+    over = db.execute("SELECT id FROM runs WHERE lease_until <= ?", (time.time(),)).fetchall()
+    for (run_id,) in over:
         folder = home / "self-test" / run_id
         if folder.name == run_id and folder.is_dir() and not folder.is_symlink():
             shutil.rmtree(folder)
 
 
-@contextmanager
-def isolated(
-    ragon: Path, home: Path, run_id: str, host: str, ticket: str, ended: Iterable[str] = ()
-) -> Iterator[AppServer]:
-    """The app-server of a run. It first clears after runs that have `ended` without doing so."""
-    clear(home, ended)
+def claim(home: Path, run_id: str) -> Path:
+    """Clears after the runs that are over, and makes the folder of this one."""
     folder = home / "self-test" / run_id
-    folder.mkdir(mode=0o700)
+    with record(home) as db:
+        clear(home, db)
+        db.execute("INSERT INTO runs VALUES (?, ?)", (run_id, time.time() + LEASE_S))
+    try:
+        folder.mkdir(mode=0o700)
+    except OSError:
+        # Whatever is there is not this run's, so the record must not say so.
+        with record(home) as db:
+            db.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+        raise
+    return folder
+
+
+def renew(home: Path, run_id: str, is_over: threading.Event) -> None:
+    """Renews the lease until the run is over. A lost lease stays lost."""
+    while not is_over.wait(RENEW_S):
+        now = time.time()
+        with record(home) as db:
+            db.execute(
+                "UPDATE runs SET lease_until = ? WHERE id = ? AND lease_until > ?",
+                (now + LEASE_S, run_id, now),
+            )
+
+
+@contextmanager
+def isolated(ragon: Path, home: Path, run_id: str, host: str, ticket: str) -> Iterator[AppServer]:
+    """The app-server of a run. Its folder goes with it, however the run ends."""
+    folder = claim(home, run_id)
     env = {
         "PATH": "/usr/bin:/bin",
         "NO_COLOR": "1",
@@ -60,7 +111,22 @@ def isolated(
         TICKET_ENV: f"Bearer {ticket}",
     }
     settings = [part for setting in SETTINGS for part in ("-c", setting)]
-    with AppServer(ragon, folder, env, *settings) as server:
-        yield server
-    # Not when the block raises: that stands for the end of the program that started the run.
-    clear(home, [run_id])
+    is_over = threading.Event()
+    renewing = threading.Thread(target=renew, args=(home, run_id, is_over), daemon=True)
+    renewing.start()
+    try:
+        server = AppServer(ragon, folder, env, *settings)
+        try:
+            with server:
+                yield server
+        finally:
+            # A server that failed to start, or to stop, could still write into the folder.
+            server.proc.kill()
+            server.proc.wait()
+    finally:
+        is_over.set()
+        renewing.join()
+        with record(home) as db:
+            db.execute("UPDATE runs SET lease_until = 0 WHERE id = ?", (run_id,))
+        with record(home) as db:
+            clear(home, db)
