@@ -15,9 +15,11 @@ import json
 import ssl
 import struct
 import sys
+import tempfile
 import urllib.request
 from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from queue import Queue
 from threading import Condition, Event, Lock, Thread
 
@@ -46,6 +48,8 @@ class Internet:
         self.env = {}
 
     def __enter__(self):
+        # A Unix socket's path has room for about 100 bytes, which pytest's folder may fill alone.
+        self.sockets = tempfile.TemporaryDirectory(prefix="ragon-", dir="/tmp")
         self.loop = asyncio.new_event_loop()
         server = self.loop.run_until_complete(asyncio.start_server(self.connect, "127.0.0.1", 0))
         self.env = {
@@ -61,6 +65,7 @@ class Internet:
         asyncio.run_coroutine_threadsafe(self.hang_up(), self.loop).result(10)
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join()
+        self.sockets.cleanup()
 
     async def hang_up(self):
         """Ends every open connection."""
@@ -85,8 +90,9 @@ class Internet:
                 reader, writer, asyncio.open_connection("127.0.0.1", self.hosts[host])
             )
 
-    def socket(self, path, port, *, tls=False):
-        """A Unix socket at `path` that leads to `port`; with `tls` its clients speak TLS."""
+    def socket(self, port, *, tls=False):
+        """The path of a new Unix socket that leads to `port`; with `tls` its clients speak TLS."""
+        path = Path(self.sockets.name) / str(port)
         context = self.tls if tls else None
 
         async def client(reader, writer):
@@ -94,6 +100,7 @@ class Internet:
 
         started = asyncio.start_unix_server(client, path, ssl=context)
         asyncio.run_coroutine_threadsafe(started, self.loop).result(10)
+        return path
 
 
 def walled_ragon(folder, ragon, internet, host, ports):
@@ -102,10 +109,8 @@ def walled_ragon(folder, ragon, internet, host, ports):
     Needs `bwrap`, as the product's own sandbox does.
     """
     folder.mkdir()
-    doors = {443: folder / "443"} | {port: folder / str(port) for port in ports}
-    internet.socket(doors[443], internet.hosts[host], tls=True)
-    for port in ports:
-        internet.socket(doors[port], port)
+    doors = {port: internet.socket(port) for port in ports}
+    doors[443] = internet.socket(internet.hosts[host], tls=True)
     names = folder / "hosts"
     names.write_text(f"127.0.0.1 localhost {host}\n")
     inside = [
