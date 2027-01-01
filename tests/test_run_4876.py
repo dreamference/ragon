@@ -33,7 +33,7 @@ MODELS = {
     "/v1/embeddings": "Snowflake/snowflake-arctic-embed-m-v2.0",
     "/v1/audio/transcriptions": "Systran/faster-whisper-small",
 }
-CONFIG = '[features]\nclaude_api = false\nother = true\n\n[ui]\nname = "kept"\n'
+CONFIG = '[features]\nclaude_api = true\nother = true\n\n[ui]\nname = "kept"\n'
 
 
 def spoken(seconds=4):
@@ -113,7 +113,7 @@ class StandIn:
         self.admin = folder / "ragon-admin"
         self.admin.write_text(
             f'#!/bin/sh\necho "$*" >> "{self.calls}"\n'
-            f'case "$*" in\n"server start") cat "{self.config}" >> "{self.calls}" ;;\n'
+            f'case "$*" in\n'
             f'"node user key "*) cat "{folder}/lines" ;;\nesac\n',
             encoding="utf-8",
         )
@@ -132,10 +132,8 @@ class StandIn:
         assert KEY not in ran.stdout + ran.stderr
         # Whatever came out, the node is as it was.
         assert self.config.read_text(encoding="utf-8") == CONFIG
-        verbs = [
-            c.split()[2] for c in self.calls.read_text().splitlines() if c.startswith("node user")
-        ]
-        assert verbs == ["add", "key", "remove"]
+        commands = [c.split()[:3] for c in self.calls.read_text().splitlines()]
+        assert commands == [["node", "user", verb] for verb in ("add", "key", "remove")]
         return ran.returncode, ran.stdout
 
 
@@ -149,10 +147,7 @@ def node(tmp_path, monkeypatch):
 
 def test_a_node_whose_services_answer_passes(node):
     code, said = node.run()
-    assert (code, said.count("ok: "), "RED" in said) == (0, 7, False), said
-    started = node.calls.read_text()
-    assert "claude_api = true" in started and "claude_api = false" not in started
-    assert 'other = true\n\n[ui]\nname = "kept"' in started
+    assert (code, said.count("ok: "), "RED" in said) == (0, 6, False), said
 
 
 @pytest.mark.parametrize("path", ["/v1/embeddings", "/v1/audio/speech"])

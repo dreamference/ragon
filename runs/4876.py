@@ -17,7 +17,6 @@ import ssl
 import subprocess
 import sys
 import time
-import tomllib
 import urllib.request
 import wave
 from pathlib import Path
@@ -36,7 +35,6 @@ TEXTS = [
     "On the warm sofa the cat sleeps.",
     "Quarterly tax forms are due in April.",
 ]
-SERVER_START_S = 1800
 
 
 class Red(Exception):
@@ -46,38 +44,6 @@ class Red(Exception):
 def need(right, why):
     if not right:
         raise Red(why)
-
-
-def switched_on(text):
-    """The configuration with `[features] claude_api = true`, everything else as it is."""
-    kept = re.sub(r"(?m)^[ \t]*claude_api[ \t]*=.*\n?", "", text)
-    line = "claude_api = true\n"
-    table = re.search(r"(?m)^[ \t]*\[features\][^\n]*(\n|\Z)", kept)
-    if table:
-        head = kept[: table.end()]
-        new = head + ("" if head.endswith("\n") else "\n") + line + kept[table.end() :]
-    else:
-        new = kept + ("" if not kept or kept.endswith("\n") else "\n") + "\n[features]\n" + line
-    before, after = tomllib.loads(text), tomllib.loads(new)
-    before.setdefault("features", {})["claude_api"] = True
-    need(after == before, "the switch cannot be added to this configuration")
-    return new
-
-
-@contextlib.contextmanager
-def switch(config):
-    """The switch is on inside; the file is as it was afterwards."""
-    kept = config.read_bytes() if config.exists() else None
-    new = switched_on((kept or b"").decode())
-    config.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        config.write_text(new, encoding="utf-8")
-        yield
-    finally:
-        if kept is None:
-            config.unlink(missing_ok=True)
-        else:
-            config.write_bytes(kept)
 
 
 class Admin:
@@ -92,7 +58,7 @@ class Admin:
             text=True,
             timeout=timeout,
         )
-        said = re.sub(r"sk-ragon-\S+", "[key]", (ran.stdout + ran.stderr)[-600:])
+        said = re.sub(r"sk-ragon-\S+", "[key]", ran.stdout + ran.stderr)[-600:]
         need(ran.returncode == 0, f"ragon-admin {' '.join(words)}: exit {ran.returncode}: {said}")
         return ran.stdout
 
@@ -235,19 +201,15 @@ def main():
     )
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # so that everything is put back
-    config = Path.home() / ".config" / "dreamference" / "config.toml"
     admin = Admin(args.admin)
     try:
-        with switch(config):
-            admin.run("server", "start", timeout=SERVER_START_S)
-            print("ok: the node started with the switch on", flush=True)
-            with admin.account() as lines:
-                url, key, authority = address(lines, args.work)
-                os.environ["SSL_CERT_FILE"] = str(authority)
-                services = Services(url, key, args.ready)
-                # Speech first: speech to text hears what it said.
-                right = [checked(name, services.right, name) for name in MODELS]
-                right += [checked(f"{n}, wrong key", services.wrong_key, n) for n in MODELS]
+        with admin.account() as lines:
+            url, key, authority = address(lines, args.work)
+            os.environ["SSL_CERT_FILE"] = str(authority)
+            services = Services(url, key, args.ready)
+            # Speech first: speech to text hears what it said.
+            right = [checked(name, services.right, name) for name in MODELS]
+            right += [checked(f"{n}, wrong key", services.wrong_key, n) for n in MODELS]
     except (Red, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"RED: {error}", flush=True)
         return 1

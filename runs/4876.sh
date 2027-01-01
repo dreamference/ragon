@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # est_minutes=20 needs=model,clean-install platform=spark,mac scope=shared kit=none tools=python3.11
 # Embeddings, speech to text and text to speech on an installed node's own HTTPS address, with the key of an account (#4876).
-# Run it on a node with a model. It switches claude_api on, starts the node with `ragon-admin server start`, makes an
-# account and a key of its own and makes one call per service with the released OpenAI SDK. The account and the switch are
-# put back at the end; the services stay until the node's next start.
+# The run planner supplies a running, installed node with a model and claude_api enabled.
+# The probe creates and removes its own account and key and uses the released OpenAI SDK.
 # It fails on a Mac until Ragon has an embedding and a text-to-speech service there. The speed of the main model beside the
 # services is not measured. RUN_RAGON_ADMIN names another ragon-admin than the installed one.
 set -euo pipefail
