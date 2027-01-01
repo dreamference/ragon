@@ -394,11 +394,6 @@ ca_open() {
     work=$(mktemp -d "$PWD/work.XXXXXX")
     [ ! -d import.due ] || ca_import_finish
     install -d -m 0700 -o root -g root issued
-    # Without its database the authority would forget what it revoked.
-    [ -e index.txt ] || [ ! -e ca.pem ] \
-        || die "the authority's database is missing; restore @CLUSTER_CA_DIR@ from the backup"
-    [ -e index.txt ] || : > index.txt
-    [ -s crlnumber ] || echo 01 > crlnumber
     cat > "$work/conf" << 'RAGON_CA_END'
 [ca]
 default_ca = cluster
@@ -453,37 +448,78 @@ ca_crl() {
     cp "$work/crl.pem" crl.new
     mv -f crl.new crl.pem
 }
+ca_fits() {
+    # Whether the key in folder $1 is the one of the certificate beside it.
+    public=$(openssl pkey -in "$1/ca.key" -pubout 2> /dev/null) && [ -n "$public" ] \
+        && [ "$public" = "$(openssl x509 -in "$1/ca.pem" -pubkey -noout 2> /dev/null)" ]
+}
+ca_index_lost() {
+    # openssl writes index.txt.attr with the first row, and no row is ever taken out.
+    [ ! -e index.txt ] || { [ ! -s index.txt ] && [ -e index.txt.attr ]; }
+}
+ca_number() {
+    # A node refuses a list with a lower number than its own, and some may have been made after
+    # $1 was written down. They were fewer than one a second, so the time is above them all.
+    number=$1
+    case "$number" in "" | *[!0-9A-Fa-f]*) number=0 ;; esac
+    [ ${#number} -le 12 ] || die "refused: the authority in this backup is damaged"
+    number=$((0x$number + 1))
+    now=$(date +%s)
+    [ "$number" -gt "$now" ] || number=$now
+    number=$(printf '%X' "$number")
+    [ $((${#number} % 2)) -eq 0 ] || number=0$number
+    printf '%s\n' "$number"
+}
 ca_init() {
-    if [ ! -s ca.key ]; then
-        # Certificates without their key are never replaced in silence: every node would be cut off.
-        [ ! -e ca.pem ] || die "the authority's key is missing; restore @CLUSTER_CA_DIR@ from the backup"
-        ca_openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/ca.key"
-        cp "$work/ca.key" key.new
-        mv -f key.new ca.key
+    key=ca.key
+    if [ -s index.txt ] || [ -n "$(ls -d ca.key ca.pem ca.copied crl.pem index.txt.attr issued/* 2> /dev/null)" ]; then
+        # An authority that lost a part is never replaced in silence, which would cut off every
+        # node, nor issued again: what is lost may be what says that it must not be.
+        [ -s ca.key ] || die "the authority's key is missing; restore @CLUSTER_CA_DIR@ from the backup"
+        [ -s ca.pem ] \
+            || die "the authority's certificate is missing; restore @CLUSTER_CA_DIR@ from the backup"
+        ca_fits . || die "the authority's key and certificate are damaged or do not belong together;" \
+            "restore @CLUSTER_CA_DIR@ from the backup"
+        # Without its database the authority would forget what it revoked.
+        ! ca_index_lost \
+            || die "the authority's database is missing; restore @CLUSTER_CA_DIR@ from the backup"
+        [ -s crlnumber ] || { ca_number 0 > number.new && mv -f number.new crlnumber; }
+    else
+        key=$work/ca.key
+        ca_openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$key"
+        : > index.txt
+        echo 01 > crlnumber
     fi
     # Issued again with the same key and name while it still outlives every certificate it signs,
     # so what it signed stays valid. Not when its key was copied: root says so with the file
     # ca.copied (`sudo touch @CLUSTER_CA_DIR@/ca.copied`), and a new authority is then a person's.
-    if [ -e ca.copied ] && [ -s ca.pem ]; then
+    if [ -e ca.copied ]; then
         ! ca_due x509 ca.pem -startdate -enddate '0 days' \
             || die "the authority has ended, or is not valid yet, and is not issued again: its key is marked as copied"
         ! ca_due x509 ca.pem -startdate -enddate '1000 days' \
             || echo "ragon-node-root: the authority ends soon and is not issued again: its key is marked as copied" >&2
     elif ca_due x509 ca.pem -startdate -enddate '1000 days'; then
-        id=$(openssl pkey -in ca.key -pubout -outform DER | sha256sum | cut -c1-16)
+        id=$(openssl pkey -in "$key" -pubout -outform DER | sha256sum | cut -c1-16)
         # `req -x509` cannot set the start, so the authority signs its own request, with a
         # throwaway database: its own certificate is not one of those it can revoke.
-        ca_openssl req -new -key ca.key -sha256 -config "$work/conf" \
+        ca_openssl req -new -key "$key" -sha256 -config "$work/conf" \
             -subj "/O=ragon-cluster/CN=Ragon cluster $id" -out "$work/ca.csr"
         : > "$work/index.txt"
         sed -e "s|^database = .*|database = $work/index.txt|" \
             -e "s|^new_certs_dir = .*|new_certs_dir = $work|" "$work/conf" > "$work/self.conf"
-        ca_openssl ca -selfsign -batch -notext -config "$work/self.conf" -keyfile ca.key \
+        ca_openssl ca -selfsign -batch -notext -config "$work/self.conf" -keyfile "$key" \
             -in "$work/ca.csr" -extensions authority -out "$work/ca.pem" \
             -startdate "$(date -u -d '1 day ago' +%Y%m%d%H%M%SZ)" \
             -enddate "$(date -u -d '30 years' +%Y%m%d%H%M%SZ)"
-        cp "$work/ca.pem" ca.new
-        mv -f ca.new ca.pem
+        if [ "$key" = ca.key ]; then
+            cp "$work/ca.pem" ca.new
+            sync ca.new
+            mv -f ca.new ca.pem
+        else
+            mkdir "$work/made"
+            cp "$key" "$work/ca.pem" "$work/made/"
+            ca_place "$work/made"
+        fi
     fi
     # Long before its end, also when nobody was removed: past it every connection is refused.
     ! ca_due crl crl.pem -lastupdate -nextupdate '1000 days' || ca_crl
@@ -513,7 +549,10 @@ ca_backup_key() {
 ca_export() {
     [ -s backup.pem ] || die "no backup passphrase is set for the authority"
     # The list is one the restored authority replaces; the names are those ca_unseal takes.
-    tar -cf "$work/authority.tar" ca.key ca.pem index.txt crlnumber backup.pem issued
+    # The mark goes with the key. Only when it is set: an earlier helper does not know the name
+    # and refuses such a backup, where it would otherwise issue a copied authority again.
+    tar -cf "$work/authority.tar" ca.key ca.pem index.txt crlnumber backup.pem issued \
+        $([ ! -e ca.copied ] || echo ca.copied)
     ca_openssl cms -encrypt -binary -aes-256-gcm -outform PEM -in "$work/authority.tar" \
         -out "$work/sealed" backup.pem
 }
@@ -530,56 +569,101 @@ ca_unseal() {
         || die "refused: the authority in this backup is damaged"
     tar -tf "$work/authority.tar" > "$work/names"
     ! grep -qv '^[-d]' "$work/list" || die "refused: the authority in this backup is damaged"
-    ! grep -Eqv '^(ca\.key|ca\.pem|index\.txt|crlnumber|backup\.pem|issued/([0-9A-F]+\.pem)?)$' \
+    ! grep -Eqv '^(ca\.key|ca\.pem|index\.txt|crlnumber|backup\.pem|ca\.copied|issued/([0-9A-F]+\.pem)?)$' \
         "$work/names" || die "refused: the authority in this backup is damaged"
     mkdir "$work/found"
     tar -xf "$work/authority.tar" -C "$work/found" --no-same-owner --no-same-permissions
     for name in ca.key ca.pem index.txt crlnumber backup.pem; do
         [ -f "$work/found/$name" ] || die "refused: the authority in this backup is damaged"
     done
-    public=$(openssl pkey -in "$work/found/ca.key" -pubout 2> /dev/null) && [ -n "$public" ] \
-        && [ "$public" = "$(openssl x509 -in "$work/found/ca.pem" -pubkey -noout 2> /dev/null)" ] \
-        || die "refused: the authority in this backup is damaged"
+    ca_check "$work/found"
+    # Whose state is here: by its key, or by its certificate when the key is lost.
+    mine=$(openssl pkey -in ca.key -pubout 2> /dev/null \
+        || openssl x509 -in ca.pem -pubkey -noout 2> /dev/null || :)
     same=
-    if [ -s ca.pem ]; then
-        [ "$public" != "$(openssl x509 -in ca.pem -pubkey -noout)" ] || same=1
+    if [ "$mine" = "$(openssl pkey -in "$work/found/ca.key" -pubout)" ]; then
+        same=part
+        ! ca_fits . || ca_index_lost || same=whole
+    elif [ -z "$mine" ] && [ -s index.txt ]; then
+        # Its last list still shows whose database this is.
+        openssl crl -in crl.pem -CAfile "$work/found/ca.pem" -noout 2>&1 | grep -q '^verify OK' \
+            || die "refused: it cannot be told whose database is in @CLUSTER_CA_DIR@; move it away first"
+        same=part
+    elif [ -n "$mine" ]; then
+        ! ca_index_lost || die "refused: the database of this machine's own authority is missing"
         # Replacing it would cut off the nodes that hold its certificates.
-        [ -n "$same" ] || ! awk -F '\t' '$1 == "V" && $6 ~ /^\/O=ragon-node\//' index.txt | grep -q . \
+        ! awk -F '\t' '$1 == "V" && $6 ~ /^\/O=ragon-node\//' index.txt | grep -q . \
             || die "refused: this machine's own authority has given certificates to nodes"
     fi
 }
+ca_check() {
+    # The authority unpacked in $1 is whole: what it lacks would stop a live one later. `-check`,
+    # because a key file can name a public key that is not its own.
+    openssl pkey -in "$1/ca.key" -check -noout > /dev/null 2>&1 && ca_fits "$1" \
+        || die "refused: the authority in this backup is damaged: its key and certificate do not fit"
+    # A serial is used as a file name, and a row that was cut short would name nobody.
+    [ -z "$(tail -c 1 "$1/index.txt")" ] && awk -F '\t' '
+        NF != 6 || $1 !~ /^[VRE]$/ || $4 !~ /^([0-9A-F][0-9A-F])+$/ { exit 1 }' "$1/index.txt" \
+        || die "refused: the authority in this backup is damaged: its index"
+    awk -F '\t' '$1 == "R" { print $4 }' "$1/index.txt" > "$work/serials"
+    while read -r serial; do
+        [ "$(openssl x509 -in "$1/issued/$serial.pem" -noout -serial 2> /dev/null)" \
+            = "serial=$serial" ] \
+            || die "refused: the authority in this backup is damaged: a revoked certificate is missing"
+    done < "$work/serials"
+    # And openssl can make a revocation list of it. In a copy, because it counts the number up.
+    mkdir "$work/tried"
+    cp "$1/ca.key" "$1/ca.pem" "$1/index.txt" "$work/tried/"
+    echo 01 > "$work/tried/crlnumber"
+    (cd "$work/tried" && openssl ca -config "$work/conf" -gencrl -crldays 1 -out list) \
+        > /dev/null 2>&1 || die "refused: the authority in this backup is damaged: its index"
+}
 ca_import() {
     # The same authority: what is here is newer than any backup of it, revocations included.
-    [ -z "$same" ] || return 0
-    # A node refuses a list with a lower number than its own, and the lost machine may have made
-    # some after this backup. It made fewer than one a second, so the time is above them all.
-    number=$(cat "$work/found/crlnumber")
-    case "$number" in "" | *[!0-9A-Fa-f]*) number=0 ;; esac
-    [ ${#number} -le 12 ] || die "refused: the authority in this backup is damaged"
-    number=$((0x$number + 1))
-    now=$(date +%s)
-    [ "$number" -gt "$now" ] || number=$now
-    number=$(printf '%X' "$number")
-    [ $((${#number} % 2)) -eq 0 ] || number=0$number
-    printf '%s\n' "$number" > "$work/found/crlnumber"
-    rm -rf import.new
-    cp -R "$work/found" import.new
-    # An authority that no node knows is set aside, never deleted.
-    if [ -e ca.key ] || [ -e ca.pem ]; then
-        aside=replaced.$(date +%s).$$
-        mkdir "$aside"
-        for name in ca.pem ca.key index.txt index.txt.attr crlnumber crl.pem backup.pem ca.copied issued; do
-            [ ! -e "$name" ] || mv "$name" "$aside/"
-        done
+    # Only a mark is taken over, and none is ever taken away.
+    if [ "$same" = whole ]; then
+        [ ! -e "$work/found/ca.copied" ] || : > ca.copied
+        return 0
     fi
-    mv import.new import.due
+    mkdir -p "$work/found/issued"
+    # The same one that lost a part, or one that cannot be told: what is left here still counts.
+    if [ "$same" = part ] && ! ca_index_lost; then
+        cp index.txt "$work/found/index.txt"
+        cp -R issued/. "$work/found/issued/"
+        [ ! -s crlnumber ] || cp crlnumber "$work/found/crlnumber"
+    fi
+    if [ -n "$same" ] || [ -z "$mine" ]; then
+        [ ! -e ca.copied ] || : > "$work/found/ca.copied"
+    fi
+    number=$(ca_number "$(cat "$work/found/crlnumber")")
+    printf '%s\n' "$number" > "$work/found/crlnumber"
+    # See ca_index_lost.
+    [ ! -s "$work/found/index.txt" ] || echo "unique_subject = no" > "$work/found/index.txt.attr"
+    # An authority that no node knows is set aside, never deleted.
+    mkdir "$work/found/aside"
+    ca_place "$work/found"
+}
+ca_place() {
+    # The note comes first, whole and on the disk: until import.due is there nothing live has
+    # moved, and from then on every run, also one after a power cut, goes on to the end.
+    sync -f "$1"
+    mv "$1" import.due
+    sync -f .
     ca_import_finish
 }
 ca_import_finish() {
     # A run that was cut off here is finished by the next one, before it does anything else.
-    rm -rf crl.pem index.txt.attr
+    # First all that is here goes aside; once that folder has its own name, the new one moves in.
+    if [ -d import.due/aside ]; then
+        rmdir issued 2> /dev/null || :
+        for name in ca.pem ca.key index.txt index.txt.attr crlnumber crl.pem backup.pem ca.copied issued; do
+            [ ! -e "$name" ] || mv -f "$name" import.due/aside/
+        done
+        rmdir import.due/aside 2> /dev/null || mv import.due/aside "replaced.$(date +%s).$$"
+    fi
+    rm -f crl.pem
     [ ! -d import.due/issued ] || { rm -rf issued; mv import.due/issued issued; }
-    for name in index.txt crlnumber backup.pem ca.key ca.pem; do
+    for name in ca.copied index.txt index.txt.attr crlnumber backup.pem ca.key ca.pem; do
         [ ! -e "import.due/$name" ] || mv -f "import.due/$name" "$name"
     done
     rmdir import.due
