@@ -147,7 +147,7 @@ fn stub_of(id: &'static str, taken: &'static [&'static str], mut first_open: boo
                         {"id": 9, "client_id": "ragon-desktop", "machine": "phone", "created": 2.5, "last_use": null, "current": false}]}),
                 ),
                 ("POST", "/ragon/v1/bindings/redeem") if auth.ends_with("sk-ragon-svc") && parsed["code"] == "ABC234" => {
-                    let key = if taken.contains(&"large-binding") { "x".repeat(262_144) } else { "sk-ragon-bound".into() };
+                    let key = if taken.contains(&"large-binding") { "x".repeat(60_000) } else { "sk-ragon-bound".into() };
                     (200, json!({"id": "b1", "username": "ann", "key": key, "chat_kind": parsed["chat_kind"], "chat_identity": parsed["chat_identity"]}))
                 }
                 ("POST", "/ragon/v1/bindings/redeem") => (401, json!({"error": "invalid_token"})),
@@ -1828,7 +1828,7 @@ async fn pair_signal_reports_how_to_end_a_binding_after_write_failure() {
         let result = commands::run_pair_for_platform(&args, gate.to_str().unwrap(), &base.join(".ragon"), Some(&base), &mut io, true).await;
         let error = match result {
             Err(error) => format!("{error:#}"),
-            Ok(_) => panic!("a partial binding response was accepted"),
+            Ok(_) => panic!("a partial binding response was accepted: {}", String::from_utf8_lossy(&output)),
         };
         assert!(error.contains("File too large"), "{error}");
         assert!(error.contains("sign in as ann and remove Signal +15550001"), "{error}");
@@ -1842,9 +1842,10 @@ async fn pair_signal_reports_how_to_end_a_binding_after_write_failure() {
     std::fs::write(base.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
     let (login, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &base.join(".ragon"), "right\n").await;
     assert_eq!(login.code, 0, "{out}");
-    // Limit only the child. The fixture can still serve the full response to it.
+    // Limit only the child. The fixture can still serve the full response to it: the key is below what a
+    // bridge reads of a redeemed binding (64 KiB) and above the limit, in blocks of 512 and of 1,024 bytes.
     let child = std::process::Command::new("sh")
-        .args(["-c", r#"trap '' XFSZ; ulimit -f 64 || exit; exec "$@""#, "sh"])
+        .args(["-c", r#"trap '' XFSZ; ulimit -f 32 || exit; exec "$@""#, "sh"])
         .arg(std::env::current_exe().unwrap())
         .args(["--exact", CASE, "--nocapture"])
         .env("SIGNAL_TEST_WRITE_GATE", &stub.gate)
