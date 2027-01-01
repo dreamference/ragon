@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.draft_answers.checks import evaluate
+
 DATA = Path(__file__).resolve().parents[1] / "scripts" / "draft_answers"
 SCORER = DATA / "score.py"
 PINNED = {
@@ -707,10 +709,28 @@ def test_tool_call_checks(rig, name, text, meaning):
 STEP = "a, b = b, a + b"
 
 
+DOCSTRING_EDIT = [('"""Return the n-th', '"""Give the n-th')]
+
+
+@pytest.fixture(scope="module")
+def code_sandbox():
+    result = evaluate(
+        "python",
+        "def probe(): return 1",
+        {"name": "probe", "cases": ["probe()"]},
+        time.monotonic() + 5,
+    )
+    if result is None:
+        pytest.skip("scorer sandbox is unavailable")
+
+
+needs_code_sandbox = pytest.mark.usefixtures("code_sandbox")
+
+
 @pytest.mark.parametrize(
     "name,changes,meaning",
     [
-        ("code-02 low", [('"""Return the n-th', '"""Give the n-th')], "SAME"),
+        ("code-02 low", DOCSTRING_EDIT, "SAME"),
         ("code-02 low", [(STEP, "c = a + b\n        a = b\n        b = c")], "SAME"),
         ("code-05 low", [("\nJOIN orders", "\nINNER JOIN orders")], "SAME"),
         ("code-15 high", [("^\\d{4}-\\d{2}-\\d{2}$", "^\\d\\d\\d\\d-\\d\\d-\\d\\d$")], "SAME"),
@@ -741,7 +761,9 @@ STEP = "a, b = b, a + b"
         ),
     ],
 )
-def test_code_checks(rig, name, changes, meaning):
+def test_code_checks(rig, name, changes, meaning, request):
+    if meaning is not None and changes != DOCSTRING_EDIT:
+        request.getfixturevalue("code_sandbox")
     rig.put("D", name, edited(name, *changes))
     if meaning:
         by_program(rig, name, meaning)
@@ -749,7 +771,6 @@ def test_code_checks(rig, name, changes, meaning):
         by_judges(rig, name)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6629: the execution case runs without bubblewrap")
 def test_execution_case_requires_a_sandbox(tmp_path):
     target = f"{__file__}::test_code_checks[code-02 low-changes1-SAME]"
     done = subprocess.run(
@@ -770,6 +791,7 @@ def test_scorer_asks_the_judges_without_a_sandbox(rig, tmp_path, monkeypatch):
     by_judges(rig, name)
 
 
+@needs_code_sandbox
 def test_changed_python_comment_cannot_hide_a_wrong_result(rig):
     name = "code-02 low"
     step = ("in range(n)", "in range(n + 1)")
@@ -779,6 +801,7 @@ def test_changed_python_comment_cannot_hide_a_wrong_result(rig):
     by_program(rig, name, "DIFFERENT")
 
 
+@needs_code_sandbox
 def test_wrong_sql_result_in_an_indented_fence_is_different(rig):
     name = "code-05 high"
     rig.put("D", name, edited(name, ("WHERE rnk <= 5;", "WHERE rnk <= 4;")))
@@ -789,7 +812,7 @@ def test_wrong_sql_result_in_an_indented_fence_is_different(rig):
     by_program(rig, name, "DIFFERENT")
 
 
-def test_regex_capture_changes_go_to_judges_but_match_changes_fail(rig):
+def test_regex_capture_changes_go_to_judges(rig):
     name = "code-15 high"
     rig.put("D", name, edited(name, ("(0[1-9]|1[0-2])", "(?:0[1-9]|1[0-2])")))
     by_judges(rig, name)
@@ -797,6 +820,7 @@ def test_regex_capture_changes_go_to_judges_but_match_changes_fail(rig):
     by_program(rig, name, "DIFFERENT")
 
 
+@needs_code_sandbox
 def test_endless_loop_ends_after_ten_seconds_and_goes_to_the_judges(rig, tmp_path):
     seen = tmp_path / "pids"
     rig.put(
