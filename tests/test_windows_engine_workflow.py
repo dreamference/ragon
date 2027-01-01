@@ -840,6 +840,7 @@ def _job_fails_naming_runner(spec: dict) -> bool:
     return False
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the ubuntu job's bash steps")
 def test_engine_proof_without_a_runner_fails_with_a_message():
     cases = [
         (
