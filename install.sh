@@ -3137,7 +3137,8 @@ service_step() {
 }
 # What a service of this user runs, by the program itself and not by its process number, which says
 # nothing of one that started during the install. RUNS: installed, old, other (a copy elsewhere that this
-# install did not replace: PROGRAM), stopped, failed or unknown; PID: its process.
+# install did not replace: PROGRAM), guarded (an older one, kept by the update rollback), stopped, failed
+# or unknown; PID: its process.
 service_look() {
     local said active load same=0
     RUNS=unknown PID="" PROGRAM=""
@@ -3157,7 +3158,11 @@ service_look() {
     cmp -s "/proc/$PID/exe" "$INSTALL_DIR/bin/ragon" 2>/dev/null || same=$?
     case "$same" in
         0) RUNS=installed ;;
-        1) if [ -z "$PROGRAM" ] || [ "$PROGRAM" -ef "$INSTALL_DIR/bin/ragon" ]; then RUNS=old; else RUNS=other; fi ;;
+        1)
+            # The guard of the update rollback starts the version on record, whatever is installed here.
+            if [ "${PROGRAM##*/}" = ragon-rescue ]; then RUNS=guarded
+            elif [ -z "$PROGRAM" ] || [ "$PROGRAM" -ef "$INSTALL_DIR/bin/ragon" ]; then RUNS=old
+            else RUNS=other; fi ;;
     esac
 }
 # Whether a unit of that name is anywhere the user's systemd reads, for when it cannot be asked.
@@ -3181,6 +3186,8 @@ restart_services() {
         service_look "$unit"
         case "$RUNS" in
             unknown) unasked="$unasked $unit" ;;
+            guarded)
+                service_step todo "$unit is guarded by the update rollback and still runs the version on its record. Leave the unit as it is: \`ragon update\` starts it on the new version." ;;
             other)
                 service_step todo "$unit runs $PROGRAM, which this install did not replace. Inspect the existing unit with \`systemctl --user cat $unit\`. Change only the executable in its effective ExecStart to $INSTALL_DIR/bin/ragon, keeping its arguments and the other unit settings. Then run \`systemctl --user daemon-reload\` and \`systemctl --user restart $unit\`" ;;
             old)
