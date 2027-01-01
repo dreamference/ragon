@@ -398,7 +398,6 @@ fn a_saved_overlay_name_is_asked_nothing_and_is_up_while_the_overlay_is() {
 
 /// Tracker #1907: the launcher asks nothing at such an address either, as it knows NetBird's network.
 #[test]
-#[ignore = "bug #4526: a connection that sends no request is counted as a probe"]
 fn a_saved_address_inside_the_vpn_is_asked_nothing_and_is_up_while_the_overlay_is() {
     let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = tempfile::TempDir::new().unwrap();
@@ -409,6 +408,25 @@ fn a_saved_address_inside_the_vpn_is_asked_nothing_and_is_up_while_the_overlay_i
     let ip = own_address();
     let listener = TcpListener::bind((ip, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
+    let assert_no_probe = |question: &str, saved: &str, network: &str| {
+        loop {
+            let (mut stream, peer) = match listener.accept() {
+                Ok(connection) => connection,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(err) => panic!("could not check for a scheduler probe: {err}"),
+            };
+            // This address must be non-loopback to exercise VPN classification. Ignore LAN
+            // peers and idle connections, but reject request bytes, including a TLS handshake.
+            if peer.ip() == ip || peer.ip().is_loopback() {
+                stream.set_nonblocking(true).unwrap();
+                match stream.read(&mut [0; 1]) {
+                    Ok(0) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+                    result => panic!("{saved} was asked {question}, {network:?}: {result:?}"),
+                }
+            }
+        }
+    };
     let address = listener.local_addr().unwrap();
     let port = address.port();
     // An unrelated connection can arrive before any scheduler probe.
@@ -431,9 +449,9 @@ fn a_saved_address_inside_the_vpn_is_asked_nothing_and_is_up_while_the_overlay_i
                 for given in [&[("DREAMFERENCE_VLLM_HOST", saved.as_str()), ("RAGON_SAVED_VLLM_HOST", &saved)][..], &[]] {
                     environment(home, &[given, &[("PATH", &with_netbird)]].concat());
                     assert_eq!(HostMachine::new(home, &ragon).model_up(), up, "{saved}, {address:?}");
-                    assert!(listener.accept().is_err(), "{saved} was asked for its health, {address:?}");
+                    assert_no_probe("for its health", &saved, &address);
                     assert_eq!(the_window_calls(home), saved);
-                    assert!(listener.accept().is_err(), "{saved} was asked who it is, {address:?}");
+                    assert_no_probe("who it is", &saved, &address);
                 }
             }
         }
