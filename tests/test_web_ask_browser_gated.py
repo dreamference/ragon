@@ -24,6 +24,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -69,6 +70,21 @@ def _chat(
     )
 
 
+def _accounts_page(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, engine: str
+) -> dict:
+    """The packaged web server on `engine`, never on the app-server this machine already runs.
+
+    That one's socket is in the caller's runtime folder. The other tests here keep that folder:
+    the commands they are given may need it.
+    """
+    runtime = tempfile.TemporaryDirectory(prefix="rg-", ignore_cleanup_errors=True)
+    request.addfinalizer(runtime.cleanup)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", runtime.name)
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", engine)
+    return request.getfixturevalue("accounts_stack")
+
+
 @pytest.mark.installed_binary
 def test_the_web_composer_sends_and_shows_an_ask_turn_that_survives_a_reload(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
@@ -81,8 +97,7 @@ def test_the_web_composer_sends_and_shows_an_ask_turn_that_survives_a_reload(
         with urllib.request.urlopen(f"{engine}/v1/models", timeout=10) as response:
             models = json.load(response)["data"]
         assert any(model.get("owned_by") == "ragon-engine" for model in models)
-        monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", engine)
-        stack = request.getfixturevalue("accounts_stack")
+        stack = _accounts_page(request, monkeypatch, engine)
         run = _chat(
             stack["base"], "", os.environ["RAGON_E2E_PLAYWRIGHT_DIR"], user=("alice", PASSWORD)
         )
@@ -175,8 +190,8 @@ def test_the_chat_driver_accepts_only_a_completed_exact_answer(
     peer.outcome, peer.answered = outcome, []
     threading.Thread(target=peer.serve_forever, daemon=True).start()
     try:
-        monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", f"http://127.0.0.1:{peer.server_address[1]}")
-        stack = request.getfixturevalue("accounts_stack")
+        engine = f"http://127.0.0.1:{peer.server_address[1]}"
+        stack = _accounts_page(request, monkeypatch, engine)
         limit = () if outcome == "exact" else ("--answer-timeout", "20")
         run = _chat(stack["base"], "", modules, *limit, user=("alice", PASSWORD))
     finally:
