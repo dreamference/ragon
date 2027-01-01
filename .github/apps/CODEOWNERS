@@ -4091,3 +4091,4 @@
 /tests/test_release_build_discord_matrix_gate.py @dreamference/quality
 /runs/6860.sh                                    @dreamference/messengers
 /runs/6923.sh                                    @dreamference/messengers
+/tests/test_messenger_secondary.py               @dreamference/quality

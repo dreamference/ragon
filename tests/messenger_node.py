@@ -961,7 +961,9 @@ def accounts_service(tmp_path, checks=None):
 
 
 @contextmanager
-def running(claim, tmp_path, *, tap=None, web_env=None) -> Iterator[MessengerNode]:
+def running(
+    claim, tmp_path, *, tap=None, settings="[chat]\n", web_env=None
+) -> Iterator[MessengerNode]:
     """A node with accounts, its user signed in and `ragon web` up.
 
     With `tap`, `AppServerTap` or a class like it, the app-server is started here and `node.tap` keeps
@@ -978,7 +980,7 @@ def running(claim, tmp_path, *, tap=None, web_env=None) -> Iterator[MessengerNod
     node_id.parent.mkdir(parents=True)
     node_id.write_text("node-1")
     config = node_id.with_name("config.toml")
-    config.write_text("[chat]\n")
+    config.write_text(settings)
     with ExitStack() as stack:
         runtime = stack.enter_context(TemporaryDirectory(prefix="ragon-msg-"))
         checks = []
