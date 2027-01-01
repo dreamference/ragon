@@ -112,13 +112,20 @@ def test_the_backup_of_the_first_node_is_restored_on_the_node_that_holds_it(
     assert (ForgeSettings.data_dir() / "git" / "repositories").is_dir(), "nothing was deleted"
 
 
-# Copies from the other machine's home, as `scp -rp HOST.local:PATTERN FOLDER/` does.
+# Copies from the other machine's home, as `scp [-P PORT] -rp HOST.local:PATTERN FOLDER/` does; the
+# machine's SSH listens on SSHD_PORT alone.
 SCP = """#!/bin/bash
+port=22
+[[ "$1" == -P ]] && { port=$2; shift 2; }
+[[ $port == "${SSHD_PORT:-22}" ]] || { echo "connect to host second.local port $port: refused" >&2; exit 1; }
 [[ "$1" == -rp && "$2" == worker@second.local:* ]] || exit 2
 cp -rp "$FLEET"/second/${2#worker@second.local:} "$3"
 """
 # The only thing asked of the other machine is that it goes off.
 SSH = """#!/bin/bash
+port=22
+[[ "$1" == -p ]] && { port=$2; shift 2; }
+[[ $port == "${SSHD_PORT:-22}" ]] || { echo "connect to host second.local port $port: refused" >&2; exit 255; }
 [[ "$*" == "-t worker@second.local sudo shutdown -h now" ]] && touch "$FLEET/second-is-off"
 """
 
@@ -276,3 +283,61 @@ def test_the_hand_over_restores_the_set_of_the_node_the_forge_was_moved_to(
     assert copied.name in asked[0] and newer.name not in asked[0]
     heads = ForgeBackup.repository_refs(ForgeSettings.data_dir() / "git" / "repositories")
     assert heads is not None and heads["owner/demo"]["refs/heads/main"] == sha
+
+
+def test_the_hand_over_uses_the_ssh_port_that_the_node_is_paired_on(moved, monkeypatch, capsys):
+    fleet, sha = moved
+    for record in NodePairing.paired():
+        record["ssh_port"] = 2222
+    monkeypatch.setenv("SSHD_PORT", "2222")
+    fleet.at("first")
+    assert ForgeMove.promote(None, yes=True) == 1
+    commands = commands_in(capsys.readouterr().out)
+    assert len(commands) == 3
+    for command in commands[:-1]:
+        ran = subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=False)
+        assert ran.returncode == 0, f"{command}: {ran.stderr}"
+    confirm(monkeypatch)
+    assert run_forge("promote") == 0, capsys.readouterr().out
+    heads = ForgeBackup.repository_refs(ForgeSettings.data_dir() / "git" / "repositories")
+    assert heads is not None and heads["owner/demo"]["refs/heads/main"] == sha
+
+
+def test_the_node_the_forge_was_moved_to_says_where_another_ssh_port_is_named(moved, capsys):
+    fleet, _ = moved
+    fleet.at("second")  # it has no record of the port that the primary reaches it on
+    assert ForgeMove.promote(None, yes=True) == 1
+    said = capsys.readouterr().out
+    first = said.index(commands_in(said)[0])
+    assert "another SSH port than 22" in said[:first]
+    assert "`ragon-admin forge status` on the primary" in said[:first]
+
+
+def test_the_hand_over_says_what_access_it_needs_and_that_forge_on_is_not_part_of_it(moved, capsys):
+    fleet, _ = moved
+    for where in ("first", "second"):
+        fleet.at(where)
+        assert ForgeMove.promote(None, yes=True) == 1
+        said = capsys.readouterr().out
+        before = said[: said.index(commands_in(said)[0])]
+        assert "your own SSH login" in before and "sudo" in before, where
+        assert "Do not run `ragon-admin forge on`" in before, where
+
+
+def test_a_set_that_is_still_being_copied_is_not_restored(moved, capsys):
+    """The copy comes before the node goes off, and until then a second `promote` is refused."""
+    fleet, _ = moved
+    fleet.at("second")
+    source = ForgeBackup.latest()
+    fleet.at("first")
+    partly = ForgeBackup.received_dir() / source.name
+    partly.mkdir(parents=True)
+    shutil.copy(source / "manifest.json", partly)
+    assert ForgeBackup.latest(fleet.ids["second"]) == partly, "its manifest came first"
+    assert ForgeMove.promote(None, yes=True) == 1
+    assert "second still answers" in capsys.readouterr().out
+    # The machine goes off in the middle of the copy: the set is looked at before anything changes.
+    (fleet.root / "second-is-off").touch()
+    assert ForgeMove.promote(None, yes=True) == 1
+    assert "Restore failed" in capsys.readouterr().out
+    assert ForgeSettings.role() == "mirror"
