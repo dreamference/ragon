@@ -32,3 +32,4 @@
 6901 tests/test_night_shift_migrate.py::test_a_scheduled_night_records_why_it_could_not_start
 6939 ragon-rs/tests/auth_commands.rs::pair_matrix_gives_the_supervised_bridge_its_primary
 6939 ragon-rs/tests/auth_commands.rs::pair_matrix_prints_no_code_the_supervised_bridge_cannot_redeem
+6947 ragon-rs/safegit/src/nested.rs::a_bare_repository_with_mixed_case_store_names_is_found

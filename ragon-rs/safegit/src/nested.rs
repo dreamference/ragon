@@ -200,6 +200,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    #[ignore = "bug #6947"]
+    fn a_bare_repository_with_mixed_case_store_names_is_found() {
+        let root = std::env::temp_dir().join(format!("ragon-safegit-store-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let wt = root.join("wt");
+        repository(&wt);
+        let held = wt.join("build/mirror.git");
+        std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+        git(&root, &["clone", "-q", "--mirror", &wt.to_string_lossy(), &held.to_string_lossy()]).unwrap();
+        std::fs::create_dir_all(held.join("refs/heads")).unwrap();
+
+        // Move via a different path so this also changes the spelling on case-insensitive disks.
+        std::fs::rename(held.join("objects"), root.join("objects")).unwrap();
+        std::fs::rename(held.join("refs"), root.join("refs")).unwrap();
+        let mut found = Vec::new();
+        for (lowercase, mixed_case) in [("objects", "Objects"), ("refs", "Refs")] {
+            let store = held.join(mixed_case);
+            std::fs::rename(root.join(lowercase), &store).unwrap();
+            found.push(nested_repositories(&wt, "HEAD"));
+            std::fs::rename(store, root.join(lowercase)).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        let expected = Ok(vec![("build/mirror.git".to_string(), held)]);
+        assert_eq!(found, [expected.clone(), expected]);
+    }
+
     /// What is left of a store says that it is one; the names of its parts alone do not.
     #[test]
     fn a_damaged_store_is_found_and_ordinary_names_are_not() {
