@@ -856,11 +856,64 @@ async fn pair_matrix_gives_the_supervised_bridge_its_primary() {
     assert!(!bridge.exists(), "a folder was made for a bridge that is not set up");
 
     std::fs::create_dir(&bridge).unwrap();
+    std::fs::write(bridge.join("matrix.json"), "{}").unwrap();
     let (code, out) = pair_in(&["matrix"], &stub, &home, &base, "").await;
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("Pairing code for matrix: ABC234"), "{out}");
     let primary = ragon_chat::bindings::Primary::load(&bridge, &base).expect("the supervised bridge knows no primary");
     assert_eq!((primary.gate, primary.node), (stub.gate.clone(), "box".to_string()));
+}
+
+/// A Windows install makes the folder of every sidecar, also of one nobody set up: only `matrix.json`
+/// in it says that this node's own bridge is the one to pair with.
+#[test]
+async fn pair_matrix_leaves_an_unconfigured_supervised_bridge_alone() {
+    let (stub, base) = (stub(&[]), tempdir("pair-matrix-unconfigured"));
+    let (home, node) = (base.join("client"), base.join("node"));
+    let bridge = node.join("bridge-matrix");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&bridge).unwrap();
+    unsafe { std::env::set_var("RAGON_NODE_DIR", &node) };
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let (code, out) = pair_in(&["matrix"], &stub, &home, &base, "").await;
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Pairing code for matrix: ABC234"), "{out}");
+    assert_eq!(std::fs::read_dir(&bridge).unwrap().count(), 0, "the unconfigured bridge was given a primary");
+}
+
+/// The same folder closed to the person who pairs, as the install leaves it: a file that is not there
+/// still reads as not there, and a bridge that is set up cannot be prepared.
+#[cfg(unix)]
+#[test]
+async fn pair_matrix_on_a_closed_bridge_folder_fails_only_when_the_bridge_is_set_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let (stub, base) = (stub(&[]), tempdir("pair-matrix-closed"));
+    let (home, node) = (base.join("client"), base.join("node"));
+    let bridge = node.join("bridge-matrix");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&bridge).unwrap();
+    let close = |mode| std::fs::set_permissions(&bridge, std::fs::Permissions::from_mode(mode)).unwrap();
+    unsafe { std::env::set_var("RAGON_NODE_DIR", &node) };
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    close(0o111);
+    if std::fs::write(bridge.join("probe"), "").is_ok() {
+        close(0o700);
+        return; // The superuser: no folder is closed to it.
+    }
+    let (code, out) = pair_in(&["matrix"], &stub, &home, &base, "").await;
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Pairing code for matrix: ABC234"), "{out}");
+
+    close(0o700);
+    std::fs::write(bridge.join("matrix.json"), "{}").unwrap();
+    // Its setup can be seen but not written beside; then it cannot be seen either.
+    for mode in [0o111, 0o000] {
+        close(mode);
+        let (code, out) = pair_in(&["matrix"], &stub, &home, &base, "").await;
+        assert_eq!(code, 1, "{mode:o}: {out}");
+        assert!(out.contains("supervised Matrix bridge") && !out.contains("Pairing code for matrix:"), "{mode:o}: {out}");
+    }
+    close(0o700);
 }
 
 #[test]
