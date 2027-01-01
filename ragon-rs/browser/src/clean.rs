@@ -1120,6 +1120,7 @@ fn remove_entry(parent: &File, name: &CStr) -> io::Result<()> {
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) const ANSWERING_BROWSER: &str = r#"#!/bin/bash
 printf '%s\t' "$@" >> "$0-launches"; echo >> "$0-launches"
+ln -sfn "host-$$" SingletonLock
 while IFS= read -r -d '' request <&3; do
     id=${request#*\"id\":}; id=${id%%,*}; session=
     case "$request" in
@@ -1161,7 +1162,7 @@ mod tests {
 
         fn executable(&self, script: &str) -> PathBuf {
             let path = self.0.join("chromium");
-            fs::write(&path, format!("#!/bin/bash\nset -eu\n{script}")).unwrap();
+            fs::write(&path, format!("#!/bin/bash\nset -eu\n{OPENED_PROFILE}{script}")).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
             path
         }
@@ -1172,6 +1173,11 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+
+    /// As Chromium does before it answers, in the profile it opened.
+    const OPENED_PROFILE: &str = r#"
+if [[ ! -f "$0-other-profile" ]]; then ln -sfn "host-$$" SingletonLock; fi
+"#;
 
     const BROWSER: &str = r#"
 profile=""
@@ -1207,8 +1213,6 @@ reply() {
     fi
 }
 
-# As Chromium does before it answers, in the profile it opened.
-if [[ ! -f "$0-other-profile" ]]; then ln -sfn "host-$$" SingletonLock; fi
 reply 1 Browser.getVersion '{"protocolVersion":"1.3"}'
 if [[ " $* " = *" --disable-background-networking "* ]]; then
     cp 'Local State' "$0-local-state"
@@ -1400,6 +1404,37 @@ IFS= read -r -d '' request <&3
         clear_profile(&scratch.0).unwrap();
         assert!(!default_profile.exists());
         assert!(!suppressed_profile.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "bug #5396"]
+    fn a_browser_in_another_profile_is_refused_with_the_airgap_layers_off() {
+        let scratch = Scratch::new();
+        let executable = scratch.executable(
+            r#"
+IFS= read -r -d '' request <&3
+printf '%s\0' '{"id":1,"result":{"protocolVersion":"1.3"}}' >&4
+IFS= read -r -d '' request <&3
+"#,
+        );
+        let launch = || CleanBrowser::launch(&executable, &scratch.0, Mode::Headless);
+        launch().unwrap().close().unwrap();
+
+        // A browser that opened another profile leaves the earlier one's owner behind, or none.
+        fs::write(scratch.0.join("chromium-other-profile"), "").unwrap();
+        let owner = scratch.0.join("browser/profile/SingletonLock");
+        for left in ["host-1", ""] {
+            let _ = fs::remove_file(&owner);
+            if !left.is_empty() {
+                symlink(left, &owner).unwrap();
+            }
+            let Err(error) = launch() else {
+                panic!("launch accepted a browser in another profile");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert!(error.to_string().contains("UserDataDir"), "{error}");
+        }
     }
 
     /// The half of the switch that keeps a browser under the air gap is Linux only.

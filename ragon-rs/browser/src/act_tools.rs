@@ -10331,7 +10331,7 @@ pub(crate) mod tests {
         let executable = dir.path().join("chromium");
         std::fs::write(
             &executable,
-            "#!/bin/bash\nIFS= read -r -d '' request <&3\nprintf '%s\\0' '{\"id\":1,\"result\":{\"protocolVersion\":\"1.3\"}}' >&4\nexec sleep 60\n",
+            "#!/bin/bash\nln -sfn \"host-$$\" SingletonLock\nIFS= read -r -d '' request <&3\nprintf '%s\\0' '{\"id\":1,\"result\":{\"protocolVersion\":\"1.3\"}}' >&4\nexec sleep 60\n",
         )
         .unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
