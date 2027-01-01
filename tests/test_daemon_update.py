@@ -1,8 +1,9 @@
 """`ragon app-server daemon update` with the built `ragon` against a real gate (tracker #886).
 
 `RAGON_CONFORM_RAGON` names the binary (remote_conform.binary). The primary is a gate service with
-a mock model behind it. The shell scripts record which launcher they resolved and the update
-they would run. The Windows workflow runs the tests that need no running daemon.
+a mock model and the real accounts service behind it, which holds the admin's update switch. The
+shell scripts record which launcher they resolved and the update they would run. The Windows
+workflow runs the tests that need no running daemon.
 """
 
 import asyncio
@@ -15,12 +16,15 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from remote_conform import MockModel, Rpc, binary, environment, write_config
 
+from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.vllm_server import model_gate_service
 from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 
@@ -127,6 +131,49 @@ def _stage_invoked_launcher(built, root):
     return ragon
 
 
+class Accounts:
+    """The primary's real accounts service, with an admin and a member."""
+
+    def __init__(self, folder):
+        folder.mkdir()
+        store = AccountsStore(
+            folder / "accounts.db", primary_name="box", audit_sink=lambda _l: None
+        )
+        # The first account is the admin.
+        self.keys = {}
+        for name in ("ada", "bob"):
+            store.create_user(name, "first-password-long-enough")
+            self.keys[name] = store.mint_key(name)
+        signer = AccountsJwt(folder / "key.pem", AccountsService.issuer("box"), "P", "box")
+        self.server = AccountsService.server(
+            AccountsOauth(store, signer, log=lambda _l: None), port=0
+        )
+        self.address = ("127.0.0.1", self.server.server_address[1])
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def updates(self, on, by="ada"):
+        """Turns the switch as the account `by` does, by way of the gate; the HTTP status."""
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.gate_port}/ragon/v1/update-policy",
+            data=json.dumps({"enabled": on}).encode(),
+            headers={
+                "Authorization": f"Bearer {self.keys[by]}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as answer:
+                return answer.status
+        except urllib.error.HTTPError as refused:
+            return refused.code
+
+    def stop(self):
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+        self.server = None
+
+
 @pytest.fixture
 def node(monkeypatch):
     """A client's home and its primary, whose two switches are on."""
@@ -136,11 +183,8 @@ def node(monkeypatch):
     _record_update_target(monkeypatch)
     model = HeldModel()
     asyncio.run(model.start())
-    policy = {"enabled": True}
+    accounts = Accounts(root / "accounts")
     asked = []
-
-    async def fetch(self, path, bearer=None):
-        return 200, policy
 
     answer = model_gate_service.ModelGateService.answer_node_route
 
@@ -148,16 +192,15 @@ def node(monkeypatch):
         asked.append(path)
         return await answer(self, writer, method, path)
 
-    monkeypatch.setattr(model_gate_service.GateAuth, "fetch", fetch)
     monkeypatch.setattr(model_gate_service.ModelGateService, "answer_node_route", recorded)
     gate = root / "gate"
     gate.mkdir()
     (gate / FEATURE_FILE).write_text('{"remote_sessions": true}', encoding="utf-8")
     loop = asyncio.new_event_loop()
     service = model_gate_service.ModelGateService(
-        ("127.0.0.1", 0), ("127.0.0.1", model.port), str(gate)
+        ("127.0.0.1", 0), ("127.0.0.1", model.port), str(gate), accounts=accounts.address
     )
-    port = loop.run_until_complete(service.start())
+    port = accounts.gate_port = loop.run_until_complete(service.start())
     threading.Thread(target=loop.run_forever, daemon=True).start()
 
     home = root / "codex"
@@ -189,21 +232,22 @@ def node(monkeypatch):
             encoding="utf-8",
         )
 
-    def primary(updates):
-        """Makes the gate a placed primary, whose accounts service holds the update policy."""
-        policy["enabled"] = updates
+    def primary():
+        """Makes the gate a placed primary: now the switch of its accounts service counts."""
         (gate / "placement.json").write_text('{"role":"primary","node_id":"P"}', encoding="utf-8")
 
     try:
         yield SimpleNamespace(
             ragon=ragon, home=home, state=home / "app-server-daemon", gate=gate, asked=asked,
             called=called, target=target, env=env, daemon=daemon, switch=switch, primary=primary, model=model,
+            accounts=accounts,
         )  # fmt: skip
     finally:
         model.free.set()
         stopped = daemon("stop")
         loop.call_soon_threadsafe(loop.stop)
         asyncio.run(model.stop())
+        accounts.stop()
         shutil.rmtree(root, ignore_errors=True)
         assert stopped.returncode == 0, stopped.stderr
 
@@ -281,7 +325,10 @@ def test_an_update_hands_a_stopped_daemon_over_to_the_installed_ragon(node, sele
 def test_a_primary_that_refuses_runs_and_changes_nothing(node, selection, off):
     node.switch(True)
     package = select(node, selection)
-    node.primary(updates="true" if off == "accounts-unknown" else off != "updates")
+    node.primary()
+    assert node.accounts.updates(off != "updates") == 200
+    if off == "accounts-unknown":
+        node.accounts.stop()
     if off == "switch":
         (node.gate / FEATURE_FILE).write_text('{"remote_sessions": false}', encoding="utf-8")
     done = node.daemon("update")
@@ -435,3 +482,45 @@ def test_a_chat_at_work_is_not_ended_and_the_next_start_changes_over(node, selec
     assert started["status"] == "started"
     assert Path(started["managedCodexPath"]) == node.ragon
     assert not (node.state / "drop-selection").exists()
+
+
+def test_an_admin_lets_the_updates_of_the_primary_through(node):
+    """Off from the start, and only an admin's switch lets the idle daemon be updated (#6909)."""
+    node.switch(True)
+    package = select(node, "legacy")
+    node.primary()
+    reply(node.daemon("start"))
+    before = record(node, "app-server.pid")
+
+    for _ in range(2):
+        refused = node.daemon("update")
+        assert refused.returncode == 1 and "hands out no updates" in refused.stderr
+        assert not node.called.exists() and package.exists()
+        assert record(node, "app-server.pid") == before
+        # A member cannot turn it on, so the second try is refused as well.
+        assert node.accounts.updates(True, by="bob") == 403
+
+    assert node.accounts.updates(True) == 200
+    assert reply(node.daemon("update"))["status"] == "updated"
+    assert node.called.read_text(encoding="utf-8").strip() == "update"
+    running = reply(node.daemon("version"))
+    assert running["status"] == "running"
+    assert Path(running["managedCodexPath"]) == node.ragon
+    assert record(node) != before
+    assert not (node.state / "app-server.stderr.log").exists()
+    if WINDOWS:
+        return
+
+    async def asks():
+        rpc = await Rpc.attach_unix(node.home / "app-server-control/app-server-control.sock")
+        try:
+            await rpc.initialize()
+            return await rpc.call("thread/start", {"cwd": str(node.home.parent)})
+        finally:
+            await rpc.close()
+
+    assert asyncio.run(asks())["result"]["thread"]["id"]
+
+    assert node.accounts.updates(False) == 200
+    node.called.unlink()
+    assert node.daemon("update").returncode == 1 and not node.called.exists()
