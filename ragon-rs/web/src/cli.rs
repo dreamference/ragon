@@ -3577,7 +3577,6 @@ exit 0
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "bug #6975: the fixture uses a port another listener can take"]
     async fn serve_keeps_management_available_and_retains_due_runs_until_runner_is_executable() {
         check_deferred_runner_repair("deferred-runner-repair", None).await;
     }
@@ -3743,8 +3742,9 @@ for line in sys.stdin:
                 format!("http://127.0.0.1:{model_port}"),
             )],
         };
-        let file = server_file(&environment.state_dir());
-        let args = ["serve".to_string(), "--port".to_string(), port.to_string()];
+        let state = environment.state_dir();
+        let file = server_file(&state);
+        let args = words(&["serve", "--port", "0"]);
         let serve_task = tokio::spawn(async move {
             run_cli_with_runner_gate(&args, environment, gate).await
         });
@@ -3754,6 +3754,10 @@ for line in sys.stdin:
             assert!(tokio::time::Instant::now() < deadline, "web server or repair retry timed out");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+
+        let held_port = port;
+        let port = running_port(&state);
+        assert_ne!(port, held_port, "the server must use a separate listener");
 
         // Management is available while the due run still has no admission record.
         // Sign in with a one-time local login code so session-authenticated routes (`/healthz` and
