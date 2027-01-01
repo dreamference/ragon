@@ -82,7 +82,9 @@ pub fn release(version: &str) -> Launch {
 }
 
 pub fn stores() -> BTreeMap<String, Vec<String>> {
-    BTreeMap::from([("accounts.db".into(), vec!["7".into()])])
+    let mut stores = ragon_update_rollback::known_stores();
+    stores.insert("accounts.db".into(), vec!["7".into()]);
+    stores
 }
 
 impl Machine {

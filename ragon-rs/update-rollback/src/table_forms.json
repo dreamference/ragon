@@ -1,0 +1,213 @@
+{
+  "accounts/account_former_writers": [
+    "8a6e980be38483c6"
+  ],
+  "accounts/account_promotion": [
+    "40d33b1d915cacc0"
+  ],
+  "accounts/admin_key_expiry": [
+    "00ed03e36cd09d0c"
+  ],
+  "accounts/assign_key_reference": [
+    "41fe60d36fda7adb"
+  ],
+  "accounts/binding_credentials": [
+    "3d639769432affa8"
+  ],
+  "accounts/bindings": [
+    "d058827a66dccf46"
+  ],
+  "accounts/browser_attempt_expiry": [
+    "b4578540e9cea384"
+  ],
+  "accounts/browser_devices": [
+    "9a74de861f80fdf9",
+    "c4fb6ffd410c595a",
+    "40735178e4e008d6"
+  ],
+  "accounts/browser_failure_account": [
+    "1b22342c6a5e0f90"
+  ],
+  "accounts/browser_password_attempts": [
+    "bc1b6493dffab18e"
+  ],
+  "accounts/browser_password_failures": [
+    "3a8ffbf1ff7f33dd"
+  ],
+  "accounts/delete_admin_key_expiry": [
+    "d732d083a57ee1c5"
+  ],
+  "accounts/delete_key_reference": [
+    "9dbdea5dd6ce6584"
+  ],
+  "accounts/delete_non_binding_key": [
+    "0c482bfedc431780"
+  ],
+  "accounts/device_codes": [
+    "84705c131787ebb2"
+  ],
+  "accounts/enterprise_company_sessions": [
+    "e226f63db25d664a"
+  ],
+  "accounts/enterprise_config": [
+    "675540299827b46b"
+  ],
+  "accounts/enterprise_cutoffs": [
+    "3cdc8ad59ccdcc3e"
+  ],
+  "accounts/enterprise_deny": [
+    "9fb4ebed42bb4d50"
+  ],
+  "accounts/enterprise_handoffs": [
+    "a72e64f86f982115"
+  ],
+  "accounts/enterprise_link_requests": [
+    "46798f3b258aad31"
+  ],
+  "accounts/enterprise_links": [
+    "e91bcf4ec377910a"
+  ],
+  "accounts/enterprise_pending": [
+    "f38c7baacebf72e5"
+  ],
+  "accounts/enterprise_recheck_held": [
+    "94c70b139b625021"
+  ],
+  "accounts/enterprise_recheck_requests": [
+    "e179336c5144f784"
+  ],
+  "accounts/enterprise_recheck_round": [
+    "17d4d8e061904056"
+  ],
+  "accounts/enterprise_state": [
+    "68550e45603a800b"
+  ],
+  "accounts/enterprise_tickets": [
+    "d9dda5f1549d28f8"
+  ],
+  "accounts/enterprise_transactions": [
+    "a6fa3abd553a0d96"
+  ],
+  "accounts/enterprise_unlink_removed": [
+    "f2cbe4276e7999e3"
+  ],
+  "accounts/forgejo_clients": [
+    "ebb0c40e77800001"
+  ],
+  "accounts/forget_deleted_binding": [
+    "2118844b79be6b83"
+  ],
+  "accounts/forget_deleted_browser": [
+    "1a7d640b5ff3b79c"
+  ],
+  "accounts/forget_revoked_browser": [
+    "1d83d222d7b62e4d"
+  ],
+  "accounts/forget_updated_binding": [
+    "e89bac378c3f7983"
+  ],
+  "accounts/forget_used_of_revoked": [
+    "c7ce482f0e631639"
+  ],
+  "accounts/free_expired_admin_key_name": [
+    "7b1de1c9e5995c5e"
+  ],
+  "accounts/invites": [
+    "e4988f4be15238de"
+  ],
+  "accounts/key_references": [
+    "f90d08827e5c9132"
+  ],
+  "accounts/keys": [
+    "e28158cdedddb49c"
+  ],
+  "accounts/keys_name": [
+    "8ca2f21bd2e73add"
+  ],
+  "accounts/lifecycle_exports": [
+    "2c44dd74b0596b1c"
+  ],
+  "accounts/lifecycle_notices": [
+    "34b65960e26cbd82"
+  ],
+  "accounts/lifecycle_removed": [
+    "4898ffe8b4c4eeaf"
+  ],
+  "accounts/lock_notes": [
+    "1bf4dd4a686ea405"
+  ],
+  "accounts/non_binding_keys": [
+    "c8ab08cbe81a8f44"
+  ],
+  "accounts/notices": [
+    "1a67e01dc5ebaa86"
+  ],
+  "accounts/pairing_audit_due": [
+    "ee8d00b14b95960e",
+    "2823495effeb02e9",
+    "fb626752648e82a2"
+  ],
+  "accounts/pairing_codes": [
+    "51d8eb90b05a7c9e"
+  ],
+  "accounts/pairing_overflow": [
+    "be8a96db7c87b084"
+  ],
+  "accounts/pairing_requests": [
+    "d9f3dfabce3923de"
+  ],
+  "accounts/pairing_requests_active_node": [
+    "f0da6dbe962d57b0"
+  ],
+  "accounts/pairing_requests_pending": [
+    "5275971aed9526fe"
+  ],
+  "accounts/password_checks": [
+    "d1f713ddd812bd2b"
+  ],
+  "accounts/provider_suspensions": [
+    "c00d75389b3c82c0"
+  ],
+  "accounts/refresh_chain": [
+    "bb097c4e25efdab4"
+  ],
+  "accounts/refresh_chain_offer": [
+    "1e1a9525548a277f"
+  ],
+  "accounts/refresh_used": [
+    "2dd8a8ebb54ce70b"
+  ],
+  "accounts/revoke_admin_keys_on_role_loss": [
+    "808347b382c8de8b"
+  ],
+  "accounts/revoke_binding_credential": [
+    "7b05c6f24f32e177"
+  ],
+  "accounts/scim_users": [
+    "9d000a30968a94f4"
+  ],
+  "accounts/tokens": [
+    "245784f56ee53d19"
+  ],
+  "accounts/unauthenticated_usage": [
+    "8160e5997a8b4c24"
+  ],
+  "accounts/unlocks": [
+    "205266de7ec98033"
+  ],
+  "accounts/usage": [
+    "f244ee8c610f1eb7"
+  ],
+  "accounts/usage_counters": [
+    "9fc120c45dc20bdd"
+  ],
+  "accounts/users": [
+    "9d57090702646f78"
+  ],
+  "accounts/users_name": [
+    "10b59d6b1f13c592"
+  ],
+  "forge": [
+    "ee26764cb3e6e366"
+  ]
+}

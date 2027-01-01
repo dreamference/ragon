@@ -2,12 +2,13 @@
 //!
 //! The conversations and their indexes carry the format in the name of the file: `state_5.sqlite` is
 //! format 5, and a newer version starts a file of its own. Every other database has the number that
-//! SQLite keeps for its user, 0 when nobody ever wrote one. A database that is not listed in [`KNOWN`]
+//! SQLite keeps for its user, 0 when nobody ever wrote one. The accounts and the forge have no number, so
+//! the fingerprint of their tables is compared ([`FORMS`]). A database that is not listed in [`KNOWN`]
 //! is reported all the same, so that a version that does not know it refuses. The index of a repository's
 //! code is not compared: it is made again from the code.
 
 use crate::files::at;
-use crate::{Result, os};
+use crate::{Result, os, schema};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
@@ -34,30 +35,32 @@ const HOME: &str = ".ragon";
 const DOCUMENTS: &str = ".ragon/docs";
 const MONITOR: &str = ".local/share/dreamference/monitor/node";
 
-/// Stores that say nowhere which format they have. No version lists them, so a machine that has one does
-/// not go back: only a comparison of their tables could tell whether the previous version reads them.
-const WITHOUT_FORMAT: [(&str, &str); 2] = [
-    ("accounts", ".local/share/dreamference/accounts/accounts.db"),
-    (
-        "forge",
-        ".local/share/dreamference/forge/data/data/forgejo.db",
-    ),
-];
+/// The accounts have one entry for each table, index and trigger, because parts of the product add theirs
+/// when they are first used: the nodes of one version differ. An older version does not know a new one.
+const ACCOUNTS: (&str, &str) = ("accounts", ".local/share/dreamference/accounts/accounts.db");
+/// Forgejo makes all of its tables at once, so they have one entry together.
+const FORGE: (&str, &str) = (
+    "forge",
+    ".local/share/dreamference/forge/data/data/forgejo.db",
+);
+/// The fingerprints of both that this version reads. Those of older versions stay in the list, because
+/// an update finds such a store. tests/test_update_rollback_table_forms.py compares them with the product.
+const FORMS: &str = include_str!("table_forms.json");
 
 /// What this version reads, for the manifest of its generation.
 pub fn known_stores() -> BTreeMap<String, Vec<String>> {
-    KNOWN
-        .iter()
-        .map(|(name, newest)| {
-            let formats = (0..=*newest).map(|format| format.to_string());
-            (name.to_string(), formats.collect())
-        })
-        .collect()
+    let mut known: BTreeMap<String, Vec<String>> =
+        serde_json::from_str(FORMS).expect("the list is part of this program");
+    known.extend(KNOWN.iter().map(|(name, newest)| {
+        let formats = (0..=*newest).map(|format| format.to_string());
+        (name.to_string(), formats.collect())
+    }));
+    known
 }
 
-/// The stores below these home folders, and in these folders of image search. Of one that several files hold, the newest format counts: an
-/// older file is what a newer version left behind.
-pub(crate) fn live(homes: &[PathBuf], images: &[PathBuf]) -> Result<BTreeMap<String, String>> {
+/// The stores below these home folders, and in these folders of image search. Of one that several files
+/// hold, the newest format counts: an older file is what a newer version left behind.
+pub fn live(homes: &[PathBuf], images: &[PathBuf]) -> Result<BTreeMap<String, String>> {
     let mut folders: Vec<(PathBuf, &str)> = Vec::new();
     for home in homes {
         for (folder, prefix) in [(HOME, ""), (DOCUMENTS, "documents"), (MONITOR, "monitor/")] {
@@ -95,15 +98,34 @@ pub(crate) fn live(homes: &[PathBuf], images: &[PathBuf]) -> Result<BTreeMap<Str
         .map(|(name, format)| (name, format.to_string()))
         .collect();
     for home in homes {
-        for (name, file) in WITHOUT_FORMAT {
-            let file = home.join(file);
-            match fs::symlink_metadata(&file) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(at(&file, error)),
-                Ok(_) => {
-                    found.insert(name.into(), "without a number".into());
-                }
+        for (name, form) in by_tables(home)? {
+            let others = found.entry(name).or_insert_with(|| form.clone());
+            // Nobody reads the accounts of two homes in different forms: no version lists this.
+            if *others != form {
+                *others = format!("{others} and {form}");
             }
+        }
+    }
+    Ok(found)
+}
+
+/// The fingerprints of the stores that have no number.
+fn by_tables(home: &Path) -> Result<Vec<(String, String)>> {
+    let mut found = Vec::new();
+    for (store, file) in [ACCOUNTS, FORGE] {
+        let file = home.join(file);
+        match fs::symlink_metadata(&file) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            data => data.map_err(|error| at(&file, error))?,
+        };
+        let tables = schema::definitions(&file)?;
+        if store == ACCOUNTS.0 {
+            found.extend(tables.iter().map(|table| {
+                let name = format!("{store}/{}", table.0);
+                (name, schema::fingerprint([table]))
+            }));
+        } else if !tables.is_empty() {
+            found.push((store.into(), schema::fingerprint(&tables)));
         }
     }
     Ok(found)
@@ -178,18 +200,6 @@ mod tests {
         let known = known_stores();
         assert!(known["state"].contains(&"5".into()) && !known["state"].contains(&"6".into()));
         assert!(!known.contains_key("other"));
-    }
-
-    #[test]
-    fn a_store_without_a_format_is_known_to_no_version() {
-        for (name, file) in WITHOUT_FORMAT {
-            let home = tempfile::tempdir().unwrap();
-            let home = home.path().canonicalize().unwrap();
-            database(&home.join(file), 0);
-            let found = live(&[home], &[]).unwrap();
-            assert_eq!(found.keys().collect::<Vec<_>>(), [name]);
-            assert!(!known_stores().contains_key(name));
-        }
     }
 
     #[test]

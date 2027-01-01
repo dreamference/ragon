@@ -4101,3 +4101,5 @@
 /runs/6861.sh                                    @dreamference/messengers
 /tests/test_release_build_messenger_set_up_gate.py  @dreamference/quality
 /ragon-rs/update-rollback/tests/tables.rs @dreamference/release
+/ragon-rs/update-rollback/src/schema.rs @dreamference/release
+/ragon-rs/update-rollback/src/table_forms.json @dreamference/release

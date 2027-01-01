@@ -41,6 +41,7 @@ mod platform;
 mod record;
 mod release;
 pub mod rescue;
+mod schema;
 #[cfg(any(windows, test))]
 mod sddl;
 #[cfg(windows)]
@@ -66,7 +67,7 @@ pub use record::{
     hand_over, program,
 };
 pub use release::Release;
-pub use stores::known_stores;
+pub use stores::{known_stores, live as live_stores};
 
 pub use typed::{hand_over_at_start, hand_over_in};
 
