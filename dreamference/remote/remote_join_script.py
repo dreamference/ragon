@@ -21,7 +21,12 @@ import re
 import shlex
 from typing import Any, Final
 
-from dreamference.remote.remote_settings import CLIENT_ARCHIVES, CLIENT_URL, NETBIRD_VERSION, RELAY_PORT
+from dreamference.remote.remote_settings import (
+    CLIENT_ARCHIVES,
+    CLIENT_URL,
+    NETBIRD_VERSION,
+    RELAY_PORT,
+)
 
 ALIAS: Final[str] = "gx10-remote"
 
