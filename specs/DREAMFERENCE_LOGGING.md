@@ -530,7 +530,8 @@ No daemon watches the directory, because rotation in the writer costs nothing wh
 **Windows.** A file that is open cannot be renamed unless every handle on it allows it, so the Windows writer:
 - opens the log with read, write and delete sharing (`FILE_SHARE_DELETE`), and with a handle that child processes do not inherit;
 - rotates with a rename that replaces the target while other handles are open (`FILE_RENAME_POSIX_SEMANTICS`) where the system has it, and otherwise with `MoveFileEx` and up to three retries 50 ms apart;
-- when the rename still fails, keeps writing to the current file, and retries at most once a second. It finds this out before it compresses the previous log, and from then until the rename it holds the file so that no new handle can block it, so a reader holding the file delays rotation and never loses a line.
+- when the rename still fails, keeps writing to the current file, and retries at most once a second. It finds this out before it compresses the previous log, and from then until the rename it holds the file so that no new handle can block it, so a reader holding the file delays rotation and never loses a line;
+- keeps the compressed previous log beside it as `<component>.rotation.pending` until the live file has its new name. Where the next writer finds that archive and all of its content is still in `.1.log`, the live file was never renamed: it removes the archive and shifts nothing.
 A Python writer on Windows uses the same rules through the Rust crate or its own code, never the standard library's rotating handler, which cannot rename a file another process holds.
 
 ### 6.2 journald

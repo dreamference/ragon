@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import time
+import zlib
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
@@ -243,13 +244,9 @@ class LogFileSink:
                     return False
                 if os.name == WINDOWS_OS_NAME:
                     self.close()
-                try:
-                    self._shift()
-                except PermissionError:
-                    self._open()
-                    return False
+                delayed = self._shift()
                 self._open()
-                return not self._own("rotation.pending").exists()
+                return not delayed and not self._own("rotation.pending").exists()
             finally:
                 FileLock.unlock(lock)
 
@@ -258,19 +255,22 @@ class LogFileSink:
             with suppress(FileNotFoundError):
                 self._own(f"{number}.log.gz").replace(self._own(f"{number + 1}.log.gz"))
 
-    def _stage_and_move_live(self, pending: Path) -> None:
+    def _stage_and_move_live(self, pending: Path) -> bool:
         if os.name != WINDOWS_OS_NAME or not self._own("1.log").exists():
-            self._stage_and_rename(pending)
-            return
+            return self._stage_and_rename(pending)
         # Opened as a rename does, before the previous log is compressed, and kept until the live one has
         # its new name: a reader that does not share this is refused meanwhile (tracker #6601).
-        held = self._open_windows(WIN_DELETE_ACCESS, WIN_OPEN_EXISTING)
         try:
-            self._stage_and_rename(pending)
+            held = self._open_windows(WIN_DELETE_ACCESS, WIN_OPEN_EXISTING)
+        except PermissionError:
+            return True
+        try:
+            return self._stage_and_rename(pending)
         finally:
             os.close(held)
 
-    def _stage_and_rename(self, pending: Path) -> None:
+    def _stage_and_rename(self, pending: Path) -> bool:
+        """Compress the previous log, then move the live one; True while a reader keeps that in place."""
         plain = self._own("1.log")
         temporary = self._own("2.log.gz.tmp")
         has_plain = plain.exists()
@@ -284,18 +284,48 @@ class LogFileSink:
                     temporary.unlink(missing_ok=True)
         try:
             self.path.replace(plain)
-        except OSError:
+        except OSError as error:
             if has_plain:
                 with suppress(OSError):
                     pending.unlink()
+            if isinstance(error, PermissionError):
+                return True
             raise
+        return False
 
-    def _shift(self) -> None:
+    def _is_copy(self, pending: Path) -> bool:
+        """Whether all that the pending archive holds is still in the previous log."""
+        try:
+            plain = self._own("1.log").open("rb")
+        except FileNotFoundError:
+            return False
+        with plain, pending.open("rb") as file, gzip.open(file) as archive:
+            while True:
+                try:
+                    kept = archive.read(1 << 20)
+                except (gzip.BadGzipFile, EOFError, zlib.error):
+                    return False  # not an archive this writer finished: nothing to compare
+                if not kept:
+                    return True
+                if plain.read(len(kept)) != kept:
+                    return False
+
+    def _shift(self) -> bool:
+        """Move the files up by one; True while another handle delays that."""
         pending = self._own("rotation.pending")
         second = self._own("2.log.gz")
+        # A copy of a log that is still there was left before the live one was renamed: no generation yet
+        # (tracker #6601). While it cannot be removed, nothing is shifted.
+        if pending.exists() and self._is_copy(pending):
+            try:
+                pending.unlink()
+            except OSError:
+                return True
+            if self._size() < self.max_bytes:
+                return True
         recovering = pending.exists()
-        if not recovering:
-            self._stage_and_move_live(pending)
+        if not recovering and self._stage_and_move_live(pending):
+            return True
         # After the live rename, the pending archive is the only copy of the previous log. One that
         # cannot be put in place (a reader holds it on Windows) only delays the rotation.
         with suppress(OSError):
@@ -310,3 +340,4 @@ class LogFileSink:
                     old.unlink()
             except OSError:
                 continue
+        return False

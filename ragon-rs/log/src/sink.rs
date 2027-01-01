@@ -2,7 +2,7 @@
 
 use crate::level::Level;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -218,6 +218,13 @@ impl FileSink {
         let pending = self.pending_archive();
         let second = self.numbered(2, true);
         let result = (|| {
+            // A copy of a log that is still there was left before the live one was renamed: no generation yet
+            // (tracker #6601). While it cannot be removed, nothing is shifted.
+            if pending.try_exists()? {
+                if is_copy(&self.numbered(1, false), &pending)? && fs::remove_file(&pending).is_err() {
+                    return Ok(false);
+                }
+            }
             // An archive that cannot be put in place, one a reader holds on Windows for example, only
             // delays the rotation: the pending file stays, the live file takes the lines, and the next
             // check tries again. An error from here would drop the line.
@@ -239,10 +246,7 @@ impl FileSink {
             // stay open for long. Ours stays until the live one has its new name, so that no such handle
             // can come in between (tracker #6601).
             #[cfg(windows)]
-            let _held = match hold(&current) {
-                Err(error) if refused(&error) => return Ok(false),
-                held => held.ok(),
-            };
+            let Some(_held) = unless_refused(hold(&current))? else { return Ok(false) };
             let plain = self.numbered(1, false);
             let has_plain = plain.try_exists()?;
             if has_plain {
@@ -291,11 +295,19 @@ impl FileSink {
     }
 }
 
-/// Whether Windows refuses an operation because of another handle.
-#[cfg(windows)]
+/// Whether Windows refuses an operation because of another handle: access denied or a sharing violation.
+#[cfg(any(windows, test))]
 fn refused(error: &io::Error) -> bool {
-    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
-    matches!(error.raw_os_error().map(|code| code as u32), Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED))
+    matches!(error.raw_os_error(), Some(5 | 32))
+}
+
+/// Nothing where Windows refuses because of another handle. Any other error stays one.
+#[cfg(any(windows, test))]
+fn unless_refused(result: io::Result<File>) -> io::Result<Option<File>> {
+    match result {
+        Err(error) if refused(&error) => Ok(None),
+        other => other.map(Some),
+    }
 }
 
 /// Opens `file` for the access a rename needs. This is refused while another handle does not share it, and
@@ -315,6 +327,32 @@ fn make_dir(dir: &Path) -> io::Result<()> {
         let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
     Ok(())
+}
+
+/// Whether all that the archive `pending` holds is still in `plain`.
+fn is_copy(plain: &Path, pending: &Path) -> io::Result<bool> {
+    let mut plain = match File::open(plain) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        file => file?,
+    };
+    let mut archive = flate2::read::GzDecoder::new(File::open(pending)?);
+    let (mut kept, mut here) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    loop {
+        let length = match archive.read(&mut kept) {
+            Ok(0) => return Ok(true),
+            Ok(length) => length,
+            // Not an archive this crate finished: nothing to compare.
+            Err(error) if error.raw_os_error().is_none() => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        match plain.read_exact(&mut here[..length]) {
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+            read => read?,
+        }
+        if kept[..length] != here[..length] {
+            return Ok(false);
+        }
+    }
 }
 
 fn compress(from: &Path, to: &Path) -> io::Result<()> {
@@ -355,5 +393,22 @@ impl Sink for FileSink {
 
     fn clear_drop(&mut self) {
         self.dropped = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a handle of someone else delays a rotation: with any other error nothing is compressed.
+    #[test]
+    fn only_a_refusal_of_windows_is_a_delay() {
+        for code in [5, 32] {
+            assert!(unless_refused(Err(io::Error::from_raw_os_error(code))).unwrap().is_none());
+        }
+        for code in [2, 3, 123] {
+            let error = unless_refused(Err(io::Error::from_raw_os_error(code))).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(code));
+        }
     }
 }
