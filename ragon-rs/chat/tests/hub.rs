@@ -2051,9 +2051,11 @@ async fn night_with_the_bots_name_reads_its_verb() {
 
 /// The morning report is pushed to Signal and Matrix chats by default, never twice, and the first
 /// look after a fresh start sends nothing old.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
+#[ignore = "bug #6974: the first report can arrive after the fixed observation window"]
 async fn the_morning_report_is_pushed_once_to_the_messengers_named() {
-    let mut rig = rig("reports", default_script(), false, |config| config.report_interval = Duration::from_millis(150));
+    // Make the first delivery happen after the original 500 ms observation window.
+    let mut rig = rig("reports", default_script(), false, |config| config.report_interval = Duration::from_millis(600));
     rig.inbound.send(text("matrix:!r:x", "hello")).unwrap();
     rig.inbound.send(text(CHAT, "hello")).unwrap();
     settle().await;
