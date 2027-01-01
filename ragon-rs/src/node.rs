@@ -637,7 +637,7 @@ pub fn usage_on(no_python: bool, pairing_by_request: bool) -> String {
 
 fn print_usage() {
     let no_python = cfg!(any(windows, target_os = "macos"));
-    println!("{}", usage_on(no_python, crate::auth::user_feature("node_pairing_v2")));
+    println!("{}", usage_on(no_python, crate::auth::node_pairing_v2()));
 }
 
 /// What a node advertises: where it is, and the records that are not kept in `node.json`.

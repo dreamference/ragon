@@ -26,8 +26,15 @@ fn node_help_lists_request_only_when_enabled() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join(".config/dreamference/config.toml");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    for enabled in [false, true] {
-        std::fs::write(&config, format!("[features]\nnode_pairing_v2 = {enabled}\n")).unwrap();
+    // Without a settings file pairing by request is on, as the command itself reads it (#385).
+    for (settings, enabled) in [
+        (None, true),
+        (Some("[features]\nnode_pairing_v2 = false\n"), false),
+        (Some("[features]\nnode_pairing_v2 = true\n"), true),
+    ] {
+        if let Some(settings) = settings {
+            std::fs::write(&config, settings).unwrap();
+        }
         let out = node_command(home.path())
             .env("RAGON_NODE_CLI_TEST_ARGS", "--help")
             .output()
