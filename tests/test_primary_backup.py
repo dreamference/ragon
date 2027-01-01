@@ -340,6 +340,7 @@ def test_a_paired_node_accepts_the_primary_restored_on_another_machine(first, se
     assert read is None and "revoked" in said.lower()
     # What that machine was given after the backup cannot be revoked, and the result says so.
     assert "cannot be revoked and stay valid until they end, a node's also after" in done["summary"]
+    assert "A node that was removed after it is accepted again: remove it again." in done["summary"]
     # Nothing this machine had was deleted.
     (aside,) = (second.home / ".local/share/dreamference/replaced").iterdir()
     assert (aside / ".config/dreamference/node-id").read_text().strip() == own_id
