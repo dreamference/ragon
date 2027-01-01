@@ -60,7 +60,7 @@ case "$*" in
     [ -e "$state/served" ] || port=8080
     if [ -e "$state/served" ] || [ -e "$state/served-other" ]; then
       echo '{{"TCP": {{"443": {{"HTTPS": true}}}}, "Web": {{"box.ts.net:443": {{"Handlers":'
-      echo "{{\"/\": {{\"Proxy\": \"http://127.0.0.1:$port\"}}}}}}}}}}"
+      echo '{{"/": {{"Proxy": "http://127.0.0.1:'"$port"'"}}}}}}}}}}'
     else
       echo '{{}}'
     fi ;;
