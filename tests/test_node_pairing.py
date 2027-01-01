@@ -3987,6 +3987,8 @@ class PushTerminal:
             stdout=terminal,
             stderr=terminal,
             env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+            # Tests started in the background ignore SIGINT, and a child inherits that.
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
         )
         os.close(terminal)
 
@@ -4031,7 +4033,6 @@ class PushTerminal:
 @pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="reads /proc and uses setsid --ctty"
 )
-@pytest.mark.xfail(strict=True, reason="bug #5174: the push inherits an ignored SIGINT")
 def test_the_push_terminal_can_be_interrupted_when_the_tests_ignore_sigint(monkeypatch, tmp_path):
     """A run started in the background ignores SIGINT; the push it starts must still receive it."""
     command = tmp_path / "python"
