@@ -400,7 +400,7 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
         for target in suite.targets:
             file, separator, case = target.partition("::")
             paths = [Path(file)] if Path(file).is_absolute() else list(ROOT.glob(file))
-            if not paths:
+            if separator and not paths:
                 return f"no test files matched {file}"
             targets.extend(f"{path}{separator}{case}" for path in paths)
         if not targets:
