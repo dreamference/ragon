@@ -64,6 +64,7 @@
 /specs/DREAMFERENCE_SUPPORT_DESK.md @dreamference/docs
 /specs/DREAMFERENCE_NODE_HEALTH.md @dreamference/docs
 /specs/DREAMFERENCE_PRIMARY_WATCHDOG.md @dreamference/docs
+/specs/DREAMFERENCE_RAGON_PUBLIC_DOOR.md @dreamference/docs
 /specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md @dreamference/docs
 /tests/admin_placement_driver.js @dreamference/quality
 /tests/test_standalone_crate_staging.py @dreamference/quality
