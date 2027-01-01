@@ -4046,3 +4046,5 @@
 /runs/5285.sh @dreamference/web
 /runs/6998.sh @dreamference/desktop
 /codex-tests/patches/0075-tests-bound-auth-setup.patch @dreamference/agent
+/codex-patches/0104-bound-auth-setup.patch @dreamference/agent
+/runs/6991.sh @dreamference/agent

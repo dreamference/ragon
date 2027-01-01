@@ -1,0 +1,22 @@
+diff --git a/codex-rs/core/src/client.rs b/codex-rs/core/src/client.rs
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -1054,7 +1054,8 @@
+             .provider
+             .auth_manager()
+             .map(|manager| manager.auth_change_receiver());
+-        loop {
++        // Rebuild once after a refresh. Repeated revisions can mean the clocks disagree.
++        for _ in 0..2 {
+             let revision = auth_changes.as_ref().map(|changes| *changes.borrow());
+             let auth = self.state.provider.auth().await;
+             let (api_provider, redirect_policy) = match routing {
+@@ -1107,4 +1108,8 @@
+                 agent_identity_telemetry: resolved_auth.agent_identity_telemetry,
+             });
+         }
++        Err(std::io::Error::other(
++            "Credentials kept changing while preparing the model request. Check that the client and node clocks are synchronized.",
++        )
++        .into())
+     }

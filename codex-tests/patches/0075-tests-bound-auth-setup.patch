@@ -40,11 +40,10 @@ diff --git a/codex-rs/core/src/client_tests.rs b/codex-rs/core/src/client_tests.
                  }
              }
              self.inner.api_provider().await
-@@ -360,6 +362,50 @@
+@@ -360,6 +362,49 @@
  }
  
  #[tokio::test]
-+#[ignore = "bug #6991: client setup retries each credential revision"]
 +async fn client_setup_stops_when_credentials_keep_refreshing() {
 +    let token = |revision: u8| {
 +        let claims = json!({
@@ -91,7 +90,7 @@ diff --git a/codex-rs/core/src/client_tests.rs b/codex-rs/core/src/client_tests.
  async fn client_setup_rebuilds_chatgpt_refresh_but_rejects_account_switches() {
      for (user, workspace, expected_calls) in [
          ("user-a", "workspace-a", 2),
-@@ -389,7 +435,7 @@
+@@ -389,7 +434,7 @@
              inner: create_model_provider(info, Some(manager.clone())),
              refresh: SetupRefresh::ChatGpt {
                  home: home.path().to_path_buf(),
