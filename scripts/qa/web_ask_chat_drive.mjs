@@ -8,7 +8,7 @@
 //   exit 0 and a final {"ok": true} line when the answer appears and survives the reload; exit 1
 //   with the first failed step otherwise. The prompt asks the model to answer with WORD.
 import { randomBytes } from "node:crypto";
-import { completedAskAnswer } from "./completed_ask_turn.mjs";
+import { exactAskAnswer } from "./completed_ask_turn.mjs";
 import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -49,16 +49,7 @@ try {
   const welcome = page.locator('[role="dialog"][aria-label="Welcome to Ragon"]');
   if (await welcome.isVisible().catch(() => false)) await page.keyboard.press("Escape");
   const question = `Reply with exactly the single word ${word} and nothing else.`;
-  const answer = completedAskAnswer(page, question);
-  const exactAnswer = async (timeout) => {
-    const until = Date.now() + timeout;
-    while (Date.now() < until) {
-      const texts = await answer.allInnerTexts();
-      if (texts.length === 1 && texts[0].trim() === word) return true;
-      await page.waitForTimeout(500);
-    }
-    return false;
-  };
+  const exactAnswer = timeout => exactAskAnswer(page, question, word, timeout);
   await composer.fill(question);
   await page.locator(".composer button.send").click();
   if (!(await exactAnswer(answerTimeout))) throw ours("the submitted Ask turn did not complete with the exact answer");

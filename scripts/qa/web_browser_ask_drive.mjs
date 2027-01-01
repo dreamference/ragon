@@ -18,7 +18,7 @@
 //   stdin  first line: {url, modules, user: {name, password}}
 //          then one line per answer to a probe: {value: ...}
 //   stdout one JSON line per observation: {check, ok, detail?} or {probe: name}, then {done: true}.
-import { completedAskAnswer } from "./completed_ask_turn.mjs";
+import { completedAskAnswer, exactAskAnswer } from "./completed_ask_turn.mjs";
 import { createInterface } from "node:readline";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -209,7 +209,10 @@ try {
     await ask(question);
     await expectAnswer(question, text);
   };
-  const askReply = (question, timeoutMs) => waitAgentText(page, ASK_EXPECTED_REPLY, timeoutMs);
+  const askReply = async (question, timeoutMs) => {
+    await dismissWelcome(page);
+    return exactAskAnswer(page, question, ASK_EXPECTED_REPLY, timeoutMs);
+  };
 
   // 2. Send a streaming Ask turn that holds after chunk 1, verify live partial text + Stop button,
   // and click Stop (`a-web-03`, `a-ask-13`).
