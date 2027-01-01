@@ -1331,7 +1331,7 @@ pub async fn run_cli_with_runner_gate(
         }
         Some("open") if words.contains(&"--print-url") => print_login_url(&state),
         Some("open") => open(&state, words.contains(&"--no-browser")),
-        Some("pair") => pair(&state, &environment.home),
+        Some("pair") => pair(&environment),
         Some("phone") => phone_command(&words[1..], &environment),
         Some("owner-pairing") => owner_pairing_command(&words[1..], &environment),
         Some("devices") if words.get(1) == Some(&"--scope") => match (words.get(2), words.get(3).copied().and_then(auth::Scope::parse)) {
@@ -1388,11 +1388,11 @@ fn keeps_no_accounts(system: &str, named: bool) -> bool {
     system == "macos" && !named && std::env::var_os("RAGON_ACCOUNTS_URL").is_none()
 }
 
-/// Whether nobody can sign in to the web UI of the machine at `home`: [`keeps_no_accounts`], and it has
-/// no primary.
-fn nobody_signs_in(home: &Path) -> bool {
+/// Whether nobody can sign in to the web UI of this machine: [`keeps_no_accounts`], and it has no
+/// primary.
+fn nobody_signs_in(environment: &Environment) -> bool {
     use crate::primary_only::Role;
-    keeps_no_accounts(system(), false) && matches!(crate::primary_only::role(home), Role::Single | Role::Primary)
+    keeps_no_accounts(system(), false) && matches!(crate::primary_only::role(&environment.home), Role::Single | Role::Primary)
 }
 
 /// Whether a test says which system it runs on.
@@ -2104,7 +2104,7 @@ fn start(args: &[String], environment: &Environment) -> i32 {
     }
     #[cfg(target_os = "linux")]
     let port = if port == 0 { running_port(&environment.state_dir()) } else { port };
-    let sign_in = if nobody_signs_in(&environment.home) {
+    let sign_in = if nobody_signs_in(environment) {
         // It runs on for the scheduled tasks.
         crate::primary_only::NO_ACCOUNTS
     } else {
@@ -2199,8 +2199,9 @@ fn open(state: &Path, no_browser: bool) -> i32 {
 
 /// `ragon web pair`: a browser or a phone no longer pairs (it signs in with the account's username
 /// and password); the code is only for another computer's sync agent, when the hub is on.
-fn pair(state: &Path, home: &Path) -> i32 {
-    println!("{}", if nobody_signs_in(home) { crate::primary_only::NO_ACCOUNTS } else { crate::server::PAIRING_REPLACED });
+fn pair(environment: &Environment) -> i32 {
+    let state = &environment.state_dir();
+    println!("{}", if nobody_signs_in(environment) { crate::primary_only::NO_ACCOUNTS } else { crate::server::PAIRING_REPLACED });
     if !crate::sync_store::enabled(state.parent().unwrap_or(state)) {
         return 0;
     }
@@ -2251,7 +2252,7 @@ fn phone_command(args: &[&str], environment: &Environment) -> i32 {
         return 1;
     }
     let port = running_port(&state);
-    if crate::phone::page_on(&state) && nobody_signs_in(&environment.home) {
+    if crate::phone::page_on(&state) && nobody_signs_in(environment) {
         println!("{}", crate::primary_only::NO_ACCOUNTS);
     } else {
         println!("{}", phone_lines(&state, port, probe(&state, port).as_ref()));
@@ -2831,8 +2832,13 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
     /// Runs the real server of `environment` on a port of its own while `ask` talks to it from
     /// another thread.
     async fn while_serving<T: Send + 'static>(environment: &Environment, ask: impl FnOnce(u16, PathBuf) -> T + Send + 'static) -> T {
+        while_serving_with(environment, &[], ask).await
+    }
+
+    /// [`while_serving`], with more arguments for `serve`.
+    async fn while_serving_with<T: Send + 'static>(environment: &Environment, more: &[&str], ask: impl FnOnce(u16, PathBuf) -> T + Send + 'static) -> T {
         let state = environment.state_dir();
-        let args = words(&["--port", "0"]);
+        let args = words(&[&["--port", "0"][..], more].concat());
         let gate = RunnerGate::for_ragon_path(environment.ragon.clone());
         let asked = async {
             let mut port = 0;
@@ -3013,6 +3019,77 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         assert!(child.status.success(), "{said}{}", String::from_utf8_lossy(&child.stderr));
         assert_eq!(said.matches("this Mac keeps no accounts").count(), 2, "{said}");
         assert!(!said.contains("username") && !said.contains("Ragon account"), "{said}");
+    }
+
+    /// Bug #5595: a Mac's `ragon web serve` that was given an accounts port signs people in, so the
+    /// commands of another process, which know of no such port, name its page and not "no accounts".
+    #[tokio::test]
+    async fn the_commands_of_a_mac_follow_the_accounts_port_of_its_running_server() {
+        const CHILD: &str = "RAGON_TEST_MAC_ACCOUNTS_PORT_HOME";
+        if let Some(home) = std::env::var_os(CHILD) {
+            let _mac = RunsOn::mac();
+            let home = PathBuf::from(home);
+            let environment = Environment { codex_home: home.join(".ragon"), home, ragon: PathBuf::from("/nonexistent/ragon"), child_env: Vec::new() };
+            for command in [&["open", "--print-url"][..], &["pair"], &["phone", "on"]] {
+                println!("{command:?} ended with {}", run_cli(&words(command), environment.clone()).await);
+            }
+            return;
+        }
+        let _mac = RunsOn::mac();
+        let environment = lone_home("mac-accounts-port");
+        let accounts = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let accounts_port = accounts.local_addr().unwrap().port().to_string();
+        let home = environment.home.clone();
+        let (port, child) = while_serving_with(&environment, &["--accounts-port", &accounts_port], move |port, _| {
+            let name = "cli::tests::the_commands_of_a_mac_follow_the_accounts_port_of_its_running_server";
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture"])
+                .env(CHILD, home)
+                .env_remove("RAGON_ACCOUNTS_URL")
+                .output()
+                .unwrap();
+            (port, child)
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&environment.home);
+        let said = format!("{}{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        assert!(said.contains(&format!("http://127.0.0.1:{port}/\n")), "{said}");
+        assert_eq!(said.matches(" ended with 0").count(), 3, "{said}");
+        assert!(!said.contains("keeps no accounts"), "{said}");
+    }
+
+    /// Bug #5595: a server of an older version says nothing of sign-in. It serves its page as it always
+    /// did, so the commands do not claim that nobody can sign in there; without a server they do.
+    #[test]
+    fn a_mac_server_that_says_nothing_of_sign_in_is_not_refused() {
+        let _mac = RunsOn::mac();
+        let environment = lone_home("mac-older-server");
+        let state = environment.state_dir();
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("token"), "fixture").unwrap();
+        let mut answers = Vec::new();
+        for said in [r#"{"ok":true}"#, r#"{"ok":true,"sign_in":true}"#, r#"{"ok":true,"sign_in":false}"#] {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::fs::write(server_file(&state), format!(r#"{{"port":{port}}}"#)).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut head = Vec::new();
+                let mut byte = [0; 1];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                    head.push(byte[0]);
+                }
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}", said.len());
+            });
+            answers.push(nobody_signs_in(&environment));
+            // Ends the wait of a server that was not asked.
+            let _ = TcpStream::connect(("127.0.0.1", port));
+            server.join().unwrap();
+        }
+        // Nothing listens on the last port any more.
+        answers.push(nobody_signs_in(&environment));
+        let _ = std::fs::remove_dir_all(&environment.home);
+        assert_eq!(answers, [false, false, true, true]);
     }
 
     #[tokio::test]
