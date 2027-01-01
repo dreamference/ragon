@@ -330,7 +330,10 @@ def test_the_call_sites_run_the_whole_script_and_keep_its_exit() -> None:
             for s in data["jobs"]["suites"]["steps"]
             if "release_check_suites.py" in s.get("run", "")
         ]
-        assert runs == ["python3 scripts/release_check_suites.py"]
+        assert runs == [
+            "python3 scripts/release_check_suites.py",
+            "python3 scripts/release_check_suites.py --only web-candidate",
+        ]
     for name in ("release.yml", "release-dry-run.yml"):
         jobs = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())["jobs"]
         assert jobs["suites"]["uses"] == "./.github/workflows/release-check-suites.yml"
@@ -399,6 +402,44 @@ def test_the_browser_suite_is_armed_by_the_workflow_with_the_candidate_and_a_run
     # both are exported before the suites run, or the suite meets an unarmed switch
     gate = names.index("Env-gated suites, switched on")
     assert steps.index(unpack) < gate and steps.index(runner) < gate
+
+
+def test_the_release_requires_the_real_engine_web_proof_of_its_own_candidate(tmp_path: Path) -> None:
+    """#6895: no release without Ask in a browser, on the candidate this run built and a real engine."""
+    steps = _workflow_steps()
+    found = [s for s in steps if "--only web-candidate" in s.get("run", "")]
+    assert len(found) == 1, "the release check does not run the web-candidate suite"
+    (step,) = found
+    # nothing skips it, softens its exit or points it at another build than the unpacked one
+    assert set(step) == {"name", "run"}
+    unpack = next(s for s in steps if s.get("name") == "Unpack the candidate")
+    block = _github_env_block(unpack["run"])
+    assert 'echo "RAGON_E2E_RAGON=$RUNNER_TEMP/candidate/ragon"' in block
+    assert 'echo "RAGON_CANDIDATE_VERSION=$VERSION"' in block
+    later = steps[steps.index(unpack) + 1 : steps.index(step)]
+    assert later and not any(
+        f"{name}=" in s.get("run", "") or name in s.get("env", {})
+        for s in later
+        for name in ("RAGON_E2E_RAGON", "RAGON_CANDIDATE_VERSION")
+    )
+    jobs = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "release-check-suites.yml").read_text()
+    )["jobs"]
+    assert "continue-on-error" not in jobs["suites"]
+    assert jobs["required-suites"]["needs"] == ["suites"]
+    # the step's own command, on a machine with the candidate and a browser but no engine: a failure
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RAGON_")}
+    env |= {
+        "RAGON_E2E_RAGON": _fake_binary(tmp_path, "1.2.3"),
+        "RAGON_CANDIDATE_VERSION": "1.2.3",
+        "RAGON_E2E_PLAYWRIGHT_DIR": str(tmp_path),
+    }
+    command = [sys.executable, *step["run"].split()[1:]]
+    done = subprocess.run(
+        command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120, check=False
+    )
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "web-candidate: FAIL (not armed: RAGON_ASK_ENGINE_PORT, RAGON_ASK_CONF_ARGS" in done.stdout
 
 
 def test_the_browser_suite_needs_both_switches_and_the_binary_is_checked_as_the_candidate(
@@ -609,6 +650,7 @@ def test_the_workflow_checks_the_machine_first_and_everything_before_the_first_s
         "The candidate's node on this machine",
         "Every switch and tool, before the first suite",
         "Env-gated suites, switched on",
+        "Ask in the candidate's web page on the real engine",
         "Check packaged Admin entry on the disposable primaries",
         "Stop the candidate's node",
     ]
