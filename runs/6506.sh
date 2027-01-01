@@ -9,7 +9,14 @@ if [[ -z ${RUN_CODEX_WORKSPACE:-} ]]; then
 fi
 cd "$RUN_CODEX_WORKSPACE"
 cmp "$RUN_REPO/ragon-rs/src/lib.rs" ragon/src/lib.rs
-test=tests::startup_explains_how_to_use_a_read_only_config
-cargo test --release -p ragon-launcher --lib -- --exact "$test" 2>&1 | tee "$RUN_EVIDENCE/startup-read-only.log"
-expect_cargo_pass "$RUN_EVIDENCE/startup-read-only.log" "$test"
+cmp "$RUN_REPO/ragon-rs/tests/launcher_entry.rs" ragon/tests/launcher_entry.rs
+run() { # target, test
+    local log="$RUN_EVIDENCE/${2##*::}.log"
+    cargo test --release -j "${CARGO_BUILD_JOBS:-4}" -p ragon-launcher $1 -- --exact "$2" 2>&1 | tee "$log"
+    expect_cargo_pass "$log" "$2"
+}
+# A whole session start with a read-only file, then the same start with the file writable.
+run "--test launcher_entry" a_session_starts_with_a_read_only_config
+run --lib tests::a_run_of_an_unsaved_config_is_given_nothing_that_opens_the_sandbox
+run --lib tests::startup_explains_how_to_use_a_read_only_config
 finish_run

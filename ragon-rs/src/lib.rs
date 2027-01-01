@@ -1385,7 +1385,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     };
     airgapped::prune_session_files();
     adapter::prune_session_files();
-    let catalog = configure_codex_home(&codex_home, &host, &model, &adapters, &parts, &chosen.prompt, accounts)?;
+    let (catalog, unsaved) = configure_codex_home(&codex_home, &host, &model, &adapters, &parts, &chosen.prompt, accounts)?;
     // When the session compacts and what it is handed afterwards (compaction.rs).
     let args = compaction::prepare(args, &codex_home, &host, &model).await;
     // Old tool outputs are masked in what is sent once the request nears that limit (mask.rs).
@@ -1583,6 +1583,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     } else {
         args
     };
+    // Last, so that they come first on the command line and every other setting there wins over them.
+    let args = compat_tui::with_settings(args, &unsaved);
     Ok(if app_server { with_configured_model(args, &session_model) } else { args })
 }
 
@@ -2620,6 +2622,8 @@ pub fn with_read_only_network(mut catalog: serde_json::Value, open: bool) -> ser
 /// catalog of its own, whose path is returned for the command line (prompt.rs).
 /// In `config.toml`, keys the user may want to override are only added when absent. The provider
 /// URL is always rewritten, because it has to follow the server.
+/// When `config.toml` may not be written, it stays as it is and what it lacks is returned as the
+/// settings of this run's command line ([`settings_for_this_run`]).
 pub fn configure_codex_home(
     codex_home: &Path,
     host: &str,
@@ -2628,7 +2632,7 @@ pub fn configure_codex_home(
     parts: &prompt::Parts,
     chosen: &prompt::Prompt,
     accounts: bool,
-) -> anyhow::Result<Option<PathBuf>> {
+) -> anyhow::Result<(Option<PathBuf>, Vec<String>)> {
     check_apply_patch_setting(std::env::var(APPLY_PATCH_ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
     std::fs::create_dir_all(codex_home)?;
     let catalog_path = codex_home.join("model_catalog.json");
@@ -2670,21 +2674,78 @@ pub fn configure_codex_home(
         existing.clone()
     };
     let updated = updated_config_for(&base_existing, &catalog_path, host, accounts)?;
-    if updated != existing {
-        config.write(updated.as_bytes()).map_err(|error| {
-            let path = config_path.display();
-            let message = if error.kind() == std::io::ErrorKind::PermissionDenied {
-                format!("could not write {path}: make the file writable or point CODEX_HOME to a writable copy of the agent home")
+    if updated != existing
+        && let Err(error) = config.write(updated.as_bytes())
+    {
+        let path = config_path.display();
+        let refused = matches!(error.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem);
+        if refused && let Some((settings, withheld)) = settings_for_this_run(&existing, &updated) {
+            let without = if withheld.is_empty() { String::new() } else { format!(" Not set: {}.", withheld.join(", ")) };
+            notice::say(&format!(
+                "ragon: {path} cannot be written, so Ragon's settings hold for this run only; hooks that are not in the file are off.{without}"
+            ));
+            return Ok((chosen_catalog, settings));
+        }
+        let message = if refused {
+            let fix = if cfg!(windows) {
+                "make the file writable"
             } else {
-                format!("could not write {path}")
+                "make its folder (for a linked file, the target's folder) writable"
             };
-            anyhow::Error::new(error).context(message)
-        })?;
+            format!("could not write {path}: {fix} or point CODEX_HOME to a writable copy of the agent home")
+        } else {
+            format!("could not write {path}")
+        };
+        return Err(anyhow::Error::new(error).context(message));
     }
     if lift_due {
         let _ = std::fs::write(&lifted_marker, b"1\n");
     }
-    Ok(chosen_catalog)
+    Ok((chosen_catalog, Vec::new()))
+}
+
+/// What `updated` changes in `existing`, as `-c` settings, and the names of the settings left out.
+/// The command line wins over a project's and a profile's files, which `config.toml` does not, so a
+/// `true` or a list is left out unless it is known to open nothing: the network and the writable
+/// folders of the sandbox are never given this way. None when a key has to go that no setting can
+/// take back (`env_key`, which names where the bearer comes from).
+fn settings_for_this_run(existing: &str, updated: &str) -> Option<(Vec<String>, Vec<String>)> {
+    fn compare(old: &toml::Table, new: &toml::Table, prefix: &str, set: &mut Vec<String>, withheld: &mut Vec<String>) -> Option<()> {
+        for key in old.keys().filter(|key| !new.contains_key(*key)) {
+            match format!("{prefix}{key}").as_str() {
+                // Unknown to Codex; overridden on every command line (plugins.rs); off, the stricter value.
+                "ragon_issuer" | "tui.pet" | "features.remote_plugin" | "features.view_image" => {}
+                name @ "model_providers.ragon.requires_openai_auth" => set.push(format!("{name}=false")),
+                _ => return None,
+            }
+        }
+        for (key, value) in new.iter().filter(|(key, value)| old.get(*key) != Some(*value)) {
+            // A setting's name is split at its dots.
+            if key.contains('.') {
+                return None;
+            }
+            let name = format!("{prefix}{key}");
+            let opens = matches!(value, toml::Value::Boolean(true) | toml::Value::Array(_));
+            if let Some(table) = value.as_table() {
+                let empty = toml::Table::new();
+                let old = old.get(key).and_then(toml::Value::as_table).unwrap_or(&empty);
+                compare(old, table, &format!("{name}."), set, withheld)?;
+            } else if opens
+                && !matches!(
+                    name.as_str(),
+                    "suppress_unstable_features_warning" | "features.code_mode" | "model_providers.ragon.requires_openai_auth"
+                )
+            {
+                withheld.push(name);
+            } else {
+                set.push(format!("{name}={value}"));
+            }
+        }
+        Some(())
+    }
+    let (mut set, mut withheld) = (Vec::new(), Vec::new());
+    compare(&existing.parse().ok()?, &updated.parse().ok()?, "", &mut set, &mut withheld)?;
+    Some((set, withheld))
 }
 
 /// Drops `features.remote_plugin = false` left by pre-0.9.11 launchers so Codex's default (`true`)
@@ -5134,6 +5195,37 @@ args = ["apps", "serve", "gmail"]
     }
 
     #[test]
+    fn a_run_of_an_unsaved_config_is_given_nothing_that_opens_the_sandbox() {
+        let settings = |existing: &str, updated: &str| settings_for_this_run(existing, updated);
+        let strings = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        // A refusal, a name and a path are given; the network, folders and an unknown `true` are not.
+        assert_eq!(
+            settings(
+                "[sandbox_workspace_write]\nnetwork_access = true\n",
+                "model_provider = \"ragon\"\nmodel_catalog_json = 'C:\\a b\\c.json'\n[sandbox_workspace_write]\nnetwork_access = false\n[windows]\nsandbox = \"elevated\"\n",
+            )
+            .map(|(mut set, withheld)| {
+                set.sort();
+                let set = set.join("\n").parse::<toml::Table>().unwrap();
+                (set, withheld)
+            }),
+            Some((
+                "model_provider = 'ragon'\nmodel_catalog_json = 'C:\\a b\\c.json'\nsandbox_workspace_write.network_access = false\nwindows.sandbox = 'elevated'".parse().unwrap(),
+                Vec::new(),
+            ))
+        );
+        let (set, withheld) = settings("", "[features]\ncode_mode = true\nlater = true\n[sandbox_workspace_write]\nnetwork_access = true\nwritable_roots = [\"/s\"]\n").unwrap();
+        assert_eq!(set, ["features.code_mode=true"]);
+        assert_eq!(withheld, ["features.later", "sandbox_workspace_write.network_access", "sandbox_workspace_write.writable_roots"]);
+        // A server without accounts: the sign-in the file asks for is taken back.
+        let provider = "[model_providers.ragon]\nrequires_openai_auth = true\n";
+        assert_eq!(settings(provider, "[model_providers.ragon]\n"), Some((strings(&["model_providers.ragon.requires_openai_auth=false"]), Vec::new())));
+        // A key that no setting can take back, and a name that cannot be written as one.
+        assert_eq!(settings("[model_providers.ragon]\nenv_key = \"K\"\n", "[model_providers.ragon]\n"), None);
+        assert_eq!(settings("", "[mcp_servers.\"a.b\"]\nenabled = false\n"), None);
+    }
+
+    #[test]
     fn startup_preserves_an_unreadable_config() {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join("config.toml");
@@ -5186,10 +5278,10 @@ args = ["apps", "serve", "gmail"]
             catalog["models"][0]["base_instructions"].as_str().unwrap_or_default().to_string()
         };
         let none = configure_codex_home(&home, DEFAULT_VLLM_HOST, &model, &[], &parts, &prompt::Prompt::default_prompt(), true);
-        assert_eq!(none.ok().flatten(), None);
+        assert_eq!(none.ok().and_then(|(catalog, _)| catalog), None);
         let own = configure_codex_home(&home, DEFAULT_VLLM_HOST, &model, &[], &parts, &prompt::Prompt::high_swe(), true)
             .ok()
-            .flatten()
+            .and_then(|(catalog, _)| catalog)
             .unwrap_or_default();
         assert_eq!(own, home.join("model_catalog.high-swe.json"));
         assert_eq!(read(&own), prompt::HIGH_SWE.trim_end());
