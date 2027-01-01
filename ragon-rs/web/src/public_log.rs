@@ -1003,6 +1003,138 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5400: a tail longer than any row is passed over in silence"]
+    fn a_tail_longer_than_any_row_is_reported_and_nothing_is_appended() {
+        let home = private_home();
+        let day = home.path().join("access-42.jsonl");
+        let mut lockout = event(42 * 86400);
+        lockout.lockout = true;
+        AccessFile::open(home.path(), 42).unwrap().append(&lockout).unwrap();
+        let whole = fs::read(&day).unwrap();
+        let with_tail = |bytes: u64| {
+            let mut damaged = whole.clone();
+            damaged.resize(whole.len() + bytes as usize, b'x');
+            fs::write(&day, &damaged).unwrap();
+            damaged
+        };
+
+        let damaged = with_tail(MAX_ROW_BYTES);
+        let append = || AccessFile::open(home.path(), 42).unwrap().append(&lockout);
+        assert!(append().is_err(), "the writer continued a file it did not write");
+        assert!(fs::read(&day).unwrap() == damaged, "the damaged file was changed");
+        assert!(Counts::default().restore(home.path(), lockout.time).is_err());
+
+        // One byte less can be a cut row.
+        with_tail(MAX_ROW_BYTES - 1);
+        Counts::default().restore(home.path(), lockout.time).unwrap();
+        append().unwrap();
+        assert_eq!(rows_of(home.path(), "access-42.jsonl").len(), 2);
+    }
+
+    #[test]
+    #[ignore = "bug #5400: refusals take a row each once the day's first file is full"]
+    fn refusals_after_the_first_file_is_full_share_a_row_and_leave_the_marks() {
+        let home = private_home();
+        let mut log = AccessFile::open(home.path(), 42).unwrap();
+        log.file.set_len(SEGMENT_BYTES).unwrap();
+        let mut mark = event(42 * 86400);
+        mark.burst = true;
+        let mut lockout = event(42 * 86400);
+        lockout.lockout = true;
+        let mut done = event(42 * 86400);
+        (done.route, done.status, done.account) = ("/auth/logout".into(), 200, "member".into());
+        for single in [&mark, &lockout, &done] {
+            (0..2).for_each(|_| log.append(single).unwrap());
+        }
+        let marks = || fs::read(home.path().join("access-42.recent.jsonl")).unwrap();
+        let before = marks();
+        assert_eq!(rows_of(home.path(), "access-42.recent.jsonl").len(), 6);
+
+        let mut refused = event(42 * 86400);
+        (refused.route, refused.status, refused.account) =
+            ("/api/admin/run".into(), 403, "member".into());
+        (0..3).for_each(|_| log.append(&refused).unwrap());
+        refused.account = "other".into();
+        log.append(&refused).unwrap();
+        assert!(marks() == before, "refusals took the room of the marks");
+        let counts = |name: &str| -> Vec<u64> {
+            rows_of(home.path(), name).iter().map(|row| row.count).collect()
+        };
+        assert_eq!(counts("access-42.refused.recent.jsonl"), [3, 1]);
+
+        // A full file of refusals makes room among the refusals, and counting starts again in it.
+        let recent = home.path().join("access-42.refused.recent.jsonl");
+        let mut row = serde_json::to_vec(&refused).unwrap();
+        row.resize(ROUTINE_DAY_BYTES as usize - 1, b' ');
+        row.push(b'\n');
+        fs::write(&recent, &row).unwrap();
+        (0..2).for_each(|_| log.append(&refused).unwrap());
+        assert_eq!(counts("access-42.refused.recent.jsonl"), [2]);
+        assert!(fs::read(home.path().join("access-42.refused.older.jsonl")).unwrap() == row);
+        assert!(marks() == before, "refusals took the room of the marks");
+        assert!(!home.path().join("access-42.older.jsonl").exists());
+
+        AccessFile::open(home.path(), 72).unwrap();
+        assert!(!recent.exists(), "an expired file of refusals stays");
+    }
+
+    /// Cuts the tenth count of a row at every byte of it, as a crash can, and reads the file again.
+    /// The limit holds for a whole process, so this runs in one of its own.
+    #[test]
+    #[ignore = "bug #5400: an interrupted count leaves a wrong number"]
+    fn an_interrupted_count_leaves_the_old_or_the_new_number() {
+        const ALONE: &str = "RAGON_TEST_INTERRUPTED_COUNT";
+        if std::env::var_os(ALONE).is_none() {
+            let name = "public_log::tests::an_interrupted_count_leaves_the_old_or_the_new_number";
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--include-ignored", "--nocapture"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&child.stdout) + String::from_utf8_lossy(&child.stderr);
+            assert!(child.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: plain calls on a local structure; this process runs only this test.
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
+        }
+        let largest = |bytes: libc::rlim_t| {
+            let limit = libc::rlimit { rlim_cur: bytes, rlim_max: limit.rlim_max };
+            // SAFETY: as above.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) }, 0);
+        };
+        for (name, details_full) in
+            [("access-42.failed.jsonl", false), ("access-42.counts-00.recent.jsonl", true)]
+        {
+            let (mut cut, mut row_bytes) = (0, 1);
+            while cut <= row_bytes {
+                let home = private_home();
+                let mut log = AccessFile::open(home.path(), 42).unwrap();
+                if details_full {
+                    let details = log.directory.file("access-42.failed.jsonl").unwrap();
+                    details.set_len(ROUTINE_DAY_BYTES).unwrap();
+                }
+                let refused = event(42 * 86400);
+                (0..9).for_each(|_| log.append(&refused).unwrap());
+                row_bytes = fs::metadata(home.path().join(name)).unwrap().len();
+                largest(cut as libc::rlim_t);
+                let counted = log.append(&refused).is_ok();
+                largest(limit.rlim_cur);
+                drop(log);
+                let sum = || rows_of(home.path(), name).iter().map(|row| row.count).sum::<u64>();
+                let expected = if counted { 10 } else { 9 };
+                assert_eq!(sum(), expected, "{name} cut at byte {cut}");
+                AccessFile::open(home.path(), 42).unwrap().append(&refused).unwrap();
+                assert_eq!(sum(), expected + 1, "{name} cut at byte {cut}, after a restart");
+                cut += 1;
+            }
+        }
+    }
+
+    #[test]
     fn rotated_history_preserves_counts_and_distinct_actions() {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().join("log");
@@ -1081,8 +1213,9 @@ mod tests {
         let old_len = log.file.metadata().unwrap().len();
         log.file.seek(SeekFrom::End(0)).unwrap();
         log.file
-            .write_all(&vec![b' '; (budget - old_len) as usize])
+            .write_all(&vec![b' '; (budget - old_len - 1) as usize])
             .unwrap();
+        log.file.write_all(b"\n").unwrap();
         drop(log);
         let mut log = AccessFile::open(&folder, 42).unwrap();
         for status in [200, 303, 401, 403] {

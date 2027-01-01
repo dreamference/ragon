@@ -103,6 +103,74 @@ def test_the_windows_reader_leaves_out_a_cut_last_line(monkeypatch, cut: bytes) 
     assert [row["route"] for row in rows] == ["before"]
 
 
+LONGEST_ROW = 8192  # `public_log::MAX_ROW_BYTES`
+UNREADABLE = [
+    pytest.param(
+        b'{"time": 1, "account": "\xff"}\n',
+        id="not-utf-8",
+        marks=pytest.mark.xfail(strict=True, reason="bug #5400: shown with another name"),
+    ),
+    pytest.param(b'{"time":\n', id="not-json"),
+    pytest.param(
+        b"x" * LONGEST_ROW,
+        id="tail-longer-than-a-row",
+        marks=pytest.mark.xfail(strict=True, reason="bug #5400: left out in silence"),
+    ),
+]
+
+
+@NEEDS_PAGE
+@pytest.mark.parametrize("damage", UNREADABLE)
+def test_log_reports_a_damaged_file(capsys, damage: bytes) -> None:
+    with access_log(0, "before").open("ab") as log:
+        log.write(damage)
+    assert run("log") == 1
+    assert "Could not read the public access log" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("damage", UNREADABLE)
+def test_the_windows_reader_reports_a_damaged_file(monkeypatch, damage: bytes) -> None:
+    path = access_log(0, "before")
+    with path.open("ab") as log:
+        log.write(damage)
+    monkeypatch.setattr("dreamference.node.service_key.is_private_path", lambda _: True)
+    with pytest.raises(ValueError, match=r"decode|Expecting|longer"):
+        list(remote_public_web_admin.PublicWebAdmin._windows_events(path.parent, 0))
+
+
+@NEEDS_PAGE
+def test_log_reads_rows_past_its_first_read_and_a_tail_just_short_of_a_row(capsys) -> None:
+    routes = [f"route-{n}" for n in range(4000)]
+    with access_log(1, *routes).open("ab") as log:
+        log.write(b"x" * (LONGEST_ROW - 1))
+    assert run("log", "--lines", "5000") == 0
+    assert shown(capsys) == routes
+
+
+@NEEDS_PAGE
+@pytest.mark.xfail(strict=True, reason="bug #5400: refusals have no file of their own")
+@pytest.mark.parametrize(("active", "count"), [(0, 9), (1, 10)])
+def test_log_and_status_read_the_count_in_force(capsys, active: int, count: int) -> None:
+    now = int(time.time())
+    path = access_log(0, segment=".refused.recent")
+    row = {"time": now, "route": "/auth/login", "status": 403, "count": [9, 10, active]}
+    path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    assert run("log") == 0
+    assert json.loads(capsys.readouterr().out)["count"] == count
+    assert run("status") == 0
+    assert f"{count} failed sign-ins, 0 lockouts" in capsys.readouterr().out
+
+
+@NEEDS_PAGE
+@pytest.mark.xfail(strict=True, reason="bug #5400: a count has no two places")
+@pytest.mark.parametrize("slots", [[1, 2, 2], [1, 2, -1], [1, 2], ["1", 2, 0]])
+def test_log_reports_a_count_it_cannot_read(capsys, slots: list[object]) -> None:
+    path = access_log(0)
+    path.write_text(json.dumps({"time": int(time.time()), "count": slots}) + "\n", encoding="utf-8")
+    assert run("log") == 1
+    assert "Could not read the public access log" in capsys.readouterr().out
+
+
 @NEEDS_PAGE
 def test_log_removes_what_is_past_its_30_days_and_never_shows_it(capsys) -> None:
     expired = [
