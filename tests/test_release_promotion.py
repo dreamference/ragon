@@ -628,6 +628,7 @@ def test_candidate_trial_requires_private_repository(tmp_path, response, api_exi
     step = candidate["identity"]["steps"][0]
     assert step.get("id") == "trial-privacy", "The first job lacks a trial privacy check"
     assert step["if"] == "inputs.trial"
+    assert step["shell"] == "bash"
     program(
         tmp_path,
         "gh",

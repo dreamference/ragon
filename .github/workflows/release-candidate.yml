@@ -8,7 +8,7 @@ on:
         type: string
         default: 0.9.12
       trial:
-        description: Run the release checks and seal the files without creating a draft
+        description: Candidate trials can run only in a private rehearsal repository.
         type: boolean
         default: false
 permissions:
@@ -28,7 +28,21 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       display: ${{ steps.identity.outputs.display }}
+      trial_allowed: ${{ steps.trial-privacy.outputs.allowed }}
     steps:
+      - name: Require a private repository for candidate trials
+        id: trial-privacy
+        if: inputs.trial
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if ! timeout 30s gh api "repos/$GITHUB_REPOSITORY" 2>/dev/null |
+            jq -es 'length == 1 and .[0].visibility == "private"' >/dev/null 2>&1; then
+            echo 'Candidate trials can run only in a private rehearsal repository.' >&2
+            exit 1
+          fi
+          echo 'allowed=true' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -227,8 +241,8 @@ jobs:
           printf 'Candidate head %s, SHA256SUMS %s\n' "$GITHUB_SHA" "$PROVEN_SUMS" >> "$GITHUB_STEP_SUMMARY"
 
   stage-trial:
-    needs: [build, suites, e2e-remote, codex-tests]
-    if: inputs.trial
+    needs: [identity, build, suites, e2e-remote, codex-tests]
+    if: inputs.trial && needs.identity.result == 'success' && needs.identity.outputs.trial_allowed == 'true'
     permissions:
       contents: read
       actions: read

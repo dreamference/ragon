@@ -1,6 +1,7 @@
 #!/bin/bash
 # Run script of #6786, its product part: the same release workflows and scripts serve 0.9.12 and a
-# second version. The tests run the real steps and scripts with GitHub and the registry replaced,
+# second version, and candidate trials require private repositories. The tests run the real steps
+# and scripts with GitHub and the registry replaced,
 # so nothing is dispatched, drafted or published.
 # est_minutes=1
 # needs=none (python3 with pytest and PyYAML, bash, jq)
@@ -16,6 +17,9 @@ log="$("${PYTHON:-python3}" -m pytest -v -p no:cacheprovider tests/test_release_
 printf '%s\n' "$log" | tail -n 15
 # By name, so a test that is gone, renamed or skipped cannot pass unnoticed.
 for name in 'test_the_same_verifier_serves_a_version[draft-0.9.13]' \
+    'test_candidate_jobs_require_the_privacy_check_before_building' \
+    'test_candidate_trial_upload_requires_a_passed_privacy_check[True-cancelled-true-False]' \
+    'test_ordinary_candidate_keeps_the_base_jobs_and_permissions' \
     'test_stable_publishers_hold_one_lock' \
     'test_second_stable_publisher_cannot_move_latest_back[True]' \
     'test_second_stable_publisher_cannot_move_latest_back[False]' \
