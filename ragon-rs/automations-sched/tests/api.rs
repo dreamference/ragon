@@ -2546,3 +2546,152 @@ fn the_list_names_the_zone_of_the_schedules_this_machine_runs() {
     assert_eq!(view("mine")["timezone"], json!(zone));
     assert_eq!(view("theirs")["timezone"], Value::Null, "another machine runs it: its zone is not this one's");
 }
+
+#[tokio::test]
+#[ignore = "bug #6384"]
+async fn local_automation_survives_first_node_identity() {
+    use std::time::{Duration, Instant};
+
+    use ragon_automations::{AutomationFile, RunState, Sidecar};
+    use ragon_automations_sched::engine::{Machine, Scheduler, SessionPool, Settings};
+    use ragon_automations_sched::host::{acquire_instance_lock, machine_name};
+    use ragon_automations_sched::serve::prepare_on;
+
+    if std::env::var("RAGON_AUTOMATIONS_NODE").ok().is_some_and(|v| !v.trim().is_empty()) {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "local_automation_survives_first_node_identity", "--include-ignored", "--nocapture"])
+            .env_remove("RAGON_AUTOMATIONS_NODE")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert!(child.status.success(), "{said}");
+        return;
+    }
+
+    struct ReadyMachine {
+        started: Vec<String>,
+    }
+
+    impl Machine for ReadyMachine {
+        fn running(&self, _night: bool) -> usize {
+            self.started.len()
+        }
+        fn automation_running(&self, id: &str) -> bool {
+            self.started.iter().any(|started| started == id)
+        }
+        fn benchmark(&self) -> Option<String> {
+            None
+        }
+        fn session_pool(&self) -> SessionPool {
+            SessionPool::Known(3)
+        }
+        fn model_up(&self) -> bool {
+            true
+        }
+        fn project_problem(&self, _file: &AutomationFile) -> Option<String> {
+            None
+        }
+        fn start(&mut self, file: &AutomationFile, _sidecar: &Sidecar, _record: &RunRecord) -> Result<(), String> {
+            self.started.push(file.id.clone());
+            Ok(())
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    let codex_home = home.join(".ragon");
+    assert_eq!(machine_name(&home), "local");
+
+    // Create a local automation before any node ID exists, plus an explicitly foreign one.
+    {
+        let (_prepared, api) = prepare_on("linux", codex_home.clone(), home.clone(), Arc::new(|| false));
+        let created = ask(&api, "POST", "/api/automations", standalone("local-before-id"));
+        assert_eq!(created.status, 201, "{:?}", created.body);
+        assert_eq!(created.body["automation"]["sidecar"]["node"], "local");
+        assert_eq!(created.body["automation"]["foreign"], false);
+
+        let mut foreign = standalone("peer-owned");
+        foreign["sidecar"] = json!({"node": "peer-node-2"});
+        let foreign_created = ask(&api, "POST", "/api/automations", foreign);
+        assert_eq!(foreign_created.status, 201, "{:?}", foreign_created.body);
+        assert_eq!(foreign_created.body["automation"]["foreign"], true);
+
+        // A run of that time names the machine as it was called then.
+        let mut ended = RunRecord::starting("run-before-id", "local-before-id", NOW - 2, NOW - 2, Some("local".to_owned()));
+        ended.state = RunState::Done;
+        ended.ended_at_ms = Some(NOW - 1);
+        AutomationStore::new(&codex_home).save_run(&ended).unwrap();
+    }
+
+    // Assign the machine its first stable node ID and reopen the local scheduler and API.
+    let dreamference_dir = home.join(".config/dreamference");
+    std::fs::create_dir_all(&dreamference_dir).unwrap();
+    std::fs::write(dreamference_dir.join("node-id"), "11111111-1111-4111-8111-111111111111\n").unwrap();
+    let assigned_id = machine_name(&home);
+    assert_eq!(assigned_id, "11111111-1111-4111-8111-111111111111");
+
+    let (prepared, api) = prepare_on("linux", codex_home.clone(), home.clone(), Arc::new(|| false));
+    let handle = prepared.start_with_runner_path(codex_home.join("no-runner"), None);
+    handle.stop();
+    let lock_path = AutomationStore::new(&codex_home).sidecars_root().join(".scheduler.lock");
+    let stop_deadline = Instant::now() + Duration::from_secs(5);
+    while acquire_instance_lock(&lock_path).is_none() {
+        assert!(Instant::now() < stop_deadline, "prepared scheduler loop did not release lock");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let mut scheduler = Scheduler::new(
+        AutomationStore::new(&codex_home),
+        Settings::load(&codex_home, assigned_id, "UTC".to_owned()),
+    );
+    let control = Control::default();
+    let mut machine = ReadyMachine { started: Vec::new() };
+    scheduler.tick(&mut machine, &control, NOW).unwrap();
+
+    let listed = ask(&api, "GET", "/api/automations", Value::Null);
+    assert_eq!(listed.status, 200, "{:?}", listed.body);
+    let items = listed.body["automations"].as_array().unwrap();
+    let local_view = items.iter().find(|item| item["id"] == "local-before-id").unwrap().clone();
+    let foreign_view = items.iter().find(|item| item["id"] == "peer-owned").unwrap().clone();
+
+    // Advance one hour so the hourly automation is due on the timer.
+    scheduler.tick(&mut machine, &control, NOW + 3_600_000).unwrap();
+
+    // Verify explicitly foreign sidecars remain refused after first node ID assignment.
+    for (method, path) in [
+        ("PATCH", "/api/automations/peer-owned"),
+        ("DELETE", "/api/automations/peer-owned"),
+        ("POST", "/api/automations/peer-owned/run"),
+    ] {
+        let refused = ask(&api, method, path, json!({"name": "Still theirs"}));
+        assert_eq!(refused.status, 409, "{method} {path}: {:?}", refused.body);
+        assert_eq!(refused.body["error"], "owned by peer-node-2");
+    }
+    assert_eq!(foreign_view["foreign"], true);
+    assert!(foreign_view["next_due_ms"].is_null(), "{foreign_view:?}");
+
+    // The pre-existing local automation stays local, gets scheduled on the timer, and accepts
+    // Run now, update and delete.
+    let run_now = ask(&api, "POST", "/api/automations/local-before-id/run", Value::Null);
+    let patched = ask(&api, "PATCH", "/api/automations/local-before-id", json!({"name": "Adopted local"}));
+    let old_run = ask(&api, "POST", "/api/automations/runs/run-before-id/pin", Value::Null);
+    let deleted = ask(&api, "DELETE", "/api/automations/local-before-id", Value::Null);
+
+    assert_eq!(
+        run_now.status,
+        202,
+        "Run now failed: {:?}, view={local_view:?}, timer_started={:?}",
+        run_now.body,
+        machine.started
+    );
+    assert_eq!(local_view["foreign"], false, "{local_view:?}");
+    assert!(local_view["next_due_ms"].as_i64().is_some(), "timer dropped next_due_ms: {local_view:?}");
+    assert_eq!(machine.started, vec!["local-before-id".to_owned()]);
+    assert_eq!(patched.status, 200, "{:?}", patched.body);
+    assert_eq!(old_run.status, 200, "{:?}", old_run.body);
+    assert_eq!(deleted.status, 200, "{:?}", deleted.body);
+}
