@@ -1306,6 +1306,14 @@ def _second(tmp_path: Path, reply: str) -> list[dict[str, Any]]:
     return events
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5125: the check requires brackets")
+@pytest.mark.parametrize("reply", ["yes 2", "Yes 2", "yes 2.", "Yes 2."])
+def test_a_yes_without_brackets_shows_the_checked_passage(reply: str, tmp_path: Path) -> None:
+    events = _second(tmp_path, reply)
+    assert _text(events)
+    assert not events[-1].get("unknown", False)
+
+
 @pytest.mark.parametrize(
     ("reply", "answers"), [*((yes, True) for yes in YES), *((other, False) for other in NOT_YES)]
 )
