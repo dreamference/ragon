@@ -25,11 +25,13 @@ check signal "--test daemon" \
     a_bridge_left_on_a_secondary_node_does_not_connect_to_signal \
     a_bridge_that_is_told_no_role_does_not_connect_to_signal \
     a_web_that_never_answers_the_role_is_given_up_and_said_in_the_status \
-    a_bridge_moved_to_another_web_while_it_asks_goes_by_that_ones_role
+    a_bridge_moved_to_another_web_while_it_asks_goes_by_that_ones_role \
+    a_bridge_whose_web_holds_the_air_gap_question_still_ends_when_told_to_stop
 check signal --lib \
     serve::tests::the_bridge_starts_once_its_node_is_no_secondary_and_ends_once_it_is \
     serve::tests::the_waiting_bridge_names_the_primary_by_its_advertised_name \
     serve::tests::a_running_bridge_goes_on_while_the_question_for_the_role_is_not_answered \
+    serve::tests::a_bridge_whose_web_holds_a_question_still_ends_once_its_node_is_a_secondary \
     serve::tests::the_role_is_asked_with_the_device_cookie_when_the_binding_key_is_refused \
     sidecar::tests::the_status_of_a_bridge_that_waits_for_its_role_says_why
 check web "--test primary_only" \
