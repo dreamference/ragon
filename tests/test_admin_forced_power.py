@@ -429,6 +429,40 @@ def test_a_service_that_started_during_an_undone_update_starts_again(
     assert restarted == ["ragon-node-monitor.service"]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd user units")
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #7000: failed restart omitted")
+def test_undone_update_reports_a_service_that_did_not_restart(
+    node: Path, programs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(AdminUpdatePowerActions, "SERVICE_RESTART", None)
+    monkeypatch.setenv("FIXTURE_UPDATE_FAILURE", "error")
+    started(node, ragon_web=-1)
+    launch = subprocess.run
+    restarted = []
+
+    def systemctl(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        if argv[0] != "systemctl":
+            return launch(argv, **kwargs)
+        if argv[2] == "show":
+            if "ExecMainStartTimestampMonotonic" in argv[3]:
+                return subprocess.CompletedProcess(argv, 0, (node / "units").read_text())
+            state, pid = ("failed", 0) if restarted else ("active", 123)
+            return subprocess.CompletedProcess(argv, 0, f"ActiveState={state}\nMainPID={pid}\n")
+        if "try-restart" in argv:
+            restarted.extend(argv[argv.index("try-restart") + 1 :])
+            return subprocess.CompletedProcess(argv, 1)
+        pytest.fail(f"Unexpected systemctl arguments: {argv}")
+
+    monkeypatch.setattr(subprocess, "run", systemctl)
+    answer = run("update.run")
+
+    if restarted != ["ragon-web.service"] or versions(programs) != ["0.9.11"] * len(PROGRAMS):
+        pytest.fail(f"The fixture must undo the update and attempt the restart: {answer!r}")
+    if status(node)["detail"] != answer["summary"]:
+        pytest.fail("The update reply and status must agree")
+    assert "systemctl --user restart ragon-web.service" in answer["summary"]
+
+
 def test_failed_update_with_unavailable_copy_leaves_recovery_pending(
     node: Path, programs: Path, restarted: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
