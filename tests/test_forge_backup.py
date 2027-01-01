@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import THROWAWAY_FORGE_ID
-from test_forge import make_set, repositories  # noqa: F401  (a fixture)
+from test_forge import FORGE_SQL, make_set, repositories  # noqa: F401  (a fixture)
 
 from dreamference.admin.runner import AdminRunner
 from dreamference.forge import (
@@ -254,8 +254,7 @@ def _live_database() -> Path:
     source.parent.mkdir(parents=True, exist_ok=True)
     live = sqlite3.connect(source)
     live.execute("PRAGMA journal_mode = WAL")
-    live.execute("CREATE TABLE user (id INTEGER PRIMARY KEY, name TEXT)")
-    live.execute("INSERT INTO user VALUES (1, 'live')")
+    live.executescript(FORGE_SQL.decode().replace("unistr('own\\0065r')", "'live'"))
     live.commit()
     live.close()
     return source
@@ -308,6 +307,35 @@ def test_a_set_with_a_sound_forgejo_db_restores_it_and_leaves_the_set_alone(
     restored = sqlite3.connect(tmp_path / "built" / DATABASE_RELATIVE)
     assert restored.execute("SELECT name FROM user").fetchall() == [("live",)]
     restored.close()
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #4463: unchecked repository list")
+@pytest.mark.parametrize("with_snapshot", [False, True])
+def test_restore_refuses_database_repositories_missing_from_the_dump(
+    tmp_path,
+    repositories,  # noqa: F811
+    with_snapshot,
+    capsys,
+):
+    folder = tmp_path / "sets" / NAME
+    new_repo = "INSERT INTO repository VALUES (1, 'new');"
+    if with_snapshot:
+        make_set(folder, repositories)
+        source = _live_database()
+        with sqlite3.connect(source) as live:
+            live.execute(new_repo)
+        live.close()
+        assert ForgeBackup.snapshot_database(source, folder / "forgejo.db")
+    else:
+        make_set(folder, repositories, sql=FORGE_SQL + new_repo.encode())
+    data = ForgeSettings.data_dir()
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "keep").touch()
+
+    assert ForgeBackup.check(folder) == 1
+    assert "owner/new" in capsys.readouterr().out
+    assert ForgeBackup.install_data(folder) == (None, None)
+    assert (data / "keep").is_file()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows cannot flush a file opened for reading")
@@ -818,13 +846,9 @@ def _fake_dump(repos_root: Path, include_repos: bool):
         with tarfile.open(fileobj=dump_stream, mode="w:gz") as archive:
             if include_repos:
                 archive.add(repos_root, arcname="repos")
-            sql = (
-                b"CREATE TABLE `user` (`id` INTEGER PRIMARY KEY, `name` TEXT);\n"
-                b"INSERT INTO `user` VALUES (1, unistr('own\\0065r'));\n"
-            )
             info = tarfile.TarInfo("forgejo-db.sql")
-            info.size = len(sql)
-            archive.addfile(info, io.BytesIO(sql))
+            info.size = len(FORGE_SQL)
+            archive.addfile(info, io.BytesIO(FORGE_SQL))
             ini = b"[security]\nSECRET_KEY = kept\n"
             info = tarfile.TarInfo("custom/conf/app.ini")
             info.size = len(ini)
@@ -833,6 +857,33 @@ def _fake_dump(repos_root: Path, include_repos: bool):
         return subprocess.CompletedProcess(arguments, 0, "", "")
 
     return classmethod(dump)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #4463: unchecked repository list")
+def test_backup_keeps_the_previous_set_when_a_repository_is_added_after_the_ref_scan(
+    tmp_path, monkeypatch, capsys
+):
+    repositories, _ = _build_repositories(tmp_path)
+    NodeIdentity.ensure()
+    previous = ForgeBackup.local_dir() / "forge-20151027-063000"
+    make_set(previous, repositories)
+    source = _live_database()
+    snapshot = ForgeBackup.snapshot_database
+
+    def snapshot_after_create(source_path, target):
+        with sqlite3.connect(source) as live:
+            live.execute("INSERT INTO repository VALUES (1, 'new')")
+        live.close()
+        return snapshot(source_path, target)
+
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repositories, True))
+    monkeypatch.setattr(ForgeBackup, "snapshot_database", staticmethod(snapshot_after_create))
+    ForgeSettings.update_state(role=ROLE_RECORD)
+
+    assert ForgeBackup.run() == 1
+    assert ForgeBackup.latest() == previous
+    assert "owner/new" in capsys.readouterr().out
+    assert ForgeBackup.check(previous) == 0
 
 
 @pytest.mark.parametrize("phase", ["staged", "publishing"])
