@@ -2,18 +2,31 @@
 
 The box's own shell scripts run here, in a folder that stands in for the box: a small `systemctl`
 keeps which services are active, and lets only one relay have the port. The old service is written
-as the setup of October 2026 wrote it, under a made-up name: the code finds it by what it runs.
+as the setup of October 2026 wrote it, under a made-up name: the code knows it by that text. The
+product never moves such a relay: whoever runs the box does it by hand, and until that is finished
+nothing of the box changes.
 """
 
+import fcntl
+import os
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 
+from dreamference.admin.runner import AdminRunner
 from dreamference.remote import remote_box
+from dreamference.remote.remote_access import RemoteAccess
 from dreamference.remote.remote_box import RemoteBox
+from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+from dreamference.remote.remote_control_plane import RemoteControlPlane
+from dreamference.remote.remote_hooks import RemoteHooks
+from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
+from dreamference.remote.remote_settings import RemoteSettings
+from dreamference.remote.remote_tunnel import RemoteTunnel
 
 BOX: Final[str] = "remote.example.org"
 NEW: Final[str] = "ragon-relay"
@@ -25,10 +38,23 @@ RUST_TEXTS: Final[Path] = (
 )
 NEW_UNIT: Final[str] = f"{NEW}.service"
 OLD_UNIT: Final[str] = f"{OLD}.service"
+THIRD: Final[str] = "othername-relay"
+# The lines the unit has got since October 2026.
+LATER_LINES: Final[tuple[str, ...]] = (
+    "SyslogIdentifier=",
+    "EnvironmentFile=-/etc/dreamference/",
+    "LogExtraFields=",
+    "LogRateLimit",
+)
+MANIFEST: Final[str] = "haproxy=installed\nfirewall=ufw\n"
+# What the move by hand leaves: its state, and the unit that puts an unfinished move back at a boot.
+KEEP: Final[str] = "var/lib/ragon-relay-move"
+GUARD_LINK: Final[str] = "etc/systemd/system/multi-user.target.wants/ragon-relay-move.service"
+ASK: Final[str] = "Ask whoever runs the relay box"
 # Where the box's scripts write; each becomes a folder of the stand-in.
 BOX_PATHS: Final[re.Pattern[str]] = re.compile(r"(?<![\w.-])/(?=(?:etc|opt|var/lib)/)")
 SYSTEMCTL: Final[str] = """#!/bin/bash
-# is-active, enable, disable, restart, start, stop, reload and daemon-reload over two folders of marks.
+# is-active, is-enabled, enable, disable, restart, start, stop, reload and daemon-reload over two folders of marks.
 set -u
 box=$(dirname "$(dirname "$0")")
 active=$box/active enabled=$box/enabled units=$box/etc/systemd/system
@@ -50,6 +76,9 @@ for name in "${names[@]}"; do
     is-active)
       if [ -e "$active/$name" ]; then word=active; else word=inactive; status=3; fi
       [ "$quiet" = 1 ] || echo "$word";;
+    is-enabled)
+      if [ -e "$enabled/$name" ]; then word=enabled; else word=disabled; status=1; fi
+      [ "$quiet" = 1 ] || echo "$word";;
     enable) touch "$enabled/$name"; [ "$now" = 0 ] || begin "$name" || status=$?;;
     disable)
       rm -f "${enabled:?}/${name:?}"
@@ -68,6 +97,7 @@ while [ $# -gt 0 ]; do
 done
 exec /usr/bin/install "${words[@]}"
 """
+REMOVERS: Final[tuple[str, ...]] = ("pkill", "apt-get", "dnf")
 ACCOUNTS: Final[dict[str, str]] = {
     "id": '[ -e "$box/accounts/${!#}" ]',
     "useradd": 'touch "$box/accounts/${!#}"',
@@ -89,7 +119,7 @@ class Box:
         self.program("install", INSTALL)
         for name, body in ACCOUNTS.items():
             self.program(name, f'#!/bin/bash\nbox=$(dirname "$(dirname "$0")")\n{body}\n')
-        for name in ("sleep", "haproxy", "sshd", "sha256sum", "ufw", "firewall-cmd"):
+        for name in ("sleep", "haproxy", "sshd", "sha256sum", "ufw", "firewall-cmd", *REMOVERS):
             self.program(name, "#!/bin/bash\nexit 0\n")
 
     def program(self, name: str, text: str) -> None:
@@ -118,19 +148,59 @@ class Box:
             argv, done.returncode, done.stdout.decode(), done.stderr.decode()
         )
 
-    def add_relay(self, name: str, *, active: bool = True) -> None:
-        """One relay as a setup leaves it: the service, its folder and its account."""
+    def add_relay(self, name: str, *, active: bool = True, enabled: bool = True) -> None:
+        """One relay as a setup leaves it: the service, its folder and its account.
+
+        Every name but today's gets the service as the setup of October 2026 wrote it.
+        """
         folder = self.root / "opt" / name
         folder.mkdir()
         for file in ("netbird-relay", "relay.crt", "relay.key", "relay.env"):
             (folder / file).write_text(f"{name} {file}\n")
-        (folder / "MANIFEST").write_text("haproxy=installed\nfirewall=ufw\n")
-        unit = self.here(RemoteBox.relay_unit(BOX)).replace(NEW, name)
-        (self.root / "etc/systemd/system" / f"{name}.service").write_text(unit)
+        (folder / "MANIFEST").write_text(MANIFEST)
+        unit = RemoteBox.relay_unit(BOX)
+        if name != NEW:
+            word = name.removesuffix("-relay")
+            lines = unit.replace(NEW, name).splitlines(keepends=True)
+            lines[0] = (
+                f"# Written by `{word}-admin remote setup` on the {word.title()} node "
+                "(REMOTE_ACCESS §3).\n"
+            )
+            unit = "".join(line for line in lines if not line.startswith(LATER_LINES))
+            unit = re.sub(r"(?m)^Description=\w+ ", f"Description={word.title()} ", unit)
+        (self.root / "etc/systemd/system" / f"{name}.service").write_text(self.here(unit))
         (self.root / "accounts" / name).touch()
-        (self.root / "enabled" / name).touch()
+        if enabled:
+            (self.root / "enabled" / name).touch()
         if active:
             (self.root / "active" / name).touch()
+
+    def moved_by_hand(self) -> None:
+        """What a confirmed move by hand leaves: today's service runs, the old one is kept."""
+        self.add_relay(NEW)
+        self.add_relay(OLD, active=False, enabled=False)
+        self.leave_state("moved")
+
+    def leave_state(self, word: str) -> None:
+        (self.root / KEEP).mkdir()
+        (self.root / KEEP / "state").write_text(f"{word}\n")
+
+    def files(self, *folders: str) -> dict[str, str]:
+        """Every file below the folders (the whole box without one), with its text or its target."""
+        found = {}
+        for folder in folders or ("etc", "opt", "var", "active", "enabled", "accounts"):
+            top = self.root / folder
+            for path in [top] if top.is_file() else sorted(top.rglob("*")):
+                text = f"-> {os.readlink(path)}" if path.is_symlink() else ""
+                if path.is_file() and not path.is_symlink():
+                    text = path.read_text()
+                found[str(path.relative_to(self.root))] = text
+        return found
+
+    def old_files(self) -> dict[str, str]:
+        """What the way back of a move by hand needs."""
+        kept = (f"etc/systemd/system/{OLD_UNIT}", f"opt/{OLD}", f"accounts/{OLD}", KEEP)
+        return self.files(*kept)
 
     def names(self, folder: str) -> list[str]:
         return sorted(path.name for path in (self.root / folder).iterdir())
@@ -154,58 +224,330 @@ def box(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Box:
     return stand_in
 
 
-def _assert_moved(box: Box) -> None:
-    assert box.names("active") == ["haproxy", NEW]
-    assert NEW in box.names("enabled"), "the relay starts again with the box"
-    assert OLD not in box.names("enabled")
-    assert NEW_UNIT in box.names("etc/systemd/system")
-    assert OLD_UNIT not in box.names("etc/systemd/system")
-    assert box.names("opt") == [NEW], "no second copy of the relay's key stays"
-    assert NEW in box.names("accounts") and OLD not in box.names("accounts")
-    assert RemoteBox.unit_states(BOX) == {"haproxy": "active", "relay": "active"}
-
-
-@pytest.mark.parametrize(("active", "word"), [(True, "active"), (False, "inactive")])
-def test_the_status_names_the_old_service_and_what_it_does(
-    box: Box, active: bool, word: str
-) -> None:
-    box.add_relay(OLD, active=active)
-    states = RemoteBox.unit_states(BOX)
-    assert states is not None and states["haproxy"] == "active"
-    assert states["relay"].startswith(f"{word} ") and OLD_UNIT in states["relay"]
-
-
-def test_the_relay_update_moves_the_old_service(box: Box) -> None:
-    box.add_relay(OLD)
-    assert RemoteBox.update_relay(BOX, "NEW CRT", "NEW KEY")
-    _assert_moved(box)
-    assert (box.relay_file("relay.crt"), box.relay_file("relay.key")) == ("NEW CRT", "NEW KEY")
-    assert box.relay_file("relay.env") == f"{OLD} relay.env\n", "the relay's secret goes along"
-    assert box.relay_file("netbird-relay") == f"{OLD} netbird-relay\n"
-    assert box.relay_file("MANIFEST") == "haproxy=installed\nfirewall=ufw\n", "`remove` reads it"
-
-
-def test_a_move_that_fails_leaves_the_old_relay_running(box: Box) -> None:
-    box.add_relay(OLD)
-    (box.root / f"broken-{NEW}").touch()
-    assert not RemoteBox.update_relay(BOX, "NEW CRT", "NEW KEY")
-    assert OLD in box.names("active") and OLD in box.names("enabled")
-    assert NEW not in box.names("enabled")
-    assert (box.root / "opt" / OLD / "relay.key").read_text() == f"{OLD} relay.key\n"
-    (box.root / f"broken-{NEW}").unlink()
-    assert RemoteBox.update_relay(BOX, "NEW CRT", "NEW KEY"), "the next renewal moves it"
-    _assert_moved(box)
-
-
-def test_a_setup_on_the_old_box_moves_it_too(box: Box, tmp_path: Path) -> None:
-    box.add_relay(OLD)
+def _deploy(tmp_path: Path) -> bool:
     certificate, key = tmp_path / "relay.crt", tmp_path / "relay.key"
     certificate.write_text("NEW CRT")
     key.write_text("NEW KEY")
-    assert RemoteBox.deploy(BOX, "amd64", "apt", "secret", certificate, key, "ssh-ed25519 A")
-    _assert_moved(box)
-    assert box.relay_file("netbird-relay") == "new relay\n"
-    assert "haproxy=installed" in box.relay_file("MANIFEST").splitlines()
+    return RemoteBox.deploy(BOX, "amd64", "apt", "secret", certificate, key, "ssh-ed25519 A")
+
+
+def _update(_tmp_path: Path) -> bool:
+    return RemoteBox.update_relay(BOX, "NEW CRT", "NEW KEY")
+
+
+def _remove(_tmp_path: Path) -> bool:
+    return RemoteBox.remove(BOX)
+
+
+def _stopped_at_the_box(box: Box) -> None:
+    box.add_relay(OLD, active=False)
+
+
+def _running_and_disabled(box: Box) -> None:
+    box.add_relay(OLD, enabled=False)
+
+
+def _put_back(box: Box) -> None:
+    box.add_relay(OLD)
+    box.leave_state("back")
+
+
+def _two(box: Box) -> None:
+    box.add_relay(OLD, active=False, enabled=False)
+    box.add_relay(THIRD)
+
+
+def _state(word: str) -> Callable[[Box], None]:
+    def leave(box: Box) -> None:
+        box.add_relay(NEW)
+        box.add_relay(OLD, active=False, enabled=False)
+        box.leave_state(word)
+
+    return leave
+
+
+def _state_missing(box: Box) -> None:
+    _state("")(box)
+    (box.root / KEEP / "state").rename(box.root / KEEP / "unit")
+
+
+def _guard(box: Box) -> None:
+    box.moved_by_hand()
+    (box.root / GUARD_LINK).parent.mkdir()
+    (box.root / GUARD_LINK).symlink_to("/etc/systemd/system/ragon-relay-move.service")
+
+
+NOT_FINISHED: Final[str] = "is not finished"
+SITUATIONS: Final[dict[str, tuple[Callable[[Box], None], str]]] = {
+    "former-runs": (lambda box: box.add_relay(OLD), OLD_UNIT),
+    "former-starts-at-boot": (_stopped_at_the_box, OLD_UNIT),
+    "former-runs-until-boot": (_running_and_disabled, OLD_UNIT),
+    "move-was-undone": (_put_back, OLD_UNIT),
+    "two-former": (_two, f"{OLD_UNIT} {THIRD}.service"),
+    "move-to-new": (_state("want-new"), NOT_FINISHED),
+    "move-to-old": (_state("want-old"), NOT_FINISHED),
+    "state-unknown": (_state("moved twice"), NOT_FINISHED),
+    "state-missing": (_state_missing, NOT_FINISHED),
+    "guard-in-place": (_guard, NOT_FINISHED),
+}
+
+
+@pytest.mark.parametrize("change", [_deploy, _update, _remove])
+@pytest.mark.parametrize("situation", SITUATIONS)
+@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
+def test_a_box_that_was_not_moved_is_refused_and_unchanged(
+    box: Box,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    situation: str,
+    change: Callable[[Path], bool],
+) -> None:
+    arrange, named = SITUATIONS[situation]
+    arrange(box)
+    before = box.files()
+    assert not change(tmp_path)
+    assert box.files() == before
+    assert named in caplog.text and ASK in caplog.text
+    assert "remote setup" not in caplog.text, "a setup does not move it"
+
+
+@pytest.mark.parametrize("change", [_deploy, _update, _remove])
+@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
+def test_nothing_changes_while_a_move_is_at_work(
+    box: Box, tmp_path: Path, caplog: pytest.LogCaptureFixture, change: Callable[[Path], bool]
+) -> None:
+    """The move by hand holds the lock on systemd's folder from its first change to its last."""
+    box.add_relay(NEW)
+    before = box.files()
+    held = os.open(box.root / "etc/systemd/system", os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert not change(tmp_path)
+        assert box.files() == before
+        assert "at work" in caplog.text
+    finally:
+        os.close(held)
+    assert change(tmp_path), "the same command works once the move has ended"
+
+
+@pytest.mark.parametrize("change", [_deploy, _update])
+@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
+def test_after_a_move_by_hand_the_old_files_stay(
+    box: Box, tmp_path: Path, change: Callable[[Path], bool]
+) -> None:
+    box.moved_by_hand()
+    before = box.old_files()
+    assert change(tmp_path)
+    assert box.names("active") == ["haproxy", NEW] and OLD not in box.names("enabled")
+    assert (box.relay_file("relay.crt"), box.relay_file("relay.key")) == ("NEW CRT", "NEW KEY")
+    assert box.old_files() == before
+
+
+def test_a_removal_after_a_move_by_hand_leaves_the_old_files(box: Box) -> None:
+    box.moved_by_hand()
+    before = box.old_files()
+    assert RemoteBox.remove(BOX)
+    assert box.names("active") == [] and NEW not in box.names("opt")
+    assert NEW_UNIT not in box.names("etc/systemd/system")
+    assert box.old_files() == before
+
+
+# -- the commands -----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def record() -> dict[str, Any]:
+    """This node's record of the box."""
+    kept = {"dns_name": BOX, "node_peer": True, "relay_name": "relay.example.org"}
+    RemoteSettings.write(kept)
+    RemoteSettings.write_private("admin-token", "tok")
+    return kept
+
+
+def _never(monkeypatch: pytest.MonkeyPatch, owner: type, *names: str) -> None:
+    """These steps must not be reached."""
+    for name in names:
+
+        def reached(*_words: Any, _name: str = name, **_named: Any) -> None:
+            pytest.fail(f"{owner.__name__}.{_name} ran on a box that was not moved")
+
+        monkeypatch.setattr(owner, name, reached)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
+def test_a_setup_stops_before_it_changes_anything(
+    box: Box, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    box.add_relay(OLD)
+    facts = {"root": "yes", "arch": "amd64", "packages": "apt", "host_key": "ssh-ed25519 A"}
+    monkeypatch.setattr(RemoteBox, "probe", classmethod(lambda cls, name, ssh_to=None: facts))
+    assert not RemoteAccess._stage_box_facts({"dns_name": BOX, "ssh_to": None})
+    said = capsys.readouterr().out
+    assert OLD_UNIT in said and ASK in said
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        RemoteRelayCertificate.renew,
+        RemoteRelayCertificate.off,
+        lambda record: RemoteRelayCertificate.switch(record, "relay.example.org"),
+        lambda record: RemoteAccess._relay_issue(record, "relay.example.org", False) == 0,
+    ],
+    ids=["renew", "off", "switch", "issue"],
+)
+@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
+def test_a_certificate_command_stops_before_it_changes_anything(
+    box: Box,
+    record: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    command: Callable[[dict[str, Any]], bool],
+) -> None:
+    box.add_relay(OLD)
+    before, kept = box.files(), RemoteSettings.path("remote.json").read_bytes()
+    _never(monkeypatch, RemoteRelayCertificate, "obtain", "push", "ensure_addresses")
+    _never(monkeypatch, RemoteCertificateAuthority, "issue")
+    assert not command(record)
+    assert box.files() == before
+    assert RemoteSettings.path("remote.json").read_bytes() == kept
+    assert OLD_UNIT in capsys.readouterr().out + caplog.text
+    assert not [line for line in box.commands if "stage.tgz" in line], "nothing was sent"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
+def test_a_removal_keeps_the_boxs_record_while_the_old_relay_runs(
+    box: Box,
+    record: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    box.add_relay(OLD)
+    before = box.files()
+    _never(monkeypatch, RemoteHooks, "off_if_on")
+    _never(monkeypatch, RemoteTunnel, "remove")
+    _never(monkeypatch, RemoteControlPlane, "stop")
+    assert RemoteAccess.remove(purge=True, yes=True) == 1
+    said = capsys.readouterr().out
+    assert OLD_UNIT in said and ASK in said and "removed" not in said.replace("not removed", "")
+    assert box.files() == before
+    assert RemoteSettings.read() == record
+
+
+# -- the status -------------------------------------------------------------------------------------
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
+@pytest.mark.parametrize(
+    ("arrange", "states"),
+    [
+        (lambda box: box.add_relay(OLD), ["inactive", "active"]),
+        (_stopped_at_the_box, ["inactive", "inactive"]),
+        (Box.moved_by_hand, ["active", "inactive"]),
+        (lambda box: (box.moved_by_hand(), (box.root / "active" / OLD).touch()), ["active"] * 2),
+    ],
+    ids=["former", "former-stopped", "moved", "both"],
+)
+def test_the_state_of_each_relay_service_is_told(
+    box: Box, arrange: Callable[[Box], object], states: list[str]
+) -> None:
+    arrange(box)
+    told = RemoteBox.unit_states(BOX)
+    assert told == {"haproxy": "active", "relay": states[0], OLD_UNIT: states[1]}
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
+def test_the_state_of_two_former_services_is_told(box: Box) -> None:
+    _two(box)
+    told = RemoteBox.unit_states(BOX)
+    assert told is not None and told["relay"] == "inactive"
+    assert (told[OLD_UNIT], told[f"{THIRD}.service"]) == ("inactive", "active")
+
+
+@pytest.mark.parametrize(
+    ("arrange", "healthy", "advised"),
+    [
+        (lambda box: box.add_relay(OLD), True, True),
+        (_stopped_at_the_box, False, False),
+        (Box.moved_by_hand, True, False),
+        (lambda box: (box.moved_by_hand(), (box.root / "active" / OLD).touch()), False, True),
+    ],
+    ids=["former", "former-stopped", "moved", "both"],
+)
+@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
+def test_the_status_command_judges_the_relay_that_runs(
+    box: Box,
+    record: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    arrange: Callable[[Box], object],
+    healthy: bool,
+    advised: bool,
+) -> None:
+    arrange(box)
+    port = {"own": "verified", "other": "closed"}
+    for owner, name, answer in (
+        (RemoteBox, "check_public_port", port),
+        (RemoteTunnel, "state", "active"),
+        (RemoteControlPlane, "running", True),
+        (RemoteControlPlane, "peers", []),
+        (RemoteAccess, "_relay_certificate_lines", True),
+        (RemoteAccess, "squatter_lines", []),
+    ):
+        monkeypatch.setattr(owner, name, lambda *_words, _answer=answer, **_named: _answer)
+    assert RemoteAccess.status() == (0 if healthy else 1)
+    said = capsys.readouterr().out
+    line = next(line for line in said.splitlines() if line.startswith("Box units:"))
+    assert OLD_UNIT in line and "haproxy active" in line
+    assert (ASK in said) is advised and "remote setup" not in said
+    console = AdminRunner._remote_status_configured(record)
+    assert console["fields"]["items"][0]["unitsOk"] is healthy
+
+
+def _other_program(unit: str, manifest: str) -> tuple[str, str]:
+    return unit.replace("--enable-stun", "--enable-stun --log-level debug"), manifest
+
+
+def _own_start(unit: str, manifest: str) -> tuple[str, str]:
+    return unit.replace("[Service]\n", "[Service]\nExecStartPre=/bin/true\n"), manifest
+
+
+def _other_first_line(unit: str, manifest: str) -> tuple[str, str]:
+    return unit.replace("# Written by", "# Copied from"), manifest
+
+
+def _own_manifest(unit: str, manifest: str) -> tuple[str, str]:
+    return unit, f"{manifest}owner=somebody\n"
+
+
+def _empty_manifest(unit: str, _manifest: str) -> tuple[str, str]:
+    return unit, ""
+
+
+@pytest.mark.parametrize(
+    "change",
+    [_other_program, _own_start, _other_first_line, _own_manifest, _empty_manifest],
+)
+@pytest.mark.xfail(strict=True, reason="bug #7184: the product moves the relay by itself")
+def test_a_service_that_only_resembles_the_old_one_is_somebody_elses(
+    box: Box, change: Callable[[str, str], tuple[str, str]]
+) -> None:
+    """The port and a file called MANIFEST are not enough: the setup's own texts are."""
+    box.add_relay(NEW, active=False)
+    box.add_relay(OLD, active=False)
+    unit, manifest = (
+        box.root / "etc/systemd/system" / OLD_UNIT,
+        box.root / "opt" / OLD / "MANIFEST",
+    )
+    texts = change(unit.read_text(), manifest.read_text())
+    assert texts != (unit.read_text(), manifest.read_text())
+    unit.write_text(texts[0])
+    manifest.write_text(texts[1])
+    before = box.old_files()
+    assert RemoteBox.unit_states(BOX) == {"haproxy": "active", "relay": "inactive"}
+    assert RemoteBox.update_relay(BOX, "NEW CRT", "NEW KEY")
+    assert box.old_files() == before
 
 
 def test_a_box_with_the_relays_own_service_is_as_before(box: Box) -> None:
