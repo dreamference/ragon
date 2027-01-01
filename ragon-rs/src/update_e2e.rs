@@ -2125,9 +2125,9 @@ fn an_update_tells_a_failed_look_for_the_app_from_an_open_app() {
         assert_eq!(std::fs::read(app.join("Ragon")).unwrap(), program(&format!("Ragon {OLD}")));
         assert_eq!(std::fs::read_to_string(root.path().join(APP_RECORD)).unwrap(), record);
     };
-    update_beside_app(|| said_running(true, Some((true, "Ragon.exe   4242 Console   1   90,000 K".into()))));
+    update_beside_app(|| said_running(true, Some((Some(0), "Ragon.exe   4242 Console   1   90,000 K".into()))));
     println!("{SECOND}");
-    update_beside_app(|| said_running(true, Some((false, String::new()))));
+    update_beside_app(|| said_running(true, Some((Some(1), String::new()))));
 }
 
 /// The desktop app of a Mac client: a real disk image, mounted and copied by the system's own tools.

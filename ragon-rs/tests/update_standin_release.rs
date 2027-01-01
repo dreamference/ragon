@@ -73,6 +73,10 @@ mod linux {
                 two_version_loopback_release_updates_client_helpers_and_desktop_app_to_v2,
             ),
             (
+                "an_app_that_could_not_be_looked_for_is_kept_and_named",
+                an_app_that_could_not_be_looked_for_is_kept_and_named,
+            ),
+            (
                 "tampered_binary_after_signing_fails_checksum_and_changes_nothing",
                 tampered_binary_after_signing_fails_checksum_and_changes_nothing,
             ),
@@ -456,6 +460,14 @@ mod linux {
         app_record: String,
     }
 
+    /// Puts a `pgrep` that does `end` in `tools`, the client's `PATH`.
+    fn write_pgrep(tools: &Path, end: &str) {
+        let pgrep = tools.join("pgrep");
+        std::fs::write(&pgrep, format!("#!/bin/sh\n{end}\n")).expect("write the pgrep stand-in");
+        std::fs::set_permissions(&pgrep, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod the pgrep stand-in");
+    }
+
     struct Client {
         _temp: tempfile::TempDir,
         home: PathBuf,
@@ -471,7 +483,8 @@ mod linux {
         /// Creates an isolated Linux client installation at `v0.9.1`:
         /// - `<home>/.local/share/dreamference/ragon/bin/ragon` (this compiled stand-in binary)
         /// - `<home>/.local/share/dreamference/ragon/desktop-app` + `<home>/app/Ragon` at `v0.9.1`
-        /// - isolated `PATH` holding only `dpkg-deb` and its `tar` (no host `ragon-admin`, `gh`, or `pgrep`).
+        /// - isolated `PATH` holding only `dpkg-deb`, its `tar`, and a `pgrep` that finds nothing (no
+        ///   host `ragon-admin`, `gh`, or `pgrep`).
         fn v1() -> Self {
             let temp = tempfile::tempdir().expect("tempdir");
             let home = temp.path().join("home");
@@ -491,6 +504,7 @@ mod linux {
                 std::os::unix::fs::symlink(Path::new("/usr/bin").join(tool), tool_path.join(tool))
                     .expect("link the package tools");
             }
+            write_pgrep(&tool_path, "exit 1");
 
             let self_exe = std::env::current_exe().expect("current_exe");
             let ragon_dst = bin_dir.join("ragon");
@@ -659,6 +673,39 @@ mod linux {
         let trusted = dir.path().join("trusted.pub");
         std::fs::copy(dir.path().join("release.pub"), &trusted).expect("copy release.pub");
         (dir, release_key, trusted)
+    }
+
+    /// #6908: without an answer from `pgrep` the app may be open, so only `ragon` is updated.
+    fn an_app_that_could_not_be_looked_for_is_kept_and_named() {
+        let (dir, key, trusted) = setup_keys();
+        for no_answer in ["no pgrep", "a pgrep that fails"] {
+            let v1_bundle = signed_release(dir.path(), &key, V1, false);
+            let v2_bundle = signed_release(dir.path(), &key, V2, true);
+            let server = LoopbackReleaseServer::start_two_version(v1_bundle, v2_bundle, V1);
+            server.set_latest(V2);
+            let client = Client::v1();
+            if no_answer == "no pgrep" {
+                std::fs::remove_file(client.tool_path.join("pgrep")).expect("remove pgrep");
+            } else {
+                write_pgrep(&client.tool_path, "exit 3");
+            }
+            let before = client.snapshot();
+            let out = client.update(&server.api, &trusted);
+            let text = combined_output(&out);
+            assert!(out.status.success(), "{no_answer}:\n{text}");
+            assert_eq!(client.version(), format!("ragon {V2}"), "{no_answer}:\n{text}");
+            let after = client.snapshot();
+            assert!(
+                after.app_bin == before.app_bin && after.app_record == before.app_record,
+                "{no_answer}: the app was replaced although it may be open:\n{text}"
+            );
+            assert!(
+                text.lines().any(|line| line.starts_with("⚠️")
+                    && line.contains("The desktop app could not be looked for")
+                    && line.contains("not updated")),
+                "{no_answer}: not said:\n{text}"
+            );
+        }
     }
 
     fn two_version_loopback_release_updates_client_helpers_and_desktop_app_to_v2() {

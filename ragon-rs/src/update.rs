@@ -833,23 +833,30 @@ enum AppProbe {
 /// Whether the desktop app is running: it is then not replaced under itself (and on Windows the
 /// installer would close it, with any `ragon update` running in one of its terminals).
 fn app_is_running() -> AppProbe {
-    let probe = if cfg!(windows) {
-        std::process::Command::new(ragon_safegit::programs::system("tasklist.exe"))
-            .args(["/FI", "IMAGENAME eq Ragon.exe", "/NH"])
-            .output()
+    if cfg!(windows) {
+        look_for_app(true, &ragon_safegit::programs::system("tasklist.exe"))
     } else {
-        ragon_safegit::programs::start("pgrep").args(["-x", "Ragon"]).output()
-    };
-    let answer = probe.ok().map(|output| (output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned()));
-    said_running(cfg!(windows), answer)
+        look_for_app(false, Path::new("pgrep"))
+    }
 }
 
-/// What the probe of [`app_is_running`] said: whether it succeeded, and its output; `None` when it
-/// did not start. Windows refuses `tasklist` to an ordinary account over ssh: the app may be running then.
-fn said_running(windows: bool, answer: Option<(bool, String)>) -> AppProbe {
+/// The look of [`app_is_running`] with `program`: Windows' `tasklist`, or else a `pgrep`.
+fn look_for_app(windows: bool, program: &Path) -> AppProbe {
+    let output = if windows {
+        std::process::Command::new(program).args(["/FI", "IMAGENAME eq Ragon.exe", "/NH"]).output()
+    } else {
+        ragon_safegit::programs::start(&program.to_string_lossy()).args(["-x", "Ragon"]).output()
+    };
+    let answer = output.ok().map(|output| (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned()));
+    said_running(windows, answer)
+}
+
+/// What the look of [`look_for_app`] said: its exit code (none when a signal ended it) and its output;
+/// `None` when it did not start. Windows refuses `tasklist` to an ordinary account over ssh: the app may be running then.
+fn said_running(windows: bool, answer: Option<(Option<i32>, String)>) -> AppProbe {
     match answer {
-        Some((true, text)) if windows && !text.contains("Ragon.exe") => AppProbe::NotRunning,
-        Some((true, _)) => AppProbe::Running,
+        Some((Some(0), text)) if windows && !text.contains("Ragon.exe") => AppProbe::NotRunning,
+        Some((Some(0), _)) => AppProbe::Running,
         _ if windows => AppProbe::Failed,
         _ => AppProbe::NotRunning,
     }
@@ -3642,6 +3649,47 @@ pub(crate) mod tests {
         }
     }
 
+    /// #6908: the look just before Windows Setup says what it found, as the one before the download does.
+    /// The lines are read from a second run of this test.
+    #[cfg(unix)]
+    #[test]
+    fn a_late_look_for_the_app_says_what_it_found() {
+        const CHILD: &str = "RAGON_TEST_LATE_LOOK";
+        if let Some(found) = std::env::var_os(CHILD) {
+            let dir = tempfile::tempdir().unwrap();
+            let work = dir.path().join("work");
+            std::fs::create_dir(&work).unwrap();
+            let setup = stand_in(&work, "Ragon-Setup-2.0.0-x64.exe", "touch \"$(dirname \"$0\")/../setup-ran\"");
+            let record_file = dir.path().join(APP_RECORD);
+            let record = AppRecord { path: dir.path().join("app"), version: "v1.0.0".into() };
+            let before = format_app_record(&record);
+            std::fs::write(&record_file, &before).unwrap();
+            let probe: fn() -> AppProbe = if found == "open" { || AppProbe::Running } else { || AppProbe::Failed };
+            finish_app_with(Some((setup, record_file.clone(), record)), &work, "v2.0.0", None, probe).unwrap();
+            assert!(!dir.path().join("setup-ran").exists(), "Setup ran");
+            assert!(!work.exists());
+            assert_eq!(std::fs::read_to_string(record_file).unwrap(), before);
+            return;
+        }
+        let name = format!("{}::a_late_look_for_the_app_says_what_it_found", module_path!().split_once("::").unwrap().1);
+        for (found, says, not) in
+            [("open", "is running", "could not be looked for"), ("no answer", "could not be looked for", "is running")]
+        {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+                .env(CHILD, found)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && said.contains("1 passed;"), "{found}: {said}");
+            // The harness writes the name of the test before it on the same line.
+            let line = said.lines().find_map(|line| line.find("⚠️  The desktop app").map(|at| &line[at..]));
+            let line = line.unwrap_or_else(|| panic!("{found}: no line about the app: {said}"));
+            assert!(line.contains("not updated"), "{found}: {line}");
+            assert!(line.contains(says) && !line.contains(not), "{found}: {line}");
+        }
+    }
+
     /// Tracker #5155 (#4763): each way that restores nothing and keeps the record prints one line that
     /// says what to do. The lines are read from a second run of this test.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3888,18 +3936,60 @@ pub(crate) mod tests {
     /// #3696: Windows refuses an ordinary account's `tasklist` over ssh. The app may be running then.
     #[test]
     fn an_app_that_could_not_be_looked_for_counts_as_running() {
-        let said = |ok: bool, text: &str| Some((ok, text.to_string()));
-        assert_eq!(said_running(true, said(true, "Ragon.exe   4242 Console   1   90,000 K")), AppProbe::Running);
+        let said = |code: i32, text: &str| Some((Some(code), text.to_string()));
+        assert_eq!(said_running(true, said(0, "Ragon.exe   4242 Console   1   90,000 K")), AppProbe::Running);
         // A filter that matches nothing is a success.
-        let none = said(true, "INFO: No tasks are running which match the specified criteria.");
+        let none = said(0, "INFO: No tasks are running which match the specified criteria.");
         assert_eq!(said_running(true, none), AppProbe::NotRunning);
         // Neither replaces the app: only `NotRunning` does.
-        assert_eq!(said_running(true, said(false, "")), AppProbe::Failed);
+        assert_eq!(said_running(true, said(1, "")), AppProbe::Failed);
         assert_eq!(said_running(true, None), AppProbe::Failed);
-        // `pgrep` fails when it finds nothing, and need not be there.
-        assert_eq!(said_running(false, said(true, "4242")), AppProbe::Running);
-        assert_eq!(said_running(false, said(false, "")), AppProbe::NotRunning);
-        assert_eq!(said_running(false, None), AppProbe::NotRunning);
+        // `pgrep` ends with 1 when it finds nothing.
+        assert_eq!(said_running(false, said(0, "4242")), AppProbe::Running);
+        assert_eq!(said_running(false, said(1, "")), AppProbe::NotRunning);
+    }
+
+    /// A program of this test that stands in for `pgrep` or `tasklist`.
+    #[cfg(unix)]
+    fn stand_in(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join(name);
+        std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        program
+    }
+
+    /// #6908: `pgrep` says "not running" with 1 only. Any other end, or no `pgrep`, is no answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_pgrep_that_gives_no_answer_is_a_failed_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let asked = r#"[ "$*" = "-x Ragon" ] || exit 9"#;
+        let look = |name: &str, end: &str| look_for_app(false, &stand_in(dir.path(), name, &format!("{asked}\n{end}")));
+        let found = [
+            ("found", look("found", "echo 4242"), AppProbe::Running),
+            ("found nothing", look("nothing", "exit 1"), AppProbe::NotRunning),
+            ("wrong use", look("usage", "exit 2"), AppProbe::Failed),
+            ("fatal error", look("fatal", "exit 3"), AppProbe::Failed),
+            ("ended by a signal", look("signal", "kill -9 $$"), AppProbe::Failed),
+            ("no pgrep", look_for_app(false, &dir.path().join("missing")), AppProbe::Failed),
+        ];
+        let wrong: Vec<_> = found.iter().filter(|(_, got, want)| got != want).collect();
+        assert!(wrong.is_empty(), "(case, got, wanted): {wrong:?}");
+    }
+
+    /// #6908: the look of Windows with a real process in `tasklist`'s place.
+    #[cfg(unix)]
+    #[test]
+    fn a_tasklist_that_gives_no_answer_is_a_failed_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let asked = r#"[ "$*" = "/FI IMAGENAME eq Ragon.exe /NH" ] && [ $# = 3 ] || exit 9"#;
+        let look = |name: &str, end: &str| look_for_app(true, &stand_in(dir.path(), name, &format!("{asked}\n{end}")));
+        assert_eq!(look("open", "echo 'Ragon.exe   4242 Console   1   90,000 K'"), AppProbe::Running);
+        let none = "echo 'INFO: No tasks are running which match the specified criteria.'";
+        assert_eq!(look("none", none), AppProbe::NotRunning);
+        assert_eq!(look("refused", "echo 'ERROR: Access is denied.' >&2; exit 1"), AppProbe::Failed);
+        assert_eq!(look_for_app(true, &dir.path().join("missing")), AppProbe::Failed);
     }
 
     #[test]
