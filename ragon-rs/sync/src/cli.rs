@@ -561,10 +561,14 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
             match resolve_hub(&agent.device, environment).await {
                 Ok(client) => hub = Some(client),
                 Err(err) => {
-                    let report = agent::Report { errors: vec![err.clone()], ..agent::Report::default() };
+                    // A deletion this device already took on does not wait for a hub (§5.4).
+                    let mut report = agent.cycle_without_hub().await;
+                    report.errors.insert(0, err);
                     agent.write_status("", None, &report, 0);
                     if once {
-                        eprintln!("{err}");
+                        for error in &report.errors {
+                            eprintln!("{error}");
+                        }
                         return 1;
                     }
                 }

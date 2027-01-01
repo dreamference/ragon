@@ -143,6 +143,10 @@ pub struct Report {
     pub errors: Vec<String>,
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
 /// When a thread was made, in Unix milliseconds: its id is a UUIDv7, which begins with that.
 fn made_ms(thread: &str) -> u64 {
     let digits: String = thread.chars().filter(char::is_ascii_hexdigit).take(12).collect();
@@ -310,16 +314,34 @@ impl Agent {
 
     /// One cycle against the hub.
     pub async fn cycle(&mut self, hub: &HubClient) -> Report {
-        self.cycle_with_clock(hub, || std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()).await
+        self.cycle_with_clock(hub, unix_now).await
+    }
+
+    /// The part of a cycle that needs no hub, for an agent that finds none: the deletions this
+    /// device already took on go on (§5.4).
+    pub async fn cycle_without_hub(&mut self) -> Report {
+        let mut report = Report::default();
+        self.check_archives(&unix_now, &mut report).await;
+        self.save_or_tell(&mut report);
+        report
+    }
+
+    async fn check_archives(&mut self, now: &impl Fn() -> u64, report: &mut Report) {
+        for thread in self.state.archives.keys().cloned().collect::<Vec<_>>() {
+            self.check_archive(&thread, now(), report).await;
+        }
+    }
+
+    fn save_or_tell(&mut self, report: &mut Report) {
+        if let Err(err) = self.save() {
+            report.errors.push(format!("could not keep the agent's state: {err}"));
+        }
     }
 
     /// One cycle with an injectable wall clock (Unix seconds), including across device restarts.
     pub async fn cycle_with_clock(&mut self, hub: &HubClient, now: impl Fn() -> u64) -> Report {
         let mut report = Report::default();
-        for thread in self.state.archives.keys().cloned().collect::<Vec<_>>() {
-            self.check_archive(&thread, now(), &mut report).await;
-        }
+        self.check_archives(&now, &mut report).await;
         let locals = scan::scan(&self.codex_home);
         self.notice_forks(&locals);
         let mut publishable = std::borrow::Cow::Borrowed(&locals);
@@ -360,9 +382,7 @@ impl Agent {
         // The same file can hold up more than one step.
         let mut told = BTreeSet::new();
         report.errors.retain(|err| told.insert(err.clone()));
-        if let Err(err) = self.save() {
-            report.errors.push(format!("could not keep the agent's state: {err}"));
-        }
+        self.save_or_tell(&mut report);
         report
     }
 
@@ -716,9 +736,13 @@ impl Agent {
     /// Carries out an archive that was interrupted or failed, without the hub. True when the family
     /// is archived now; otherwise the intent waits, or went because a file has changed since.
     async fn finish_archive(&mut self, thread: &str, now: u64, report: &mut Report) -> bool {
-        match self.archive_matches(thread, &self.state.archives[thread], true) {
-            Ok(true) => {}
-            Ok(false) => {
+        // One inventory for the check and the commands: what appears in between was not verified.
+        let verified = self.family_files(thread).and_then(|(family, locals)| {
+            Ok((self.archive_matches(&locals, &self.state.archives[thread], true)?, family, locals))
+        });
+        let (family, locals) = match verified {
+            Ok((true, family, locals)) => (family, locals),
+            Ok((false, ..)) => {
                 self.keep(thread, "its archive changed", report);
                 self.state.archives.remove(thread);
                 return false;
@@ -727,13 +751,14 @@ impl Agent {
                 report.errors.push(format!("could not verify archive {thread}: {err}"));
                 return false;
             }
-        }
-        let done = match self.family_files(thread) {
-            Ok((family, locals)) => self.archive_live_members(thread, &family, locals).await.map(|()| family),
-            Err(err) => Err(err),
         };
-        match done {
-            Ok(family) => {
+        // The save that should have recorded this intent may have failed: no file moves before one succeeds.
+        if let Err(err) = self.save() {
+            report.errors.push(format!("could not record archive intent for {thread}: {err}"));
+            return false;
+        }
+        match self.archive_live_members(thread, &family, locals).await {
+            Ok(()) => {
                 self.archived(thread, &family, now, report);
                 true
             }
@@ -747,8 +772,7 @@ impl Agent {
     /// Whether the family's files are the recorded ones, unchanged, all of them archived; with
     /// `or_live`, a file still under `sessions/` counts too. Names are compared without `.zst`, which
     /// Codex may add at any time (§5.2).
-    fn archive_matches(&self, thread: &str, archive: &ArchivedFamily, or_live: bool) -> Result<bool, String> {
-        let (_, locals) = self.family_files(thread)?;
+    fn archive_matches(&self, locals: &[Local], archive: &ArchivedFamily, or_live: bool) -> Result<bool, String> {
         if locals.len() != archive.files.len() {
             return Ok(false);
         }
@@ -761,7 +785,7 @@ impl Agent {
             let Some(expected) = recorded.filter(|_| in_place) else {
                 return Ok(false);
             };
-            let chain = chain_of(&local, u64::MAX).map_err(|err| format!("could not verify {}: {err}", local.file))?;
+            let chain = chain_of(local, u64::MAX).map_err(|err| format!("could not verify {}: {err}", local.file))?;
             if chain.len() != expected.0 || chain.digest() != expected.1 {
                 return Ok(false);
             }
@@ -775,7 +799,7 @@ impl Agent {
         }
         let archive = &self.state.archives[thread];
         let Some(start) = archive.archived_at else { return };
-        match self.archive_matches(thread, archive, false) {
+        match self.family_files(thread).and_then(|(_, locals)| self.archive_matches(&locals, archive, false)) {
             Ok(true) if now.saturating_sub(start) < REMOTE_DELETE_GRACE_SECONDS => return,
             Ok(true) => match self.codex(&["delete", "--force", thread]).await {
                 Ok(()) => report.applied.push(format!("deleted {thread}")),
