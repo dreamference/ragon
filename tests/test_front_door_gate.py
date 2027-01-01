@@ -1843,6 +1843,52 @@ def test_a_healthy_primary_counts_itself_when_its_nodes_cannot(messages):
     assert asked, "the placement's node is asked before the own engine"
 
 
+@pytest.mark.parametrize("maintenance", [True, False], ids=["maintenance", "benchmark"])
+def test_a_count_stays_off_a_primary_held_while_a_peer_is_pending(messages, maintenance):
+    front, *peers = messages
+    entered, reply = threading.Event(), threading.Event()
+
+    def unavailable(call, body):
+        entered.set()
+        if reply.wait(10):
+            call.reply(404, b"{}")
+
+    tokenizes(front, 200, b'{"count": 23}')
+    for peer in peers:
+        peer.engine.answer = unavailable
+    body, headers = ask(front)
+    with front.send(body, *headers, path=f"{MESSAGES}/count_tokens") as link:
+        try:
+            assert entered.wait(10), "a peer must receive the count before the hold"
+            already_asked = list(front.engine.bodies)
+            if maintenance:
+                maintain(front, claude_api=True)
+            else:
+                hold(front)
+        finally:
+            reply.set()
+        answer = b"".join(iter(lambda: link.recv(65536), b""))
+
+    assert front.engine.bodies == already_asked, answer
+    expected = (529, "overloaded_error") if maintenance else (403, "permission_error")
+    assert held_words(answer)[:2] == expected
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [b"{}", b"not-json", b'{"count":true}', b'{"count":-1}'],
+    ids=["missing", "malformed", "boolean", "negative"],
+)
+def test_a_count_falls_back_when_the_peer_returns_an_invalid_count(messages, reply):
+    front, *peers = messages
+    asked = []
+    tokenizes(front, 200, b'{"count": 23}')
+    for peer in peers:
+        tokenizes(peer, 200, reply, asked)
+    assert count(front) == (200, {"input_tokens": 23})
+    assert asked, "the peer's HTTP 200 must be tried before the local tokenizer"
+
+
 def test_a_primary_that_cannot_count_asks_its_nodes(messages):
     front, *peers = messages
     tokenizes(front, 404, b"{}")
