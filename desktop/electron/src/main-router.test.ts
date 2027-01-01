@@ -245,8 +245,9 @@ function fixture() {
   const renewSignIn = vi.fn(async () => {});
   const sshProjects = new Map<number, SshProject>();
   const closeSshProject = vi.fn((id: number) => void sshProjects.delete(id));
+  const appWindows: Parameters<typeof createMessageHandler>[0]["appWindows"] = new Map([[1, { win: own, kind: "full", target }]]);
   const handle = createMessageHandler({
-    accountIpc, adminForwarder, appWindows: new Map([[1, { win: own, kind: "full", target }]]),
+    accountIpc, adminForwarder, appWindows,
     hub, server, prefs, terminals, previews, openWindow, newWindow, showThread, sendTerminals,
     tasks: new Tasks(taskEvent), petStatus, syncHost,
     session: new WindowSession(path.join(home, "windows.json")),
@@ -256,7 +257,7 @@ function fixture() {
     startupAudit: false, sshProjects, closeSshProject, sshConnections: new SshConnections(home, prefs), mcpSignin, remoteAwake, remoteSessions,
   });
   return {
-    home, agent, ask, file, server, target, window, own, handle, prefs, terminals, openWindow,
+    home, agent, ask, file, server, target, window, own, handle, prefs, terminals, openWindow, appWindows,
     newWindow, showThread, sendTerminals, offline, deliver, hub, send, sendPet, petStatus, syncHost,
     taskEvent, adminTransport, request, remoteAwake, remoteSessions, renewSignIn, sshProjects, closeSshProject,
   };
@@ -1791,6 +1792,30 @@ it("tells of a cut-off handoff in every window that is opened, until it is dismi
   await expect(handle({ type: "handoff/dismiss", id: "../sessions" }, own)).rejects.toThrow("not a handoff notice");
   await handle({ type: "handoff/dismiss", id: "handoff-b" }, own);
   expect(await told()).toEqual({});
+});
+
+it.fails("broadcasts a persisted handoff dismissal to open windows (#4518)", async () => {
+  const { agent, appWindows, handle, own, send, target } = fixture();
+  const other = { ...own, webContents: { id: 2, isDestroyed: () => false } } as BrowserWindow;
+  const closed = { ...own, isDestroyed: () => true } as BrowserWindow;
+  appWindows.set(2, { win: other, kind: "full", target });
+  appWindows.set(3, { win: closed, kind: "full", target });
+  const first = path.join(agent, "handoff-first");
+  for (const id of ["handoff-first", "handoff-second"]) {
+    fs.mkdirSync(path.join(agent, id));
+    fs.writeFileSync(path.join(agent, id, "interrupted.txt"), id);
+  }
+  await expect(handle({ type: "handoff/dismiss", id: "../sessions" }, own)).rejects.toThrow("not a handoff notice");
+  expect(send).not.toHaveBeenCalled();
+  send.mockImplementation(() => expect(fs.existsSync(first)).toBe(false));
+
+  await handle({ type: "handoff/dismiss", id: "handoff-first" }, own);
+
+  const event = { channel: "handoff/dismissed", payload: "handoff-first" };
+  expect(send.mock.calls).toEqual([[own, event], [other, event]]);
+  await expect(handle({ type: "handoff/interrupted" }, other)).resolves.toEqual([
+    { id: "handoff-second", text: "handoff-second" },
+  ]);
 });
 
 it.each(["Archive", "Delete"])("%s removes only the leaving chat's worktree and saves its snapshot (#6466)", async (action) => {

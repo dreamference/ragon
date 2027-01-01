@@ -123,3 +123,44 @@ it("shows each again in a window that is opened again, until it is dismissed", a
     vi.useRealTimers();
   }
 });
+
+it.fails("keeps a notice on dismissal failure and removes it on confirmation from another window (#4518)", async () => {
+  const first = { id: "handoff-first", text: "First interrupted handoff" };
+  const second = { id: "handoff-second", text: "Second interrupted handoff" };
+  const shown = () => [...host.querySelectorAll(".toast.kept span")].map((line) => line.textContent);
+  const event = (id: string) => window.dispatchEvent(new MessageEvent("message", {
+    origin: "ragon-desktop", data: { channel: "handoff/dismissed", payload: id },
+  }));
+  let replyToRead!: (value: typeof first[]) => void;
+  const pending = new Promise<typeof first[]>((resolve) => { replyToRead = resolve; });
+  const failure = "Could not dismiss this notice";
+  window.electronBridge = {
+    sendMessageFromView: async (sent: unknown) => {
+      const { type, message } = sent as { type: string; message?: { id?: number; method: string } };
+      if (type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
+      if (type === "handoff/interrupted") return pending;
+      if (type === "handoff/dismiss") throw new Error(failure);
+      if (type !== "work/send" || message?.id === undefined) return null;
+      const result = message.method === "config/read" ? { config: {} } : { data: [], nextCursor: null };
+      queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: { id: message.id, result } } })));
+      return undefined;
+    },
+  } as unknown as typeof window.electronBridge;
+  vi.useFakeTimers();
+  try {
+    await act(async () => root.render(<App />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => { event(first.id); replyToRead([first, second]); });
+    expect(shown()).toEqual([second.text]);
+
+    await act(async () => host.querySelector<HTMLElement>(".toast.kept button")!.click());
+    expect(shown()).toEqual([second.text]);
+    expect(host.textContent).toContain(failure);
+
+    await act(async () => { event(second.id); });
+    expect(shown()).toEqual([]);
+    expect(host.textContent).toContain(failure);
+  } finally {
+    vi.useRealTimers();
+  }
+});
