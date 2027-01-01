@@ -53,7 +53,8 @@ state='{state}'
 echo "$*" >>"$state/tailscale"
 case "$*" in
   *off*) [ -e "$state/serve-stuck" ] || rm -f "$state/served" ;;
-  *) [ ! -e "$state/served" ] || echo '{{"Proxy": "http://127.0.0.1:6167"}}' ;;
+  *) [ ! -e "$state/tailscale-silent" ] || exit 1
+    [ ! -e "$state/served" ] || echo '{{"Proxy": "http://127.0.0.1:6167"}}' ;;
 esac
 """
 # A login without a user manager: only the system's units can be asked for.
@@ -184,6 +185,7 @@ def test_provisioning_names_the_command_when_the_signal_notice_was_not_written(
         ("admin-fails", "Run `ragon-admin matrix stop`"),
         ("serve-stuck", "Run `ragon-admin matrix stop`"),
         ("docker-silent", "Run `ragon-admin matrix stop`"),
+        ("tailscale-silent", "`tailscale serve status`"),
         ("no-user-manager", f"`systemctl --user disable --now {CHAT}`"),
     ],
 )
@@ -252,3 +254,31 @@ def test_a_secondary_that_never_had_matrix_is_told_nothing_of_it(node) -> None:
     assert "Matrix" not in said
     asked = node.state / "tailscale"
     assert not asked.exists() or "off" not in asked.read_text()
+
+
+def test_a_matrix_stop_that_tailscale_does_not_confirm_is_told_when_it_does(node) -> None:
+    """Until then every start goes on with it, also where the first one left no unit on."""
+    silent = [node.mark("serve-stuck"), node.mark("tailscale-silent")]
+    for _ in range(2):
+        said = node.start()
+        assert "`tailscale serve status`" in said
+        assert "The Matrix bridge was stopped" not in said + node.kept()
+    for fault in silent:
+        fault.unlink()
+    said = node.start()
+    assert not (node.state / "served").exists()
+    for text in (said, node.kept()):
+        assert MATRIX_STOPPED in text
+    assert MOVED_TO not in node.start()
+
+
+def test_the_way_in_to_a_homeserver_without_its_socket_file_is_stopped(node) -> None:
+    """Ragon's own file of the homeserver says that the way in is Ragon's."""
+    units = node.home / ".config/systemd/user"
+    for gone in (units / MATRIX, node.state / "on" / MATRIX, node.state / "container"):
+        gone.unlink()
+    (node.home / ".ragon/chat/matrix-admin.json").write_text('{"server_name": "box.ts.net"}')
+    said = node.start()
+    assert not (node.state / "served").exists(), said
+    for text in (said, node.kept()):
+        assert MATRIX_STOPPED in text
