@@ -179,7 +179,9 @@ class _MissingHelperDiagnosticError(AssertionError):
 
 
 @pytest.mark.xfail(
-    strict=True, raises=_MissingHelperDiagnosticError, reason="issue #7161 C08: helper failure is silent"
+    strict=True,
+    raises=_MissingHelperDiagnosticError,
+    reason="issue #7161 C08: helper failure is silent",
 )
 def test_packaged_exec_reports_a_failing_helper_and_keeps_running(
     launcher: Path, fixture_home: Path, model: ThreadingHTTPServer
