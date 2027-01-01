@@ -1,6 +1,6 @@
 //! The internet front the startup wiring serves (PUBLIC_WEB PW6, PW8; audit row 74): the sign-in of
 //! `public_signin` over the node's real accounts service, in front of the LAN router
-//! (`public::public_inner`) for a signed-in session only.
+//! (`public::public_with_apps`) for a signed-in session only, with the routes that connect an App.
 //!
 //! - `LiveAccounts` is the `public_signin::Accounts` of the node: the password grant, revoke, refresh
 //!   and password change of the accounts service on loopback (`web_login::Login`, AUTH §5.4). Only
@@ -37,6 +37,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::apps_connect::ConnectState;
+use crate::apps_connect::LiveService;
 use crate::public::PublicAuth;
 use crate::public::VerifiedSession;
 use crate::public_limits::name_key;
@@ -205,7 +207,7 @@ impl Accounts for LiveAccounts {
     }
 }
 
-/// The verified internet session of a request, for the LAN router (`public::public_inner`).
+/// The verified internet session of a request, for the LAN router (`public::public_with_apps`).
 pub struct SessionAuth {
     service: Arc<Service>,
 }
@@ -246,12 +248,18 @@ pub fn service(accounts: Arc<dyn Accounts>, limits: crate::public_limits::Config
 /// service cannot be built: the wiring then serves `public::deny_router` (fail closed). The limits are
 /// those of the node's setting; `public_wiring::start` refuses a setting that cannot be read.
 pub fn front(server: Arc<Server>, home: &Path) -> Result<crate::public_wiring::Front, String> {
+    front_with(server, home, &format!("127.0.0.1:{}", crate::sidecars::GOOGLE_PORT), Arc::new(crate::server::public_airgap_on))
+}
+
+/// `front` with the Google service at `google` and its own answer to whether `/airgapped` is on.
+pub fn front_with(server: Arc<Server>, home: &Path, google: &str, airgap: crate::apps_connect::Airgap) -> Result<crate::public_wiring::Front, String> {
     if server.config.accounts_addr.is_empty() {
         return Err("the accounts service is off on this node".into());
     }
     let limits = crate::public_wiring::read_settings(&home.join(crate::public_wiring::SETTINGS)).ok().flatten().map(|set| set.limits).unwrap_or_default();
     let service = service(Arc::new(LiveAccounts::new(server.clone(), denied_path(home))), limits)?;
     service.keep_in(&home.join(crate::public_wiring::STORE))?;
-    let app = crate::public::public_inner(server.clone(), Arc::new(SessionAuth::new(service.clone())));
+    let connect = ConnectState::new(Arc::new(LiveService::new(&server.config.accounts_addr, google)), airgap);
+    let app = crate::public::public_with_apps(server.clone(), connect, Arc::new(SessionAuth::new(service.clone())));
     Ok(crate::public_wiring::Front::signin(service, app).while_primary(server))
 }

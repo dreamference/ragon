@@ -14,7 +14,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use ragon_web_server::admin::{AuditSink, Boxed, Directory, Fleet, NodeInfo, RunAnswer, RunRequest, Runner, StepUp, StepUpFail};
-use ragon_web_server::apps_connect::{ConnectService, ConnectState, Reply};
+use ragon_web_server::apps_connect::{ConnectService, ConnectState, Failure, Reply};
 use ragon_web_server::auth;
 use ragon_web_server::public::{self, ClientAddr, NoSignIn, PublicAuth, PublicConfig, WiringError};
 use ragon_web_server::server::{self, Config, Server};
@@ -164,26 +164,24 @@ async fn accounts(users: HashMap<String, Value>, oversized_chunked: Option<bool>
     addr
 }
 
-/// A stand-in Google service: hands out states, notes what it was given.
+/// A stand-in Google service: hands out states, notes what it was given and for whom.
 #[derive(Default)]
 struct Google {
-    redirects: Mutex<Vec<String>>,
+    started: Mutex<Vec<String>>,
     completed: Mutex<Vec<(String, String)>>,
-    fail: Mutex<bool>,
+    fail: Mutex<Option<Failure>>,
     next_url: Mutex<Option<String>>,
 }
 
 impl ConnectService for Google {
-    fn begin<'a>(&'a self, app: &'a str, redirect: &'a str) -> Reply<'a, (String, String)> {
-        self.redirects.lock().unwrap().push(redirect.to_string());
-        let n = self.redirects.lock().unwrap().len();
+    fn begin<'a>(&'a self, authorization: &'a str, app: &'a str) -> Reply<'a, String> {
+        self.started.lock().unwrap().push(authorization.to_string());
+        let n = self.started.lock().unwrap().len();
         let fail = *self.fail.lock().unwrap();
-        let url = self.next_url.lock().unwrap().take().unwrap_or_else(|| format!("https://accounts.example.com/auth?app={app}"));
-        Box::pin(async move {
-            if fail { Err("down".to_string()) } else { Ok((url, format!("state-{n}"))) }
-        })
+        let url = self.next_url.lock().unwrap().take().unwrap_or_else(|| format!("https://accounts.example.com/auth?app={app}&state=state-{n}"));
+        Box::pin(async move { fail.map_or(Ok(url), Err) })
     }
-    fn complete<'a>(&'a self, state: &'a str, code: &'a str) -> Reply<'a, ()> {
+    fn complete<'a>(&'a self, _authorization: &'a str, state: &'a str, code: &'a str) -> Reply<'a, ()> {
         self.completed.lock().unwrap().push((state.to_string(), code.to_string()));
         Box::pin(async { Ok(()) })
     }
@@ -232,7 +230,7 @@ async fn env_with_profile(tag: &str, public_names: &[&str], oversized_chunked: O
         });
     }
     let google = Arc::new(Google::default());
-    let connect = ConnectState::new(NAME, google.clone());
+    let connect = ConnectState::new(google.clone(), Arc::new(|| false));
     Env { server, runs, google, connect, _dir: dir }
 }
 
@@ -271,6 +269,10 @@ impl Spec {
     fn run(action: &str, inputs: Value, nonce: u32, token: &'static str) -> Spec {
         let body = json!({ "node": N1, "action": action, "inputs": inputs, "nonce": format!("00000000-0000-4000-8000-{nonce:012}") });
         Spec { method: "POST", token: Some(token), public_cookie: Some(Self::cookie_for(token).to_owned()), body: Some(body), ..Spec::get("/api/admin/run") }
+    }
+    /// What the page sends after the person pasted `pasted`.
+    fn pasted(app: &str, pasted: &str) -> Spec {
+        Spec { body: Some(json!({ "app": app, "pasted": pasted })), ..Spec::post("/api/apps/complete").public_only(PUBLIC_COOKIE) }
     }
     fn cookie_for(token: &str) -> &'static str {
         match token { ADMIN_TOKEN => PUBLIC_COOKIE, MEMBER_TOKEN => MEMBER_COOKIE, _ => STALE_COOKIE }
@@ -585,46 +587,41 @@ async fn oversized_chunked_identity_cannot_authorize() {
 }
 
 #[tokio::test]
-async fn oversized_connector_query_is_refused_before_contacting_the_provider() {
+async fn oversized_connector_values_are_refused_before_contacting_the_provider() {
     let env = env("query-limit", &[NAME]).await;
     let path = format!("/api/apps/connect?app=gmail&extra={}", "x".repeat(8192));
     let spec = Spec::post(&path).public_only(PUBLIC_COOKIE);
     assert_eq!(send(&env, Side::Public, &spec).await.0, StatusCode::BAD_REQUEST);
-    assert!(env.google.redirects.lock().unwrap().is_empty());
+    assert!(env.google.started.lock().unwrap().is_empty());
     let begin = Spec::post("/api/apps/connect?app=gmail").public_only(PUBLIC_COOKIE);
     assert_eq!(send(&env, Side::Public, &begin).await.0, StatusCode::OK);
-    let callback = "/apps/callback?state=state-1&code=sample";
-    let oversized = Spec::get(&format!("{callback}&extra={}", "x".repeat(8192)));
-    assert_eq!(send(&env, Side::Public, &oversized).await.0, StatusCode::BAD_REQUEST);
+    let pasted = "http://localhost:8767/?state=state-1&code=sample";
+    for extra in [8192, 20_000] {
+        let oversized = Spec::pasted("gmail", &format!("{pasted}&extra={}", "x".repeat(extra)));
+        assert_eq!(send(&env, Side::Public, &oversized).await.0, StatusCode::BAD_REQUEST);
+    }
     assert!(env.google.completed.lock().unwrap().is_empty());
-    assert_eq!(send(&env, Side::Public, &Spec::get(callback)).await.0, StatusCode::OK);
+    assert_eq!(send(&env, Side::Public, &Spec::pasted("gmail", pasted)).await.0, StatusCode::OK);
 }
 
 #[tokio::test]
-async fn oversized_connector_redirect_is_not_returned_or_remembered() {
-    let env = env("redirect-limit", &[NAME]).await;
-    *env.google.next_url.lock().unwrap() = Some(format!("https://example.org/{}", "x".repeat(8192)));
-    let spec = Spec::post("/api/apps/connect?app=gmail").public_only(PUBLIC_COOKIE);
-    let (status, body, _) = send(&env, Side::Public, &spec).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert!(!body.contains("https://"));
-    let callback = Spec::get("/apps/callback?state=state-1&code=sample");
-    assert_eq!(send(&env, Side::Public, &callback).await.0, StatusCode::BAD_REQUEST);
-    assert!(env.google.completed.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn non_https_connector_urls_are_not_returned_or_remembered() {
-    for (i, bad) in ["http://accounts.example.com/auth", "javascript:alert(1)", "//accounts.example.com/auth", "HTTPS://accounts.example.com/auth", "ftp://accounts.example.com/"].into_iter().enumerate() {
-        let env = env(&format!("non-https-{i}"), &[NAME]).await;
+async fn unusable_sign_in_addresses_are_not_returned_or_remembered() {
+    let long = format!("https://example.org/?state=state-1&x={}", "x".repeat(8192));
+    let addresses = [
+        long.as_str(), "http://accounts.example.com/auth?state=state-1", "javascript:alert(1)?state=state-1", "//accounts.example.com/auth?state=state-1",
+        "HTTPS://accounts.example.com/auth?state=state-1", "ftp://accounts.example.com/?state=state-1", "https://accounts.example.com/auth",
+    ];
+    for (i, bad) in addresses.into_iter().enumerate() {
+        let env = env(&format!("bad-url-{i}"), &[NAME]).await;
         *env.google.next_url.lock().unwrap() = Some(bad.to_string());
         let spec = Spec::post("/api/apps/connect?app=gmail").public_only(PUBLIC_COOKIE);
         let (status, body, _) = send(&env, Side::Public, &spec).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{bad}");
         assert!(!body.contains(bad) && !body.contains("url"), "{bad}");
-        // The state was never remembered, so its callback reaches nothing.
-        let callback = Spec::get("/apps/callback?state=state-1&code=sample");
-        assert_eq!(send(&env, Side::Public, &callback).await.0, StatusCode::BAD_REQUEST, "{bad}");
+        // The state was never remembered, so nothing pasted reaches the service.
+        for pasted in ["http://localhost:8767/?state=state-1&code=sample", "sample"] {
+            assert_eq!(send(&env, Side::Public, &Spec::pasted("gmail", pasted)).await.0, StatusCode::BAD_REQUEST, "{bad}");
+        }
         assert!(env.google.completed.lock().unwrap().is_empty(), "{bad}");
     }
 }
@@ -678,7 +675,7 @@ async fn a_paired_devices_cookie_and_this_machines_session_open_nothing_on_the_p
     let device = format!("{}={device}", auth::DEVICE_COOKIE);
     let routes = [
         ("GET", "/"), ("GET", "/healthz"), ("GET", "/devices"), ("POST", "/devices/pair"), ("POST", "/devices/revoke"),
-        ("POST", "/api/apps/connect?app=gmail"), ("GET", "/api/airgapped"), ("GET", "/ws"), ("POST", "/api/upload?thread=t&kind=file"),
+        ("POST", "/api/apps/connect?app=gmail"), ("POST", "/api/apps/complete"), ("GET", "/apps/callback?state=a&code=b"), ("GET", "/api/airgapped"), ("GET", "/ws"), ("POST", "/api/upload?thread=t&kind=file"),
         ("GET", "/api/admin/catalogue"), ("GET", "/forge/"), ("GET", "/account"),
     ];
     for (method, path) in routes {
@@ -712,7 +709,7 @@ async fn a_paired_devices_cookie_and_this_machines_session_open_nothing_on_the_p
 #[tokio::test]
 async fn every_route_needs_a_session_on_the_public_listener_loopback_included() {
     let env = env("session", &[NAME]).await;
-    for (method, path) in [("GET", "/"), ("GET", "/healthz"), ("GET", "/devices"), ("GET", "/api/airgapped"), ("GET", "/images/x.png"), ("GET", "/forge/"), ("POST", "/api/transcribe"), ("POST", "/api/apps/connect?app=gmail")] {
+    for (method, path) in [("GET", "/"), ("GET", "/healthz"), ("GET", "/devices"), ("GET", "/api/airgapped"), ("GET", "/images/x.png"), ("GET", "/forge/"), ("POST", "/api/transcribe"), ("POST", "/api/apps/connect?app=gmail"), ("POST", "/api/apps/complete")] {
         let spec = Spec { method, ..Spec::get(path) };
         let (status, _, headers) = send(&env, Side::Public, &spec).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
@@ -721,65 +718,58 @@ async fn every_route_needs_a_session_on_the_public_listener_loopback_included() 
 }
 
 #[tokio::test]
-async fn an_app_is_connected_through_the_public_name_and_only_with_a_state_this_node_issued() {
+async fn an_app_is_connected_by_what_the_session_that_started_it_pastes() {
     let env = env("apps", &[NAME]).await;
-    let owner = owner_cookie(&env).await;
-    let connect = |app: &str| Spec::post(&format!("/api/apps/connect?app={app}")).cookie(&owner);
-    // Not signed in, an unknown app, and a service that is down are refused with fixed answers.
-    assert_eq!(send(&env, Side::Public, &Spec::post("/api/apps/connect?app=gmail")).await.0, StatusCode::UNAUTHORIZED);
+    let connect = |app: &str| Spec::post(&format!("/api/apps/connect?app={app}")).public_only(PUBLIC_COOKIE);
+    // An unknown app and a service that is down are refused with fixed answers.
     assert_eq!(send(&env, Side::Public, &connect("mail")).await.0, StatusCode::BAD_REQUEST);
-    *env.google.fail.lock().unwrap() = true;
-    assert_eq!(send(&env, Side::Public, &connect("gmail")).await.0, StatusCode::BAD_GATEWAY);
-    *env.google.fail.lock().unwrap() = false;
-    assert!(env.google.completed.lock().unwrap().is_empty());
-    // The sign-in address comes back, with the public name as the callback.
+    for (failure, status) in [(Failure::NoCredential, StatusCode::SERVICE_UNAVAILABLE), (Failure::Service, StatusCode::BAD_GATEWAY)] {
+        *env.google.fail.lock().unwrap() = Some(failure);
+        assert_eq!(send(&env, Side::Public, &connect("gmail")).await.0, status);
+    }
+    *env.google.fail.lock().unwrap() = None;
     let (status, body, _) = send(&env, Side::Public, &connect("drive")).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(json_of(&body)["url"].as_str().unwrap().starts_with("https://accounts.example.com/"));
-    let redirects = env.google.redirects.lock().unwrap().clone();
-    assert_eq!(redirects.last().map(String::as_str), Some("https://node.example.org/apps/callback"));
-    let state = format!("state-{}", redirects.len());
-    // The callback carries no session cookie (a cross-site return): the state is the credential.
-    let callback = |query: &str| Spec::get(&format!("/apps/callback?{query}"));
-    assert_eq!(send(&env, Side::Public, &callback("state=nope&code=abc")).await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(send(&env, Side::Public, &callback("code=abc")).await.0, StatusCode::BAD_REQUEST);
-    assert!(env.google.completed.lock().unwrap().is_empty(), "no code reached the service without a state this node issued");
-    let (status, page, _) = send(&env, Side::Public, &callback(&format!("state={state}&code=abc123"))).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(page.starts_with("Connected."));
-    assert_eq!(env.google.completed.lock().unwrap().clone(), vec![(state.clone(), "abc123".to_string())]);
-    // A state is used once.
-    assert_eq!(send(&env, Side::Public, &callback(&format!("state={state}&code=abc123"))).await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(env.google.completed.lock().unwrap().len(), 1);
-    // The visitor's refusal at the connector spends the state and reaches nothing.
-    let (_, body, _) = send(&env, Side::Public, &connect("gmail")).await;
-    assert!(json_of(&body)["url"].is_string());
-    let denied = format!("state=state-{}&error=access_denied", env.google.redirects.lock().unwrap().len());
-    assert_eq!(send(&env, Side::Public, &callback(&denied)).await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(env.google.completed.lock().unwrap().len(), 1);
+    assert_eq!(json_of(&body)["url"], "https://accounts.example.com/auth?app=drive&state=state-3");
+    assert_eq!(env.google.started.lock().unwrap().last(), Some(&format!("Bearer {ADMIN_TOKEN}")), "the session's own credential is used");
+    // Another session, another App, another state and an address of another place reach nothing.
+    let back = "http://localhost:8767/?state=state-3&code=abc123";
+    let others = [
+        Spec::pasted("drive", back).public_only(MEMBER_COOKIE), Spec::pasted("drive", "abc123").public_only(MEMBER_COOKIE), Spec::pasted("gmail", back),
+        Spec::pasted("drive", "http://localhost:8767/?state=nope&code=abc123"), Spec::pasted("drive", "http://localhost:8767/?code=abc123"),
+        Spec::pasted("drive", "https://evil.example.net/?state=state-3&code=abc123"), Spec::pasted("drive", ""), Spec::pasted("mail", back),
+    ];
+    for other in others {
+        let (status, body, _) = send(&env, Side::Public, &other).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{:?}", other.body);
+        assert!(!body.contains("abc123") && !body.contains("state-3"), "{body}");
+    }
+    assert!(env.google.completed.lock().unwrap().is_empty());
+    // None of them spent the request; what belongs to it does, once.
+    assert_eq!(send(&env, Side::Public, &Spec::pasted("drive", back)).await.0, StatusCode::OK);
+    assert_eq!(env.google.completed.lock().unwrap().clone(), vec![("state-3".to_string(), "abc123".to_string())]);
+    assert_eq!(send(&env, Side::Public, &Spec::pasted("drive", back)).await.0, StatusCode::BAD_REQUEST);
+    // The code alone is enough in the session that started the request.
+    assert_eq!(send(&env, Side::Public, &connect("gmail")).await.0, StatusCode::OK);
+    assert_eq!(send(&env, Side::Public, &Spec::pasted("gmail", " 4/0Ab ")).await.0, StatusCode::OK);
+    assert_eq!(env.google.completed.lock().unwrap().last(), Some(&("state-4".to_string(), "4/0Ab".to_string())));
 }
 
 #[tokio::test]
-async fn the_connect_routes_keep_the_transport_checks_and_a_full_table_refuses() {
+async fn the_connect_routes_keep_the_transport_checks_and_are_not_on_the_lan() {
     let env = env("apps-limits", &[NAME]).await;
-    let owner = owner_cookie(&env).await;
     // A wrong Host or a foreign Origin on the public listener is 403 before anything else.
-    let mut request = Request::builder().method("POST").uri("/api/apps/connect?app=gmail").header(header::HOST, NAME).header(header::COOKIE, &owner)
-        .header(header::ORIGIN, "https://evil.example.net").body(Body::empty()).unwrap();
-    request.extensions_mut().insert(ClientAddr("203.0.113.9:40000".parse().unwrap()));
-    assert_eq!(public_app(&env).oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN);
-    let wrong_host = Request::builder().uri("/apps/callback?state=a&code=b").header(header::HOST, "other.example.org").body(Body::empty()).unwrap();
-    assert_eq!(public_app(&env).oneshot(wrong_host).await.unwrap().status(), StatusCode::FORBIDDEN);
-    // The LAN listener has no connect route at all.
-    let (status, ..) = send(&env, Side::Lan, &Spec::get("/apps/callback?state=a&code=b")).await;
-    assert_ne!(status, StatusCode::OK);
-    // A full table of waiting connects refuses the next, with a fixed answer.
-    for _ in 0..16 {
-        let spec = Spec::post("/api/apps/connect?app=calendar").cookie(&owner);
-        assert_eq!(send(&env, Side::Public, &spec).await.0, StatusCode::OK);
+    for path in ["/api/apps/connect?app=gmail", "/api/apps/complete"] {
+        for (host, origin) in [(NAME, "https://evil.example.net"), ("other.example.org", "https://other.example.org")] {
+            let mut request = Request::builder().method("POST").uri(path).header(header::HOST, host).header(header::COOKIE, PUBLIC_COOKIE)
+                .header(header::ORIGIN, origin).body(Body::empty()).unwrap();
+            request.extensions_mut().insert(ClientAddr("203.0.113.9:40000".parse().unwrap()));
+            assert_eq!(public_app(&env).oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN, "{path} {host}");
+        }
+        let owner = owner_cookie(&env).await;
+        assert_ne!(send(&env, Side::Lan, &Spec::post(path).cookie(&owner)).await.0, StatusCode::OK, "{path}");
     }
-    let spec = Spec::post("/api/apps/connect?app=calendar").cookie(&owner);
-    assert_eq!(send(&env, Side::Public, &spec).await.0, StatusCode::TOO_MANY_REQUESTS);
+    assert!(env.google.started.lock().unwrap().is_empty());
 }
 
 #[test]

@@ -1209,6 +1209,9 @@ fn accounts_answer(head: &str, _body: &str) -> (u16, String) {
         ["POST", "/oauth/token"] => ok(r#"{"access_token":"ann-access","refresh_token":"ann-refresh"}"#),
         ["GET", "/oauth/userinfo" | "/ragon/v1/users/me"] => ok(r#"{"user_id":"u1","username":"ann","role":"user"}"#),
         ["POST", "/oauth/revoke"] => ok("{}"),
+        // `/ragon/v1/apps/session` as the accounts service answers it: to this node only, for a bearer.
+        ["POST", "/ragon/v1/apps/session"] if !head.contains("\r\nx-ragon-local: 1") => (403, r#"{"error":"not_on_this_node"}"#.to_string()),
+        ["POST", "/ragon/v1/apps/session"] if head.contains("\r\nAuthorization: Bearer ann-access") => ok(r#"{"credential":"ann.apps-1","expires_in":120}"#),
         _ => (404, "{}".to_string()),
     }
 }
@@ -1238,16 +1241,116 @@ async fn signed_in(addr: SocketAddr) -> (String, String) {
     (cookie, format!("x-ragon-csrf: {}\r\n", token["csrf"].as_str().unwrap()))
 }
 
-/// Bug #4795: the page that the node really serves has to connect an App (PD-66).
-#[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "the page did not start the connection")]
-async fn the_page_the_node_serves_connects_an_app() {
+/// An accounts service that issues no credential for Apps.
+fn accounts_without_apps(head: &str, body: &str) -> (u16, String) {
+    if head.starts_with("POST /ragon/v1/apps/session ") { (503, r#"{"error":"apps_unavailable"}"#.to_string()) } else { accounts_answer(head, body) }
+}
+
+/// The Google service as the page reaches it: a loopback `Host`, no foreign `Origin`, the short
+/// credential in its header. It starts `state-gmail`/`state-drive` and completes what carries one.
+fn google_answer(head: &str, body: &str) -> (u16, String) {
+    let lower = head.to_ascii_lowercase();
+    if !lower.contains("\r\nhost: 127.0.0.1:") || lower.contains("\r\norigin:") || !head.contains("\r\nX-Ragon-Gmail-Token: ann.apps-1") {
+        return (403, "{}".to_string());
+    }
+    let line = head.lines().next().unwrap_or_default();
+    if let Some(app) = line.strip_prefix("POST /api/google/oauth/start?app=").and_then(|rest| rest.split(' ').next()) {
+        return (200, format!(r#"{{"auth_url":"https://accounts.example.com/auth?app={app}&state=state-{app}"}}"#));
+    }
+    let pasted: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    match pasted["url"].as_str() {
+        Some("http://localhost:8767/?state=state-gmail&code=4%2F0Ab" | "http://localhost:8767/?state=state-drive&code=4%2F0Ab")
+            if line.starts_with("POST /api/google/oauth/complete ") => (200, r#"{"status":"ok","email":"ann@example.com"}"#.to_string()),
+        _ => (400, r#"{"error":"bad"}"#.to_string()),
+    }
+}
+
+/// A served page with Apps: `airgap` is what `/airgapped` says to the Apps routes.
+struct AppsPage {
+    running: Running,
+    addr: SocketAddr,
+    google: Calls,
+    _home: Home,
+}
+
+async fn apps_page(accounts: fn(&str, &str) -> (u16, String), airgap: bool) -> AppsPage {
     let home = Home::new();
-    let (accounts, _) = service_on(accounts_answer).await;
-    let running = serving(&home, ragon_web_server::public_front::front(page_server(&home, &accounts), &home.0).unwrap()).await;
-    let addr = running.tls_addr().unwrap();
-    let (cookie, csrf) = signed_in(addr).await;
-    let answer = tls_raw(addr, post_with("/api/apps/connect?app=gmail", Some(&cookie), &csrf, "")).await;
-    running.stop().await.unwrap();
-    assert!(answer.starts_with("HTTP/1.1 200"), "the page did not start the connection: {answer}");
+    let (accounts, _) = service_on(accounts).await;
+    let (google_at, google) = service_on(google_answer).await;
+    let front = ragon_web_server::public_front::front_with(page_server(&home, &accounts), &home.0, &google_at, Arc::new(move || airgap)).unwrap();
+    let running = serving(&home, front).await;
+    AppsPage { addr: running.tls_addr().unwrap(), running, google, _home: home }
+}
+
+impl AppsPage {
+    async fn connect(&self, (cookie, csrf): &(String, String), app: &str) -> String {
+        tls_raw(self.addr, post_with(&format!("/api/apps/connect?app={app}"), Some(cookie), csrf, "")).await
+    }
+
+    async fn paste(&self, (cookie, csrf): &(String, String), app: &str, pasted: &str) -> String {
+        let body = serde_json::json!({ "app": app, "pasted": pasted }).to_string();
+        tls_raw(self.addr, post_with("/api/apps/complete", Some(cookie), csrf, &body)).await
+    }
+
+    fn google_calls(&self) -> usize {
+        self.google.lock().unwrap().len()
+    }
+}
+
+/// Bug #4795: the page that the node really serves has to connect an App (PD-66, T-37): start,
+/// consent in the person's own browser, paste the address it landed on.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_the_node_serves_connects_an_app() {
+    let page = apps_page(accounts_answer, false).await;
+    let ann = signed_in(page.addr).await;
+    let started = page.connect(&ann, "gmail").await;
+    assert!(started.starts_with("HTTP/1.1 200"), "{started}");
+    assert!(started.contains(r#"{"url":"https://accounts.example.com/auth?app=gmail&state=state-gmail"}"#), "{started}");
+    let done = page.paste(&ann, "gmail", "http://localhost:8767/?state=state-gmail&code=4/0Ab&scope=mail").await;
+    assert!(done.starts_with("HTTP/1.1 200"), "{done}");
+    assert_eq!(page.google_calls(), 2);
+    // Used once.
+    let again = page.paste(&ann, "gmail", "http://localhost:8767/?state=state-gmail&code=4/0Ab").await;
+    assert!(again.starts_with("HTTP/1.1 400") && !again.contains("4/0Ab"), "{again}");
+    // Nobody without a session, and nobody without the page's own token.
+    let (cookie, _) = &ann;
+    for (cookie, csrf) in [(None, ""), (Some(cookie.as_str()), "")] {
+        let refused = tls_raw(page.addr, post_with("/api/apps/connect?app=gmail", cookie, csrf, "")).await;
+        assert!(refused.starts_with("HTTP/1.1 40"), "{refused}");
+    }
+    assert_eq!(page.google_calls(), 2);
+    page.running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_another_session_or_app_started_is_refused_and_stays_usable() {
+    let page = apps_page(accounts_answer, false).await;
+    let (first, second) = (signed_in(page.addr).await, signed_in(page.addr).await);
+    assert_ne!(first.0, second.0);
+    assert!(page.connect(&first, "gmail").await.starts_with("HTTP/1.1 200"));
+    assert!(page.connect(&first, "drive").await.starts_with("HTTP/1.1 200"));
+    let back = "http://localhost:8767/?state=state-gmail&code=4/0Ab";
+    for (who, app, pasted) in [(&second, "gmail", back), (&second, "gmail", "4/0Ab"), (&first, "drive", back)] {
+        let refused = page.paste(who, app, pasted).await;
+        assert!(refused.starts_with("HTTP/1.1 400"), "{refused}");
+    }
+    assert_eq!(page.google_calls(), 2, "the Google service saw a refused code");
+    let done = page.paste(&first, "gmail", back).await;
+    assert!(done.starts_with("HTTP/1.1 200"), "{done}");
+    page.running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_air_gap_and_a_missing_credential_keep_google_out() {
+    for (accounts, airgap, status) in [(accounts_answer as fn(&str, &str) -> _, true, "HTTP/1.1 403"), (accounts_without_apps, false, "HTTP/1.1 503")] {
+        let page = apps_page(accounts, airgap).await;
+        let ann = signed_in(page.addr).await;
+        let refused = page.connect(&ann, "gmail").await;
+        assert!(refused.starts_with(status) && refused.contains(r#"{"error":""#), "{refused}");
+        if airgap {
+            assert!(page.paste(&ann, "gmail", "4/0Ab").await.starts_with(status));
+        }
+        assert_eq!(page.google_calls(), 0);
+        page.running.stop().await.unwrap();
+    }
 }

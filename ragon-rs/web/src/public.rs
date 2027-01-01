@@ -370,6 +370,7 @@ pub enum WiringError {
 pub struct FromPublic;
 
 /// A live public session's store key and its node-held account credential (PW-29).
+#[derive(Clone)]
 pub struct VerifiedSession {
     key: String,
     authorization: HeaderValue,
@@ -386,6 +387,15 @@ impl VerifiedSession {
         let mut authorization = HeaderValue::from_str(&format!("Bearer {access}")).ok()?;
         authorization.set_sensitive(true);
         Some(Self { key: key.to_owned(), authorization })
+    }
+
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The `Bearer …` of the session's account at the node's own services.
+    pub(crate) fn authorization(&self) -> &str {
+        self.authorization.to_str().unwrap_or_default()
     }
 }
 
@@ -520,25 +530,15 @@ impl Drop for ForwardedRequest<'_> {
     }
 }
 
-/// The one route a visitor reaches without a session: the connector's return (its `state` is the
-/// credential, `apps_connect`).
-fn session_exempt(method: &Method, path: &str) -> bool {
-    *method == Method::GET && path == "/apps/callback"
-}
-
 /// Prepare a shared route with the verified session's identity. The guard keeps its
 /// capability valid through dispatch and removes it on completion or cancellation.
 fn authorize<'a>(
     auth: &dyn PublicAuth,
     sessions: &'a ForwardedSessions,
     request: &mut Request,
-) -> Result<Option<ForwardedRequest<'a>>, StatusCode> {
+) -> Result<ForwardedRequest<'a>, StatusCode> {
     request.extensions_mut().insert(FromPublic);
     request.headers_mut().remove(header::AUTHORIZATION);
-    if session_exempt(request.method(), request.uri().path()) {
-        request.headers_mut().remove(header::COOKIE);
-        return Ok(None);
-    }
     let session = auth.verified_session(request).ok_or(StatusCode::UNAUTHORIZED)?;
     if let Some(connection) = request.extensions().get::<crate::public_serve::Connection>() {
         connection.mark();
@@ -557,8 +557,10 @@ fn authorize<'a>(
     request.headers_mut().insert(header::COOKIE, cookie);
     if request.uri().path().starts_with("/api/admin/") {
         request.headers_mut().insert(header::AUTHORIZATION, session.authorization);
+    } else if request.uri().path().starts_with("/api/apps/") {
+        request.extensions_mut().insert(session);
     }
-    Ok(Some(forwarded))
+    Ok(forwarded)
 }
 
 fn empty_response(status: StatusCode) -> Response {
@@ -571,7 +573,7 @@ fn empty_response(status: StatusCode) -> Response {
 /// so the one `Policy` (`policy.json`, `policy.rs`), the admin routes and the admin catalogue are
 /// the ones the LAN page runs, with no list of its own. Added: the public credential (`auth`, a
 /// required argument: no default sign-in), the transport checks of `public_router` and the Apps
-/// callback (`apps_connect`), all in front of the shared routes.
+/// routes (`apps_connect`), all in front of the shared routes.
 pub fn public_app(
     server: Arc<crate::server::Server>,
     config: PublicConfig,
@@ -581,16 +583,20 @@ pub fn public_app(
     if !server.addresses.host_ok(Some(config.name())) {
         return Err(WiringError::NameNotServed);
     }
-    let routes = crate::server::router(server.clone()).merge(crate::apps_connect::routes(server.clone(), connect));
-    Ok(public_router(config, authorized(server, routes, auth)))
+    Ok(public_router(config, public_with_apps(server, connect, auth)))
 }
 
 /// The shared routes behind the public credential only, without the transport checks: the caller
 /// puts them behind `public_router_names` once (the startup wiring serves several names, and a
-/// second guard of one name would refuse the other). No Apps callback: the startup wiring has no
-/// connector service, so `/apps/callback` is not a route there.
+/// second guard of one name would refuse the other). Without the Apps routes: `public_with_apps`.
 pub fn public_inner(server: Arc<crate::server::Server>, auth: Arc<dyn PublicAuth>) -> Router {
     authorized(server.clone(), crate::server::router(server), auth)
+}
+
+/// `public_inner` with the routes that connect an App (`apps_connect`): what the node serves.
+pub fn public_with_apps(server: Arc<crate::server::Server>, connect: Arc<crate::apps_connect::ConnectState>, auth: Arc<dyn PublicAuth>) -> Router {
+    let routes = crate::server::router(server.clone()).merge(crate::apps_connect::routes(connect));
+    authorized(server, routes, auth)
 }
 
 fn authorized(server: Arc<crate::server::Server>, routes: Router, auth: Arc<dyn PublicAuth>) -> Router {
@@ -781,17 +787,20 @@ mod tests {
     }
 
     #[test]
-    fn client_credentials_are_removed_from_callbacks_and_non_admin_routes() {
+    fn client_credentials_are_removed_and_only_the_apps_routes_get_the_session() {
         let sessions = ForwardedSessions::default();
-        for path in ["/apps/callback", "/api/repos/status"] {
+        for path in ["/api/apps/connect", "/api/apps/complete", "/apps/callback", "/api/repos/status"] {
             let mut req = session_request("__Host-session=one");
             *req.uri_mut() = path.parse().unwrap();
-            let guard = authorize(&CookieSessions, &sessions, &mut req).unwrap();
+            let _guard = authorize(&CookieSessions, &sessions, &mut req).unwrap();
             assert!(req.headers().get(header::AUTHORIZATION).is_none());
-            if path == "/apps/callback" {
-                assert!(guard.is_none());
-                assert!(req.headers().get(header::COOKIE).is_none());
-            }
+            let session = req.extensions().get::<VerifiedSession>().map(|session| session.authorization().to_string());
+            assert_eq!(session.as_deref(), path.starts_with("/api/apps/").then_some("Bearer held-on-node"), "{path}");
+        }
+        for path in ["/api/apps/complete", "/apps/callback"] {
+            let mut stranger = session_request("__Host-session=unknown");
+            *stranger.uri_mut() = path.parse().unwrap();
+            assert!(matches!(authorize(&CookieSessions, &sessions, &mut stranger), Err(StatusCode::UNAUTHORIZED)), "{path}");
         }
     }
 
