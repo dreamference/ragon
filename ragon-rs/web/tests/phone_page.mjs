@@ -98,7 +98,7 @@ const click = async (el) => { el.onclick(); await flush(); await flush(); };
 {
   const p = await page({ refuseMethod: "initialize" });
   assert.match(p.els.route.textContent, /refused initialize/);
-  assert.equal(p.els.sessions.children.length, 0);
+  assert.equal(p.document.getElementById("sessions").children.length, 0);
   assert.ok(!p.socket.sent.some((frame) => frame.message.message?.method === "thread/list"));
 }
 {
