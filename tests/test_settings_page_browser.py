@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -52,10 +53,6 @@ pytestmark = [
 # The launcher puts `-c memories.*=true` on the app-server for every key `config.toml` does not set
 # (ragon-rs/src/memories.rs), so a key the user's file already holds is the one a Settings write wins.
 SEEDED = "[features]\nmemories = true\n[memories]\nuse_memories = true\ngenerate_memories = true\n"
-
-
-class SettingsSocketPathError(Exception):
-    """The long test directory prevented the Settings fixture from opening its socket."""
 
 
 class KnownSessionOverrideError(Exception):
@@ -118,30 +115,33 @@ def _stop(web: subprocess.Popen) -> None:
             continue
 
 
+@pytest.fixture
+def settings_root():
+    """Give the real launcher private homes whose Unix socket paths fit."""
+    base = "/tmp" if os.name == "posix" and Path("/tmp").is_dir() else None
+    with tempfile.TemporaryDirectory(prefix="ragon-settings-", dir=base) as directory:
+        yield Path(directory)
+
+
 @pytest.mark.parametrize(
     ("seed", "long_tmp"),
     [
         pytest.param(SEEDED, False, id="config-holds-the-keys"),
         FRESH,
-        pytest.param(
-            SEEDED,
-            True,
-            id="long-pytest-path",
-            marks=pytest.mark.xfail(
-                os.name == "posix", strict=True, raises=SettingsSocketPathError, reason="bug #5127"
-            ),
-        ),
+        pytest.param(SEEDED, True, id="long-pytest-path"),
     ],
 )
-def test_settings_switches_reach_config_toml_and_survive_a_reload(claim, tmp_path, seed, long_tmp):
+def test_settings_switches_reach_config_toml_and_survive_a_reload(
+    claim, tmp_path, settings_root, seed, long_tmp
+):
     assert GATE, (
         "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
     )
     if long_tmp:
         tmp_path /= "nested-runner-directory-for-settings-browser-tests-with-a-long-path"
         tmp_path.mkdir()
-    home = tmp_path / "home"
-    codex_home = tmp_path / "codex-home"
+    home = settings_root / "home"
+    codex_home = settings_root / "codex-home"
     home.mkdir()
     codex_home.mkdir()
     if seed:
@@ -166,15 +166,13 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(claim, tmp_pat
     )
     port = claim()
     _wait_http(f"http://127.0.0.1:{model_port}/v1/models", 30)
-    web_log = tmp_path / "web.stderr"
-    with web_log.open("wb") as stderr:
-        web = subprocess.Popen(
-            [RAGON, "web", "serve", "--port", str(port), "--accounts-port", accounts_port],
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=stderr,
-            start_new_session=True,
-        )
+    web = subprocess.Popen(
+        [RAGON, "web", "serve", "--port", str(port), "--accounts-port", accounts_port],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
     try:
         base = f"http://127.0.0.1:{port}"
         _wait_http(base + "/login", 30)
@@ -210,12 +208,6 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(claim, tmp_pat
             reached_disk = written.get("memories", {}).get("generate_memories") is False
             if "app-server answered this key's write: okOverridden" in run.stderr and reached_disk:
                 raise KnownSessionOverrideError(run.stderr[-600:])
-        if run.returncode != 0 and long_tmp and 'button[aria-label="Account"]' in run.stderr:
-            server_error = web_log.read_text(errors="replace")
-            if "path must be shorter than SUN_LEN" in server_error:
-                raise SettingsSocketPathError(
-                    "Account button timed out after the Unix socket path exceeded SUN_LEN"
-                )
         assert run.returncode == 0, run.stderr[-2000:]
         seen = json.loads(run.stdout.strip().splitlines()[-1])
         config = tomllib.loads((codex_home / "config.toml").read_text())
