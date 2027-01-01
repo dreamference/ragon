@@ -603,7 +603,7 @@ def test_a_raise_needs_a_new_approval_line(approvals, old_approvals, allowed):
     if allowed:
         _check_patch_growth(current, baseline, approvals, old_approvals)
     else:
-        with pytest.raises(AssertionError, match="0002-two.patch"):
+        with pytest.raises(AssertionError, match=r"0002-two\.patch"):
             _check_patch_growth(current, baseline, approvals, old_approvals)
 
 
@@ -616,12 +616,16 @@ def test_codex_patches_rejects_unexpected_files(tmp_path, monkeypatch, filename)
     (patch_dir / filename).write_text("extra\n", encoding="utf-8")
     monkeypatch.setattr(builder_module, "CODEX_PATCH_DIR", str(patch_dir))
 
-    with pytest.raises(AssertionError, match="patch count|unexpected file"):
+    with pytest.raises(AssertionError, match=r"patch count|unexpected file"):
         test_the_patches_stay_small()
 
 
-def test_the_patches_stay_small():
+def _checked_patch_sizes() -> dict[str, int]:
     _check_patch_directory(Path(builder_module.CODEX_PATCH_DIR))
+    return {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
+
+
+def test_the_patches_stay_small():
     # Anything bigger than a hook or a one-line string belongs in ragon-rs/, which Cargo compiles
     # into the same binary; the patches are only the places Codex has to call it or say "Ragon".
     # (The prompt rename used to be a ~390 KB patch to models.json; it is now rebrand() in Rust.)
@@ -739,7 +743,7 @@ def test_the_patches_stay_small():
     # 6 bytes more: its reload is awaited (`.await`), without which it never ran (#67).
     # Tracker #310 adds another 579 bytes to 0042 for the optional replacement password.
     # Keep the allowance specific to 0042 so it gives the rest of the series no extra room.
-    sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
+    sizes = _checked_patch_sizes()
     # The terminal reads the active advisor hook status while its final JSON is pending.
     assert sizes.pop("0062-advisor-stream.patch") <= 1020
     # The app-server sends the hook's preview to the thread's subscribed windows.
