@@ -695,11 +695,19 @@ def test_client_g3_pairs_with_the_ragon_cli_not_ragon_admin(tmp_path: Path) -> N
     [
         (255, "ssh: Could not resolve hostname gate-box", 1, "fail"),
         (255, "Load key wrong_key: Permission denied", 1, "fail"),
-        (255, "gate-box: Permission denied (publickey).", 0, "pass"),
-        (1, "gate-box: Permission denied (publickey).", 1, "fail"),
+        (255, "user@gate-box: Permission denied (publickey).", 0, "pass"),
+        (255, "local user@gate-box: Permission denied (publickey).", 0, "pass"),
+        (1, "user@gate-box: Permission denied (publickey).", 1, "fail"),
         (0, "", 1, "fail"),
     ],
-    ids=["dns", "local-permissions", "key-refused", "remote-failure", "key-accepted"],
+    ids=[
+        "dns",
+        "local-permissions",
+        "key-refused",
+        "user-with-space",
+        "remote-failure",
+        "key-accepted",
+    ],
 )
 def test_client_g3_rejects_an_ssh_transport_failure(
     tmp_path: Path, ssh_status: int, ssh_error: str, expected_status: int, expected_row: str
@@ -708,8 +716,9 @@ def test_client_g3_rejects_an_ssh_transport_failure(
     for tool in ("RAGON", "SSH_KEYGEN"):
         Path(env[tool]).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     env.update(GATE_SSH_ERROR=ssh_error, GATE_SSH_STATUS=str(ssh_status))
+    # OpenSSH ends its own messages with CR LF.
     Path(env["SSH"]).write_text(
-        '#!/bin/sh\nprintf "%s\\n" "$GATE_SSH_ERROR" >&2\nexit "$GATE_SSH_STATUS"\n',
+        '#!/bin/sh\nprintf "%s\\r\\n" "$GATE_SSH_ERROR" >&2\nexit "$GATE_SSH_STATUS"\n',
         encoding="utf-8",
     )
     proc = subprocess.run(

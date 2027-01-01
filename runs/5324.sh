@@ -5,5 +5,5 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 5324 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 cd "$RUN_REPO"
 prepare_run_python
-run_pytest 5 tests/test_mac_node_gate.py::test_client_g3_rejects_an_ssh_transport_failure
+run_pytest 6 tests/test_mac_node_gate.py::test_client_g3_rejects_an_ssh_transport_failure
 finish_run
