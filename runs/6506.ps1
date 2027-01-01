@@ -1,5 +1,6 @@
-# est_minutes=3 needs=none platform=windows scope=platform-specific tools=python3.11
+# est_minutes=5 needs=none platform=windows scope=platform-specific tools=python3.11
 # covers: The installed ragon.exe answers with a config.toml that has the read-only attribute, and leaves the file as it is.
+# covers: Once the sandbox is set up, the launcher selects the elevated one, and a profile's own choice wins over that.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 Invoke-IssueRun '6506' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
     $kit = Require-Kit
@@ -34,6 +35,7 @@ Invoke-IssueRun '6506' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
     $address = Join-Path $fixture 'address.txt'
     $server = Join-Path $fixture 'server.py'
     @'
+import json
 import os
 import sys
 import time
@@ -43,7 +45,17 @@ import ragon_stand_in
 
 content = [{"type": "output_text", "text": sys.argv[3]}]
 message = {"type": "message", "id": "msg", "role": "assistant", "content": content}
-ragon_stand_in._Handler._item = lambda self, body: message
+
+
+def item(self, body):
+    turn = json.loads(body.get("client_metadata", {}).get("x-codex-turn-metadata", "{}"))
+    if turn.get("sandbox"):
+        with open(sys.argv[4], "a", encoding="ascii") as out:
+            out.write(turn["sandbox"] + "\n")
+    return message
+
+
+ragon_stand_in._Handler._item = item
 with ragon_stand_in.StandInModel() as model:
     with open(sys.argv[2] + ".new", "w", encoding="ascii") as out:
         out.write(model.url)
@@ -51,17 +63,19 @@ with ragon_stand_in.StandInModel() as model:
     time.sleep(600)
 '@ | Set-Content -Encoding ascii -LiteralPath $server
     $python = if ($env:RUN_PYTHON) { $env:RUN_PYTHON } else { 'python3' }
-    $words = @($server, (Join-Path $source 'tests'), $address, $answer) | ForEach-Object { "`"$_`"" }
+    # The sandbox each turn names in its request.
+    $sandboxes = Join-Path $fixture 'sandboxes.txt'
+    $words = @($server, (Join-Path $source 'tests'), $address, $answer, $sandboxes) | ForEach-Object { "`"$_`"" }
     $model = Start-Process -FilePath $python -ArgumentList $words -PassThru -NoNewWindow `
         -RedirectStandardOutput (Join-Path $evidence 'server.out') -RedirectStandardError (Join-Path $evidence 'server.err')
     $nothing = Join-Path $fixture 'nothing.txt'
     [IO.File]::WriteAllText($nothing, '')
 
     # One whole `ragon exec`; what it said on the error stream.
-    function Invoke-Session([string]$Name) {
+    function Invoke-Session([string]$Name, [string[]]$Options = @()) {
         $out = Join-Path $evidence "$Name.out"
         $err = Join-Path $evidence "$Name.err"
-        $session = Start-Process -FilePath $ragon -ArgumentList @('exec', '--skip-git-repo-check', 'hello') `
+        $session = Start-Process -FilePath $ragon -ArgumentList ($Options + @('exec', '--skip-git-repo-check', 'hello')) `
             -WorkingDirectory $project -PassThru -NoNewWindow `
             -RedirectStandardInput $nothing -RedirectStandardOutput $out -RedirectStandardError $err
         # Windows PowerShell 5.1 keeps the exit code only of a process whose handle was read.
@@ -76,6 +90,16 @@ with ragon_stand_in.StandInModel() as model:
         if (![IO.File]::ReadAllText($out).Contains($answer)) { throw "${Name}: no answer from the model server: $said" }
         Write-Host "ok: $Name answered"
         $said
+    }
+
+    # The sandbox the commands of such a session would run in.
+    function Get-Sandbox([string]$Name, [string[]]$Options = @()) {
+        [IO.File]::WriteAllText($sandboxes, '')
+        [void](Invoke-Session $Name $Options)
+        $named = @([IO.File]::ReadAllLines($sandboxes) | Select-Object -Unique)
+        if ($named.Count -ne 1) { throw "${Name}: expected one sandbox, got '$($named -join ', ')'" }
+        Write-Host "${Name}: $($named[0])"
+        $named[0]
     }
 
     try {
@@ -96,6 +120,34 @@ with ragon_stand_in.StandInModel() as model:
         $said = Invoke-Session 'writable'
         if ($said.Contains('for this run only')) { throw "writable: the file was not written: $said" }
         if ((Get-FileHash -LiteralPath $config).Hash -ceq $before) { throw 'writable: config.toml was not brought up to date' }
+
+        # A home whose sandbox is set up, as `sandbox_setup_is_complete` reads it (setup version 5). The
+        # accounts are stand-ins: no session here runs a command.
+        $account = { param($name) @{ username = $name; password = '' } }
+        $setup = @{
+            '.sandbox/setup_marker.json' = @{
+                version = 5; offline_username = 'stand-in-offline'; online_username = 'stand-in-online'
+            }
+            '.sandbox-secrets/sandbox_users.json' = @{
+                version = 5; offline = (& $account 'stand-in-offline'); online = (& $account 'stand-in-online')
+            }
+        }
+        foreach ($name in $setup.Keys) {
+            $file = Join-Path $env:CODEX_HOME $name
+            [void](New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file))
+            [IO.File]::WriteAllText($file, (ConvertTo-Json $setup[$name]))
+        }
+        [IO.File]::WriteAllText((Join-Path $env:CODEX_HOME 'work.config.toml'), "[windows]`nsandbox = `"unelevated`"`n")
+        [IO.File]::WriteAllText($config, "# User settings`n")
+        foreach ($readOnly in $true, $false) {
+            $kind = if ($readOnly) { 'read-only' } else { 'writable' }
+            Set-ItemProperty -LiteralPath $config -Name IsReadOnly -Value $readOnly
+            $sandbox = Get-Sandbox "$kind-set-up"
+            if ($sandbox -cne 'windows_elevated') { throw "${kind}: the sandbox that is set up is not selected: $sandbox" }
+            $sandbox = Get-Sandbox "$kind-profile" @('-p', 'work')
+            if ($sandbox -cne 'windows_sandbox') { throw "${kind}: the profile's own sandbox is not used: $sandbox" }
+            if ($readOnly -and (Get-FileHash -LiteralPath $config).Hash -cne $before) { throw 'set-up: config.toml was changed' }
+        }
     } finally {
         if (!$model.HasExited) { $model.Kill() }
     }

@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 const WORDS: &str = "RAGON_ENTRY_WORDS";
 const BEGIN: &str = "<<<ragon begins>>>\n";
 const ARG: &str = "<<<arg>>>";
+/// The folder and the profile of the session whose settings the child prints after [`EFFECTIVE`].
+const VIEW: &str = "RAGON_ENTRY_VIEW";
+const EFFECTIVE: &str = "<<<effective>>>\n";
 
 /// The child's half: the launcher's start with the words in [`WORDS`]. A launcher command ends the
 /// process itself; a session start returns what it would hand to Codex, printed here. Without the
@@ -50,8 +53,11 @@ fn ragon_child() {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     match runtime.block_on(ragon_launcher::prepare_args(&command, args)) {
         Ok(args) => {
-            for arg in args {
+            for arg in &args {
                 println!("{ARG}{}", arg.to_string_lossy());
+            }
+            if let Ok(view) = std::env::var(VIEW) {
+                print!("{EFFECTIVE}{}", runtime.block_on(effective_toml(&args, serde_json::from_str(&view).unwrap())));
             }
             std::process::exit(0);
         }
@@ -92,16 +98,26 @@ fn ragon(dir: &Path, words: &[&str]) -> Run {
     ended(started(dir, words, std::process::Stdio::null()))
 }
 
+/// The same, with the settings of a session in `folder` with `profile` for [`effective_config`].
+fn session(dir: &Path, words: &[&str], folder: Option<&Path>, profile: Option<&str>) -> Run {
+    let view = serde_json::to_string(&(folder, profile)).unwrap();
+    ended(child(dir, words, std::process::Stdio::null()).env(VIEW, view).spawn().unwrap())
+}
+
 fn started(dir: &Path, words: &[&str], stdin: std::process::Stdio) -> std::process::Child {
-    std::process::Command::new(std::env::current_exe().unwrap())
+    child(dir, words, stdin).spawn().unwrap()
+}
+
+fn child(dir: &Path, words: &[&str], stdin: std::process::Stdio) -> std::process::Command {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
         .args(child_args())
         .current_dir(dir)
         .env(WORDS, words_json(words))
         .stdin(stdin)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap()
+        .stderr(std::process::Stdio::piped());
+    child
 }
 
 fn ended(child: std::process::Child) -> Run {
@@ -903,19 +919,20 @@ fn a_session_start_shuts_the_vendor_s_channels() {
     }
 }
 
-/// What Codex would run with: the settings of the command line over the files of the home folder.
+/// What Codex would run with after this start ([`effective_toml`]).
 fn effective_config(run: &Run) -> toml::Value {
-    effective_config_in(run, None, None)
+    run.args();
+    let text = run.out.split_once(EFFECTIVE).unwrap_or_else(|| panic!("no settings: {}", run.out)).1;
+    toml::Value::Table(text.parse().unwrap())
 }
 
-/// The same for a session in `folder`, whose `.codex/config.toml` counts when the folder is trusted, with
-/// the settings of `profile` (`NAME.config.toml` in the home folder).
-fn effective_config_in(run: &Run, folder: Option<&Path>, profile: Option<&str>) -> toml::Value {
+/// In the child, where the launcher has just prepared `args`: the settings Codex's loader gives a session in
+/// `folder`, whose `.codex/config.toml` counts when the folder is trusted, with those of `profile`
+/// (`NAME.config.toml` in the home folder).
+async fn effective_toml(args: &[OsString], (folder, profile): (Option<PathBuf>, Option<String>)) -> String {
     use codex_config::{LoaderOverrides, NoopThreadConfigLoader, loader::load_config_layers_state};
     use codex_utils_absolute_path::AbsolutePathBuf;
-    run.args();
-    let args: Vec<&str> = run.out.split(ARG).skip(1).map(|arg| arg.strip_suffix('\n').unwrap_or(arg)).collect();
-    let given = args.windows(2).filter(|pair| pair[0] == "-c").map(|pair| pair[1].to_string());
+    let given = args.windows(2).filter(|pair| pair[0] == "-c").map(|pair| pair[1].to_str().unwrap().to_string());
     let settings = codex_utils_cli::CliConfigOverrides { raw_overrides: given.collect() }.parse_overrides().unwrap();
     let home = home().join(".ragon");
     let mut loader = LoaderOverrides::without_managed_config_for_tests();
@@ -925,9 +942,14 @@ fn effective_config_in(run: &Run, folder: Option<&Path>, profile: Option<&str>) 
     }
     let folder = folder.map(|folder| AbsolutePathBuf::from_absolute_path(folder).unwrap());
     let files = codex_exec_server::LOCAL_FS.as_ref();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let stack = runtime.block_on(load_config_layers_state(files, &home, folder, &settings, loader, &NoopThreadConfigLoader));
-    stack.unwrap().effective_config()
+    let stack = load_config_layers_state(files, &home, folder, &settings, loader, &NoopThreadConfigLoader).await.unwrap();
+    let config = stack.effective_config();
+    // A session that reads the file again, as after a plugin is installed, keeps what it had.
+    let file = AbsolutePathBuf::from_absolute_path(home.join("config.toml")).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let again = stack.with_user_config(&file, toml::Value::Table(text.parse().unwrap())).unwrap();
+    assert_eq!(again.effective_config(), config, "the file read again");
+    toml::to_string(&config).unwrap()
 }
 
 /// Tracker #6506: a config file the launcher may not write starts a session all the same. The file stays as it
@@ -946,8 +968,8 @@ fn a_session_starts_with_a_read_only_config() {
     let mut read_only = writable.clone();
     read_only.set_readonly(true);
     std::fs::set_permissions(&settings, read_only).unwrap();
-    let run = ragon(&project, &["exec", "hi"]);
-    let users_choice = ragon(&project, &["exec", "-c", "features.guardian_approval=true", "hi"]);
+    let run = session(&project, &["exec", "hi"], None, None);
+    let users_choice = session(&project, &["exec", "-c", "features.guardian_approval=true", "hi"], None, None);
     let stayed = std::fs::metadata(&settings).unwrap().permissions().readonly();
     std::fs::set_permissions(&settings, writable).unwrap();
 
@@ -966,7 +988,7 @@ fn a_session_starts_with_a_read_only_config() {
     assert_eq!(effective_config(&users_choice)["features"]["guardian_approval"].as_bool(), Some(true));
 
     // The same start with the file writable: nothing else differs but the hooks, which are kept in the file.
-    let run = ragon(&project, &["exec", "hi"]);
+    let run = session(&project, &["exec", "hi"], None, None);
     let mut wanted = effective_config(&run);
     assert_ne!(std::fs::read_to_string(&target).unwrap(), text, "a writable file is brought up to date");
     assert!(!run.err.contains("cannot be written"), "{}", run.err);
@@ -983,8 +1005,15 @@ fn a_session_starts_with_a_read_only_config() {
 }
 
 /// A start with `text` as a config file that may not be written, then the same start with the file
-/// writable: what Codex would run with in each, and what the first start said.
-fn unsaved_and_saved(project: &Path, text: &str, words: &[&str], profile: Option<&str>) -> (toml::Value, toml::Value, String) {
+/// writable, both typed in `dir`: what Codex would run a session in `project` with in each, and what the
+/// first start said.
+fn unsaved_and_saved(
+    dir: &Path,
+    project: &Path,
+    text: &str,
+    words: &[&str],
+    profile: Option<&str>,
+) -> (toml::Value, toml::Value, String) {
     let (config, settings) = (home().join(".ragon/config.toml"), home().join("settings"));
     let target = settings.join("config.toml");
     write(&target, text);
@@ -995,14 +1024,13 @@ fn unsaved_and_saved(project: &Path, text: &str, words: &[&str], profile: Option
     let mut read_only = writable.clone();
     read_only.set_readonly(true);
     std::fs::set_permissions(&settings, read_only).unwrap();
-    let run = ragon(project, words);
+    let run = session(dir, words, Some(project), profile);
     std::fs::set_permissions(&settings, writable).unwrap();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
     assert!(run.err.contains("cannot be written"), "{}", run.err);
-    let unsaved = effective_config_in(&run, Some(project), profile);
-    let saved = ragon(project, words);
+    let saved = session(dir, words, Some(project), profile);
     assert_ne!(std::fs::read_to_string(&target).unwrap(), text, "a writable file is brought up to date");
-    (unsaved, effective_config_in(&saved, Some(project), profile), run.err)
+    (effective_config(&run), effective_config(&saved), run.err)
 }
 
 const OTHER_CHOICES: &str = "[features]\ncode_mode = false\nguardian_approval = true\nenable_mcp_apps = true\n";
@@ -1020,7 +1048,7 @@ fn a_profile_wins_over_the_defaults_of_a_read_only_config() {
     let profile = format!("{OTHER_CHOICES}[model_providers.ragon]\nstream_idle_timeout_ms = 4321\n");
     write(&home().join(".ragon/work.config.toml"), &profile);
     let words = ["-p", "work", "exec", "hi"];
-    let (unsaved, saved, _) = unsaved_and_saved(&project, "# User settings\n", &words, Some("work"));
+    let (unsaved, saved, _) = unsaved_and_saved(&project, &project, "# User settings\n", &words, Some("work"));
     assert_eq!(choices(&saved), [Some(false), Some(true), Some(true)], "the file writable");
     assert_eq!(choices(&unsaved), [Some(false), Some(true), Some(true)], "the file read-only");
     assert_eq!(unsaved["model_providers"]["ragon"]["stream_idle_timeout_ms"].as_integer(), Some(4321));
@@ -1039,7 +1067,7 @@ fn a_trusted_project_wins_over_the_defaults_of_a_read_only_config() {
         ("untrusted", [Some(true), Some(false), Some(false)]),
     ] {
         let text = format!("[projects.'{}']\ntrust_level = \"{trust}\"\n", project.display());
-        let (unsaved, saved, _) = unsaved_and_saved(&project, &text, &["exec", "hi"], None);
+        let (unsaved, saved, _) = unsaved_and_saved(&project, &project, &text, &["exec", "hi"], None);
         assert_eq!(choices(&saved), expected, "{trust}, the file writable");
         assert_eq!(choices(&unsaved), expected, "{trust}, the file read-only");
         for table in ["features", "model_providers", "mcp_servers"] {
@@ -1048,15 +1076,23 @@ fn a_trusted_project_wins_over_the_defaults_of_a_read_only_config() {
     }
 }
 
-/// A server starts outside the trusted project. Its new thread still gets that project's settings.
+/// A server starts outside every project and learns a project's folder from the thread. The thread gets the
+/// settings of a trusted project, and the launcher's defaults in one that is not.
 #[test]
 fn a_trusted_thread_wins_over_the_defaults_of_a_read_only_config() {
     let project = machine().canonicalize().unwrap();
     write(&project.join(".codex/config.toml"), OTHER_CHOICES);
-    let text = format!("[projects.'{}']\ntrust_level = \"trusted\"\n", project.display());
-    let (unsaved, saved, _) = unsaved_and_saved(&project, &text, &["app-server"], None);
-    assert_eq!(choices(&saved), [Some(false), Some(true), Some(true)]);
-    assert_eq!(choices(&unsaved), choices(&saved), "the file read-only");
+    let outside = project.parent().unwrap().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    for (trust, expected) in [
+        ("trusted", [Some(false), Some(true), Some(true)]),
+        ("untrusted", [Some(true), Some(false), Some(false)]),
+    ] {
+        let text = format!("[projects.'{}']\ntrust_level = \"{trust}\"\n", project.display());
+        let (unsaved, saved, _) = unsaved_and_saved(&outside, &project, &text, &["app-server"], None);
+        assert_eq!(choices(&saved), expected, "{trust}, the file writable");
+        assert_eq!(choices(&unsaved), expected, "{trust}, the file read-only");
+    }
 }
 
 /// An argument after the option terminator is the prompt, even if it starts with `-C`.
@@ -1066,7 +1102,7 @@ fn a_prompt_does_not_change_the_read_only_config_project() {
     std::fs::create_dir(project.join("../other")).unwrap();
     write(&project.join(".codex/config.toml"), OTHER_CHOICES);
     let text = format!("[projects.'{}']\ntrust_level = \"trusted\"\n", project.display());
-    let (unsaved, saved, _) = unsaved_and_saved(&project, &text, &["exec", "--", "-C../other"], None);
+    let (unsaved, saved, _) = unsaved_and_saved(&project, &project, &text, &["exec", "--", "-C../other"], None);
     assert_eq!(choices(&saved), [Some(false), Some(true), Some(true)]);
     assert_eq!(choices(&unsaved), choices(&saved), "the file read-only");
 }
@@ -1077,7 +1113,7 @@ fn a_prompt_does_not_change_the_read_only_config_project() {
 fn a_read_only_config_names_what_it_keeps_switched_off() {
     let project = machine().canonicalize().unwrap();
     let text = "[features]\nremote_plugin = false\n# set by the launcher: the served model takes no images\nview_image = false\n";
-    let (unsaved, saved, said) = unsaved_and_saved(&project, text, &["exec", "hi"], None);
+    let (unsaved, saved, said) = unsaved_and_saved(&project, &project, text, &["exec", "hi"], None);
     for name in ["remote_plugin", "view_image"] {
         assert_eq!(unsaved["features"][name].as_bool(), Some(false), "{name}");
         assert_eq!(saved["features"].get(name), None, "{name} is lifted from a writable file");

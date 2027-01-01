@@ -1385,7 +1385,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     };
     airgapped::prune_session_files();
     adapter::prune_session_files();
-    let (catalog, unsaved) = configure_codex_home(&codex_home, &host, &model, &adapters, &parts, &chosen.prompt, accounts)?;
+    let (catalog, mut unsaved) = configure_codex_home(&codex_home, &host, &model, &adapters, &parts, &chosen.prompt, accounts)?;
+    codex_config::unsaved_defaults::set(take_defaults(&mut unsaved)?);
     // When the session compacts and what it is handed afterwards (compaction.rs).
     let args = compaction::prepare(args, &codex_home, &host, &model).await;
     // Old tool outputs are masked in what is sent once the request nears that limit (mask.rs).
@@ -1583,9 +1584,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     } else {
         args
     };
-    // A project is known only where the session's folder is: an app-server's threads name their own.
-    let folder = (!app_server).then(|| code_index::session_dir(&user_args));
-    let unsaved = without_overridden_defaults(unsaved, &codex_home, folder, &user_args).await;
     // Last, so that they come first on the command line and every other setting there wins over them.
     let args = compat_tui::with_settings(args, &unsaved);
     Ok(if app_server { with_configured_model(args, &session_model) } else { args })
@@ -2722,8 +2720,8 @@ pub fn configure_codex_home(
 }
 
 /// What `updated` changes in `existing`, as `-c` settings, and the names of the settings left out.
-/// The command line wins over a project's and a profile's files, which `config.toml` does not, so a
-/// `true` or a list is left out unless it is known to open nothing: the network and the writable
+/// Those that are defaults go with the file ([`take_defaults`]). The rest win on the command line over a
+/// project's and a profile's files, which `config.toml` does not, so a `true` or a list is left out unless it is known to open nothing: the network and the writable
 /// folders of the sandbox are never given this way. None when a key has to go that no setting can
 /// take back (`env_key`, which names where the bearer comes from).
 fn settings_for_this_run(existing: &str, updated: &str) -> Option<(Vec<String>, Vec<String>)> {
@@ -2779,8 +2777,7 @@ fn kept_off(existing: &str, updated: &str) -> Vec<String> {
 }
 
 /// What [`updated_config_for`] adds to a file that does not name it, and never changes in one that does.
-/// `windows.sandbox` is not here: it stays on the command line, where no project can loosen it.
-const ABSENT_ONLY_DEFAULTS: [&str; 7] = [
+const ABSENT_ONLY_DEFAULTS: [&str; 8] = [
     "suppress_unstable_features_warning",
     "model_providers.ragon.stream_idle_timeout_ms",
     "mcp_servers.codex_apps.url",
@@ -2788,41 +2785,18 @@ const ABSENT_ONLY_DEFAULTS: [&str; 7] = [
     "features.enable_mcp_apps",
     "features.guardian_approval",
     "features.view_image",
+    "windows.sandbox",
 ];
 
-/// `unsaved` ([`settings_for_this_run`]) without the defaults that the selected profile or a trusted
-/// project sets itself. Those files win over `config.toml`, but not over the command line. Settings
-/// that Codex cannot load are left as they are: Codex says what is wrong with them.
-async fn without_overridden_defaults(
-    mut unsaved: Vec<String>,
-    codex_home: &Path,
-    folder: Option<PathBuf>,
-    user_args: &[String],
-) -> Vec<String> {
-    use codex_config::ConfigLayerSource;
-
-    if unsaved.is_empty() {
-        return unsaved;
-    }
-    let user_args = user_args.split(|arg| arg == "--").next().unwrap_or_default();
-    let raw_overrides = option_values(user_args, &["-c", "--config"]).map(str::to_string).collect();
-    let Ok(overrides) = codex_utils_cli::CliConfigOverrides { raw_overrides }.parse_overrides() else {
-        return unsaved;
-    };
-    let Ok(stack) = config_layers(codex_home, folder, user_args, &overrides, Default::default()).await else {
-        return unsaved;
-    };
-    let origins = stack.origins();
-    unsaved.retain(|setting| {
-        let name = setting.split_once('=').map_or(setting.as_str(), |(name, _)| name);
-        !ABSENT_ONLY_DEFAULTS.contains(&name)
-            || !origins.iter().any(|(path, origin)| {
-                // A feature's switch may be recorded as `features.NAME.enabled`.
-                path.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-                    && matches!(origin.name, ConfigLayerSource::User { profile: Some(_), .. } | ConfigLayerSource::Project { .. })
-            })
-    });
-    unsaved
+/// Takes the defaults out of `unsaved` ([`settings_for_this_run`]). On the command line they would win over
+/// the profile and over the project, which a server learns only when a thread names its folder; Codex gets
+/// them with the file instead (`unsaved_defaults.rs`).
+fn take_defaults(unsaved: &mut Vec<String>) -> anyhow::Result<toml::Table> {
+    let (defaults, forced): (Vec<String>, Vec<String>) = std::mem::take(unsaved)
+        .into_iter()
+        .partition(|setting| setting.split_once('=').is_some_and(|(name, _)| ABSENT_ONLY_DEFAULTS.contains(&name)));
+    *unsaved = forced;
+    Ok(defaults.join("\n").parse()?)
 }
 
 /// Drops `features.remote_plugin = false` left by pre-0.9.11 launchers so Codex's default (`true`)
@@ -5300,6 +5274,29 @@ args = ["apps", "serve", "gmail"]
         // A key that no setting can take back, and a name that cannot be written as one.
         assert_eq!(settings("[model_providers.ragon]\nenv_key = \"K\"\n", "[model_providers.ragon]\n"), None);
         assert_eq!(settings("", "[mcp_servers.\"a.b\"]\nenabled = false\n"), None);
+    }
+
+    /// The sandbox that Windows' setup selects is a default too: a profile's own choice wins over it, as it
+    /// does over the line in a file that can be written.
+    #[test]
+    fn the_windows_sandbox_of_an_unsaved_config_leaves_the_choice_to_a_profile() {
+        let mut doc: DocumentMut = "model_provider = \"ragon\"\n".parse().unwrap();
+        airgapped::select_elevated_sandbox(&mut doc);
+        let (mut set, withheld) = settings_for_this_run("", &doc.to_string()).unwrap();
+        let defaults = take_defaults(&mut set).unwrap();
+        assert_eq!((set, withheld), (vec!["model_provider=\"ragon\"".to_string()], Vec::new()), "nothing of it on the command line");
+        let chosen = |file: &str, profile: &str| {
+            let mut config: toml::Table = file.parse().unwrap();
+            codex_config::unsaved_defaults::add_absent(&mut config, &defaults);
+            let mut config = toml::Value::Table(config);
+            codex_config::merge_toml_values(&mut config, &toml::Value::Table(profile.parse().unwrap()));
+            config["windows"]["sandbox"].as_str().unwrap().to_string()
+        };
+        let unelevated = "[windows]\nsandbox = \"unelevated\"\n";
+        assert_eq!(chosen("", ""), "elevated");
+        assert_eq!(chosen("[windows]\n", ""), "elevated");
+        assert_eq!(chosen("", unelevated), "unelevated");
+        assert_eq!(chosen(unelevated, ""), "unelevated");
     }
 
     #[test]

@@ -1,0 +1,31 @@
+diff --git a/codex-rs/config/src/lib.rs b/codex-rs/config/src/lib.rs
+--- a/codex-rs/config/src/lib.rs
++++ b/codex-rs/config/src/lib.rs
+@@ -49,2 +49,4 @@ mod tui_rendering;
+ pub mod types;
++#[path = "../../ragon/unsaved_defaults.rs"]
++pub mod unsaved_defaults;
+ 
+diff --git a/codex-rs/config/src/loader/mod.rs b/codex-rs/config/src/loader/mod.rs
+--- a/codex-rs/config/src/loader/mod.rs
++++ b/codex-rs/config/src/loader/mod.rs
+@@ -520,3 +520,6 @@ async fn load_user_config_layer(
+ 
+-    load_config_toml_for_required_layer(fs, user_file, strict_config, |config_toml| {
++    load_config_toml_for_required_layer(fs, user_file, strict_config, |mut config_toml| {
++        if profile.is_none() {
++            crate::unsaved_defaults::fill(&mut config_toml);
++        }
+         ConfigLayerEntry::new(
+diff --git a/codex-rs/config/src/state.rs b/codex-rs/config/src/state.rs
+--- a/codex-rs/config/src/state.rs
++++ b/codex-rs/config/src/state.rs
+@@ -395,4 +395,7 @@ impl ConfigLayerStack {
+         profile: Option<&ProfileV2Name>,
+-        user_config: TomlValue,
++        mut user_config: TomlValue,
+     ) -> std::io::Result<Self> {
++        if profile.is_none() {
++            crate::unsaved_defaults::fill(&mut user_config);
++        }
+         let user_layer = ConfigLayerEntry::new(
