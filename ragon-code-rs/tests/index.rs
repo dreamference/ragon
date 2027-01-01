@@ -2014,6 +2014,171 @@ exit 1
     assert_eq!(result.status.code(), Some(1), "{out}{err}");
 }
 
+/// Wait for the session's first graph, while keeping the parent PID under this fixture's control.
+#[test]
+#[cfg(target_os = "linux")]
+#[should_panic(expected = "#7163 C17: the deferred index did not explain quiet hours")]
+fn index_lifecycle_session_publishes_the_first_graph_after_quiet_hours() {
+    let _env = env();
+    if plan::Tools::find().codebase_memory.is_none() {
+        missing("codebase-memory");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    cli.write("geom.c", "int square(int x) { return x * x; }\n");
+    let repo = git_repo(&cli.repo);
+    let config = cli.home.join(".config/dreamference/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    // Open a three-minute quiet period beginning in the current UTC minute.
+    let minute = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 60
+        % 1440;
+    let clock = |minute| format!("{:02}:{:02}", minute / 60, minute % 60);
+    std::fs::write(
+        &config,
+        format!(
+            "[background]\nquiet_hours = '{}'\n",
+            format_args!("{}-{}", clock(minute), clock((minute + 3) % 1440))
+        ),
+    )
+    .unwrap();
+
+    let mut parent = Command::new("sleep").arg("50").spawn().unwrap();
+    let pid = parent.id().to_string();
+    let mut session = cli
+        .command(&["session", "--parent-pid", &pid])
+        .spawn()
+        .unwrap();
+    let marker = repo.state_dir().join("session.lock");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !marker.is_file() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let during_quiet = cli.command(&["def", "square"]).output().unwrap();
+    let running = repo.state_dir().join("code_index.running").exists();
+    std::fs::remove_file(config).unwrap();
+    let ready = loop {
+        let out = cli.command(&["def", "square"]).output().unwrap();
+        if out.status.success() || std::time::Instant::now() >= deadline {
+            break out;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    };
+    let _ = parent.kill();
+    parent.wait().unwrap();
+    assert!(session.wait().unwrap().success(), "{}", cli.log());
+
+    assert!(marker.is_file(), "the session never took its lock");
+    assert!(
+        !running && !during_quiet.status.success(),
+        "index started in quiet hours"
+    );
+    let answer = String::from_utf8_lossy(&ready.stdout);
+    assert!(
+        ready.status.success() && answer.contains("heuristic geom.c:1"),
+        "the first graph was never published: {answer}\n{}",
+        cli.log()
+    );
+    let deferred = String::from_utf8_lossy(&during_quiet.stdout);
+    assert!(
+        deferred.contains("quiet hours"),
+        "#7163 C17: the deferred index did not explain quiet hours: {deferred}"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[should_panic(expected = "#7163 C02: failed session start left a building marker")]
+fn index_lifecycle_start_failure_does_not_leave_a_building_marker() {
+    let _env = env();
+    if plan::Tools::find().codebase_memory.is_none() {
+        missing("codebase-memory");
+        return;
+    }
+    let f = common::fixture();
+    std::fs::remove_dir_all(f.repo.scip_dir()).unwrap();
+    std::fs::remove_file(&f.graph_db).unwrap();
+    std::fs::create_dir_all(f.home.join(".local/state/dreamference/logs/code-index.log")).unwrap();
+    let tools = ragon_code::paths::install_bin_dir();
+    let out = f
+        .command(&["session"])
+        .env("RAGON_CODE_TOOLS_DIR", tools)
+        .env_remove("XDG_STATE_HOME")
+        .output()
+        .unwrap();
+    let diagnostic = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && diagnostic.contains("directory"),
+        "{diagnostic}"
+    );
+    assert!(
+        !f.repo.state_dir().join("code_index.building").exists(),
+        "#7163 C02: failed session start left a building marker: {diagnostic}"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn index_lifecycle_index_wait_repairs_damaged_graph_store_and_manifest() {
+    let _env = env();
+    let tools = plan::Tools::find();
+    if tools.codebase_memory.is_none() || tools.scip_python.is_none() || tools.scip.is_none() {
+        missing("codebase-memory, scip-python or scip");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    cli.write("pkg/__init__.py", "def area(r): return 3 * r * r\n");
+    cli.write("geom.c", "int square(int x) { return x * x; }\n");
+    cli.index(&[], "scip-python");
+    cli.answers("def", "square", "heuristic geom.c:1");
+    cli.answers("def", "area", "exact pkg/__init__.py:1");
+
+    let project = ragon_code::graph::project_name(&cli.repo.canonicalize().unwrap());
+    let graph = cli
+        .home
+        .join(".cache/codebase-memory-mcp")
+        .join(format!("{project}.db"));
+    let scip = cli.repo.join(".dreamference/scip");
+    let manifest = scip.join("manifest.json");
+    let store = || {
+        let entry = ragon_code::manifest::Manifest::load(&scip)
+            .runs
+            .into_values()
+            .find(|entry| entry.indexer == "scip-python")
+            .unwrap();
+        assert!(!entry.store.is_empty());
+        scip.join(entry.store)
+    };
+
+    for (layer, symbol, row) in [
+        ("graph", "square", "heuristic geom.c:1"),
+        ("store", "area", "exact pkg/__init__.py:1"),
+        ("manifest", "area", "exact pkg/__init__.py:1"),
+    ] {
+        let damaged = match layer {
+            "graph" => graph.clone(),
+            "store" => store(),
+            _ => manifest.clone(),
+        };
+        assert!(
+            damaged.is_file(),
+            "missing fixture artifact {}",
+            damaged.display()
+        );
+        std::fs::write(&damaged, b"damaged index").unwrap();
+        let broken = cli.command(&["def", symbol]).output().unwrap();
+        assert!(
+            !String::from_utf8_lossy(&broken.stdout).contains(row),
+            "{broken:?}"
+        );
+        cli.run(&["index", "--wait"]);
+        cli.answers("def", symbol, row);
+    }
+}
+
 /// The whole-repository graph is built by the real codebase-memory, and answers come from the store
 /// it wrote (tracker #3436). C has no exact indexer here, so nothing else can answer.
 #[test]

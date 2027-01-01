@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# est_minutes=8 needs=none platform=linux scope=shared kit=none tools=git,cargo,bwrap,systemd-run,sleep
+set -euo pipefail
+export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
+export RUN_HEAD="${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}"
+export RUN_PLATFORM="${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}" RUN_ISSUE=7163
+source "$RUN_REPO/runs/common.bash"
+start_run 7163 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+log="$RUN_EVIDENCE/index-lifecycle.log"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}" CARGO_INCREMENTAL=0
+export RAGON_REQUIRE_INDEXERS=1
+cargo test --locked -j "${CARGO_BUILD_JOBS:-4}" \
+    --manifest-path "$RUN_REPO/ragon-code-rs/Cargo.toml" --test index index_lifecycle_ > "$log" 2>&1 ||
+    { tail -n 35 "$log"; exit 1; }
+grep -Eq '^test result: ok\. 3 passed; 0 failed; 0 ignored;' "$log"
+grep -Fxq 'test index_lifecycle_index_wait_repairs_damaged_graph_store_and_manifest ... ok' "$log"
+grep -Fxq 'test index_lifecycle_session_publishes_the_first_graph_after_quiet_hours - should panic ... ok' "$log"
+grep -Fxq 'test index_lifecycle_start_failure_does_not_leave_a_building_marker - should panic ... ok' "$log"
+finish_run
