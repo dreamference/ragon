@@ -3764,3 +3764,4 @@
 /runs/4511.ps1 @dreamference/desktop
 /runs/4771.sh @dreamference/release
 /tests/windows/supervised-bridges-proof.py @dreamference/release
+/runs/7060.sh @dreamference/agent

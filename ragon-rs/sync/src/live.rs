@@ -129,6 +129,8 @@ struct Shared {
     waiting: Mutex<HashMap<String, Waiting>>,
     /// Threads attached, with their folder.
     attached: Mutex<BTreeMap<String, String>>,
+    /// Loaded threads the server described and this connection deliberately did not attach.
+    kept: Mutex<HashSet<String>>,
     /// The turn running in each thread.
     turns: Mutex<HashMap<String, String>>,
     /// The command items of each thread's latest turn that started one, with that turn: what a stop
@@ -244,6 +246,11 @@ impl Connection {
                             }
                         }
                     }
+                    "thread/closed" => {
+                        if let Some(thread) = &thread {
+                            shared.kept.lock().unwrap_or_else(|p| p.into_inner()).remove(thread);
+                        }
+                    }
                     "serverRequest/resolved" => {
                         if let Some(id) = value.pointer("/params/requestId") {
                             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id.to_string());
@@ -268,9 +275,14 @@ impl Connection {
     fn attach_from_answer(shared: &Shared, id: &str, answer: &Value, events: &mpsc::UnboundedSender<(String, Value)>) {
         let Some(thread) = answer.pointer("/result/thread") else { return };
         let settings = shared.settings.lock().unwrap_or_else(|p| p.into_inner());
-        if thread.get("id").and_then(Value::as_str) != Some(id) || !leaves(&settings, thread) {
+        if thread.get("id").and_then(Value::as_str) != Some(id) {
             return;
         }
+        if !leaves(&settings, thread) {
+            shared.kept.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string());
+            return;
+        }
+        shared.kept.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
         let cwd = thread.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string();
         shared.attached.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), cwd);
         let turn = thread.get("turns").and_then(Value::as_array).and_then(|turns| {
@@ -379,19 +391,26 @@ impl Connection {
 
     /// Asks which threads are loaded and attaches to those not attached yet. Returns them.
     pub async fn attach_loaded(&self, settings: &Settings) -> BTreeSet<String> {
-        *self.shared.settings.lock().unwrap_or_else(|p| p.into_inner()) = settings.clone();
+        {
+            let mut previous = self.shared.settings.lock().unwrap_or_else(|p| p.into_inner());
+            if previous.exclude != settings.exclude {
+                self.shared.kept.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            }
+            *previous = settings.clone();
+        }
         let loaded = self.raw_request("thread/loaded/list", json!({})).await.unwrap_or(Value::Null);
         let ids: Vec<String> = loaded.get("data").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+        let loaded: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+        self.shared.kept.lock().unwrap_or_else(|p| p.into_inner()).retain(|id| loaded.contains(id.as_str()));
         for id in &ids {
-            if self.shared.attached.lock().unwrap_or_else(|p| p.into_inner()).contains_key(id) {
+            if self.holds(id) || self.shared.kept.lock().unwrap_or_else(|p| p.into_inner()).contains(id) {
                 continue;
             }
             let _ = self.raw_request("thread/resume", json!({ "threadId": id })).await;
         }
-        let loaded: BTreeSet<String> = ids.into_iter().collect();
         let mut attached = self.shared.attached.lock().unwrap_or_else(|p| p.into_inner());
         // A folder excluded since it was attached lets its thread go too.
-        attached.retain(|id, cwd| loaded.contains(id) && leaves(settings, &json!({ "cwd": cwd })));
+        attached.retain(|id, cwd| loaded.contains(id.as_str()) && leaves(settings, &json!({ "cwd": cwd })));
         attached.keys().cloned().collect()
     }
 

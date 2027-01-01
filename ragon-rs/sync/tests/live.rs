@@ -534,7 +534,6 @@ async fn the_host_refuses_what_concerns_a_thread_kept_on_this_device_and_answers
 }
 
 #[tokio::test]
-#[ignore = "bug #7060: discovery resumes threads it already knows are kept"]
 async fn a_kept_loaded_thread_is_inspected_once_per_attachment() {
     let scratch = scratch("kept-discovery");
     let socket = scratch.0.join("s.sock");
