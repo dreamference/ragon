@@ -89,6 +89,18 @@ def test_nothing_is_signed_while_a_revoked_certificate_is_missing(cluster):
         cluster.sign(NEW_KEY())
 
 
+def test_a_serial_that_is_not_one_never_becomes_a_file_name(cluster):
+    ClusterAuthority.sign_node(NODE, REQUEST(NEW_KEY()))
+    ClusterAuthority.revoke_node(NODE)
+    ca = cluster.made.ca
+    (issued,) = (ca / "issued").iterdir()
+    issued.rename(ca / "outside.pem")
+    index = ca / "index.txt"
+    index.write_text(index.read_text().replace(issued.stem, "../outside"))
+    with pytest.raises(ClusterAuthorityError, match="index is damaged"):
+        cluster.sign(NEW_KEY())
+
+
 @pytest.mark.parametrize("where", ["here", "renewed", "restored"])
 def test_a_revoked_key_gets_no_new_certificate(cluster, where):
     """Whatever name it asks for, and in whatever form it is written."""
