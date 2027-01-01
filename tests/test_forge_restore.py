@@ -574,7 +574,6 @@ def test_a_restore_that_was_put_back_is_not_finished_later(broken_off, monkeypat
     assert beside(broken_off.data, "restoring") == beside(broken_off.data, "before") == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6760: rollback has no journal")
 @pytest.mark.parametrize("prepared", [False, True])
 def test_interrupted_rollback_puts_former_data_back_before_start(broken_off, monkeypatch, prepared):
     data = broken_off.data

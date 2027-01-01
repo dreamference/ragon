@@ -107,6 +107,7 @@ TAKE_FAULTS: Final = (
 STATUS_NAME: Final[str] = "backup-status.json"
 # Beside the data folder while a restore swaps it: which folders it moves, and whose set it is.
 SWAP_JOURNAL: Final[str] = "restore-journal.json"
+SWAP_UNDO: Final[str] = "undo"
 DENYLIST_KEY: Final[str] = "anonymity-denylist"
 BUNDLE_LIMIT_BYTES: Final[int] = 200 * 1000**2
 UNISTR_ESCAPE: Final[re.Pattern] = re.compile(
@@ -1113,7 +1114,14 @@ class ForgeBackup:
         if data.exists():
             aside = data.with_name(f"data.before-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}")
         try:
-            cls._write_journal(folder, building, aside)
+            cls._flush_tree(building)
+            cls._write_journal(
+                {
+                    "set": str(folder.absolute()),
+                    "building": building.name,
+                    "aside": aside.name if aside else None,
+                }
+            )
             if aside:
                 Path(data).replace(aside)
             Path(building).replace(data)
@@ -1129,27 +1137,14 @@ class ForgeBackup:
                 shutil.rmtree(building, ignore_errors=True)
             else:
                 cls.put_data_back(aside)
-                cls._drop_journal()
             raise
         return manifest, aside
 
     @classmethod
-    def _write_journal(cls, folder: Path, building: Path, aside: Path | None) -> None:
-        """Keep on the disk what `install_data` is about to move, for `settle_swap`.
-
-        Args:
-            folder: The set.
-            building: The set's data, verified; it is on the disk before the journal is.
-            aside: Where the data of before goes, or None when there is none.
-        """
-        cls._flush_tree(building)
+    def _write_journal(cls, swap: dict[str, str | None]) -> None:
+        """Record a pending data move before changing the live directory."""
         journal = ForgeSettings.share_dir() / SWAP_JOURNAL
         written = journal.with_name(f"{SWAP_JOURNAL}.new")
-        swap = {
-            "set": str(folder.absolute()),
-            "building": building.name,
-            "aside": aside.name if aside else None,
-        }
         written.write_text(json.dumps(swap), encoding="utf-8")
         cls._flush(written)
         written.replace(journal)
@@ -1165,10 +1160,10 @@ class ForgeBackup:
 
     @classmethod
     def settle_swap(cls) -> None:
-        """Finish a restore that a power cut or a kill broke off while it swapped the data folder.
+        """Finish a restore or rollback interrupted while it swapped the data folder.
 
-        The set's data goes in place when it is still there; otherwise the data of before comes
-        back. The forge must be stopped, and does not start before this returns.
+        A restore installs the staged set if it is still there, or puts the former data back.
+        A rollback puts the former data back. The forge stays stopped until this returns.
 
         Raises:
             OSError: A folder or a secret could not be written; the next call tries again.
@@ -1182,13 +1177,17 @@ class ForgeBackup:
             data = ForgeSettings.data_dir()
             try:
                 swap = json.loads(journal.read_text(encoding="utf-8"))
-                folder = Path(swap["set"])
-                building = data.with_name(swap["building"])
+                rollback = SWAP_UNDO in swap
+                folder = None if rollback else Path(swap["set"])
+                building = data.with_name(swap[SWAP_UNDO if rollback else "building"])
                 aside = data.with_name(swap["aside"]) if swap["aside"] else None
             except (ValueError, KeyError, TypeError) as error:
                 raise ForgeStateError(
                     f"{journal} cannot be read, so the restore it is about is not finished"
                 ) from error
+            if folder is None:
+                cls._finish_rollback(data, building, aside)
+                return
             undone = data.with_name(f"data.undone-{time.time_ns()}")
             # A start prepares an empty data folder; a set's always holds this one (`unpack`).
             in_place = (data / "git" / "repositories").is_dir() and (not aside or aside.exists())
@@ -1214,10 +1213,24 @@ class ForgeBackup:
         """
         data = ForgeSettings.data_dir()
         undone = data.with_name(f"data.undone-{time.time_ns()}")
-        # Renamed first: the old data is back even when the restored files cannot be deleted.
-        data.replace(undone)
+        with ForgeSettings.state_lock():
+            cls._write_journal({SWAP_UNDO: undone.name, "aside": aside.name if aside else None})
+            cls._finish_rollback(data, undone, aside)
+
+    @classmethod
+    def _finish_rollback(cls, data: Path, undone: Path, aside: Path | None) -> None:
+        """Finish a rollback, keeping its displaced directory until the journal is retired."""
+        if not undone.exists():
+            data.replace(undone)
         if aside:
-            aside.replace(data)
+            if aside.exists():
+                # Unit installation can recreate a skeleton before startup settles the swap.
+                if data.exists():
+                    data.replace(data.with_name(f"data.undone-{time.time_ns()}"))
+                aside.replace(data)
+            elif not data.is_dir():
+                raise ForgeStateError(f"the former forge data at {aside} is missing")
+        cls._drop_journal()
         shutil.rmtree(undone, ignore_errors=True)
 
     @classmethod
