@@ -1991,6 +1991,28 @@ def test_validation_is_not_repeated_and_force_repeats_it(bench):
     assert len(bench["harness"].calls) == calls + 2
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6876: overlapping calls can clobber validation")
+def test_validation_excludes_a_competing_grader_until_verdicts_are_recorded(bench, monkeypatch):
+    from dreamference.config.file_lock import FileLock
+
+    calls = []
+
+    def competing_grader(command, **kwargs):
+        if "eval" in command:
+            lock = Path(kwargs["cwd"]) / "validate.lock"
+            with lock.open("a+b") as contender, pytest.raises(BlockingIOError):
+                FileLock.lock(contender, wait=False)
+            calls.append(command[command.index("--run-id") + 1])
+        return bench["harness"](command, **kwargs)
+
+    monkeypatch.setattr(SweBenchHarness, "execute", staticmethod(competing_grader))
+    outcome = SweBenchEvaluator.validate("verified", ["acme__widget-1"], bench["settings"])
+
+    assert calls == ["validate-gold", "validate-noop"]
+    assert outcome == {"acme__widget-1": None}
+    assert "acme__widget-1" in SweBenchImages.validated()
+
+
 def test_an_image_that_cannot_be_pulled_is_not_recorded_as_rejected(bench, monkeypatch):
     # The pause between pull attempts would otherwise cost this test a minute of real sleep.
     monkeypatch.setattr("dreamference.swe_bench.swe_bench_docker.PULL_RETRY_SECONDS", 0)
