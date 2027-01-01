@@ -3253,8 +3253,11 @@ fn a_collection_added_again_during_a_run_never_shows_the_removed_text() {
         let removal = cli_within(&home, &["remove", "active"], 10);
         let mut again = DocsToml::default();
         if removal.is_some() {
-            add_note(&mut again, &home, "active", "new", "The heron is new.");
-            again.save().unwrap();
+            (again, ()) = DocsToml::update(|docs| {
+                add_note(docs, &home, "active", "new", "The heron is new.");
+                Ok(())
+            })
+            .unwrap();
         }
         let found = search_finds(&home, "walrus", "note.txt", "walrus");
         searcher.refresh(&again.collections).unwrap();

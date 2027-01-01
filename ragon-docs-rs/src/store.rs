@@ -229,7 +229,7 @@ pub(crate) fn recover(path: &Path) -> Result<()> {
 /// Opens a database read-only for one read, as queries do ([`begin_read`]): writers wait until
 /// the connection is dropped. None when it does not exist yet.
 pub fn open_ro(path: &Path) -> Result<Option<Connection>> {
-    if !path.is_file() || removal_mark(path).exists() {
+    if index_is_missing(path)? {
         return Ok(None);
     }
     let conn = Connection::open_with_flags(
@@ -247,11 +247,19 @@ pub fn open_ro(path: &Path) -> Result<Option<Connection>> {
     Ok(Some(conn))
 }
 
-/// The file that says the database at `path` belongs to a removed collection and waits for the run
-/// that holds it to let go. Until then it counts as absent for every reader, also when a collection
-/// of the same name was added since.
-pub fn removal_mark(path: &Path) -> std::path::PathBuf {
-    path.with_extension("db.removed")
+/// A pending deletion hides the old index even if its collection name has been added again.
+pub fn index_is_missing(path: &Path) -> Result<bool> {
+    if !path.is_file() {
+        return Ok(true);
+    }
+    if path.parent() != Some(crate::config::docs_dir().as_path()) {
+        return Ok(false);
+    }
+    let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return Ok(false);
+    };
+    let docs = crate::collections::DocsToml::load()?;
+    Ok(docs.removal_pending(name))
 }
 
 /// `mkdir -p` with mode 700 on the last component.

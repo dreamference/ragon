@@ -300,11 +300,8 @@ fn index_configured(env: &Env, name: &str, rebuild: bool) -> Result<Option<Outco
     let db = config::db_path(name);
     let lock = open_collection_lock(&db)?;
     host::flock(&lock, true)?;
-    // Under the lock of `docs.toml`, so that a removal is seen whole: its mark and its entry.
     let (_, collection) = DocsToml::update(|docs| {
-        if store::removal_mark(&db).exists() {
-            delete_index(&db)?;
-        }
+        delete_pending_index(docs, name, &db)?;
         Ok(docs.get(name).filter(|c| c.enabled).cloned())
     })?;
     let Some(collection) = collection else {
@@ -312,7 +309,7 @@ fn index_configured(env: &Env, name: &str, rebuild: bool) -> Result<Option<Outco
     };
     let outcome = index_collection(env, &collection, rebuild)
         .unwrap_or_else(|e| Outcome::Failed(format!("{e:#}")));
-    let removed = store::removal_mark(&db).exists();
+    let removed = removal_pending(name);
     if !removed {
         if let Ok(conn) = store::open_rw(&db) {
             let _ = store::set_meta(&conn, "last_status", &outcome.status());
@@ -320,9 +317,12 @@ fn index_configured(env: &Env, name: &str, rebuild: bool) -> Result<Option<Outco
         }
     }
     drop(lock);
-    // Looked for again now that the lock is free: a removal that found it held left its mark first.
-    let removed = removed || store::removal_mark(&db).exists();
-    finish_removal(&db)?;
+    // A removal can commit while this run still holds the collection lock.
+    let pending = removal_pending(name);
+    if pending {
+        finish_removal(name)?;
+    }
+    let removed = removed || pending;
     Ok((!removed).then_some(outcome))
 }
 
@@ -356,54 +356,54 @@ pub fn remove_collection(name: &str) -> Result<(Collection, bool)> {
     }
     let (_, removed) = DocsToml::update(|docs| {
         let removed = docs.remove(name)?;
-        store::create_private_dir(&config::docs_dir())?;
-        let mark = store::removal_mark(&db);
-        std::fs::write(&mark, "").with_context(|| format!("writing {}", mark.display()))?;
+        if !docs.removal_pending(name) {
+            docs.pending_removals.push(name.to_string());
+        }
         Ok(removed)
     })?;
-    let deleted = finish_removal(&db)?;
+    let deleted = finish_removal(name)?;
     finish_removals();
     Ok((removed, deleted))
 }
 
-/// Deletes the index at `db` if its collection was removed and no run holds it. Whether no removal
-/// waits any more.
-fn finish_removal(db: &Path) -> Result<bool> {
-    let mark = store::removal_mark(db);
-    if !mark.exists() {
-        return Ok(true);
-    }
-    let lock = open_collection_lock(db)?;
+/// A settings read failure leaves any cleanup to a later run.
+fn removal_pending(name: &str) -> bool {
+    DocsToml::load().is_ok_and(|docs| docs.removal_pending(name))
+}
+
+/// Deletes a pending index if no run holds it. Returns whether the removal is finished.
+fn finish_removal(name: &str) -> Result<bool> {
+    collections::validate_name(name)?;
+    let db = config::db_path(name);
+    let lock = open_collection_lock(&db)?;
     if host::flock(&lock, false).is_err() {
         return Ok(false);
     }
-    // Another process may have finished it, and a run made a new index, before the lock was ours.
-    if mark.exists() {
-        delete_index(db)?;
-    }
+    DocsToml::update(|docs| delete_pending_index(docs, name, &db))?;
     Ok(true)
 }
 
-/// Finishes the removals a killed run left. One that cannot be finished keeps its mark for the next
-/// run.
 fn finish_removals() {
-    for entry in std::fs::read_dir(config::docs_dir())
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let path = entry.path();
-        if path.extension().is_some_and(|e| e == "removed") {
-            let _ = finish_removal(&path.with_extension(""));
+    if let Ok(docs) = DocsToml::load() {
+        for name in docs.pending_removals {
+            let _ = finish_removal(&name);
         }
     }
 }
 
-/// Deletes a database with its journals, then the mark that asked for it.
+/// Both the collection and settings locks are held. Keep the intent until the index and its
+/// journals are gone, so retrying cleanup after an interruption is safe.
+fn delete_pending_index(docs: &mut DocsToml, name: &str, db: &Path) -> Result<()> {
+    if docs.removal_pending(name) {
+        delete_index(db)?;
+        docs.pending_removals.retain(|entry| entry != name);
+    }
+    Ok(())
+}
+
 fn delete_index(db: &Path) -> Result<()> {
     remove_if_present(db)?;
-    remove_database_sidecars(db)?;
-    remove_if_present(&store::removal_mark(db))
+    remove_database_sidecars(db)
 }
 
 fn remove_database_sidecars(db: &Path) -> Result<()> {

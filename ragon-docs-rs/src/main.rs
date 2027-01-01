@@ -532,7 +532,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut searcher = Searcher::default();
             searcher.refresh(&collections)?;
             for c in &collections {
-                if !config::db_path(&c.name).is_file() {
+                if store::index_is_missing(&config::db_path(&c.name))? {
                     let _ = requests::append(&config::docs_dir(), &Request::One(c.name.clone()));
                 }
             }

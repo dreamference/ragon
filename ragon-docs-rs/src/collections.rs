@@ -63,6 +63,9 @@ pub struct DocsToml {
     /// Default collections the user removed: never added again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_defaults: Vec<String>,
+    /// Indexes awaiting deletion, committed in the same save as the collection removal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) pending_removals: Vec<String>,
     #[serde(default, rename = "collection")]
     pub collections: Vec<Collection>,
 }
@@ -165,6 +168,10 @@ impl DocsToml {
 
     pub fn get(&self, name: &str) -> Option<&Collection> {
         self.collections.iter().find(|c| c.name == name)
+    }
+
+    pub(crate) fn removal_pending(&self, name: &str) -> bool {
+        self.pending_removals.iter().any(|entry| entry == name)
     }
 
     pub fn enabled(&self) -> impl Iterator<Item = &Collection> {

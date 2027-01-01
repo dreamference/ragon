@@ -217,12 +217,14 @@ impl Searcher {
         self.unreadable.clear();
         for collection in collections {
             let path = crate::config::db_path(&collection.name);
+            if store::index_is_missing(&path)? {
+                continue;
+            }
             let now = stamp(&path);
             if let Some(index) = self
                 .opened
                 .iter()
                 .position(|o| o.collection.name == collection.name && o.stamp == now)
-                .filter(|_| !store::removal_mark(&path).exists())
             {
                 let mut opened = self.opened.swap_remove(index);
                 opened.collection = collection.clone();

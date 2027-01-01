@@ -9,6 +9,8 @@ for name in \
     a_collection_removed_during_a_run_is_not_indexed_again \
     a_collection_added_again_during_a_run_never_shows_the_removed_text \
     a_removal_left_by_a_killed_run_is_finished_by_the_next_run_or_removal \
+    failed_removal_save_preserves_the_index_through_a_sweep \
+    cli_search_requests_an_index_for_a_readded_collection \
     a_collection_that_cannot_be_indexed_does_not_end_the_run \
     a_docs_toml_broken_during_a_run_fails_the_later_collections_one_by_one; do
     cargo test --manifest-path "$fixture/source/ragon-docs-rs/Cargo.toml" --locked --test index \
