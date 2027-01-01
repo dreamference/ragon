@@ -28,3 +28,5 @@
 5892 ide/vscode/src/extension.test.ts::open/editor shows a project folder in this window's Explorer (bug #5892)
 6951 tests/test_first_sign_in_by_address.py::test_a_one_time_code_signs_in_at_a_primary_reached_by_another_address
 6901 tests/test_night_shift_migrate.py::test_a_scheduled_night_records_why_it_could_not_start
+6967 tests/test_update_secondary_bridges.py::test_an_update_of_a_secondary_names_the_command_for_what_it_cannot_stop
+6967 tests/test_update_secondary_bridges.py::test_an_update_of_a_secondary_stops_its_bridges_and_says_where_they_run_now
