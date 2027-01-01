@@ -2625,7 +2625,6 @@ async fn auto_commands_reach_ragon_web_over_get_patch_and_post() {
 }
 
 #[test]
-#[ignore = "bug #7137: report fetch failures are silent"]
 fn report_fetch_outages_are_logged_once_in_chat() {
     const CHILD: &str = "RAGON_REPORT_FETCH_TEST_CHILD";
     if std::env::var_os(CHILD).is_some() {

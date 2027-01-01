@@ -1195,6 +1195,25 @@ struct NodePairPrompt {
     answered: bool,
 }
 
+/// Log one failure per outage and one recovery. Error text from the server is private.
+fn report_fetch(result: Result<Value, String>, failed: &mut bool, kind: &str) -> Option<Value> {
+    match result {
+        Ok(value) => {
+            if std::mem::take(failed) {
+                eprintln!("ragon chat: fetching {kind} reports recovered");
+            }
+            Some(value)
+        }
+        Err(error) => {
+            if !std::mem::replace(failed, true) {
+                let reason = ragon_log::log_reason(&error);
+                eprintln!("ragon chat: could not fetch {kind} reports: {reason}");
+            }
+            None
+        }
+    }
+}
+
 pub struct Hub {
     config: HubConfig,
     agent: AgentHandle,
@@ -1233,6 +1252,9 @@ pub struct Hub {
     noted: Vec<Unfinished>,
     /// The waiting reports an adapter has now.
     reports_out: HashSet<u64>,
+    /// A failed fetch remains one outage until this endpoint answers successfully.
+    night_fetch_failed: bool,
+    automation_fetch_failed: bool,
     /// Cards whose answer was delivered or refused, for [`Self::run`] to close.
     settled_tx: mpsc::UnboundedSender<Settled>,
     settled: Option<mpsc::UnboundedReceiver<Settled>>,
@@ -1540,6 +1562,8 @@ impl Hub {
             settled_tx: settled.0,
             settled: Some(settled.1),
             reports_out: Default::default(),
+            night_fetch_failed: false,
+            automation_fetch_failed: false,
             unsaid: Vec::new(),
             noted: Vec::new(),
             group_queue: HashMap::new(),
@@ -3768,7 +3792,8 @@ impl Hub {
         let seen_file = self.config.dir.join("night-report-seen");
         let seen = std::fs::read_to_string(&seen_file).ok().map(|s| s.trim().to_string());
         let after = seen.clone().unwrap_or_default();
-        let Ok(value) = self.agent.web(&format!("/api/night/reports?after={after}"), None).await else { return };
+        let fetched = self.agent.web(&format!("/api/night/reports?after={after}"), None).await;
+        let Some(value) = report_fetch(fetched, &mut self.night_fetch_failed, "Night Shift") else { return };
         if !self.report_setup_matches(&setup) { return; }
         let latest = value.get("latest").and_then(Value::as_str).map(str::to_string);
         if seen.is_none() {
@@ -3816,7 +3841,8 @@ impl Hub {
         let seen_file = self.config.dir.join("automation-report-seen");
         let seen = std::fs::read_to_string(&seen_file).ok().and_then(|s| s.trim().parse::<i64>().ok());
         let after = seen.unwrap_or(0);
-        let Ok(value) = self.agent.web(&format!("/api/automations/reports?after={after}"), None).await else { return };
+        let fetched = self.agent.web(&format!("/api/automations/reports?after={after}"), None).await;
+        let Some(value) = report_fetch(fetched, &mut self.automation_fetch_failed, "scheduled automation") else { return };
         if !self.report_setup_matches(&setup) { return; }
         if value.get("airgapped") == Some(&Value::Bool(true)) {
             return;

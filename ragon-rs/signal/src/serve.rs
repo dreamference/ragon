@@ -185,6 +185,31 @@ struct ReplyDelivery {
     taken: bool,
 }
 
+/// Log one failure per outage and one recovery. Error text from the server is private.
+fn report_fetch(result: Result<Value, String>, failed: &mut bool, kind: &str) -> Option<Value> {
+    match result {
+        Ok(value) => {
+            if std::mem::take(failed) {
+                eprintln!("ragon-signal: fetching {kind} reports recovered");
+            }
+            Some(value)
+        }
+        Err(error) => {
+            if !std::mem::replace(failed, true) {
+                let reason = if error.starts_with("ragon web is not answering on port ") {
+                    "ragon web is not reachable"
+                } else if error.starts_with("ragon web did not answer within ") {
+                    "ragon web timed out"
+                } else {
+                    ragon_log::log_reason(&error)
+                };
+                eprintln!("ragon-signal: could not fetch {kind} reports: {reason}");
+            }
+            None
+        }
+    }
+}
+
 struct Daemon {
     state_dir: PathBuf,
     runtime_dir: Option<PathBuf>,
@@ -228,6 +253,9 @@ struct Daemon {
     /// The last scheduled automation report stamp sent (AUTOMATIONS §4.7), and whether they come here.
     automation_seen: Option<i64>,
     automation_reports: bool,
+    /// A failed fetch remains one outage until this endpoint answers successfully.
+    night_fetch_failed: bool,
+    automation_fetch_failed: bool,
     /// A report signal-cli took only the start of: its text and how many messages of it went, so
     /// the next look sends the rest.
     report_part_way: Option<(String, usize)>,
@@ -439,6 +467,8 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
         night_reports: true,
         automation_seen: start.conversation.automation_seen,
         automation_reports: true,
+        night_fetch_failed: false,
+        automation_fetch_failed: false,
         report_part_way: None,
         lost_questions: start.conversation.unanswered,
         kept_unanswered: start.conversation.unanswered,
@@ -825,7 +855,8 @@ impl Daemon {
             return;
         }
         let after = self.night_seen.clone().unwrap_or_default();
-        let Ok(value) = agent::short(agent::web_json(self.config.port, &self.cookie, &format!("/api/night/reports?after={after}"), None)).await else { return };
+        let fetched = agent::short(agent::web_json(self.config.port, &self.cookie, &format!("/api/night/reports?after={after}"), None)).await;
+        let Some(value) = report_fetch(fetched, &mut self.night_fetch_failed, "Night Shift") else { return };
         if self.night_seen.is_none() {
             self.night_seen = value.get("latest").and_then(Value::as_str).map(str::to_string).or_else(|| Some(String::new()));
             self.save_conversation();
@@ -849,7 +880,8 @@ impl Daemon {
             return;
         }
         let after = self.automation_seen.unwrap_or(0);
-        let Ok(value) = agent::short(agent::web_json(self.config.port, &self.cookie, &format!("/api/automations/reports?after={after}"), None)).await else { return };
+        let fetched = agent::short(agent::web_json(self.config.port, &self.cookie, &format!("/api/automations/reports?after={after}"), None)).await;
+        let Some(value) = report_fetch(fetched, &mut self.automation_fetch_failed, "scheduled automation") else { return };
         if value.get("airgapped") == Some(&Value::Bool(true)) {
             return;
         }
@@ -2417,6 +2449,8 @@ mod tests {
             night_reports: true,
             automation_seen: None,
             automation_reports: true,
+            night_fetch_failed: false,
+            automation_fetch_failed: false,
             report_part_way: None,
             lost_questions: false,
             kept_unanswered: false,
@@ -4158,7 +4192,6 @@ done
     }
 
     #[test]
-    #[ignore = "bug #7137: report fetch failures are silent"]
     fn report_fetch_outages_are_logged_once_in_signal() {
         const CHILD: &str = "RAGON_REPORT_FETCH_TEST_CHILD";
         if std::env::var_os(CHILD).is_some() {
