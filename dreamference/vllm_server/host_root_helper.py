@@ -615,8 +615,8 @@ ca_check() {
     mkdir "$work/tried"
     cp "$1/ca.key" "$1/ca.pem" "$1/index.txt" "$work/tried/"
     echo 01 > "$work/tried/crlnumber"
-    (cd "$work/tried" && openssl ca -config "$work/conf" -gencrl -crldays 1 -out list) \
-        > /dev/null 2>&1 || die "refused: the authority in this backup is damaged: its index"
+    (cd "$work/tried" && ca_crl) > /dev/null 2>&1 \
+        || die "refused: the authority in this backup is damaged: its index"
 }
 ca_import() {
     # The same authority: what is here is newer than any backup of it, revocations included.
