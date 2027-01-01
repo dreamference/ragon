@@ -36,7 +36,10 @@ pub(crate) fn read(path: &Path) -> Result<String, ReadError> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
+    /// A message with the user role. The rollout does not say who wrote it, so its text decides.
     User(String),
+    /// A message with the user role whose parts are told apart: what a person sent, and what Codex put in.
+    Parts { task: String, context: String },
     Assistant(String),
     /// A shell command and its output once it has one.
     Command { id: String, command: String, output: Option<String> },
@@ -61,9 +64,26 @@ impl Item {
             .any(|word| command.contains(word))
     }
 
-    /// Whether this is what a person asked for, and not one of Codex's own messages with the user role.
+    /// What a person asked for in a message with the user role.
+    pub(crate) fn task(&self) -> Option<&str> {
+        match self {
+            Item::User(text) => (!runtime_context(text)).then_some(text),
+            Item::Parts { task, .. } => (!task.trim().is_empty()).then_some(task),
+            _ => None,
+        }
+    }
+
+    /// What Codex itself put into a message with the user role.
+    pub(crate) fn context(&self) -> Option<&str> {
+        match self {
+            Item::User(text) => runtime_context(text).then_some(text),
+            Item::Parts { context, .. } => (!context.trim().is_empty()).then_some(context),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_task(&self) -> bool {
-        matches!(self, Item::User(text) if !runtime_context(text))
+        self.task().is_some()
     }
 
     /// What identifies "the same command": its text, with the whitespace between its words folded.
@@ -102,6 +122,49 @@ fn runtime_context(mut text: &str) -> bool {
         }
         text = rest;
     }
+}
+
+/// Whether the kind that Codex recorded for a part of a message says that a person sent it. `None`: it does not say.
+/// Codex gives a `user.` kind to what a person sends, and also to a person's edit of the goal, an answer to a
+/// question and the saved instruction of an automation: each can be all that a turn is asked to do. A notice that
+/// takes the place of an image or a sound it could not use stands for the person's part. Every other kind is one of
+/// its own, `additional_content.KEY` for instance.
+fn sent_by_a_person(kind: &str) -> Option<bool> {
+    match kind {
+        "" | "unknown" => None,
+        "images.preparation_error" | "images.unsupported" | "audio.unsupported" => Some(true),
+        kind => Some(kind.starts_with("user.")),
+    }
+}
+
+/// A message with the user role: one item whatever its parts are, as saved states count the items.
+fn user_message(payload: &Value) -> Option<Item> {
+    let Some(parts) = payload["content"].as_array() else {
+        let text = text_of(&payload["content"]);
+        return (!text.trim().is_empty()).then_some(Item::User(text));
+    };
+    // The kinds stand in the order of all parts, also of those without a text.
+    let kinds = payload["internal_chat_message_metadata_passthrough"]["content_item_kinds"].as_array();
+    let kinds = kinds.filter(|kinds| kinds.len() == parts.len());
+    let (mut task, mut context, mut told) = (Vec::new(), Vec::new(), false);
+    for (index, part) in parts.iter().enumerate() {
+        let text = match part["type"].as_str() {
+            Some("input_image") => "[image]",
+            Some("input_audio") => "[audio]",
+            _ => part["text"].as_str().unwrap_or_default(),
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let sent = sent_by_a_person(kinds.and_then(|kinds| kinds[index].as_str()).unwrap_or_default());
+        told |= sent.is_some();
+        if sent.unwrap_or_else(|| !runtime_context(text)) { task.push(text) } else { context.push(text) }
+    }
+    if task.is_empty() && context.is_empty() {
+        return None;
+    }
+    let task = task.join("\n");
+    Some(if told || !context.is_empty() { Item::Parts { task, context: context.join("\n") } } else { Item::User(task) })
 }
 
 /// `command` with each run of whitespace outside quotes as one space. `None` when a quote stays open.
@@ -258,10 +321,14 @@ pub fn parse(text: &str) -> Rollout {
         let id = payload["call_id"].as_str().unwrap_or_default().to_string();
         match payload["type"].as_str() {
             Some("message") => {
-                let text = text_of(&payload["content"]);
                 match payload["role"].as_str() {
-                    Some("user") if !text.trim().is_empty() => rollout.items.push(Item::User(text)),
-                    Some("assistant") if !text.trim().is_empty() => rollout.items.push(Item::Assistant(text)),
+                    Some("user") => rollout.items.extend(user_message(payload)),
+                    Some("assistant") => {
+                        let text = text_of(&payload["content"]);
+                        if !text.trim().is_empty() {
+                            rollout.items.push(Item::Assistant(text));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -315,5 +382,5 @@ pub fn turn_start(items: &[Item]) -> usize {
 /// remembered by it: Codex can begin a turn with a message of its own (it goes on with a goal), and that
 /// turn has a review of its own.
 pub(crate) fn newest_message(items: &[Item]) -> usize {
-    items.iter().rposition(|item| matches!(item, Item::User(_))).unwrap_or(0)
+    items.iter().rposition(|item| matches!(item, Item::User(_) | Item::Parts { .. })).unwrap_or(0)
 }

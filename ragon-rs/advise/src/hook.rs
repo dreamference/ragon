@@ -870,6 +870,7 @@ fn related(answer: &mut Answer, items: &[Item], shown: &[&str]) {
     for item in items {
         match item {
             Item::User(t) | Item::Assistant(t) => haystack.push_str(t),
+            Item::Parts { task, context } => haystack.extend([task.as_str(), context]),
             Item::Patch { text, .. } => haystack.push_str(text),
             Item::Command { command, output, .. } => {
                 haystack.push_str(command);
@@ -1154,7 +1155,7 @@ pub fn ask_answer(env: &Env, question: &str, cwd: &Path, mut display: impl FnMut
     let env = &env;
     let store = Store::new(&env.home);
     let (result, millis) = consult_packet(env, &[], question, || packet::build(&Inputs {
-        items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD", env.deadline, &[&env.home], None, None).text, question, cap_chars: env.cap_chars,
+        items: &[Item::Parts { task: question.to_owned(), context: String::new() }], ledger: "", diff: &git_diff(cwd, "HEAD", env.deadline, &[&env.home], None, None).text, question, cap_chars: env.cap_chars,
     }), &mut display);
     match result {
         Ok(answer) => {

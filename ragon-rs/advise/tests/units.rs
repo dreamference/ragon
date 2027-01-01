@@ -1,9 +1,10 @@
 //! Unit-level gaps of the advisor crate: rollout parsing, the state file, the packet clip and the
 //! verdict gate's branches that the hook tests only reach through a whole session.
 use ragon_advise::gate::{self, Consult, verdict};
-use ragon_advise::packet::{Inputs, build, clip};
+use ragon_advise::packet::{Inputs, build, clip, short};
 use ragon_advise::rollout::{Item, Rollout, parse, turn_start};
 use ragon_advise::store::{CommandState, State, Store};
+use serde_json::json;
 
 /// The gate for commands that ended in the order they were called.
 fn stuck(items: &[Item], state: &State) -> Option<Consult> {
@@ -137,6 +138,85 @@ fn a_new_user_task_can_quote_a_complete_runtime_fragment() {
         items: &items, ledger: "", diff: "", question: "Review this change.", cap_chars: 2_000,
     }).expect("the quoted task fits");
     assert!(packet.contains(&format!("[2] {task}\n\n## Session")));
+}
+
+/// A message with the user role as Codex records it: each part's kind and text, `None` for an image.
+fn message(parts: &[(&str, Option<&str>)]) -> String {
+    let content: Vec<_> = parts
+        .iter()
+        .map(|(_, text)| match text {
+            Some(text) => json!({"type": "input_text", "text": text}),
+            None => json!({"type": "input_image", "image_url": "data:image/png;base64,AA=="}),
+        })
+        .collect();
+    let kinds: Vec<_> = parts.iter().map(|(kind, _)| kind).collect();
+    rec(&json!({"type": "message", "role": "user", "content": content,
+        "internal_chat_message_metadata_passthrough": {"turn_id": "t", "content_item_kinds": kinds}}).to_string())
+}
+
+/// The same without kinds, as older builds record it and as this one records a hook's prompt.
+fn unmarked(text: &str) -> String {
+    rec(&json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}).to_string())
+}
+
+fn full_packet(items: &[Item]) -> String {
+    build(&Inputs { items, ledger: "", diff: "", question: "Q", cap_chars: 4_000 }).expect("the tasks fit")
+}
+
+#[test]
+fn the_recorded_origin_decides_when_a_user_sends_the_text_of_a_fragment() {
+    let text = "<skill>\n<name>parser</name>\n</skill>";
+    let first = message(&[("user.text", Some("Fix the parser."))]);
+    let by_user = parse(&[first.clone(), message(&[("user.text", Some(text))])].join("\n")).items;
+    let by_codex = parse(&[first, message(&[("skills.selected_skill_instructions", Some(text))])].join("\n")).items;
+    assert_eq!((turn_start(&by_user), turn_start(&by_codex)), (1, 0));
+    assert!(full_packet(&by_user).starts_with(&format!("## User messages\n[1] Fix the parser.\n[2] {text}\n\n## Session\n\n")));
+    assert!(full_packet(&by_codex).contains(&format!("[1] Fix the parser.\n\n## Session\ncontext: {text}\n")));
+    let short = short("", &by_user, "Q").unwrap();
+    assert!(short.starts_with(&format!("## Task\n{text}\n")), "{short}");
+}
+
+#[test]
+fn only_the_users_part_of_a_mixed_message_is_task_text() {
+    // Each runtime part reads like prose, so only its kind tells it from the user's.
+    let long = "Keep to the house style. ".repeat(400);
+    let items = parse(&message(&[
+        ("agents_md.instructions", Some(&long)),
+        ("user.text", Some("Rename the flag.")),
+        ("additional_content.open_page", Some("The page is help.html.")),
+    ])).items;
+    assert_eq!((items.len(), turn_start(&items)), (1, 0));
+    let packet = full_packet(&items);
+    assert!(packet.starts_with("## User messages\n[1] Rename the flag.\n\n## Session\ncontext: Keep to the house style."), "{packet}");
+    assert!(packet.contains("characters cut") && packet.contains("The page is help.html."), "{packet}");
+    assert!(short("", &items, "Q").unwrap().starts_with("## Task\nRename the flag.\n"));
+}
+
+#[test]
+fn a_part_without_a_text_keeps_the_kinds_of_the_others_in_place() {
+    let wrapper = "<turn_aborted>stopped</turn_aborted>";
+    let items = parse(&message(&[
+        ("user.image", None),
+        ("user.text", Some(wrapper)),
+        ("additional_content.open_page", Some("The page is help.html.")),
+    ])).items;
+    let packet = full_packet(&items);
+    assert!(
+        packet.starts_with(&format!("## User messages\n[1] [image]\n{wrapper}\n\n## Session\ncontext: The page is help.html.\n")),
+        "{packet}"
+    );
+    // A user who sends nothing but an image has begun a turn.
+    let items = parse(&[unmarked("Fix the parser."), message(&[("user.image", None)])].join("\n")).items;
+    assert_eq!(turn_start(&items), 1);
+}
+
+/// Kinds that do not match the parts one to one say nothing: the text decides, and prose is the user's.
+#[test]
+fn kinds_that_do_not_fit_the_parts_are_not_used() {
+    let mut record: serde_json::Value = serde_json::from_str(&message(&[("user.text", Some("Rename the flag."))])).unwrap();
+    let kinds = &mut record["payload"]["internal_chat_message_metadata_passthrough"]["content_item_kinds"];
+    *kinds = json!(["agents_md.instructions", "user.text"]);
+    assert_eq!(parse(&record.to_string()).items, [Item::User("Rename the flag.".into())]);
 }
 
 #[test]

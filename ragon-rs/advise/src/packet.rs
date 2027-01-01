@@ -46,7 +46,7 @@ pub fn clip(text: &str, max: usize) -> String {
 fn render(item: &Item, clip_to: usize) -> String {
     match item {
         // Codex's own: a task has its place in the section above.
-        Item::User(text) => format!("context: {}", clip(text, clip_to)),
+        Item::User(_) | Item::Parts { .. } => format!("context: {}", clip(item.context().unwrap_or_default(), clip_to)),
         Item::Assistant(text) => format!("assistant: {}", clip(text, clip_to.max(400))),
         Item::Patch { text, .. } => format!("patch:\n{}", clip(text, clip_to)),
         Item::Command { command, output, .. } => {
@@ -71,9 +71,7 @@ pub fn build(input: &Inputs) -> Option<String> {
     let mut users = String::new();
     let mut number = 0;
     for item in input.items {
-        if let Item::User(text) = item
-            && item.is_task()
-        {
+        if let Some(text) = item.task() {
             if number != 0 {
                 users.push('\n');
             }
@@ -86,7 +84,7 @@ pub fn build(input: &Inputs) -> Option<String> {
     }
     let fixed = assemble(&users, &[], input.ledger, input.diff, input.question);
     let budget = input.cap_chars.checked_sub(fixed.chars().count())?;
-    let rest = || input.items.iter().filter(|item| !item.is_task());
+    let rest = || input.items.iter().filter(|item| !item.is_task() || item.context().is_some());
     for clip_to in [2_000usize, 800, 300, 100, 0] {
         if let Some(rendered) = render_within(rest().map(|item| render(item, clip_to)), budget, false) {
             return Some(assemble(&users, &rendered, input.ledger, input.diff, input.question));
@@ -132,7 +130,7 @@ fn short_step(item: &Item, budget: usize) -> String {
             format!("$ {cmd}\n{}", excerpt(output.as_deref().unwrap_or_default(), budget))
         }
         Item::Patch { text, .. } => format!("patch:\n{}", excerpt(text, budget)),
-        Item::User(_) => unreachable!("a step follows the current task"),
+        Item::User(_) | Item::Parts { .. } => unreachable!("a step follows the current task"),
     };
     excerpt(&line, budget)
 }
@@ -176,12 +174,12 @@ pub fn short(system: &str, items: &[Item], question: &str) -> Result<String, &'s
     let mut task = "";
     let mut steps = Vec::new();
     for item in items.iter().rev() {
+        if let Some(text) = item.task() {
+            task = text;
+            break;
+        }
         match item {
-            Item::User(text) if item.is_task() => {
-                task = text;
-                break;
-            }
-            Item::User(_) => continue,
+            Item::User(_) | Item::Parts { .. } => {}
             step if steps.len() < 4 => steps.push(short_step(step, SHORT_CAP_BYTES)),
             _ => {}
         }
