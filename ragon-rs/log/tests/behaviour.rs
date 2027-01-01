@@ -421,20 +421,35 @@ fn a_pending_archive_names_its_source() {
 
 /// Tracker #6601: a crash can leave a pending file without a whole header.
 #[test]
-fn a_pending_archive_that_was_never_finished_does_not_stop_rotation() {
-    use std::fs;
+fn a_pending_archive_that_was_never_finished_does_not_evict_a_generation() {
+    use std::{fs, io::Write as _};
 
-    for left in [&b""[..], &b"\x1f\x8b\x08"[..]] {
+    let gzip = |bytes: &[u8]| {
+        let mut archive = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        archive.write_all(bytes).unwrap();
+        archive.finish().unwrap()
+    };
+    let mut cut_trailer = gzip(b"different\n");
+    cut_trailer.pop();
+    for left in [&b""[..], &b"\x1f\x8b\x08"[..], &cut_trailer] {
         let dir = tempfile::tempdir().unwrap();
         let previous = dir.path().join("engine.1.log");
         let pending = dir.path().join("engine.rotation.pending");
         fs::write(&previous, b"previous\n").unwrap();
         fs::write(&pending, left).unwrap();
+        let archives = (2..=4).map(|n| (dir.path().join(format!("engine.{n}.log.gz")), gzip(&[n])));
+        let archives: Vec<_> = archives.collect();
+        for (path, data) in &archives {
+            fs::write(path, data).unwrap();
+        }
         fs::write(dir.path().join("engine.log"), b"under the limit\n").unwrap();
         let mut sink = FileSink::new(dir.path(), "engine", Rotation::default());
         assert!(sink.write(Level::Info, "next", 1_000));
         assert!(!pending.exists());
         assert_eq!(fs::read(&previous).unwrap(), b"previous\n");
+        for (path, data) in archives {
+            assert_eq!(fs::read(&path).unwrap(), data, "retained archive {}", path.display());
+        }
     }
 }
 
