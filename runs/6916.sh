@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # est_minutes=5 needs=none platform=linux,spark,mac scope=shared kit=none tools=python3.11,npm
 # covers: setting one limit of a person keeps the other; null clears one; the person form sends only what was changed,
-# also after a save whose re-read failed, keeps what is not saved yet, and forgets a limit put back to its saved value.
+# also after a save whose re-read failed, keeps what is not saved yet, and forgets a limit put back to its saved value,
+# but not while a save of it is running or its answer was lost.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6916 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
@@ -17,5 +18,5 @@ cd "$fixture/source/desktop/ui"
 install_js 2>&1 | tee "$RUN_EVIDENCE/npm.log"
 npm test -- src/admin/pages/accounts/AccountsPage.test.tsx -t 'bug #6916' --reporter=json \
     --outputFile="$RUN_EVIDENCE/form.json" 2>&1 | tee "$RUN_EVIDENCE/form.log"
-expect_vitest_passes "$RUN_EVIDENCE/form.json" 10 'bug #6916' || exit 1
+expect_vitest_passes "$RUN_EVIDENCE/form.json" 13 'bug #6916' || exit 1
 finish_run
