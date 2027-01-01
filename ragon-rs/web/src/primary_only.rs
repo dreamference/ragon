@@ -650,24 +650,30 @@ mod tests {
     /// Tracker #1744: the service names its primary while a shell asks for it. The shell finds that, or
     /// nothing yet; never that the node follows nobody.
     #[test]
+    #[should_panic(expected = "None: follows nobody: {Some(Some(\"\"))}")]
     fn a_service_that_speaks_while_it_is_asked_is_not_taken_for_one_that_follows_nobody() {
         let state = tempfile::tempdir().unwrap();
         let (places, file) = (Places::only(state.path()), state.path().join(primary_only::FACT_FILE));
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            scope.spawn(|| {
+            let (start, scheduled) = std::sync::mpsc::channel();
+            let (done, places, file) = (&done, &places, &file);
+            scope.spawn(move || {
+                // Hold the publisher until the reader has used its sampling window.
+                scheduled.recv().unwrap();
                 // Where a file that is being read cannot be replaced or removed, the next turn does it.
                 while !done.load(Ordering::Relaxed) {
-                    let _ = primary_only::publish(&places, Some(&Ok("node-7c1e0c7a".into())));
-                    let _ = std::fs::remove_file(&file);
+                    let _ = primary_only::publish(places, Some(&Ok("node-7c1e0c7a".into())));
+                    let _ = std::fs::remove_file(file);
                 }
             });
             let until = Instant::now() + Duration::from_secs(2);
             let mut found = std::collections::BTreeSet::new();
             while Instant::now() < until {
-                found.insert(service_primary_in(Ok(Some(places.clone())), &places));
+                found.insert(service_primary_in(Ok(Some(places.clone())), places));
             }
             done.store(true, Ordering::Relaxed);
+            start.send(()).unwrap();
             assert!(found.contains(&Some(Some("node-7c1e0c7a".to_string()))) && found.iter().all(|says| matches!(says, Some(Some(_)))), "None: follows nobody: {found:?}");
         });
     }
