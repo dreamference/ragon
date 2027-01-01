@@ -87,7 +87,7 @@ export function CloudTaskView(props: {
 
   useEffect(() => {
     let active = true;
-    void pull(false);
+    // The task was read, or started, just before it is shown: the next read is one interval away.
     if (task.status === "completed" || task.status === "failed") {
       return () => {
         active = false;
