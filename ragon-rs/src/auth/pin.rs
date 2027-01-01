@@ -470,7 +470,8 @@ fn der(pem: &str) -> Option<Vec<u8>> {
 
 /// One definite-length DER value. Return both its original encoding and its contents.
 fn take_der<'a>(input: &mut &'a [u8], tag: u8) -> Option<(&'a [u8], &'a [u8])> {
-    let (&actual, rest) = input.split_first()?;
+    let source = *input;
+    let (&actual, rest) = source.split_first()?;
     let (&first, rest) = rest.split_first()?;
     if actual != tag {
         return None;
@@ -493,7 +494,7 @@ fn take_der<'a>(input: &mut &'a [u8], tag: u8) -> Option<(&'a [u8], &'a [u8])> {
         (length, rest)
     };
     let (contents, remaining) = rest.split_at_checked(length)?;
-    let encoded = &input[..input.len() - remaining.len()];
+    let encoded = &source[..source.len() - remaining.len()];
     *input = remaining;
     Some((encoded, contents))
 }
@@ -605,6 +606,21 @@ impl<'a> Authority<'a> {
                 && algorithm.verify_signature(old.key, self.tbs, self.signature).is_ok()
         })
     }
+}
+
+/// Do not use a self-issued CA outside the dates written on it. TLS libraries can
+/// omit this check on a trust anchor even while checking the leaf's dates.
+pub(super) fn check_authority_dates(pem: &str) -> anyhow::Result<()> {
+    if let Some(bytes) = der(pem)
+        && let Some(authority) = Authority::parse(&bytes)
+    {
+        let (start, end) = authority.dates().context("The primary's authority has invalid validity dates.")?;
+        let now = chrono::Utc::now();
+        anyhow::ensure!(start <= now && now < end,
+            "The primary's authority is outside its validity dates ({} to {}). Ask the node owner to renew it, then retry.",
+            start.format("%Y-%m-%d"), end.format("%Y-%m-%d"));
+    }
+    Ok(())
 }
 
 /// For a saved pin, accept an in-date successor that changes only validity and serial.

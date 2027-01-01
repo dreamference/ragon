@@ -43,6 +43,7 @@ impl Candidate {
         let info = super::fetch_info(&public, gate).await.ok_or(Away)?;
         let machine = super::fetch(&public, &format!("{gate}/ragon/v1/ca.pem")).await
             .filter(|pem| pin::is_certificate(pem)).context("The primary did not present its authority.")?;
+        pin::check_authority_dates(&machine)?;
         let builder = match &overlay {
             Some(bound) => {
                 anyhow::ensure!(pin::same(&String::from_utf8_lossy(&bound.ca_pem), &machine), "The primary's identity changed.");

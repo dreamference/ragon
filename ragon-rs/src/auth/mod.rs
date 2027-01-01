@@ -703,6 +703,7 @@ impl Door {
     pub(crate) fn client(&self, codex_home: &Path, timeout: Duration) -> anyhow::Result<reqwest::Client> {
         let route = crate::destination::require_direct(&self.gate, codex_home)?;
         reqwest::Certificate::from_pem(self.presented.as_bytes())?;
+        pin::check_authority_dates(&self.presented)?;
         let builder = route.apply(reqwest::Client::builder()).no_proxy().redirect(reqwest::redirect::Policy::none());
         Ok(crate::proxy::trusting(builder, &self.trust(&self.presented, pin::shows_door(&self.gate))).timeout(timeout).build()?)
     }
@@ -796,6 +797,7 @@ impl Door {
     /// A client that reaches this door by the name `asked` and trusts `authority` alone; `at_door` for a name
     /// at which the primary shows its cluster's certificate.
     async fn named(&self, asked: &str, authority: &str, at_door: bool) -> Option<reqwest::Client> {
+        pin::check_authority_dates(authority).ok()?;
         let name = node_label(&self.gate);
         let port = reqwest::Url::parse(&self.gate).ok()?.port_or_known_default()?;
         let lookup = tokio::net::lookup_host((name.as_str(), port));
@@ -994,6 +996,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
             Unanswered::Refuse(line) => bail!("{line}"),
             Unanswered::Gate(gate) => match pin::read_file(&pin::path_at(codex_home, node_id, &gate)) {
                 Ok(Some(pem)) => {
+                    pin::check_authority_dates(&String::from_utf8_lossy(&pem))?;
                     crate::destination::require_direct(&gate, codex_home)?;
                     crate::proxy::trust_node_ca(&pem, Some(node_id), &gate);
                     Ok(Secured::Https(gate))
@@ -1136,6 +1139,7 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
         return Ok(None);
     };
     let Some(pem) = std::fs::read(&path).ok().filter(|pem| reqwest::Certificate::from_pem(pem).is_ok()) else { return Ok(None) };
+    pin::check_authority_dates(&String::from_utf8_lossy(&pem))?;
     match &node_id {
         Some(id) if pin::is_of_door(&path) => crate::proxy::trust_door_ca(&pem, id, gate),
         _ => crate::proxy::trust_node_ca(&pem, node_id.as_deref(), gate),
@@ -1483,6 +1487,7 @@ async fn answers_by_name(gate: &str, pem: &str, home: &Path, node_id: &str) -> a
     if reqwest::Certificate::from_pem(pem.as_bytes()).is_err() {
         return Ok(false);
     }
+    pin::check_authority_dates(pem)?;
     let builder = route.apply(reqwest::Client::builder()).no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15));
     let trust = Trust { pem: pem.as_bytes().to_vec(), node: Some(node_id.to_string()), at_door: pin::shows_door(gate), system: true, any_name: false };
     let Ok(client) = crate::proxy::trusting(builder, &trust).build() else { return Ok(false) };
