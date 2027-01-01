@@ -1529,6 +1529,8 @@ pub(crate) mod tests {
         /// What `ruff check` prints now, and on the file at HEAD (read from its input).
         ruff_out: String,
         ruff_base_out: String,
+        /// How `ruff check` ends on the file at HEAD, when not as it does now.
+        ruff_base_exit: Option<i32>,
         ragon_exit: i32,
         log: RefCell<Vec<String>>,
         /// `ragon sandbox -- true` succeeds.
@@ -1562,7 +1564,8 @@ pub(crate) mod tests {
                 }
                 if j.contains("--stdin-filename") {
                     assert!(spec.stdin.is_some(), "ruff reads the file at HEAD");
-                    return Ok(RunOutput { exit: Some(self.ruff_exit), output: self.ruff_base_out.clone(), timed_out: false, elapsed_s: 1 });
+                    let exit = self.ruff_base_exit.or(Some(self.ruff_exit));
+                    return Ok(RunOutput { exit, output: self.ruff_base_out.clone(), timed_out: false, elapsed_s: 1 });
                 }
                 let (inner, start) = crate::tools::tests::unwrap_sandbox(&spec.argv).expect("a well-formed sandbox argv");
                 assert!(Path::new(&start).starts_with(folder_of(&spec.argv)), "{start}");
@@ -1633,6 +1636,7 @@ pub(crate) mod tests {
             ruff_exit: 0,
             ruff_out: "ruff said".into(),
             ruff_base_out: String::new(),
+            ruff_base_exit: None,
             ragon_exit: 0,
             log: RefCell::new(vec![]),
             sandbox_ok: true,
@@ -3525,6 +3529,48 @@ pub(crate) mod tests {
     fn a_long_file_at_head_is_read_to_its_end() {
         let (read, due) = sums("long", &b"x = 1  # a line\n".repeat(17 * 64 * 1024));
         assert_eq!(read, due);
+    }
+
+    /// Answers every command with one output.
+    struct Says(RunOutput);
+    impl Runner for Says {
+        fn run(&self, _spec: &RunSpec) -> Result<RunOutput, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn a_ruff_that_did_not_check_the_file_at_head_gives_no_findings() {
+        let (w, env, _) = repository("unchecked", &[], |main| put(main, "src/b.py", "x = 1\n"));
+        let of = |exit: Option<i32>, timed_out: bool, output: &str| {
+            let says = Says(RunOutput { exit, timed_out, output: output.into(), elapsed_s: 1 });
+            ruff_baseline(&says, &env, &w.wt, "ruff", "src/b.py").map(|found| found.len())
+        };
+        let finding = "src/b.py:3:1: E501 of head";
+        assert_eq!(of(Some(0), false, "All checks passed!"), Ok(0));
+        assert_eq!(of(Some(1), false, finding), Ok(1));
+        // Ended by its time, ended by a signal, ruff's own error, a sandbox that did not start it.
+        for (exit, timed_out, output) in
+            [(None, true, finding), (None, false, finding), (Some(2), false, finding), (Some(1), false, "no sandbox")]
+        {
+            let said = of(exit, timed_out, output).expect_err("taken for the findings at HEAD");
+            assert!(said.contains("src/b.py") && said.contains(output), "{said}");
+        }
+    }
+
+    #[test]
+    fn the_gate_does_not_pass_on_a_ruff_that_failed_at_head() {
+        let (wt, env) = setup("ruffdied");
+        let mut w = world(&wt);
+        w.ruff_exit = 1;
+        w.ruff_out = "src/a.py:5:90: E501 Line too long (95 > 88)".into();
+        w.ruff_base_out = w.ruff_out.clone();
+        w.ruff_base_exit = Some(2);
+        let r = execute(&request(&wt, "T1"), &w, &env).unwrap();
+        assert!(!r.pass, "{:?}", r.gates);
+        assert_eq!(r.reason, "gate");
+        let tail = &r.gates.iter().find(|g| !g.ok).unwrap().tail;
+        assert!(tail.contains("src/a.py at HEAD"), "{tail}");
     }
 
     #[test]

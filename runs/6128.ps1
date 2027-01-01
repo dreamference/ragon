@@ -24,7 +24,8 @@ Invoke-IssueRun '6128' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
     foreach ($testName in @('exec::tests::a_windows_without_sh_and_true_runs_what_the_sandbox_is_asked_for',
             'exec::tests::on_windows_the_sandbox_is_asked_for_windows_own_programs',
             'task::tests::the_findings_at_head_come_without_a_posix_shell',
-            'task::tests::a_file_at_head_that_cannot_be_read_is_no_new_file')) {
+            'task::tests::a_file_at_head_that_cannot_be_read_is_no_new_file',
+            'task::tests::a_ruff_that_did_not_check_the_file_at_head_gives_no_findings')) {
         $log = ($testName -split '::')[-1] + '.log'
         Invoke-Logged $log cargo @('test', '--manifest-path', $manifest, '--lib', $testName, '--', '--exact')
         $testLog = Join-Path $evidence $log
