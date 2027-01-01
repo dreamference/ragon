@@ -52,7 +52,8 @@ def _run_step(
         for f in sorted(artifacts.iterdir())
     )
     (tmp_path / "SHA256SUMS").write_text(sums)
-    (tmp_path / "SHA256SUMS.sig").write_bytes(b"sig")
+    for more in (".sig", ".digest", ".digest.sig"):
+        (tmp_path / f"SHA256SUMS{more}").write_bytes(b"sig")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     gh = (

@@ -339,7 +339,8 @@ def test_generated_notes_waive_only_the_localized_asset(tmp_path):
         for f in sorted(artifacts.iterdir())
     )
     (tmp_path / "SHA256SUMS").write_text(sums, encoding="utf-8")
-    (tmp_path / "SHA256SUMS.sig").write_bytes(b"sig")
+    for more in (".sig", ".digest", ".digest.sig"):
+        (tmp_path / f"SHA256SUMS{more}").write_bytes(b"sig")
     gh = tmp_path / "gh"
     gh.write_text(
         '#!/bin/sh\nif [ "$2" = list ]; then echo v9.9.8; else '

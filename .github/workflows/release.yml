@@ -615,6 +615,9 @@ jobs:
           key="$(mktemp -d)/release-ed25519"
           ( umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key" )
           ssh-keygen -q -Y sign -f "$key" -n ragon-release SHA256SUMS
+          # What install.ps1 checks in place of the list: the ssh-keygen of Windows hangs on a long file.
+          printf '%s  SHA256SUMS\n' "$(sha256sum SHA256SUMS | cut -d' ' -f1)" > SHA256SUMS.digest
+          ssh-keygen -q -Y sign -f "$key" -n ragon-release-digest SHA256SUMS.digest
           rm -f "$key"
           # Check the signature the way the clients will: by a key in release-signing.pub, or by a
           # key the transition names, endorsed by one that is. A secret that matches neither stops
@@ -632,8 +635,10 @@ jobs:
             echo "::error::SHA256SUMS.sig does not verify against ragon-rs/release-signing.pub: RELEASE_SIGNING_KEY is not a release key."
             exit 1
           }
-          # Everything attested: each file the release carries, SHA256SUMS and its signature.
-          { cat every-file.sha256; sha256sum SHA256SUMS SHA256SUMS.sig; } > attested.sha256
+          ssh-keygen -Y verify -f "$trusted" -I ragon-release -n ragon-release-digest \
+            -s SHA256SUMS.digest.sig < SHA256SUMS.digest
+          # Everything attested: each file the release carries, SHA256SUMS, its digest and both signatures.
+          { cat every-file.sha256; sha256sum SHA256SUMS{,.sig,.digest,.digest.sig}; } > attested.sha256
       # The release must carry every asset of the previous published one (version substituted in
       # the names): 0.9.2 shipped without the x86-64 Linux and Mac clients and only an after-the-
       # fact diff warned. Fails before anything is published unless allow_fewer_assets is set.
@@ -719,7 +724,7 @@ jobs:
           done
           flags+=(--require "ragon-engine-macos-arm64-${VERSION}.tar.gz")
           python3 source/scripts/release_asset_check.py --version "$VERSION" --previous-version "${prev#v}" \
-            --previous-assets previous-assets.txt --files artifacts --extra SHA256SUMS SHA256SUMS.sig "${flags[@]}"
+            --previous-assets previous-assets.txt --files artifacts --extra SHA256SUMS{,.sig,.digest,.digest.sig} "${flags[@]}"
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -748,7 +753,7 @@ jobs:
           # merge-multiple keeps each artifact's own subdirectories (deb/), so collect the
           # files themselves; handing gh a directory fails the upload after the release is created.
           mapfile -t files < <(find artifacts -type f | sort)
-          files+=(SHA256SUMS SHA256SUMS.sig)
+          files+=(SHA256SUMS{,.sig,.digest,.digest.sig})
           : > notes.md
           # The Mac app: signed and notarised once the Developer ID is set up, else a preview that is
           # not; say which first. One line each, because GitHub renders every newline in a release

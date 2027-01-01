@@ -7,6 +7,7 @@ ssh-keygen: what it signs verifies under the key it patched into install.ps1, an
 changed after signing does not. No PowerShell runs here.
 """
 
+import hashlib
 import re
 import shutil
 import subprocess
@@ -34,12 +35,14 @@ def _sign(tmp_path: Path, *extra: str) -> tuple[Path, Path]:
     return assets, tmp_path / "work"
 
 
-def _verify(assets: Path, work: Path, namespace: str = "ragon-release") -> int:
+def _verify(
+    assets: Path, work: Path, namespace: str = "ragon-release", name: str = "SHA256SUMS"
+) -> int:
     patched = (work / "install.ps1").read_text(encoding="utf-8")
     key = re.search(r"^\$ReleaseKeys = @\('([^']+)'\)", patched, re.MULTILINE).group(1)
     signers = work / "allowed_signers"
     signers.write_text(f"ragon-release {key}\n")
-    with (assets / "SHA256SUMS").open("rb") as message:
+    with (assets / name).open("rb") as message:
         return subprocess.run(
             [
                 "ssh-keygen",
@@ -52,7 +55,7 @@ def _verify(assets: Path, work: Path, namespace: str = "ragon-release") -> int:
                 "-n",
                 namespace,
                 "-s",
-                str(assets / "SHA256SUMS.sig"),
+                str(assets / f"{name}.sig"),
             ],
             stdin=message,
             # Not pipes: Windows's ssh-keygen never exits from a refused verification whose
@@ -68,6 +71,9 @@ def test_the_signed_release_verifies_under_the_key_patched_into_install_ps1(tmp_
     assert "ragon-x86_64-pc-windows-msvc.gz" in sums and "SHA256SUMS" not in sums
     assert _verify(assets, work) == 0
     assert _verify(assets, work, namespace="another-namespace") != 0
+    digest = hashlib.sha256(sums.encode()).hexdigest()
+    assert (assets / "SHA256SUMS.digest").read_bytes() == f"{digest}  SHA256SUMS\n".encode()
+    assert _verify(assets, work, "ragon-release-digest", "SHA256SUMS.digest") == 0
     # Only the trusted key changed: the rest of the script is the repository's install.ps1.
     original = (ROOT / "install.ps1").read_text(encoding="utf-8")
     patched = (work / "install.ps1").read_text(encoding="utf-8")

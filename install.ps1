@@ -1978,17 +1978,43 @@ function Get-Signers([string[]]$Keys) {
 # of a pipe, and 5.1 re-encodes text it pipes to a program, so the input is the file itself. cmd.exe
 # opens it: Start-Process wants it for itself alone, and Lock-File holds it open (tracker #4889).
 # The command goes to cmd.exe in a variable: what a variable holds, a % in a path too, is not expanded.
+# That ssh-keygen never returns for a file over 8192 bytes, so a longer one is refused, and a call that
+# gives no answer is ended (tracker #5370).
 function Test-Signature([string]$Keygen, [string]$Signers, [string]$Namespace, [string]$Signature, [string]$Message) {
     $Folder = Split-Path -Parent $Signers
     $Out = Join-Path $Folder "verify.out"
     $Err = Join-Path $Folder "verify.err"
+    $Size = (Get-Item -LiteralPath $Message).Length
+    if ($Size -gt 8192) {
+        $script:VerifyOutput = "$(Split-Path -Leaf $Message) has $Size bytes; the ssh-keygen of Windows checks at most 8192"
+        return $false
+    }
     $env:RAGON_VERIFY = "`"$Keygen`" -Y verify -f `"$Signers`" -I ragon-release -n $Namespace -s `"$Signature`" < `"$Message`" > `"$Out`" 2> `"$Err`""
     try {
         $Process = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) "cmd.exe") `
-            -ArgumentList '/d /v:off /s /c "%RAGON_VERIFY%"' -NoNewWindow -Wait -PassThru
+            -ArgumentList '/d /v:off /s /c "%RAGON_VERIFY%"' -NoNewWindow -PassThru
+        # 5.1 knows the exit code only of a process whose handle was asked for while it ran.
+        $null = $Process.Handle
     } finally { Remove-Item Env:RAGON_VERIFY }
+    if (-not $Process.WaitForExit(30000)) {
+        # ssh-keygen is a child of this cmd.exe and holds the files open.
+        & (Join-Path ([Environment]::SystemDirectory) "taskkill.exe") /PID $Process.Id /T /F | Out-Null
+        $null = $Process.WaitForExit(5000)
+        $script:VerifyOutput = "ssh-keygen gave no answer in 30 seconds"
+        return $false
+    }
     $script:VerifyOutput = (@(Get-Content -LiteralPath $Out, $Err) -join " ").Trim()
     return ($Process.ExitCode -eq 0)
+}
+
+# Whether $Digest is signed and is the digest of $Sums: how a SHA256SUMS of any length is checked
+# (specs/DREAMFERENCE_RELEASE_SIGNING.md section 3). Its namespace is its own, so no other signed file passes for it.
+function Test-SumsDigest([string]$Keygen, [string]$Signers, [string]$Signature, [string]$Digest, [string]$Sums) {
+    if (-not (Test-Signature $Keygen $Signers "ragon-release-digest" $Signature $Digest)) { return $false }
+    $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Sums).Hash.ToLower()
+    if ([IO.File]::ReadAllText($Digest) -ceq "$Hash  SHA256SUMS`n") { return $true }
+    $script:VerifyOutput = "SHA256SUMS does not match its signed digest"
+    return $false
 }
 
 function Read-Sums([string]$Path) {
@@ -2146,6 +2172,16 @@ try {
             if (-not $Assets.ContainsKey("SHA256SUMS")) { Fail "release $Tag has SHA256SUMS.sig but no SHA256SUMS; nothing was installed." }
             $Signature = Get-Asset "SHA256SUMS.sig" -Quiet
             $SignedSums = Get-Asset "SHA256SUMS" -Quiet
+            # A release from before the digest has neither file; then the list's own signature is checked.
+            $Digest = $null
+            if ($Assets.ContainsKey("SHA256SUMS.digest") -ne $Assets.ContainsKey("SHA256SUMS.digest.sig")) {
+                Fail "release $Tag has only one of SHA256SUMS.digest and SHA256SUMS.digest.sig; nothing was installed."
+            }
+            if ($Assets.ContainsKey("SHA256SUMS.digest")) {
+                $Digest = Get-Asset "SHA256SUMS.digest" -Quiet
+                $DigestSig = Get-Asset "SHA256SUMS.digest.sig" -Quiet
+                Lock-File $Digest
+            }
             $Signers = Join-Path $Work "allowed_signers"
             $Lines = @(Get-Signers $ReleaseKeys)
             # A key rotation: the release names the new key, signed by a key trusted here under a
@@ -2166,7 +2202,9 @@ try {
             [IO.File]::WriteAllText($Signers, (($Lines -join "`n") + "`n"))
             Lock-File $Signers
             Lock-File $SignedSums
-            if (-not (Test-Signature $Keygen $Signers "ragon-release" $Signature $SignedSums)) {
+            $Trusted = if ($Digest) { Test-SumsDigest $Keygen $Signers $DigestSig $Digest $SignedSums }
+                       else { Test-Signature $Keygen $Signers "ragon-release" $Signature $SignedSums }
+            if (-not $Trusted) {
                 Fail "release $Tag failed its signature check: SHA256SUMS is not signed by Ragon's release key ($VerifyOutput). Nothing was installed."
             }
             $Signed = Read-Sums $SignedSums

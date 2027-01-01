@@ -722,7 +722,11 @@ def test_a_new_key_is_trusted_only_when_endorsed_and_beside_the_current_keys():
 
 def test_a_signature_counts_only_when_ssh_keygen_accepts_it():
     body = ps_function("Test-Signature")
-    assert re.findall(r"return .*", body) == ["return ($Process.ExitCode -eq 0)"]
+    assert re.findall(r"return .*", body) == [
+        "return $false",
+        "return $false",
+        "return ($Process.ExitCode -eq 0)",
+    ]
 
 
 def test_keys_and_sums_are_read_as_install_sh_reads_them():

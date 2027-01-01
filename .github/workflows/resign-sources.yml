@@ -114,26 +114,32 @@ jobs:
           key="$(mktemp -d)/release-ed25519"
           ( umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key" )
           ssh-keygen -q -Y sign -f "$key" -n ragon-release SHA256SUMS
+          # The digest install.ps1 checks goes with the list (specs/DREAMFERENCE_RELEASE_SIGNING.md §3).
+          printf '%s  SHA256SUMS\n' "$(sha256sum SHA256SUMS | cut -d' ' -f1)" > SHA256SUMS.digest
+          ssh-keygen -q -Y sign -f "$key" -n ragon-release-digest SHA256SUMS.digest
           rm -f "$key"
           ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release -s SHA256SUMS.sig < SHA256SUMS
+          ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release-digest -s SHA256SUMS.digest.sig < SHA256SUMS.digest
           # Every file of the release: SHA256SUMS leaves the programs to the target lists it names.
           "$(command -v python || command -v python3)" source/scripts/promotion_checksums.py full old SHA256SUMS > every-file.sha256
-          { cat every-file.sha256; sha256sum SHA256SUMS SHA256SUMS.sig; } > attested.sha256
+          { cat every-file.sha256; sha256sum SHA256SUMS{,.sig,.digest,.digest.sig}; } > attested.sha256
           cp "dist/$sdist" "dist/$wheel" .
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: attested.sha256
-      - name: Replace the four assets
+      - name: Replace the sources, their sums and the signatures
         run: |
-          # The signature last: until it lands, a client sees a sums file the old signature does not
+          # The signatures last: until they land, a client sees a sums file the old one does not
           # cover and refuses the release, never the other way round.
           gh release upload "$TAG" "dreamference-$VERSION.tar.gz" "dreamference-$VERSION-py3-none-any.whl" \
-            SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
-          gh release upload "$TAG" SHA256SUMS.sig --clobber --repo "$GITHUB_REPOSITORY"
+            SHA256SUMS SHA256SUMS.digest --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" SHA256SUMS.sig SHA256SUMS.digest.sig --clobber --repo "$GITHUB_REPOSITORY"
       - name: Check the release as a client will
         run: |
           mkdir new && cd new
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
+          ssh-keygen -Y verify -f ../trusted -I ragon-release -n ragon-release-digest -s SHA256SUMS.digest.sig < SHA256SUMS.digest
+          sha256sum -c --strict SHA256SUMS.digest
           ssh-keygen -Y verify -f ../trusted -I ragon-release -n ragon-release -s SHA256SUMS.sig < SHA256SUMS
           sha256sum -c --strict SHA256SUMS ragon-*.sha256sums

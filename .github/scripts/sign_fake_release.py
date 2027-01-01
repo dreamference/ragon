@@ -4,13 +4,15 @@
 
 Makes an ephemeral Ed25519 key in <work-dir>, writes <assets-dir>/SHA256SUMS (the folder's other
 files, as scripts/promotion_checksums.py lists a release's) and <assets-dir>/SHA256SUMS.sig
-(`ssh-keygen -Y sign -n ragon-release`), and writes <work-dir>/install.ps1, a copy of the
+(`ssh-keygen -Y sign -n ragon-release`), its digest SHA256SUMS.digest with a signature of its own
+(`-n ragon-release-digest`), and writes <work-dir>/install.ps1, a copy of the
 repository's install.ps1 whose $ReleaseKeys is the ephemeral public key (the real key's private
 half never leaves its owner).
 With --tamper SHA256SUMS is changed after it was signed. Used by .github/workflows/windows.yml and
 tests/test_sign_fake_release.py.
 """
 
+import hashlib
 import re
 import subprocess
 import sys
@@ -45,25 +47,24 @@ def sign(assets: Path, work: Path, tamper: bool = False) -> Path:
             ],
             check=True,
         )
-    for stale in ("SHA256SUMS", "SHA256SUMS.sig"):
+    for stale in ("SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.digest", "SHA256SUMS.digest.sig"):
         (assets / stale).unlink(missing_ok=True)
     sums = promotion_checksums.manifest(assets).decode()
     (assets / "SHA256SUMS").write_bytes(sums.encode())
-    subprocess.run(
-        [
-            "ssh-keygen",
-            "-q",
-            "-Y",
-            "sign",
-            "-f",
-            str(key),
-            "-n",
-            "ragon-release",
-            str(assets / "SHA256SUMS"),
-        ],
-        check=True,
-    )
-    # ssh-keygen writes SHA256SUMS.sig next to the file it signed.
+    digest = hashlib.sha256(sums.encode()).hexdigest()
+    (assets / "SHA256SUMS.digest").write_bytes(f"{digest}  SHA256SUMS\n".encode())
+    # ssh-keygen writes the .sig next to the file it signs.
+    for name, namespace in (
+        ("SHA256SUMS", "ragon-release"),
+        ("SHA256SUMS.digest", "ragon-release-digest"),
+    ):
+        subprocess.run(
+            [
+                *("ssh-keygen", "-q", "-Y", "sign"),
+                *("-f", str(key), "-n", namespace, str(assets / name)),
+            ],
+            check=True,
+        )
     if tamper:
         (assets / "SHA256SUMS").write_bytes(
             (sums + "0" * 64 + "  injected-after-signing.zip\n").encode()

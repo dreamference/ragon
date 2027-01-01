@@ -1612,7 +1612,7 @@ if ($MyInvocation.InvocationName -ne ".") {
         $SumsText = [IO.File]::ReadAllText($SumsPath)
         $RecordedFiles = [ordered]@{}
         foreach ($F in (Get-ChildItem -LiteralPath $ReleaseDir -File | Sort-Object Name)) {
-            if ($F.Name -notin @("SHA256SUMS", "SHA256SUMS.sig")) { $RecordedFiles[$F.Name] = Get-FileSha256 $F.FullName }
+            if ($F.Name -notlike "SHA256SUMS*") { $RecordedFiles[$F.Name] = Get-FileSha256 $F.FullName }
         }
         $EngineName = "ragon-engine-$CleanVer-windows-gfx1151.zip"
         $ArchiveExeSha = Get-ArchiveEngineSha256 (Join-Path $ReleaseDir $EngineName)

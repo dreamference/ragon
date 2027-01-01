@@ -102,7 +102,7 @@ def run_sign_step(tmp_path, keys, secret, transition=None, more=()):
     return job, temp, result
 
 
-def verifies(job, keys, key):
+def verifies(job, keys, key, name="SHA256SUMS", namespace="ragon-release"):
     signers = job / "signers"
     signers.write_text(
         "ragon-release "
@@ -110,7 +110,7 @@ def verifies(job, keys, key):
         + "\n",
         encoding="utf-8",
     )
-    with (job / "SHA256SUMS").open("rb") as message:
+    with (job / name).open("rb") as message:
         return (
             subprocess.run(
                 [
@@ -122,9 +122,9 @@ def verifies(job, keys, key):
                     "-I",
                     "ragon-release",
                     "-n",
-                    "ragon-release",
+                    namespace,
                     "-s",
-                    str(job / "SHA256SUMS.sig"),
+                    str(job / f"{name}.sig"),
                 ],
                 stdin=message,
                 capture_output=True,
@@ -174,7 +174,7 @@ def test_sums_are_checked_then_signed_then_attested_then_published():
     attest = step("Attest build provenance")
     assert attest["uses"] == ATTEST
     assert attest["with"] == {"subject-checksums": "attested.sha256"}
-    assert "files+=(SHA256SUMS SHA256SUMS.sig)" in step("Publish GitHub release")["run"]
+    assert "files+=(SHA256SUMS{,.sig,.digest,.digest.sig})" in step("Publish GitHub release")["run"]
 
 
 def test_a_dispatch_publishes_unless_it_asks_for_a_draft():
@@ -196,7 +196,14 @@ def test_the_step_signs_every_file_and_attests_them_with_the_signature(tmp_path,
         line.split()[1]
         for line in (job / "attested.sha256").read_text(encoding="utf-8").splitlines()
     }
-    assert attested == listed | {f"ragon-{TARGET}.gz", "SHA256SUMS", "SHA256SUMS.sig"}
+    signed = {"SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.digest", "SHA256SUMS.digest.sig"}
+    assert attested == listed | {f"ragon-{TARGET}.gz"} | signed
+    # What install.ps1 compares, byte for byte (#5370), signed as nothing but a digest.
+    digest = hashlib.sha256((job / "SHA256SUMS").read_bytes()).hexdigest()
+    assert (job / "SHA256SUMS.digest").read_bytes() == f"{digest}  SHA256SUMS\n".encode()
+    assert verifies(job, keys, "release", "SHA256SUMS.digest", "ragon-release-digest")
+    assert not verifies(job, keys, "release", "SHA256SUMS.digest")
+    assert not verifies(job, keys, "attacker", "SHA256SUMS.digest", "ragon-release-digest")
     # The key was on disk only for the signing call.
     for file in temp.rglob("*"):
         assert not file.is_file() or b"PRIVATE KEY" not in file.read_bytes(), file

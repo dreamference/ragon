@@ -39,7 +39,7 @@ if (Test-Path $Work) { Remove-Item -Recurse -Force $Work }
 $Release = Join-Path $Work "release"
 New-Item -ItemType Directory -Force -Path $Release | Out-Null
 Copy-Item -Path (Join-Path $Assets "*") -Destination $Release
-Remove-Item -Force -ErrorAction SilentlyContinue -Path (Join-Path $Release "SHA256SUMS"), (Join-Path $Release "SHA256SUMS.sig")
+Remove-Item -Force -ErrorAction SilentlyContinue -Path (Join-Path $Release "SHA256SUMS*")
 $Sidecars = "ragon-sidecars-$V-windows-x86_64.zip"
 if (-not (Test-Path (Join-Path $Release $Sidecars))) { throw "$Assets has no $Sidecars" }
 

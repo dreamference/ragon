@@ -367,7 +367,8 @@ def run_check(
             (work / "artifacts" / name).write_text(name, encoding="utf-8")
             sums.append(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n")
         (work / "SHA256SUMS").write_text("".join(sums), encoding="utf-8")
-        (work / "SHA256SUMS.sig").write_text("placeholder", encoding="utf-8")
+        for more in (".sig", ".digest", ".digest.sig"):
+            (work / f"SHA256SUMS{more}").write_text("placeholder", encoding="utf-8")
         return subprocess.run(
             ["bash", "-e", "-o", "pipefail", "-c", _fill(script, values)],
             cwd=work,

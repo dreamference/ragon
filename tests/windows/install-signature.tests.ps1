@@ -1,6 +1,7 @@
 # install.ps1 installs a signed release and refuses every other one (#4889): the real script, under
 # Windows PowerShell 5.1 and under PowerShell 7, against a signed stand-in release in a folder
-# (signed-release.ps1). The untouched release must install, or the refusals prove nothing.
+# (signed-release.ps1). The untouched release must install, or the refusals prove nothing. Each time as
+# a release with the signed digest of SHA256SUMS and as an older one without it (#5370).
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-signature.tests.ps1
 #
@@ -8,15 +9,21 @@
 . (Join-Path $PSScriptRoot "signed-release.ps1")
 $Arguments = "-Source `"$Release`" -Version $Tag -NoPath -NoApp"
 $Sums = Join-Path $Release "SHA256SUMS"
-$Signature = "$Sums.sig"
 $NewKey = Join-Path $Release "release-key-transition.pub"
 $OtherKeys = Join-Path $Temp "other-keys"
 $NotSigned = "ERROR: release $Tag failed its signature check: SHA256SUMS is not signed by Ragon's release key"
 
+# The stand-in release signed again, without its digest when this round is an older release's.
+function Set-Signature([string]$By) {
+    & python (Join-Path $Root ".github\scripts\sign_fake_release.py") $Release $By
+    if ($LASTEXITCODE -ne 0) { throw "signing the release failed" }
+    if ($Older) { Remove-Item -LiteralPath "$Sums.digest", "$Sums.digest.sig" }
+}
+function New-SignedRelease { Set-Signature $Keys }
+
 # The release again, its SHA256SUMS signed with a key this installer does not know.
 function Set-OtherSignature {
-    & python (Join-Path $Root ".github\scripts\sign_fake_release.py") $Release $OtherKeys
-    if ($LASTEXITCODE -ne 0) { throw "signing with the other key failed" }
+    Set-Signature $OtherKeys
 }
 
 # The other key as the release's new key, endorsed with the key in the folder $By.
@@ -30,8 +37,13 @@ function Set-NewKey([string]$By) {
 
 try {
     Open-StandIn
-    foreach ($PowerShell in $PowerShell, (Get-Command pwsh -CommandType Application | Select-Object -First 1).Path) {
-        Write-Host "== $PowerShell"
+    $Shells = $PowerShell, (Get-Command pwsh -CommandType Application | Select-Object -First 1).Path
+    foreach ($Round in 0..3) {
+        $PowerShell = $Shells[$Round % 2]
+        $Older = $Round -ge 2
+        # The signature that decides.
+        $Signature = if ($Older) { "$Sums.sig" } else { "$Sums.digest.sig" }
+        Write-Host "== $PowerShell, $(if ($Older) { 'a release without the digest' } else { 'a release with the digest' })"
 
         Write-Host "The untouched release"
         Reset-Release
@@ -69,7 +81,7 @@ try {
         Assert-Refused (Invoke-Install $Arguments) $NotSigned
 
         Write-Host "No signature"
-        Remove-Item -LiteralPath $Signature
+        Remove-Item -LiteralPath "$Sums.sig"
         Assert-Refused (Invoke-Install $Arguments) "has no SHA256SUMS.sig; an offline install needs the release's signed checksums. Nothing was installed."
 
         Write-Host "A new release key that only itself endorses"

@@ -21,7 +21,9 @@ TAG, VERSION = "v1.2.3", "1.2.3"
 SDIST = f"dreamference-{VERSION}.tar.gz"
 WHEEL = f"dreamference-{VERSION}-py3-none-any.whl"
 BINARY = "ragon-x86_64-unknown-linux-gnu.gz"
-CHANGED = {SDIST, WHEEL, "SHA256SUMS", "SHA256SUMS.sig"}
+# A release from before the digest gets one; a later one must not keep the digest of the old list.
+DIGEST = {"SHA256SUMS.digest", "SHA256SUMS.digest.sig"}
+CHANGED = {SDIST, WHEEL, "SHA256SUMS", "SHA256SUMS.sig"} | DIGEST
 FAKE_GH = """#!/bin/bash
 set -e
 verb=$2
@@ -133,16 +135,24 @@ class Release:
         return True, output
 
 
-def test_only_the_sources_and_their_two_lines_change_and_the_new_signature_holds(tmp_path):
+@pytest.mark.parametrize("digest_before", [False, True])
+def test_only_the_sources_and_their_two_lines_change_and_the_new_signature_holds(
+    tmp_path, digest_before
+):
     release = Release(tmp_path)
+    if digest_before:
+        for name in DIGEST:
+            (release.published / name).write_text("of the old list\n", newline="\n")
     before = release.snapshot()
 
     passed, output = release.resign(release.key)
 
     assert passed, output
     after = release.snapshot()
-    assert set(after) == set(before)
-    assert {name for name in after if after[name] != before[name]} == CHANGED
+    assert set(after) == set(before) | DIGEST
+    assert {name for name in after if after[name] != before.get(name)} == CHANGED
+    list_digest = hashlib.sha256(after["SHA256SUMS"]).hexdigest()
+    assert after["SHA256SUMS.digest"] == f"{list_digest}  SHA256SUMS\n".encode()
     for name in (SDIST, WHEEL):
         assert after[name] == f"rebuilt {name}\n".encode()
     old, new = (s["SHA256SUMS"].decode().splitlines() for s in (before, after))
@@ -163,6 +173,14 @@ def test_only_the_sources_and_their_two_lines_change_and_the_new_signature_holds
                 *["-I", "ragon-release", "-n", "ragon-release", "-s", "SHA256SUMS.sig"],
             ],
             after["SHA256SUMS"],
+        ),
+        (
+            [
+                *["ssh-keygen", "-Y", "verify", "-f", str(release.workspace / "trusted")],
+                *["-I", "ragon-release", "-n", "ragon-release-digest"],
+                *["-s", "SHA256SUMS.digest.sig"],
+            ],
+            after["SHA256SUMS.digest"],
         ),
     ):
         if sys.platform == "win32":  # Windows' own ssh-keygen can wait on a piped input for ever

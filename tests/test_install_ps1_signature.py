@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -12,13 +13,10 @@ CHECKS = Path(__file__).resolve().parent / "windows" / "test-signature.tests.ps1
 LIMIT_S = 120
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="the check runs the ssh-keygen of Windows")
-@pytest.mark.parametrize("name", ["powershell", "pwsh"])
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #5370: the signature check of a list over 8192 bytes never ends",
+@pytest.mark.skipif(
+    sys.platform == "darwin", reason="it runs on Windows, and on Linux with stand-ins"
 )
+@pytest.mark.parametrize("name", ["powershell", "pwsh"])
 def test_a_signed_list_of_any_length_is_checked(tmp_path, name):
     shell = shutil.which(name)
     if not shell:
@@ -30,14 +28,20 @@ def test_a_signed_list_of_any_length_is_checked(tmp_path, name):
     # Each PowerShell finds its own modules; those of 7 do not load in 5.1.
     environment.pop("PSMODULEPATH", None)
     with log.open("wb") as out:
-        process = subprocess.Popen(command, stdout=out, stderr=out, env=environment)
+        process = subprocess.Popen(
+            command, stdout=out, stderr=out, env=environment, start_new_session=True
+        )
         try:
             code = process.wait(LIMIT_S)
         except subprocess.TimeoutExpired:
             code = f"no end after {LIMIT_S} s"
             # The ssh-keygen that hangs is a child of this process.
-            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False)
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False)
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
             process.wait()
     said = log.read_text(encoding="utf-8", errors="replace")
     assert code == 0, f"{code}\n{said}"
     assert "ok   the long list passes" in said
+    assert "ok   an older release with a long list is refused, not waited for" in said
