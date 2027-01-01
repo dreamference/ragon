@@ -3751,12 +3751,15 @@ for line in sys.stdin:
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while !file.exists() || attempts.load(Ordering::SeqCst) < 2 {
+            assert!(!serve_task.is_finished(), "web server exited before the repair retry");
             assert!(tokio::time::Instant::now() < deadline, "web server or repair retry timed out");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
         let held_port = port;
-        let port = running_port(&state);
+        let server: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let port = server["port"].as_u64().and_then(|port| u16::try_from(port).ok())
+            .filter(|&port| port != 0).expect("server receipt must contain its bound port");
         assert_ne!(port, held_port, "the server must use a separate listener");
 
         // Management is available while the due run still has no admission record.
