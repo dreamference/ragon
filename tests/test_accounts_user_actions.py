@@ -218,18 +218,20 @@ def test_a_missing_name_is_refused(stack, body):
     assert alive(stack, "alice") and alive(stack, "bob")
 
 
-def test_remove_succeeds_and_says_so_with_damaged_groups(stack):
+@pytest.mark.parametrize("damage", ["{", "[" * 2000 + "]" * 2000], ids=["syntax", "nesting"])
+def test_remove_succeeds_and_says_so_with_damaged_groups(stack, damage):
     groups = stack["path"] / GROUPS_FILE
-    groups.write_text("{", encoding="utf-8")
+    groups.write_text(damage, encoding="utf-8")
     status, answer = act(stack, "remove", "bob", token(stack))
     assert status == 200, answer
     assert "groups.json" in answer["message"]
     assert "later account called bob" in answer["message"]
     assert not alive(stack, "bob")
-    assert groups.read_text(encoding="utf-8") == "{"
+    assert groups.read_text(encoding="utf-8") == damage
 
 
-def test_remove_succeeds_and_says_so_when_groups_cannot_be_looked_up(stack, monkeypatch):
+@pytest.mark.parametrize("failure", ["lookup", "replacement"])
+def test_remove_succeeds_and_says_so_when_groups_cleanup_fails(stack, monkeypatch, failure):
     groups = stack["path"] / GROUPS_FILE
     AccountsGroups(groups).set_group("research", ["bob"])
     before = groups.read_bytes()
@@ -240,7 +242,17 @@ def test_remove_succeeds_and_says_so_when_groups_cannot_be_looked_up(stack, monk
             raise PermissionError(13, "Permission denied", str(self))
         return real_stat(self, **options)
 
-    monkeypatch.setattr(Path, "stat", refused)
+    real_replace = Path.replace
+
+    def missing_temp(self, target):
+        if target == groups:
+            raise FileNotFoundError(2, "No such file or directory", str(self))
+        return real_replace(self, target)
+
+    if failure == "lookup":
+        monkeypatch.setattr(Path, "stat", refused)
+    else:
+        monkeypatch.setattr(Path, "replace", missing_temp)
     status, answer = act(stack, "remove", "bob", token(stack))
     assert status == 200, answer
     assert "groups.json" in answer["message"]
