@@ -700,6 +700,7 @@ def test_geckodriver_waits_for_status_and_retries_a_taken_port(tmp_path, monkeyp
 @pytest.mark.skipif(
     sys.platform == "darwin", reason="ragon browser pair is not available on macOS yet"
 )
+@pytest.mark.xfail(strict=True, reason="bug #4968: nested fixture paths exceed the socket limit")
 def test_the_pair_command_pairs_with_a_real_firefox(tmp_path, built_example):
     # `ragon browser pair` and nothing else of a session: it needs no turn channel.
     built = os.environ.get("RAGON_BIN")
@@ -708,8 +709,10 @@ def test_the_pair_command_pairs_with_a_real_firefox(tmp_path, built_example):
             pytest.fail("RAGON_REQUIRE_BUILT=1: set RAGON_BIN to a built ragon")
         pytest.skip("set RAGON_BIN to a built ragon")
     binary = built_example(built)
-    package = build_ff.build(tmp_path / "zip")[0]
-    home = tmp_path / "home"
+    # Native release receipts can use a deeply nested pytest directory.
+    fixture_root = tmp_path / ("native-" * 16)
+    package = build_ff.build(fixture_root / "zip")[0]
+    home = fixture_root / "home"
     home.mkdir(mode=0o700)
     env = {"HOME": str(home), "CODEX_HOME": str(home), "PATH": os.environ["PATH"]}
     (home / "config.toml").write_text("[features]\nbrowser_firefox = true\n")
