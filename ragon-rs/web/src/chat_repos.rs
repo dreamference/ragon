@@ -6037,13 +6037,12 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     let listed = turns.as_ref().and_then(|turns| turns.pointer("/result/data")).and_then(Value::as_array);
     let is_turn = |found: &&Value| found.get("id").and_then(Value::as_str) == Some(turn);
     let live = resumed.as_ref().and_then(|resumed| resumed.pointer("/result/initialTurnsPage/data/0")).filter(is_turn);
-    let running = match listed {
-        // The turn may run and not be stored yet: then only the resume has it.
-        Some(listed) => listed
-            .first()
-            .filter(is_turn)
-            .or(live)
-            .is_some_and(|found| found.get("status").and_then(Value::as_str) == Some("inProgress")),
+    let answered = resumed.as_ref().is_some_and(|resumed| resumed.get("result").is_some());
+    // The turn may run and not be stored yet: then only the resume has it.
+    let found = listed.and_then(|listed| listed.first().filter(is_turn).or(live));
+    let running = match found {
+        Some(found) => found.get("status").and_then(Value::as_str) == Some("inProgress"),
+        None if listed.is_some() && answered => false,
         // A refusal or no answer says nothing of the turn. A thread that is not loaded runs none.
         None => {
             let loaded = ask_keeping(&mut upstream, &mut next_id, "thread/loaded/list", json!({}), &mut missed).await;
