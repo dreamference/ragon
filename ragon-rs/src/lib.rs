@@ -2671,9 +2671,15 @@ pub fn configure_codex_home(
     };
     let updated = updated_config_for(&base_existing, &catalog_path, host, accounts)?;
     if updated != existing {
-        config
-            .write(updated.as_bytes())
-            .with_context(|| format!("could not write {}", config_path.display()))?;
+        config.write(updated.as_bytes()).map_err(|error| {
+            let path = config_path.display();
+            let message = if error.kind() == std::io::ErrorKind::PermissionDenied {
+                format!("could not write {path}: make the file writable or point CODEX_HOME to a writable copy of the agent home")
+            } else {
+                format!("could not write {path}")
+            };
+            anyhow::Error::new(error).context(message)
+        })?;
     }
     if lift_due {
         let _ = std::fs::write(&lifted_marker, b"1\n");
@@ -5075,7 +5081,6 @@ args = ["apps", "serve", "gmail"]
     }
 
     #[test]
-    #[ignore = "bug #6506: startup gives no remediation when config cannot be replaced"]
     fn startup_explains_how_to_use_a_read_only_config() {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join("config.toml");
