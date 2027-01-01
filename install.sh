@@ -2194,10 +2194,17 @@ case " $INSTALLED " in
         say "ℹ️  Release $TAG carries no $ADVISOR: the advisor is not available on this node."
         ;;
 esac
+ACCOUNT_WEB_BEFORE_SWAP=
 for name in $INSTALLED; do
     # What a stopped run left at this name goes, and so does a link: neither is written through.
     rm -f "$INSTALL_DIR/bin/.$name.new"
     install -m 0755 "$WORK/$name" "$INSTALL_DIR/bin/.$name.new"
+    if [ "$os" = unknown-linux-gnu ] && [ "$ROLE" = node ] && [ "$name" = ragon ] \
+        && [ -f "$INSTALL_DIR/bin/ragon" ] && ! cmp -s "$WORK/ragon" "$INSTALL_DIR/bin/ragon"; then
+        # The account services use a different user, so their /proc/PID/exe cannot be read here.
+        # Use the same clock as systemd and only name units that started before this sample.
+        ACCOUNT_WEB_BEFORE_SWAP="$(python3 -I -c 'import time; print(time.monotonic_ns() // 1000)' 2>/dev/null)" || ACCOUNT_WEB_BEFORE_SWAP=
+    fi
     mv -f "$INSTALL_DIR/bin/.$name.new" "$INSTALL_DIR/bin/$name"
     # Codex looks for its Code Mode host beside its own executable, so that one needs no link,
     # and `ragon signal` and the automations scheduler find their sibling binaries there too.
@@ -3225,7 +3232,32 @@ restart_services() {
     { exec 7>&-; } 2>/dev/null || true
     return 0
 }
-if [ "$os" = "unknown-linux-gnu" ]; then restart_services; fi
+name_account_web_services() {
+    local said old
+    [ -n "$ACCOUNT_WEB_BEFORE_SWAP" ] || return 0
+    said="$(systemctl --system show \
+        --property=Id,ActiveState,MainPID,ExecMainStartTimestampMonotonic,BindReadOnlyPaths,ExecStart \
+        'ragon-web-acct-*.service' 2>/dev/null < /dev/null)" || return 0
+    # Account homes run the launcher's path inside a read-only bind of the node install.
+    old="$(printf '%s\n' "$said" | ACCOUNT_INSTALL="$INSTALL_DIR" awk -v before="$ACCOUNT_WEB_BEFORE_SWAP" '
+        BEGIN { RS=""; FS="\n"; bind="BindReadOnlyPaths=" ENVIRON["ACCOUNT_INSTALL"] ":/opt/ragon-node" }
+        {
+            id=""; at=0; running=0; pid=0; mounted=0; launcher=0
+            for (i=1; i<=NF; i++) {
+                if ($i ~ /^Id=ragon-web-acct-[a-z0-9]+[.]service$/) id=substr($i, 4)
+                if ($i ~ /^ExecMainStartTimestampMonotonic=[0-9]+$/) { split($i, field, "="); at=field[2]+0 }
+                if ($i == "ActiveState=active") running=1
+                if ($i ~ /^MainPID=[1-9][0-9]*$/) pid=1
+                if ($i == bind || $i == bind ":rbind") mounted=1
+                if (index($i, "ExecStart={ path=/opt/ragon-node/bin/ragon ; ") == 1) launcher=1
+            }
+            if (id && at > 0 && at < before && running && pid && mounted && launcher) printf " %s", id
+        }')"
+    if [ -n "$old" ]; then
+        service_step todo "these account web services started before the program was replaced:$old; run \`sudo systemctl try-restart$old\`"
+    fi
+}
+if [ "$os" = "unknown-linux-gnu" ]; then name_account_web_services; restart_services; fi
 
 FAILED=0
 say ""

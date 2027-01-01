@@ -235,9 +235,6 @@ def test_an_install_with_nothing_running_says_nothing_of_services(machine: _Mach
     assert "services:" not in result.stdout
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #7003: stale account web omitted"
-)
 def test_node_install_names_only_account_web_units_on_the_old_program(machine: _Machine) -> None:
     user_systemctl = machine.systemctl.with_name("systemctl-user")
     machine.systemctl.rename(user_systemctl)
