@@ -200,7 +200,12 @@ const steps = {
   const front = env.FRONT_RULES
     ? [`--host-resolver-rules=${env.FRONT_RULES}`, `--ignore-certificate-errors-spki-list=${env.FRONT_KEY}`]
     : [];
-  context = await chromium.launchPersistentContext(profile, { args: front, viewport: { width: 390, height: 844 } });
+  // The headless shell denies notifications even when the context grants them.
+  context = await chromium.launchPersistentContext(profile, {
+    channel: "chromium",
+    args: front,
+    viewport: { width: 390, height: 844 },
+  });
   const lines = require("readline").createInterface({ input: process.stdin });
   for await (const line of lines) {
     const step = JSON.parse(line);
