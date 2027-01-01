@@ -9,7 +9,8 @@ fixture=
 trap 'if [[ -n $fixture ]]; then rm -rf -- "$fixture"; fi
 printf "RUN-RESULT issue=6560 result=%s platform=%s head=%s needs=none\n" "$result" "$platform" "$head"
 [[ $result == PASS ]]' EXIT
-fixture=$(mktemp -d "$repo/.6560.XXXXXX") || exit 1
+# Keep the nested telemetry socket path short even in a deeply staged checkout.
+fixture=$(mktemp -d /tmp/ragon-6560.XXXXXX) || exit 1
 mkdir "$fixture/tmp" || exit 1
 export TMPDIR=$fixture/tmp
 if [[ -n ${RUN_EXPORT:-} ]]; then
