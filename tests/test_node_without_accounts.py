@@ -71,20 +71,24 @@ def test_the_browser_says_that_the_accounts_service_is_away_and_goes_on_after(no
     url = node.serve_web(stack, claim())
     page = AskPage(stack)
     assert page.do("open", url=url)["form"]
-    page.do("signin", user="alice", password=PASSWORD)
+    signed_in = page.do("signin", user="alice", password=PASSWORD)
+    assert signed_in["composer"] and not signed_in["form"] and not signed_in["message"], signed_in
     shown = page.do("ask", text="asked before", answers=1)
     assert shown["answers"] == [ANSWER], shown
     assert read_by(node.model, "asked before")
 
     node.stop_accounts()
+    assert not node.accounts_listens(), "the stopped accounts listener still answers"
     shown = page.do("open", url=url)
     assert shown["status"] == 401 and shown["form"] and not shown["composer"]
     shown = page.do("signin", user="alice", password=PASSWORD)
-    assert shown["message"] == "authentication server unreachable" and not shown["composer"]
+    assert "failed" not in shown and shown["form"] and not shown["composer"], shown
+    assert shown["message"] == "authentication server unreachable", shown
+    assert shown["answers"] == []
 
     node.start_accounts()
     shown = page.do("open", url=url)
-    assert shown["status"] == 200, shown["text"]
+    assert shown["status"] == 200 and shown["composer"] and not shown["form"], shown
     shown = page.do("ask", text="asked after", answers=1)
     assert shown["answers"] == [ANSWER], shown
     assert read_by(node.model, "asked after")
