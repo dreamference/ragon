@@ -118,3 +118,28 @@ def test_spark_source_build_refuses_a_proxygen_checkout_at_another_commit(
         result.stderr
     )
     assert "no XGrammar at" not in result.stderr
+
+
+def test_spark_source_build_refuses_a_changed_proxygen_checkout(
+    tmp_path: Path, image_environment: dict[str, str]
+) -> None:
+    engine_commit = "a" * 40
+    source = Path(image_environment["WORK"]) / "src"
+    source.mkdir(parents=True)
+    (source / ".engine-commit").write_text(f"{engine_commit}\n")
+    git = tmp_path / "tools" / "git"
+    git.write_text(
+        '#!/bin/bash\ncase "$*" in\n'
+        "*rev-parse*) echo ef29c6c7f438e60e660e76fafc675c3ce8a4adf8 ;;\n"
+        '*"diff --quiet"*) exit 1 ;;\nesac\n'
+    )
+    git.chmod(0o755)
+    result = subprocess.run(
+        ["bash", IMAGE_SCRIPT, engine_commit],
+        env=image_environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "proxygen checkout has tracked changes" in result.stderr
