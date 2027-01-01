@@ -123,8 +123,9 @@ function keyName(event: KeyLike): string {
 /** Shifted punctuation: with Shift held the event reports `?` for `/`, `>` for `.`, `+` for `=`. */
 const UNSHIFTED: Record<string, string> = { ":": ";", "?": "/", ">": ".", "+": "=", "_": "-", "{": "[", "}": "]", "~": "`", ")": "0", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9" };
 
-/** Whether `event` is the chord `binding` (one chord; a sequence's chords are matched one by one), in `context`. */
-export function matchesChord(event: KeyLike, binding: string, context?: KeyContext): boolean {
+/** Whether `event` is the chord `binding` (one chord; a sequence's chords are matched one by one), in `context`.
+ *  With `macSymbols` the symbol a Mac's ABC layout types with Option+digit is that digit's chord too. */
+export function matchesChord(event: KeyLike, binding: string, context?: KeyContext, macSymbols = false): boolean {
   const chord = parseChord(binding);
   const swap = commandIsCtrl(chord.key, context);
   const ctrl = swap ? event.metaKey : event.ctrlKey;
@@ -144,7 +145,7 @@ export function matchesChord(event: KeyLike, binding: string, context?: KeyConte
       }));
   }
   // Mac ABC reports symbols for Option+1 through Option+9. Keep an explicit binding for the symbol first.
-  if (mac && chord.alt && !ctrl && !meta && !chord.shift && !event.shiftKey && /^[1-9]$/.test(target)
+  if (macSymbols && mac && chord.alt && !ctrl && !meta && !chord.shift && !event.shiftKey && /^[1-9]$/.test(target)
     && event.code === `Digit${target}` && event.key === "¡™£¢∞§¶•ª"[Number(target) - 1]) {
     const symbolBinding = `ALT+${name}`;
     return !KEYMAP.some((action) => action.context === context && action.status === "built"
@@ -158,7 +159,9 @@ export function matchesChord(event: KeyLike, binding: string, context?: KeyConte
 
 /** Whether `event` triggers `action` (its single-chord bindings; sequences are handled by their owner). */
 export function matches(event: KeyLike, action: KeyAction): boolean {
-  return action.keys.some((binding) => !binding.includes(" ") && matchesChord(event, binding, action.context));
+  // Only the sidebar chat shortcuts read a typed symbol as Option+digit: App.tsx leaves it to a text field for them.
+  const macSymbols = /^goToChat[1-9]$/.test(action.id);
+  return action.keys.some((binding) => !binding.includes(" ") && matchesChord(event, binding, action.context, macSymbols));
 }
 
 /** Two actions in one context sharing a binding: the keymap's one rule. */
