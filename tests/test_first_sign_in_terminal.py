@@ -185,7 +185,7 @@ class Computer:
 
     def to_composer(self, terminal):
         """Passes the notices after a sign-in and the question about the folder, up to the composer."""
-        shown = self.see(terminal, COMPOSER, TRUST, "to continue")
+        shown = self.see(terminal, COMPOSER, TRUST, "to continue", PICKER)
         for _ in range(4):
             assert PICKER not in shown, "the terminal asks for a sign-in again"
             if COMPOSER in shown:
@@ -194,7 +194,7 @@ class Computer:
             passed = shown
             terminal.wait_for(lambda old=passed: terminal.text() != old, "next screen", 40)
             terminal.pause(1)
-            shown = self.see(terminal, COMPOSER, TRUST, "to continue")
+            shown = self.see(terminal, COMPOSER, TRUST, "to continue", PICKER)
         pytest.fail(f"no composer:\n{shown}")
 
     def ask(self, terminal, question):
