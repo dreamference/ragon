@@ -2891,7 +2891,6 @@ def test_the_join_script_runs_against_stand_in_commands_and_never_shows_the_key(
 @pytest.mark.skipif(
     sys.platform == "win32", reason="RemoteJoinScript generates a Linux bash join script"
 )
-@pytest.mark.xfail(strict=True, reason="bug #7186")
 def test_the_join_script_explains_the_relay_port_after_management_connects(standin_remote_join):
     result, _, _ = standin_remote_join
     assert result.returncode == 0, result.stderr

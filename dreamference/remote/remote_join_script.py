@@ -21,7 +21,7 @@ import re
 import shlex
 from typing import Any, Final
 
-from dreamference.remote.remote_settings import CLIENT_ARCHIVES, CLIENT_URL, NETBIRD_VERSION
+from dreamference.remote.remote_settings import CLIENT_ARCHIVES, CLIENT_URL, NETBIRD_VERSION, RELAY_PORT
 
 ALIAS: Final[str] = "gx10-remote"
 
@@ -96,6 +96,7 @@ fi
 echo
 netbird status 2>/dev/null | grep -E 'Management|Signal|NetBird IP|FQDN' | grep -v '^$' || true
 echo "Joined the overlay as $PEER. Tell the coordinator."
+echo "If peers cannot connect directly, allow outbound TCP @RELAY_PORT@ to the relay box for data traffic."
 """
 
 
@@ -138,6 +139,7 @@ class RemoteJoinScript:
             "@PEER@": shlex.quote(peer),
             "@NODE_NAME@": shlex.quote(bundle["overlay_name"]),
             "@ALIAS@": shlex.quote(ALIAS),
+            "@RELAY_PORT@": str(RELAY_PORT),
             "@SSH_USER@": shlex.quote(ssh_user),
             "@SHA_AMD64@": shlex.quote(CLIENT_ARCHIVES["amd64"]),
             "@SHA_ARM64@": shlex.quote(CLIENT_ARCHIVES["arm64"]),

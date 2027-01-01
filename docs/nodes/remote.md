@@ -218,6 +218,9 @@ shows "Remote realtime is disabled".
   the *same network* as the DGX Spark and lasts ten minutes. Off the network, use the one-line join above.
 - **The one-line join says the line is spent or expired:** it works once and for at most 24 hours.
   Make a new one with `ragon-admin remote code --bundle-file … --join`.
+- **The device joined but the node stays Connecting:** TCP 443 reaches NetBird management.
+  When the devices cannot connect directly, ask the network administrator to allow outbound
+  TCP 33080 to the relay box so it can carry data.
 - **The device joined but cannot reach the DGX Spark:** run `ragon-admin remote status` on the DGX Spark; the
   tunnel, the box's services and the certificates must all show healthy. Run
   `ragon-admin remote setup <the box's DNS name>` again to repair them.
