@@ -44,7 +44,6 @@ class _Machine(UserUnits):
         self.system_programs.mkdir()
         self.env = {
             "PATH": f"{self.real_bin}:{self.home / 'fakebin'}:/usr/bin:/bin",
-            "RAGON_SYSTEM_PROGRAMS": str(self.system_programs),
         }
         self.bundle = _node_bundle(tmp_path / "bundle", "9.9.9")
 
@@ -123,17 +122,36 @@ def test_the_installer_leaves_a_stopped_service_stopped(machine: _Machine) -> No
     assert f"stopped meanwhile and left so: {SYNC};" in result.stdout
 
 
-def test_the_installer_names_a_service_of_another_copy(machine: _Machine, tmp_path: Path) -> None:
-    """A restart would not renew it, so none is made and none is claimed."""
+@pytest.mark.parametrize(
+    ("unit", "arguments"),
+    [(WEB, "web serve --lan --port 8088"), (CHAT, "chat serve"), (SYNC, "sync serve")],
+)
+def test_the_installer_names_a_service_of_another_copy(
+    machine: _Machine, tmp_path: Path, unit: str, arguments: str
+) -> None:
+    """The recovery advice preserves the active unit's arguments and custom directives."""
     other = tmp_path / "ragon"
     _place(other, program_bytes("older"))
-    machine.add(CHAT, other)
+    machine.add(unit, other)
+    fragment = machine.units / unit
+    original = f"[Service]\nExecStart={other} {arguments}\nMemoryMax=1G\n"
+    fragment.write_text(original, encoding="utf-8")
+
     result = machine.install()
+
     assert result.returncode == 0, result.stdout + result.stderr
     assert machine.restarted() == []
     assert "started again on the new programs" not in result.stdout
-    assert f"{CHAT} runs {other}" in result.stdout
-    assert f"`{machine.programs}/ragon chat start`" in result.stdout
+    assert f"{unit} runs {other}" in result.stdout
+    assert f"`systemctl --user cat {unit}`" in result.stdout
+    assert f"{machine.programs}/ragon" in result.stdout
+    assert "keeping its arguments" in result.stdout
+    assert f"`systemctl --user restart {unit}`" in result.stdout
+    assert all(
+        f"`{machine.programs}/ragon {command}`" not in result.stdout
+        for command in ("web start", "chat start", "sync enable")
+    )
+    assert fragment.read_text(encoding="utf-8") == original
 
 
 @pytest.mark.parametrize("fault", ["fails", "broken"])
@@ -165,26 +183,21 @@ def test_when_it_cannot_look_the_installer_names_the_command(machine: _Machine, 
     assert f"systemctl --user try-restart {WEB} {SYNC}" in result.stdout
 
 
-def test_the_installer_names_the_commands_of_the_system_services(
+def test_user_service_update_omits_system_service_setup_advice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """What only root can renew: Signal's copy and the watchdog's, each only when it differs."""
+    """System-service setup falls outside the user-service renewal pass."""
     copied = ("ragon-signal", "ragon-primary-watchdog")
     names = ("ragon", "codex-code-mode-host", *copied)
     monkeypatch.setattr(release, "binaries", functools.partial(release.binaries, names))
     machine = _Machine(tmp_path)
     for name in copied:
         (machine.system_programs / name).write_text("the version before\n", encoding="utf-8")
+    machine.env["RAGON_SYSTEM_PROGRAMS"] = str(machine.system_programs)
     result = machine.install()
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "`ragon signal setup --refresh`" in result.stdout
-    assert f"`sudo {machine.programs}/ragon-primary-watchdog install`" in result.stdout
-
-    for name in copied:
-        shutil.copy2(machine.programs / name, machine.system_programs / name)
-    renewed = machine.install()
-    assert renewed.returncode == 0, renewed.stdout + renewed.stderr
-    assert "services:" not in renewed.stdout
+    assert "ragon signal setup --refresh" not in result.stdout
+    assert "ragon-primary-watchdog install" not in result.stdout
 
 
 def test_an_install_with_nothing_running_says_nothing_of_services(machine: _Machine) -> None:

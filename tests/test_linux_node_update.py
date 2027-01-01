@@ -608,13 +608,36 @@ def test_ragon_update_names_the_command_when_it_cannot_look(
     assert WEB not in updated_units.restarted()
 
 
+@pytest.mark.parametrize(
+    ("unit", "arguments"),
+    [(WEB, "web serve --lan --port 8088"), (CHAT, "chat serve"), (SYNC, "sync serve")],
+)
 def test_ragon_update_names_a_service_of_another_copy(
-    updated_units: UserUnits, monkeypatch: pytest.MonkeyPatch
+    updated_units: UserUnits, monkeypatch: pytest.MonkeyPatch, unit: str, arguments: str
 ) -> None:
-    """A restart would not renew it, so none is made and none is claimed."""
+    """The recovery advice preserves the active unit's arguments and custom directives."""
     other = updated_units.programs / "ragon.before"
-    updated_units.mark(WEB, "program", str(other))
+    if unit == SYNC:
+        (updated_units.state / "arguments").write_text("3600", encoding="utf-8")
+        updated_units.add(SYNC, other)
+        (updated_units.state / "arguments").write_text("web serve --port 0", encoding="utf-8")
+    else:
+        updated_units.mark(unit, "program", str(other))
+    fragment = updated_units.units / unit
+    original = f"[Service]\nExecStart={other} {arguments}\nMemoryMax=1G\n"
+    fragment.write_text(original, encoding="utf-8")
+
     update = _ragon_update(updated_units, monkeypatch)
-    assert updated_units.restarted() == [CHAT], update.stdout + update.stderr
-    assert f"{WEB} runs {other}" in update.stdout
-    assert f"`{updated_units.programs}/ragon web start`" in update.stdout
+
+    assert update.returncode == 0, update.stdout + update.stderr
+    assert unit not in updated_units.restarted(), update.stdout + update.stderr
+    assert f"{unit} runs {other}" in update.stdout, update.stdout + update.stderr
+    assert f"`systemctl --user cat {unit}`" in update.stdout
+    assert f"{updated_units.programs}/ragon" in update.stdout
+    assert "keeping its arguments" in update.stdout
+    assert f"`systemctl --user restart {unit}`" in update.stdout
+    assert all(
+        f"`{updated_units.programs}/ragon {command}`" not in update.stdout
+        for command in ("web start", "chat start", "sync enable")
+    )
+    assert fragment.read_text(encoding="utf-8") == original
