@@ -8,6 +8,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+import conftest
 import pytest
 from conftest import (
     INSTALLED_BINARY_DIRS,
@@ -75,6 +76,39 @@ def test_windows_simulation_rejects_posix_import_during_collection(
     output = simulated.stdout + simulated.stderr
     assert simulated.returncode == pytest.ExitCode.INTERRUPTED, output
     assert "ModuleNotFoundError: No module named 'pwd'" in output
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses Linux stand-ins for Windows shell lookup")
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #3784: product bash is rewritten"
+)
+def test_windows_bare_bash_mapping_only_applies_to_test_callers(tmp_path, monkeypatch):
+    git_bash = write_python_standin(tmp_path / "git", "bash", 'print("Git bash")')
+    native = tmp_path / "native"
+    write_python_standin(native, "bash", 'print("normal lookup")')
+    monkeypatch.setenv("PATH", str(native))
+    windows = SimpleNamespace(**vars(sys))
+    windows.platform = "win32"
+    monkeypatch.setattr(conftest, "sys", windows)
+    monkeypatch.setitem(conftest._WINDOWS_PROGRAMS, "bash", str(git_bash))
+
+    test_output = subprocess.check_output(["bash", "--version"], text=True).strip()
+    if test_output != "Git bash":
+        pytest.fail(f"the test caller did not get Git bash: {test_output!r}")
+    product_filename = (
+        pathlib.Path(__file__).resolve().parents[1] / "dreamference" / "bash_probe.py"
+    )
+    product = {}
+    exec(
+        compile(
+            'import subprocess\noutput = subprocess.check_output(["bash", "--version"], text=True)',
+            str(product_filename),
+            "exec",
+        ),
+        product,
+    )
+
+    assert product["output"].strip() == "normal lookup"
 
 
 def _make_fake_checkout_ragon(directory: pathlib.Path) -> pathlib.Path:
