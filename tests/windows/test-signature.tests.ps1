@@ -37,7 +37,8 @@ New-Item -ItemType Directory -Path $Temp | Out-Null
 if ($env:SystemRoot) {
     $Keygen = Join-Path $env:SystemRoot "System32\OpenSSH\ssh-keygen.exe"
     $Hanging = Join-Path $Temp "hanging.cmd"
-    [IO.File]::WriteAllText($Hanging, "@`"$env:SystemRoot\System32\ping.exe`" -n 600 127.0.0.1`r`n")
+    $Loopback = [Net.IPAddress]::Loopback.ToString()
+    [IO.File]::WriteAllText($Hanging, "@`"$env:SystemRoot\System32\ping.exe`" -n 600 $Loopback`r`n")
 } else {
     $SystemFolder = Join-Path $Temp "system"
     New-Item -ItemType Directory -Path $SystemFolder | Out-Null
