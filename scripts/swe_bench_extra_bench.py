@@ -53,12 +53,18 @@ PNPM_BASE_TAG = f"{PREFIX}/mars-base:arm64-pnpm10"
 
 
 def run(
-    args: list[str], timeout: float, stdin: str | None = None
+    args: list[str], timeout: float, stdin: str | None = None, *, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Runs a command, capturing text output; a timeout becomes returncode 124."""
     try:
         return subprocess.run(
-            args, capture_output=True, text=True, timeout=timeout, input=stdin, check=False
+            args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            input=stdin,
+            check=False,
+            env={**os.environ, **env} if env else None,
         )
     except subprocess.TimeoutExpired as err:
         out = err.stdout.decode() if isinstance(err.stdout, bytes) else (err.stdout or "")
@@ -88,6 +94,7 @@ class Container:
         memory_mb: int,
         workdir: str | None = None,
         run_args: list[str] | None = None,
+        run_env: dict[str, str] | None = None,
     ) -> None:
         self.name = f"bt-{uuid.uuid4().hex[:10]}"
         self.image = image
@@ -96,6 +103,7 @@ class Container:
         self.memory_mb = memory_mb
         self.workdir = workdir
         self.run_args = run_args or []
+        self.run_env = run_env
 
     def __enter__(self) -> "Container":
         cmd = [
@@ -120,7 +128,7 @@ class Container:
             self.image,
             "infinity",
         ]
-        started = run(cmd, 300)
+        started = run(cmd, 300, env=self.run_env)
         if started.returncode != 0:
             raise RuntimeError("container start failed: " + tail(started.stderr))
         return self
@@ -246,8 +254,9 @@ class RagonAgent:
         self.cap = cap
 
     def container_args(self, image: str, scratch: Path) -> tuple[list[str], dict[str, str]]:
-        """The `docker run` arguments (mounts, environment, user) that turn a task container into the agent's."""
+        """Return the task container's arguments and Docker client's private environment overrides."""
         from dreamference.config.proxy_bypass import ProxyBypass  # noqa: PLC0415
+        from dreamference.node.service_key import KEY_VARIABLE  # noqa: PLC0415
 
         (scratch / "codex-home").mkdir(parents=True, exist_ok=True)
         (scratch / "home").mkdir(parents=True, exist_ok=True)
@@ -274,9 +283,13 @@ class RagonAgent:
             "-v",
             f"{scratch}:{SCRATCH}",
         ]
+        private_env = {}
+        if KEY_VARIABLE in env:
+            args += ["-e", KEY_VARIABLE]
+            private_env[KEY_VARIABLE] = env.pop(KEY_VARIABLE)
         for key, value in env.items():
             args += ["-e", f"{key}={value}"]
-        return args, env
+        return args, private_env
 
     def clean(self, image: str, scratch: Path) -> None:
         """Removes a scratch directory the agent filled as root, by way of a container."""
@@ -388,11 +401,8 @@ def tb21_validate(task_dir: Path, attempts: list[str], agent: RagonAgent | None)
     for attempt in attempts:
         modelled = attempt == "ragon" and agent is not None
         scratch = (agent.scratch_root / f"{name}-scratch") if modelled and agent else None
-        args, network = (
-            (agent.container_args(tag, scratch)[0], agent.network)
-            if modelled and agent and scratch
-            else ([], "bridge")
-        )
+        args, run_env = agent.container_args(tag, scratch) if agent and scratch else ([], {})
+        network = agent.network if modelled and agent else "bridge"
         try:
             with Container(
                 tag,
@@ -400,6 +410,7 @@ def tb21_validate(task_dir: Path, attempts: list[str], agent: RagonAgent | None)
                 cpus=float(env.get("cpus", 1)),
                 memory_mb=int(env.get("memory_mb", 2048)),
                 run_args=args,
+                run_env=run_env,
             ) as box:
                 agent_step(box, attempt, task_dir, workdir, agent, agent_timeout, row)
                 if modelled:
@@ -498,15 +509,12 @@ def deepswe_validate(
     for attempt in attempts:
         modelled = attempt == "ragon" and agent is not None
         scratch = (agent.scratch_root / f"{name}-scratch") if modelled and agent else None
-        args, network = (
-            (agent.container_args(tag, scratch)[0], agent.network)
-            if modelled and agent and scratch
-            else ([], "none")
-        )
+        args, run_env = agent.container_args(tag, scratch) if agent and scratch else ([], {})
+        network = agent.network if modelled and agent else "none"
         try:
             patch_file = Path(tempfile.mkdtemp(prefix="bt-patch-")) / "model.patch"
             with Container(
-                tag, network=network, cpus=cpus, memory_mb=memory_mb, run_args=args
+                tag, network=network, cpus=cpus, memory_mb=memory_mb, run_args=args, run_env=run_env
             ) as agent_box:
                 agent_step(agent_box, attempt, task_dir, "/app", agent, agent_timeout, row)
                 size = collect_patch(agent_box, collect, patch_file)

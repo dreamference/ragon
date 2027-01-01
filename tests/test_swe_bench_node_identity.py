@@ -59,9 +59,8 @@ def task_container(machine, monkeypatch, live_gate):
     monkeypatch.setattr(SweBenchDocker, "ensure_network", lambda _name: GATEWAY)
     assert run(machine, instances=[INSTANCE], evaluate=False) == 0
     (command,) = [call for call in machine["docker"].calls if call[0] == "run"]
-    return dict(item.split("=", 1) for item in options(command, "-e")), options(
-        command, "--add-host"
-    )
+    name = command[command.index("--name") + 1]
+    return machine["docker"].removed[name]["env"], options(command, "--add-host")
 
 
 def fingerprint(path):

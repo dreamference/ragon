@@ -168,7 +168,7 @@ class FakeDocker:
         self.no_thread = False
 
     # -- SweBenchDocker.run ------------------------------------------------------------------
-    def run(self, args, timeout=None, input_text=None):
+    def run(self, args, timeout=None, input_text=None, *, env=None):
         self.calls.append(list(args))
 
         def done(code=0, out=""):
@@ -200,7 +200,15 @@ class FakeDocker:
             scratch = next(
                 a.removesuffix(":/ragon-scratch") for a in args if a.endswith(":/ragon-scratch")
             )
-            env = dict(a.split("=", 1) for i, a in enumerate(args) if i and args[i - 1] == "-e")
+            container_env = {}
+            for i, arg in enumerate(args[1:], 1):
+                if args[i - 1] != "-e":
+                    continue
+                key, sep, value = arg.partition("=")
+                if sep:
+                    container_env[key] = value
+                elif env is not None and key in env:
+                    container_env[key] = env[key]
             repo = self.root / "containers" / name
             repo.mkdir(parents=True)
             git(repo, "init", "-q")
@@ -214,7 +222,7 @@ class FakeDocker:
             self.containers[name] = {
                 "repo": repo,
                 "scratch": Path(scratch),
-                "env": dict(env, BASE_COMMIT=base),
+                "env": dict(container_env, BASE_COMMIT=base),
                 "args": list(args),
                 "instance": name,
             }
@@ -1581,7 +1589,6 @@ def test_the_container_is_capped_isolated_and_runs_as_the_user(bench):
     ].calls
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5238")
 def test_the_container_start_names_the_key_without_its_value(monkeypatch):
     monkeypatch.setattr(ServiceKey, "read", lambda: "fixture-value")
     monkeypatch.delenv(KEY_VARIABLE, raising=False)
@@ -1603,7 +1610,9 @@ def test_the_container_start_names_the_key_without_its_value(monkeypatch):
         time.time() + 600,
     )
     assert instance._start_container() is None
-    command, env = next((command, env) for command, env in calls if command[:2] == ["docker", "run"])
+    command, env = next(
+        (command, env) for command, env in calls if command[:2] == ["docker", "run"]
+    )
     assert KEY_VARIABLE in command
     assert all("fixture-value" not in arg for arg in command)
     assert env is not None and env[KEY_VARIABLE] == "fixture-value"

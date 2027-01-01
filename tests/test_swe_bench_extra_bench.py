@@ -26,20 +26,35 @@ def _harness() -> ModuleType:
     return module
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5238")
 def test_the_extra_benchmark_container_start_names_the_key_without_its_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ServiceKey, "read", lambda: "fixture-value")
     monkeypatch.setattr(SweBenchDocker, "ensure_network", lambda name: "172.30.0.1")
     monkeypatch.setattr(SweBenchDocker, "image_path", lambda image: "/usr/bin:/bin")
-    agent = _harness().RagonAgent(tmp_path, 60)
+    harness = _harness()
+    agent = harness.RagonAgent(tmp_path, 60)
 
     args, env = agent.container_args("fixture-image", tmp_path)
 
     assert KEY_VARIABLE in args
     assert all("fixture-value" not in arg for arg in args)
     assert env[KEY_VARIABLE] == "fixture-value"
+    calls = []
+
+    def docker(command, **kwargs):
+        calls.append((command, kwargs.get("env")))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    with harness.Container(
+        "fixture-image", network=agent.network, cpus=1, memory_mb=128, run_args=args, run_env=env
+    ):
+        pass
+    command, env = calls[0]
+    assert command[:2] == ["docker", "run"]
+    assert env is not None and env[KEY_VARIABLE] == "fixture-value"
+    assert calls[1][1] is None
 
 
 def _fake_proc(root: Path) -> None:

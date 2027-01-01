@@ -43,7 +43,7 @@ from dreamference.night_shift.refine_prompt import (
     NO_REFINED as NO_REFINED_PIECE,
 )
 from dreamference.night_shift.strategy_hints import StrategyHints
-from dreamference.node.service_key import ServiceKey
+from dreamference.node.service_key import KEY_VARIABLE, ServiceKey
 from dreamference.runner.agent_privilege_guard import AgentPrivilegeGuard
 from dreamference.runner.codex_installer import ADAPTER_ENV
 from dreamference.swe_bench import swe_bench_settings
@@ -1463,10 +1463,16 @@ class SweBenchInstanceRun:
         ]
         for mount in mounts:
             command += ["-v", mount]
+        service_key = environment.pop(KEY_VARIABLE, None)
+        if service_key is not None:
+            command += ["-e", KEY_VARIABLE]
         for key, value in environment.items():
             command += ["-e", f"{key}={value}"]
         command += [self.image, "sleep", "infinity"]
-        started = SweBenchDocker.run(command, timeout=600)
+        if service_key is None:
+            started = SweBenchDocker.run(command, timeout=600)
+        else:
+            started = SweBenchDocker.run(command, timeout=600, env={KEY_VARIABLE: service_key})
         if started.returncode != 0:
             return f"docker run failed: {started.stderr.strip()[-300:]}"
         return None

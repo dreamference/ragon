@@ -31,7 +31,12 @@ class SweBenchDocker:
 
     @classmethod
     def run(
-        cls, args: list[str], timeout: float | None = None, input_text: str | None = None
+        cls,
+        args: list[str],
+        timeout: float | None = None,
+        input_text: str | None = None,
+        *,
+        env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess:
         """Runs `docker <args>` to completion.
 
@@ -39,6 +44,7 @@ class SweBenchDocker:
             args: The arguments after `docker`.
             timeout: Seconds to wait; None waits for ever.
             input_text: Text for the command's standard input, if any.
+            env: Variables to overlay on the Docker client's environment.
 
         Returns:
             subprocess.CompletedProcess: With `stdout` and `stderr` as text. A timeout is
@@ -51,6 +57,7 @@ class SweBenchDocker:
                 text=True,
                 timeout=timeout,
                 input=input_text,
+                env={**os.environ, **env} if env else None,
                 stdin=None if input_text is not None else subprocess.DEVNULL,
             )
         except subprocess.TimeoutExpired as error:
