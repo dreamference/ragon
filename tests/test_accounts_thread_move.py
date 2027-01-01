@@ -3,8 +3,10 @@
 import argparse
 import contextlib
 import hashlib
+import itertools
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -1347,3 +1349,118 @@ def test_retry_after_database_replacement_preserves_later_work(tmp_path, later):
         assert before == AccountsThreadMove._restore_state(home, root)
     else:
         assert AccountsThreadMove.restore(record) == record["before"]["home"]
+
+
+class _Cut(BaseException):
+    """The process ended here."""
+
+
+@contextlib.contextmanager
+def _cut_at(number):
+    """Ends at the `number`-th file copied, renamed or removed: that one and all later ones fail."""
+    done = itertools.count(1)
+    cut = []
+
+    def before(real):
+        def call(*args, **kwargs):
+            if next(done) >= number:
+                cut.append(args)
+                raise _Cut
+            return real(*args, **kwargs)
+
+        return call
+
+    with (
+        patch.object(shutil, "copy2", before(shutil.copy2)),
+        patch.object(Path, "replace", before(Path.replace)),
+        patch.object(Path, "unlink", before(Path.unlink)),
+    ):
+        yield cut
+
+
+def _stopped_rollback(base, number, fails, *, wal):
+    """A move whose check `fails`, and whose rollback ends at its `number`-th file."""
+    home, root = _home(base), base / "root"
+    if wal:
+        for path in AccountsThreadMove._databases(home):
+            with contextlib.closing(sqlite3.connect(path)) as db:
+                assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+    AccountsThreadMove.prepare_root(home, root, "7")
+    before = AccountsThreadMove.manifest(home)
+    digests = AccountsThreadMove._file_digests(home)
+    manifest, cut = base / "move.json", []
+    with contextlib.ExitStack() as rollback:
+
+        def fail(*_args):
+            cut.append(rollback.enter_context(_cut_at(number)))
+            raise AccountsError("boom")
+
+        rollback.enter_context(patch.object(AccountsThreadMove, fails, side_effect=fail))
+        with pytest.raises((_Cut, AccountsError)):
+            AccountsThreadMove.move(
+                home,
+                root,
+                [THEIR_SIGNAL, THEIR_OLDER],
+                base / "bk",
+                copied=lambda record: AccountsThreadMove.write_manifest(manifest, record),
+            )
+    return home, root, manifest, before, digests, bool(cut[0])
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6753: a rollback writes the live files in place")
+@pytest.mark.parametrize("wal", [False, True])
+def test_a_rollback_cut_off_at_any_file_can_be_undone_with_restore(tmp_path, wal):
+    for number in itertools.count(1):
+        base = tmp_path / str(number)
+        base.mkdir()
+        home, root, manifest, before, _, cut = _stopped_rollback(
+            base, number, "_verify_after", wal=wal
+        )
+        if cut:
+            record = json.loads(manifest.read_text(encoding="utf-8"))
+            assert AccountsThreadMove.restore(record, manifest) == before, number
+        assert AccountsThreadMove.manifest(home) == before, number
+        assert AccountsThreadMove.manifest(root)["threads"] == [], number
+        if not cut:
+            break
+    assert number > 10
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6753: a rollback writes a home that is still whole")
+def test_a_move_that_fails_before_the_removal_writes_nothing_into_the_owners_home(tmp_path):
+    for number in itertools.count(1):
+        base = tmp_path / str(number)
+        base.mkdir()
+        home, root, _, before, digests, cut = _stopped_rollback(
+            base, number, "_verify_copies", wal=False
+        )
+        assert AccountsThreadMove._file_digests(home) == digests, number
+        if not cut:
+            break
+        # A cut leaves part of the copy in the root; the next run completes it.
+        threads = [THEIR_SIGNAL, THEIR_OLDER]
+        assert AccountsThreadMove.plan(home, root, threads, [])["move"] == threads
+        record = AccountsThreadMove.move(home, root, threads, base / "bk2")
+        assert AccountsThreadMove.restore(record) == before
+    assert AccountsThreadMove.manifest(root)["threads"] == []
+    assert number > 2
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6753: a rollback overwrites what the owner wrote")
+def test_a_rollback_keeps_what_the_owner_wrote_during_the_move(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    remove = AccountsThreadMove._remove
+
+    def used(top, items):
+        remove(top, items)
+        _edit_title(top, OWNER_SIGNAL)
+        raise AccountsError("boom")
+
+    with (
+        patch.object(AccountsThreadMove, "_remove", side_effect=used),
+        pytest.raises(AccountsError, match="--restore"),
+    ):
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    assert AccountsThreadMove._row(home, OWNER_SIGNAL)["title"] == "later edit"
+    assert AccountsThreadMove._row(root, THEIR_SIGNAL)
