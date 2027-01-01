@@ -3688,3 +3688,4 @@
 /runs/4576.sh @dreamference/models
 /runs/5171.sh                                      @dreamference/quality
 /runs/6595.sh                                      @dreamference/night-shift
+/tests/test_run_fixture_cleanup.py                  @dreamference/release
