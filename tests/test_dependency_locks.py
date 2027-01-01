@@ -180,15 +180,25 @@ def package_script_violations(source):
 
 def entry_point_violations(path, source):
     suffix = Path(path).suffix
-    if suffix == ".py" and not Path(path).name.startswith("test_") and "/test/" not in path:
+    if suffix == ".py" and (
+        path.startswith("ide/")
+        or (not Path(path).name.startswith("test_") and "/test/" not in path)
+    ):
         yield from python_violations(source)
     elif Path(path).name == "package.json":
         yield from package_script_violations(source)
     elif suffix in {".js", ".cjs", ".mjs", ".ts", ".tsx"}:
         yield from javascript_violations(source)
-    elif suffix in {".sh", ".bash", ".ps1", ".yml", ".yaml", ".cmd", ".bat"} or source.startswith(
-        "#!"
-    ):
+    elif suffix in {
+        ".sh",
+        ".bash",
+        ".ps1",
+        ".yml",
+        ".yaml",
+        ".cmd",
+        ".bat",
+        ".md",
+    } or source.startswith("#!"):
         yield from shell_violations(source)
 
 
@@ -196,6 +206,8 @@ def test_all_first_party_code_scripts_runs_and_workflows_disable_npm_lifecycle_s
     for path, command in (
         ("a.py", "subprocess.run((npm, 'i'{flag}))"),
         ("b.py", "subprocess.run('npm ci{shell_flag}', shell=True)"),
+        ("ide/vscode/test/test_example.py", "subprocess.run('npm ci{shell_flag}', shell=True)"),
+        ("docs/dev/release-gate-7.md", "```sh\n(cd ide/vscode && npm ci{shell_flag})\n```"),
         ("a.sh", "(cd project && npm add pkg{shell_flag})"),
         ("a.ps1", '& "npm.cmd" install{shell_flag}'),
         ("a.yml", "- run: npm ci{shell_flag}"),
@@ -225,7 +237,7 @@ def test_all_first_party_code_scripts_runs_and_workflows_disable_npm_lifecycle_s
                     ".github/workflows/",
                 )
             )
-            or path in {"install.sh", "install.ps1"}
+            or path in {"install.sh", "install.ps1", "docs/dev/release-gate-7.md"}
         )
         and ".test." not in path
         and not path.startswith("scripts/industry_evals/")
@@ -247,6 +259,7 @@ def test_all_first_party_code_scripts_runs_and_workflows_disable_npm_lifecycle_s
                 ".tsx",
                 ".mjs",
                 ".cjs",
+                ".md",
             }
             or Path(path).name == "package.json"
         )
@@ -257,6 +270,20 @@ def test_all_first_party_code_scripts_runs_and_workflows_disable_npm_lifecycle_s
         for line in entry_point_violations(path, (ROOT / path).read_text(encoding="utf-8-sig"))
     ]
     assert not errors, "\n".join(errors)
+
+
+def test_workflows_and_runs_only_use_the_verified_electron_setup():
+    direct_install = re.compile(r"\bnode_modules[/\\]electron[/\\]install\.js\b")
+    offenders = [
+        f"{path}:{line_number}"
+        for path in tracked()
+        if path.startswith((".github/workflows/", "runs/"))
+        for line_number, line in enumerate(
+            (ROOT / path).read_text(encoding="utf-8-sig").splitlines(), 1
+        )
+        if direct_install.search(line) and not line.lstrip().startswith("#")
+    ]
+    assert not offenders, "\n".join(offenders)
 
 
 def test_javascript_ratchet_rejects_unregistered_locks_and_unapproved_raises(tmp_path):
@@ -370,6 +397,88 @@ def test_javascript_raise_uses_owner_record_from_upstream(tmp_path):
         "javascript": {"package-lock.json": 1},
         "approvals": [approval],
     }
+
+
+def test_javascript_counts_accept_an_archive_without_approvals(tmp_path):
+    baseline = tmp_path / "tests/dependency_counts_baseline.json"
+    baseline.parent.mkdir()
+    baseline.write_text('{"javascript":{"package-lock.json":0}}', encoding="utf-8")
+    (tmp_path / "package-lock.json").write_text('{"packages":{"":{}}}', encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, ROOT / "scripts/dependency_counts.py"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_javascript_approval_chain_requires_a_base_and_verbatim_owner_records(tmp_path):
+    baseline = tmp_path / "tests/dependency_counts_baseline.json"
+    baseline.parent.mkdir()
+    baseline.write_text('{"javascript":{"package-lock.json":0}}', encoding="utf-8")
+    lock = tmp_path / "package-lock.json"
+    lock.write_text('{"packages":{"":{}}}', encoding="utf-8")
+    tool = ROOT / "scripts/dependency_counts.py"
+
+    def run(*flags):
+        return subprocess.run(
+            [sys.executable, tool, *flags],
+            cwd=tmp_path,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    first = {
+        "reference": "fixture-first",
+        "path": "package-lock.json",
+        "old_count": 0,
+        "new_count": 1,
+        "date": "2027-01-01",
+        "reason": "First fixture addition",
+        "authority": "owner",
+    }
+    second = dict(first, reference="fixture-second", old_count=1, new_count=2)
+    ledger = tmp_path / ".github/dependency-count-approvals.json"
+    ledger.parent.mkdir()
+    ledger.write_text(json.dumps([first, second]), encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=example-bot",
+            "-c",
+            "user.email=bot@example.org",
+            "commit",
+            "-qm",
+            "Fixture base",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    lock.write_text(
+        '{"packages":{"":{},"node_modules/one":{},"node_modules/two":{}}}', encoding="utf-8"
+    )
+
+    def record(*approvals):
+        baseline.write_text(
+            json.dumps({"javascript": {"package-lock.json": 2}, "approvals": approvals}),
+            encoding="utf-8",
+        )
+
+    record(first, second)
+    missing = run()
+    assert missing.returncode == 1 and "--base-ref" in missing.stderr
+    accepted = run("--base-ref", "HEAD")
+    assert accepted.returncode == 0, accepted.stderr
+    for approvals in ((second,), (second, first), (first, dict(second, reason="Local edit"))):
+        record(*approvals)
+        refused = run("--base-ref", "HEAD")
+        assert refused.returncode == 1, refused.stderr
 
 
 def test_electron_archive_is_checked_against_the_pinned_sha256(tmp_path):

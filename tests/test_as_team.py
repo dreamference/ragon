@@ -448,6 +448,29 @@ def test_the_json_web_token_is_signed_with_the_apps_key(tmp_path: Path):
 # Publishing.
 
 
+@pytest.mark.parametrize("operation", ["commit", "publish_api", "publish_git"])
+def test_bots_cannot_commit_or_publish_the_owner_dependency_approval_ledger(
+    repo: Path, keys: Path, operation: str
+):
+    base = git(repo, "rev-parse", "HEAD")
+    ledger = repo / ".github/dependency-count-approvals.json"
+    ledger.parent.mkdir(exist_ok=True)
+    ledger.write_text("[]\n", encoding="utf-8")
+    git(repo, "add", str(ledger))
+    client, session = github({})
+    publisher = as_team.Publisher(client, as_team.Git(repo), as_team.MessageGuard())
+    if operation != "commit":
+        git(repo, "commit", "-qm", "Fixture ledger")
+        git(repo, "rm", "-q", str(ledger))
+        git(repo, "commit", "-qm", "Remove fixture ledger")
+    with pytest.raises(as_team.Refusal, match="owner.*dependency-count-approvals"):
+        if operation == "commit":
+            publisher.commit("security", "Fixture ledger")
+        else:
+            getattr(publisher, operation)("security", REPO, "work", base)
+    assert not session.calls
+
+
 def test_publishing_replays_the_series_as_signed_bot_commits(keys: Path, repo: Path):
     base = git(repo, "rev-parse", "HEAD")
     (repo / "a.txt").write_text("two\n", encoding="utf-8")
