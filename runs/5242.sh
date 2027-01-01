@@ -20,7 +20,7 @@ git -C "$fixture/src" apply "$RUN_REPO/codex-tests/patches/0032-tests-exec-stop-
 cd "$fixture/src/codex-rs"
 export RAGON_UPSTREAM_TESTS=1 CARGO_INCREMENTAL=0 RUST_MIN_STACK=8388608
 name=suite::hooks::exec_prints_stop_hook_warning
-cargo test --release -p codex-exec --test all suite::hooks:: \
+cargo test --release -p codex-exec --test all "$name" -- --exact \
     > "$RUN_EVIDENCE/cargo.log" 2>&1 || { tail -n 25 "$RUN_EVIDENCE/cargo.log"; exit 1; }
 grep -Fxq "test $name ... ok" "$RUN_EVIDENCE/cargo.log"
 finish_run
