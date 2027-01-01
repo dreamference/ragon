@@ -9,3 +9,9 @@ at = "scripts/company_site_proxy.py::write_authority.sign"
 call = "x509.builder"
 kind = "test"
 reason = "Private authority and leaf for the company-site test proxy."
+
+[[exception]]
+at = "scripts/auth_e2e_node.py::isolated_web"
+call = "openssl.req"
+kind = "test"
+reason = "One-day certificate of the private web server the sign-in gate starts."
