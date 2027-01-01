@@ -338,10 +338,10 @@ def sign_in(ragon: Path, env: dict[str, str], user: str, password: str) -> None:
     command = [str(ragon), "login", "--username", user, "--password-stdin", *confirmation]
     done = _ended("the test user's sign-in", command, user_env(env), password + "\n")
     if done.returncode != 0:
-        confirmed = "not shown" if fingerprint is None else "confirmed"
+        given = "unavailable" if fingerprint is None else "supplied"
         raise Unpairable(
             f"the test user could not sign in to the scratch home (exit {done.returncode}, "
-            f"primary {confirmed})"
+            f"fingerprint {given})"
         )
 
 
