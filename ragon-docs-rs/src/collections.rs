@@ -758,6 +758,53 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #7056: an existing staging name prevents saving"]
+    fn save_retries_a_stale_staging_name() {
+        const CHILD: &str = "RAGON_DOCS_STAGING_COLLISION_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // A fresh test process starts the save sequence at zero, even when other
+            // settings tests in this process are also saving.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "collections::tests::save_retries_a_stale_staging_name",
+                    "--exact",
+                    "--include-ignored",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("docs.toml");
+        let stale = [0, 1].map(|n| {
+            let path = path.with_extension(format!("toml.{}-{n}.new", std::process::id()));
+            std::fs::write(&path, "abandoned staging data").unwrap();
+            path
+        });
+        let mut docs = DocsToml::default();
+        docs.collections
+            .push(Collection::new("notes", dir.path().join("notes")));
+        docs.save_to(&path)
+            .expect("a stale staging file must not prevent saving");
+        assert_eq!(DocsToml::load_from(&path).unwrap(), docs);
+        for path in stale {
+            assert_eq!(
+                std::fs::read_to_string(path).unwrap(),
+                "abandoned staging data"
+            );
+        }
+    }
+
+    #[test]
     fn a_save_writes_its_own_staging_file_mode_600() {
         // Another writer's staging file, left behind or half written, mode 644: not reused.
         let dir = tempfile::tempdir().unwrap();
