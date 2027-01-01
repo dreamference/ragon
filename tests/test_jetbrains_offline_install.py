@@ -322,3 +322,43 @@ def test_replacement_restores_previous_version_on_rename_error(installer, bundle
     assert list(plugins.iterdir()) == [plugins / top]
     assert run_install(installer, bundle) == 0
     assert jar.read_bytes() != original
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6351: stale install lock")
+def test_a_lock_left_by_a_killed_run_does_not_block_the_next(installer, bundle):
+    _, _, _, plugins = bundle
+    (plugins / ".ragon-install.lock").mkdir()
+
+    assert run_install(installer, bundle) == 0
+    assert (plugins / "ragon/lib/plugin.jar").is_file()
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6351: stranded previous plugin")
+def test_retry_restores_the_stranded_plugin_before_replacing_it(installer, bundle, monkeypatch):
+    plugin, _, _, plugins = bundle
+    make_zip(plugin, extra={"ragon/old.txt": "previous version"})
+    with zipfile.ZipFile(plugin) as archive:
+        archive.extractall(plugins)
+    destination = plugins / "ragon"
+    make_zip(plugin, version="0.9.12")
+    real_rename = Path.rename
+
+    def interrupt_install(self, target):
+        if self.parent.name == "incoming" or self.name == "previous":
+            raise OSError("fixture: installation and immediate rollback were interrupted")
+        return real_rename(self, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", interrupt_install)
+        assert run_install(installer, bundle) == 1
+    assert not destination.exists()
+
+    def fail_install(self, target):
+        if self.parent.name == "incoming":
+            raise OSError("fixture: replacement failed again")
+        return real_rename(self, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", fail_install)
+        assert run_install(installer, bundle) == 1
+    assert (destination / "old.txt").is_file()
