@@ -2132,6 +2132,58 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #7057"]
+    fn java_and_dotnet_plans_keep_the_files_of_a_checked_out_submodule() {
+        let (dir, repo) = make_repo(&[
+            ("App.csproj", "<Project><ItemGroup><ProjectReference Include=\"vendor/lib/Lib.csproj\" /></ItemGroup></Project>"),
+            ("jvm/pom.xml", "<project><parent><relativePath>../vendor/lib/pom.xml</relativePath></parent></project>"),
+        ]);
+        let (_origin, library) = make_repo(&[("Lib.csproj", "<Project/>"), ("pom.xml", "<project/>")]);
+        git(
+            &repo.root,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                library.root.to_str().unwrap(),
+                "vendor/lib",
+            ],
+        );
+        git(&repo.root, &["commit", "-qm", "library"]);
+        std::fs::write(repo.root.join("vendor/lib/untracked.txt"), "leave in checkout").unwrap();
+        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let tools = fake_tools(dir.path());
+        let targets = detect(&repo);
+        let mut missing = Vec::new();
+        for (indexer, module, referenced) in [
+            ("scip-dotnet", "", "Lib.csproj"),
+            ("scip-java", "jvm", "pom.xml"),
+        ] {
+            let target = targets
+                .iter()
+                .find(|target| target.indexer == indexer && target.root == module)
+                .unwrap();
+            let run = run_for(&repo, &tools, target.clone());
+            let (stage, _) = run.spec.argv[2].split_once(" && cd ").unwrap();
+            // The .NET plan writes its package configuration between the two steps.
+            let stage = stage.split(" && printf ").next().unwrap();
+            run_sh(stage);
+            let library = run.spec.scratch.join("src/vendor/lib");
+            assert!(!library.join("untracked.txt").exists());
+            if !library.join(referenced).is_file() {
+                missing.push(indexer);
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "bug #7057: missing the submodule's files for {missing:?}"
+        );
+    }
+
     #[test]
     fn linked_worktree_submodule_copy_can_read_its_git_directory() {
         let (_source_dir, source) = make_repo(&[("src/lib.rs", "pub fn example() {}")]);
