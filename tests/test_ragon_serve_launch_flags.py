@@ -123,10 +123,11 @@ def test_a_dgx_spark_starts_flat_with_three_sessions_and_engine_grammar_defaults
 def test_the_spark_grammar_default_matches_the_pinned_engine(monkeypatch):
     env, _ = _start(monkeypatch, PLATFORM_GB10)
     recipe = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
-    # These are the two reviewed pin/default pairs. Git hashes have no chronological ordering.
+    # These are the reviewed pin/default pairs. Git hashes have no chronological ordering.
     expected = {
         "242c6dde6bea2b5109533d5bc8df8a0d813cb55c": ("RAGON_STRUCTURED=0",),
         "56c8d07cd8a24f55fe6be603b587198612ec76ac": (),
+        "07c3104b283c48fc7b6a7ac608354c48040142fc": (),
     }
     assert (
         tuple(e for e in env if e.partition("=")[0] == "RAGON_STRUCTURED")
