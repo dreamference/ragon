@@ -13,9 +13,13 @@ prepare_run_python || exit 1
 cd "$RUN_REPO"
 # A Linux kit has no supervisor: its launcher offers `ragon server` on Windows and macOS only.
 if [[ -z ${RAGON_SUPERVISOR_BIN:-} ]]; then
-    target=${CARGO_TARGET_DIR:-$RUN_EVIDENCE/target}
-    cargo build -j "${CARGO_BUILD_JOBS:-4}" --manifest-path ragon-rs/supervisor/Cargo.toml --target-dir "$target" \
-        --bin ragon-supervisor --bin ragon-standin-engine || exit 1
+    target=${CARGO_TARGET_DIR:-$fixture/target}
+    # Without the launcher's manifest above the crates, which inherits from the Codex workspace.
+    cp -R ragon-rs "$fixture/" || exit 1
+    rm "$fixture/ragon-rs/Cargo.toml" || exit 1
+    (cd "$fixture/ragon-rs/supervisor" &&
+        cargo build -j "${CARGO_BUILD_JOBS:-4}" --target-dir "$target" \
+            --bin ragon-supervisor --bin ragon-standin-engine) || exit 1
     export RAGON_SUPERVISOR_BIN=$target/debug/ragon-supervisor
 fi
 run_pytest 5 tests/test_messenger_bound_round_trip.py || exit 1
