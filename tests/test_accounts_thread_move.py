@@ -1896,6 +1896,35 @@ def test_a_restore_stops_when_a_database_changes_while_it_is_checked(tmp_path):
     assert not (tmp_path / "bk/restore-started").exists()
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6996: refused restore checkpoints a later WAL")
+def test_a_refused_restore_keeps_a_wal_written_after_staging(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    _wal(home)
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    stage = AccountsThreadMove._stage_restore
+    path = home / "state_5.sqlite"
+    wal = Path(f"{path}-wal")
+    kept = {}
+
+    def write_after_staging(*args):
+        final = stage(*args)
+        database_before = path.read_bytes()
+        _dies_after(path, LATER_EDIT, OWNER_SIGNAL)
+        assert wal.stat().st_size > 0
+        assert path.read_bytes() == database_before
+        kept.update(_store_bytes(home, root))
+        return final
+
+    with (
+        patch.object(AccountsThreadMove, "_stage_restore", side_effect=write_after_staging),
+        pytest.raises(AccountsError, match="changed while it was checked"),
+    ):
+        AccountsThreadMove.restore(record)
+    assert _store_bytes(home, root) == kept
+    assert not (tmp_path / "bk/restore-started").exists()
+
+
 def _link_out(top, name, outside):
     """Puts the named file of a home elsewhere, with a link in its place."""
     outside.mkdir()
