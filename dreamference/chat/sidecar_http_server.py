@@ -13,6 +13,7 @@ from dreamference.config.port_claim import PortClaim
 
 IPV6_MARK: Final[str] = ":"
 ADMISSION_SECONDS: Final[float] = 0.05
+MAX_REFUSALS: Final[int] = 48
 READ_SECONDS: Final[float] = 15.0
 # How long and how much of a refused body is read and dropped after the refusal is sent.
 DRAIN_SECONDS: Final[float] = 1.0
@@ -41,7 +42,7 @@ def discard_unread(connection: socket.socket, stream: BufferedIOBase) -> None:
 class SidecarHTTPServer(ThreadingHTTPServer):
     """Admit one request before creating a worker, reading a body or running inference."""
 
-    # Callers wait here while a refusal holds the accept thread.
+    # Connections waiting for the accept thread live in the socket backlog.
     request_queue_size = BACKLOG
 
     def __init__(
@@ -49,6 +50,7 @@ class SidecarHTTPServer(ThreadingHTTPServer):
     ) -> None:
         """Install the admission lock before binding the listener."""
         self._active = threading.Lock()
+        self._refusals = threading.BoundedSemaphore(MAX_REFUSALS)
         self._request = threading.local()
         # An IPv6 loopback literal needs an IPv6 listener; the default family is IPv4.
         if IPV6_MARK in address[0]:
@@ -72,21 +74,32 @@ class SidecarHTTPServer(ThreadingHTTPServer):
             raise
 
     def _refuse(self, request: socket.socket) -> None:
-        """Answer a refused connection, then read what it still sends before closing it.
-
-        Closing with the request unread resets the connection, and its client then loses the 503. So
-        every refusal is drained, on a short thread of its own, and the accept thread waits for none of
-        them. Each takes one send and one drain of `DRAIN_SECONDS` at most, and the accept thread spends
-        `ADMISSION_SECONDS` before each: that bounds how many are under way at once.
-
-        Args:
-            request: The refused client's socket.
-        """
+        """Start a bounded drain without waiting for another refusal to finish."""
+        if not self._refusals.acquire(blocking=False):
+            self._send_busy_now(request)
+            return
         try:
-            threading.Thread(target=self._drain_refusal, args=(request,), daemon=True).start()
-        except BaseException:
+            threading.Thread(target=self._finish_refusal, args=(request,), daemon=True).start()
+        except RuntimeError:
+            self._refusals.release()
+            self._send_busy_now(request)
+
+    def _finish_refusal(self, request: socket.socket) -> None:
+        try:
+            self._drain_refusal(request)
+        finally:
+            self._refusals.release()
+
+    def _send_busy_now(self, request: socket.socket) -> None:
+        """Try to send the refusal even when no drain worker is available."""
+        try:
+            request.setblocking(False)
+            with suppress(OSError):
+                request.sendall(BUSY)
+            with suppress(OSError):
+                request.recv(65536)
+        finally:
             self.shutdown_request(request)
-            raise
 
     def _drain_refusal(self, request: socket.socket) -> None:
         """Send the 503, drop the client's unread request within the limits, and close."""
