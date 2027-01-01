@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import sqlite3
@@ -14,7 +15,7 @@ import pytest
 
 from dreamference.accounts import AccountsAdmin, AccountsStore
 from dreamference.accounts.accounts_store import AccountsError
-from dreamference.accounts.accounts_thread_move import AccountsThreadMove
+from dreamference.accounts.accounts_thread_move import DATABASES, INDEX_FILES, AccountsThreadMove
 
 OWNER_SIGNAL = "01aaaaaa-0000-7000-8000-000000000001"
 THEIR_SIGNAL = "01aaaaaa-0000-7000-8000-000000000002"
@@ -425,7 +426,7 @@ KILLED_MOVE = """
 import argparse, os, sys
 from pathlib import Path
 from dreamference.accounts import AccountsAdmin, AccountsStore
-from dreamference.accounts.accounts_thread_move import AccountsThreadMove
+from dreamference.accounts.accounts_thread_move import DATABASES, INDEX_FILES, AccountsThreadMove
 
 def die(home, items):
     files = [home / rel for item in items.values() for rel in item["files"]]
@@ -1021,6 +1022,7 @@ def test_move_preserves_unicode_line_separators_in_index_files(tmp_path):
         assert all(json.loads(one)["session_id"] for one in lines)
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6295: a restore compares counts and rows, not files")
 def test_restore_accepts_legacy_unicode_index_counts(tmp_path):
     home, root = _home(tmp_path), tmp_path / "root"
     AccountsThreadMove.prepare_root(home, root, "7")
@@ -1041,9 +1043,11 @@ def test_restore_accepts_legacy_unicode_index_counts(tmp_path):
     before = legacy_lines(home, AccountsThreadMove.manifest(home))
     record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
     record["before"]["home"] = before
-    record.pop("afterContent", None)
     for key, top in (("home", home), ("root", root)):
         record["after"][key] = legacy_lines(top, record["after"][key])
+    without_proof = {key: value for key, value in record.items() if key != "afterContent"}
+    with pytest.raises(AccountsError, match="by hand"):
+        AccountsThreadMove.restore(without_proof)
     assert AccountsThreadMove.restore(record) == before
 
 
@@ -1216,3 +1220,135 @@ def test_a_manifest_without_the_archived_rollouts_can_still_be_undone(tmp_path, 
             }
     assert AccountsThreadMove.restore(record) == record["before"]["home"]
     assert AccountsThreadMove.manifest(root)["threads"] == []
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6295: a restore compares counts and rows, not files")
+def test_legacy_restore_preserves_recipient_edit(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    del record["afterContent"]
+    _edit_title(root, THEIR_SIGNAL)
+    before = AccountsThreadMove._restore_state(home, root)
+    with pytest.raises(AccountsError, match="backup"):
+        AccountsThreadMove.restore(record)
+    assert AccountsThreadMove._restore_state(home, root) == before
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6295: a restore compares counts and rows, not files")
+def test_stopped_restore_preserves_hidden_rowid(tmp_path):
+    home, store, _, _, restore = _killed_move(tmp_path, 1)
+    path = home / "thread_history_1.sqlite"
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        assert db.execute(
+            "UPDATE thread_items SET rowid=rowid+1000 WHERE thread_id=?", (OWNER_SIGNAL,)
+        ).rowcount
+    before = path.read_bytes()
+    assert _admin(store, restore) == 1
+    assert path.read_bytes() == before
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6295: a restore compares counts and rows, not files")
+def test_restore_recovers_hot_journal_of_retry(tmp_path):
+    home = _home(tmp_path)
+    path = home / "thread_history_1.sqlite"
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        db.executemany(
+            "INSERT INTO thread_items VALUES (?, ?, zeroblob(8192))",
+            [(THEIR_SIGNAL, str(i)) for i in range(80)],
+        )
+    store, move = _move_command(tmp_path, home)
+    manifest = tmp_path / "move.json"
+    before = AccountsThreadMove.manifest(home)
+    args = [*move, "--manifest", str(manifest), "--backup", str(tmp_path / "bk")]
+    killed = subprocess.run(
+        [sys.executable, "-c", KILLED_BETWEEN_DATABASES, str(tmp_path / "a.db"), "0", *args],
+        timeout=120,
+    )
+    assert killed.returncode == 9
+    transaction = """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute('PRAGMA cache_size=3')
+db.execute('PRAGMA secure_delete=ON')
+db.execute('DELETE FROM thread_items WHERE thread_id=?', (sys.argv[2],))
+os._exit(9)
+"""
+    assert (
+        subprocess.run(
+            [sys.executable, "-c", transaction, str(path), THEIR_SIGNAL], timeout=30
+        ).returncode
+        == 9
+    )
+    assert Path(str(path) + "-journal").read_bytes()[:8] == bytes.fromhex("d9d505f920a163d7")
+    assert _admin(store, ["user", "move-threads", "erin", "--restore", str(manifest)]) == 0
+    assert AccountsThreadMove.manifest(home) == before
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6295: a restore compares counts and rows, not files")
+def test_rows_only_stopped_manifest_explains_manual_recovery(tmp_path):
+    home, _, _, _, _ = _killed_move(tmp_path, 1)
+    manifest = tmp_path / "m1.json"
+    record = json.loads(manifest.read_text())
+    root = Path(record["root"])
+    # Rebuild the old on-disk record with the rows-only writer's algorithm.
+    parts = AccountsThreadMove._manifest_files(root)
+    for path in AccountsThreadMove._databases(root):
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            names = AccountsThreadMove._tables(db)
+            db.text_factory = bytes
+            tables = {}
+            for name in names:
+                rows = db.execute(f'SELECT * FROM "{name}"')
+                total = sum(
+                    int.from_bytes(hashlib.sha256(repr(row).encode()).digest(), "big")
+                    for row in rows
+                )
+                tables[name] = f"{total:x}"
+        parts[path.name] = hashlib.sha256(json.dumps(tables, sort_keys=True).encode()).hexdigest()
+
+    for name in DATABASES:
+        parts.setdefault(name, "")
+    parts.update({name: AccountsThreadMove._digest(root / name) for name, _ in INDEX_FILES})
+    record = {key: record[key] for key in ("before", "home", "root", "backup", "moved")}
+    record["rootContent"] = hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+    AccountsThreadMove.write_manifest(manifest, record)
+    before = AccountsThreadMove._restore_state(home, root)
+    with pytest.raises(AccountsError) as error:
+        AccountsThreadMove.restore(record, manifest)
+    assert all(
+        word in str(error.value) for word in (str(manifest), str(tmp_path / "b1"), "by hand")
+    )
+    assert AccountsThreadMove._restore_state(home, root) == before
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6295: a restore writes the live files in place")
+@pytest.mark.parametrize("later", [None, "title", "removed_again"])
+def test_retry_after_database_replacement_preserves_later_work(tmp_path, later):
+    home, root = _home(tmp_path), tmp_path / "root"
+    with contextlib.closing(sqlite3.connect(home / "state_5.sqlite")) as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    destination = root / "logs_2.sqlite"
+    replace = Path.replace
+
+    def stop_after_publish(source, target):
+        result = replace(source, target)
+        if target == destination:
+            raise OSError("stopped after rename")
+        return result
+
+    with patch.object(Path, "replace", stop_after_publish), pytest.raises(OSError, match="rename"):
+        AccountsThreadMove.restore(record)
+    if later is not None:
+        if later == "title":
+            _edit_title(home, OWNER_SIGNAL)
+        else:
+            next((home / "sessions").rglob(f"*{THEIR_SIGNAL}.jsonl")).unlink()
+        before = AccountsThreadMove._restore_state(home, root)
+        with pytest.raises(AccountsError, match="checkpoint"):
+            AccountsThreadMove.restore(record)
+        assert before == AccountsThreadMove._restore_state(home, root)
+    else:
+        assert AccountsThreadMove.restore(record) == record["before"]["home"]
