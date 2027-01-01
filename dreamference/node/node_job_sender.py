@@ -114,7 +114,10 @@ class NodeJobSender:
             c if (c.isascii() and c.isalnum()) or c in SLUG_SAFE_PUNCTUATION else "-"
             for c in raw_name
         )
-        return f"{name.strip('.-').lstrip('._-') or 'repo'}-{digest}"[:80]
+        name = name.strip(".-").lstrip("._-")
+        # A run of dots is not accepted by the node's repository name check.
+        name = ".".join(part for part in name.split(".") if part)
+        return f"{name or 'repo'}-{digest}"[:80]
 
     @classmethod
     def new_id(cls) -> str:

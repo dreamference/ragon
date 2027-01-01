@@ -47,6 +47,11 @@
       "slug": "b-d4f1d3334b"
     },
     {
+      "sender": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "path": "/srv/ragon-vectors/a...b",
+      "slug": "a.b-5945bcb6a4"
+    },
+    {
       "sender": "other-sender",
       "path": "/srv/ragon-vectors/demo",
       "slug": "demo-eafcc67d59"

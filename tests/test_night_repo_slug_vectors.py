@@ -37,7 +37,6 @@ def test_the_node_accepts_the_name_of_a_checkout_with_a_non_ascii_folder(folder)
     assert NodeJob.repo_path(slug).name == f"{slug}.git"
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError, reason="bug #7044: sender leaves consecutive dots")
 def test_the_node_accepts_a_checkout_name_with_consecutive_dots(tmp_path):
     checkout = tmp_path / "a...b"
     checkout.mkdir()

@@ -133,7 +133,10 @@ fn a_repository_is_named_as_the_python_sender_names_it() {
     let cases = vector["cases"].as_array().expect("cases");
     assert!(cases.len() >= 8);
     for case in cases {
-        assert_eq!(repo_slug(&text(case, "sender"), &text(case, "path")), text(case, "slug"), "{case}");
+        let slug = repo_slug(&text(case, "sender"), &text(case, "path"));
+        assert_eq!(slug, text(case, "slug"), "{case}");
+        let path = format!("/jobs/{slug}.git");
+        assert_eq!(ragon_supervisor::job_cli::job_repo_slug(&path), Some(slug.as_str()), "{case}");
     }
 }
 

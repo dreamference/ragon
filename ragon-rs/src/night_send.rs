@@ -166,7 +166,9 @@ pub fn repo_slug(sender_id: &str, real_path: &str) -> String {
     let name: String = last.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect();
     // The node takes ASCII names that begin with a letter or a digit (`jobs::is_slug`).
     let name = name.trim_matches(|c| c == '.' || c == '-').trim_start_matches(['.', '_', '-']);
-    let name = if name.is_empty() { "repo" } else { name };
+    // A run of dots is not accepted by the node's repository name check.
+    let name = name.split('.').filter(|part| !part.is_empty()).collect::<Vec<_>>().join(".");
+    let name = if name.is_empty() { "repo" } else { &name };
     format!("{name}-{}", &hex[..DIGEST_LEN]).chars().take(SLUG_MAX).collect()
 }
 
