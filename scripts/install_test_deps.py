@@ -94,10 +94,10 @@ def install_python(args: argparse.Namespace) -> bool:
 
 def npm_entry(node: Path) -> Path:
     """Find the npm implementation paired with the requested Node executable."""
-    command = node.parent / "npm"
-    if command.is_file():
-        return command.resolve()
-    return node.parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    cli = node.parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    if cli.is_file():
+        return cli
+    return (node.parent / "npm").resolve()
 
 
 def validate_npm_lock(project: Path) -> None:
