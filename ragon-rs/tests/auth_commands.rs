@@ -1808,7 +1808,10 @@ async fn pair_signal_remove_needs_accounts_enabled_again() {
     assert_eq!(asked(&stub, "DELETE /ragon/v1/bindings/b-signal"), 1);
 
     assert!(refused.contains("[accounts] enabled = true"), "missing accounts recovery instructions: {refused}");
-    assert!(refused.contains("sign in as ann and retry"), "{refused}");
+    assert!(
+        refused.contains("run `ragon-admin server start`, then sign in as ann and retry"),
+        "missing accounts restart before sign-in: {refused}"
+    );
 }
 
 #[cfg(target_os = "linux")]
