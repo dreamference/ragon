@@ -42,7 +42,7 @@ use crate::public::{RouteSecret, is_route_source, read_proxy_header};
 /// The file the node's client writes: the private key, then the chain.
 pub const SERVING: &str = "serving.pem";
 pub const STATE: &str = "state.json";
-const MAX_PEM: u64 = 256 * 1024;
+pub(crate) const MAX_PEM: u64 = 256 * 1024;
 const MAX_ANSWER: u64 = 1024;
 const MAX_TOKEN: usize = 128;
 const CHALLENGE_PREFIX: &str = "/.well-known/acme-challenge/";

@@ -10,7 +10,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, TryLockError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
-use crate::public_cert::{Stamp, stamp};
+use crate::public_cert::{MAX_PEM, Stamp, read_input, stamp};
 
 /// The node's certificate files, under the home directory (`model_gate_tls.py`'s `TLS_DIR`).
 pub const TLS_DIR: &str = ".local/share/dreamference/tls";
@@ -43,7 +43,7 @@ const BACKLOG: usize = 64;
 
 /// The server's TLS configuration from `dir`, or None when the node has no certificate there.
 pub fn load(dir: &Path) -> io::Result<Option<Arc<rustls::ServerConfig>>> {
-    Ok(load_with_leaf(dir)?.map(|(config, _)| config))
+    NodeCertificate::open(dir)?.map(serve_with).transpose()
 }
 
 /// Load the LAN listener and identify its advertised DNS names covered by the current leaf.
@@ -51,24 +51,17 @@ pub(crate) fn load_lan(
     dir: &Path,
     lan_names: &[String],
 ) -> io::Result<(Arc<rustls::ServerConfig>, Vec<String>)> {
-    use x509_parser::{extensions::GeneralName, prelude::{FromDer, X509Certificate}};
+    use x509_parser::prelude::{FromDer, X509Certificate};
 
-    let (config, leaf) = load_with_leaf(dir)?
+    let mut certificate = NodeCertificate::open(dir)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "certificate or key is missing"))?;
     let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
-    let (_, leaf) = X509Certificate::from_der(leaf.as_ref()).map_err(|_| invalid("invalid certificate"))?;
+    let pair = certificate.current();
+    let (_, leaf) = X509Certificate::from_der(&pair.cert[0]).map_err(|_| invalid("invalid certificate"))?;
     if !leaf.validity().is_valid() {
         return Err(invalid("certificate is expired or not yet valid"));
     }
-    let dns_names: Vec<_> = leaf.subject_alternative_name()
-        .map_err(|_| invalid("invalid certificate names"))?
-        .into_iter()
-        .flat_map(|san| &san.value.general_names)
-        .filter_map(|name| match name {
-            GeneralName::DNSName(name) => Some(*name),
-            _ => None,
-        })
-        .collect();
+    let dns_names = dns_names(&leaf)?;
     let mut covered: Vec<_> = lan_names.iter()
         .filter(|name| name.parse::<std::net::IpAddr>().is_err()
             && !name.eq_ignore_ascii_case("localhost")
@@ -81,97 +74,136 @@ pub(crate) fn load_lan(
     if dns_names.iter().any(|name| name.eq_ignore_ascii_case("localhost")) {
         covered.push("localhost".into());
     }
-    Ok((config, covered))
+    certificate.advertised = covered.clone();
+    Ok((serve_with(certificate)?, covered))
 }
 
-fn load_with_leaf(dir: &Path) -> io::Result<Option<(Arc<rustls::ServerConfig>, CertificateDer<'static>)>> {
-    if !dir.join(SERVER_CERT).is_file() || !dir.join(SERVER_KEY).is_file() {
-        return Ok(None);
-    }
-    let invalid = |err: &dyn std::fmt::Display| io::Error::new(io::ErrorKind::InvalidData, err.to_string());
-    let certificate = NodeCertificate::open(dir)?;
-    let leaf = certificate.current().cert[0].clone();
+fn dns_names<'a>(leaf: &'a x509_parser::certificate::X509Certificate<'_>) -> io::Result<Vec<&'a str>> {
+    use x509_parser::extensions::GeneralName;
+
+    Ok(leaf.subject_alternative_name()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid certificate names"))?
+        .into_iter()
+        .flat_map(|san| &san.value.general_names)
+        .filter_map(|name| match name {
+            GeneralName::DNSName(name) => Some(*name),
+            _ => None,
+        })
+        .collect())
+}
+
+fn serve_with(certificate: NodeCertificate) -> io::Result<Arc<rustls::ServerConfig>> {
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
-        .map_err(|err| invalid(&err))?
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(certificate));
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(Some((Arc::new(config), leaf)))
+    Ok(Arc::new(config))
 }
 
 /// The node's certificate, read again when a renewal or an enrollment replaced its files: a later
 /// handshake gets the new leaf, a connection already open keeps the one it started with.
 #[derive(Debug)]
 struct NodeCertificate {
-    dir: PathBuf,
-    served: Mutex<Served>,
+    /// The chain and the key. A link is followed once, at start; one that appears later is not.
+    files: [PathBuf; 2],
+    /// The DNS names the listener was announced with; a replacement must cover them all. Empty for
+    /// a listener that announces none.
+    advertised: Vec<String>,
+    /// What handshakes present. Held only to copy or to swap the pointer, never while reading.
+    pair: RwLock<Arc<rustls::sign::CertifiedKey>>,
+    /// Held by the one handshake that looks at the files; the others do not wait for it.
+    look: Mutex<Look>,
 }
 
 #[derive(Debug)]
-struct Served {
-    pair: Arc<rustls::sign::CertifiedKey>,
-    /// The versions of the certificate and the key `pair` was read from.
-    seen: Option<[Stamp; 2]>,
-    looked: Instant,
+struct Look {
+    /// The versions of the certificate and the key the served pair was read from.
+    seen: [Stamp; 2],
+    at: Instant,
 }
 
 impl NodeCertificate {
-    fn open(dir: &Path) -> io::Result<Self> {
-        // Stamped before it is read: a replacement in between is then seen as a change.
-        let seen = Self::stamps(dir);
-        let pair = Arc::new(Self::read(dir)?);
-        Ok(Self { dir: dir.to_owned(), served: Mutex::new(Served { pair, seen, looked: Instant::now() }) })
+    /// None when the certificate or the key is missing.
+    fn open(dir: &Path) -> io::Result<Option<Self>> {
+        let [cert, key] = [SERVER_CERT, SERVER_KEY].map(|name| dir.join(name));
+        if !cert.is_file() || !key.is_file() {
+            return Ok(None);
+        }
+        let files = [cert.canonicalize()?, key.canonicalize()?];
+        let (pair, seen) = Self::read(&files)?;
+        Ok(Some(Self {
+            files,
+            advertised: Vec::new(),
+            pair: RwLock::new(Arc::new(pair)),
+            look: Mutex::new(Look { seen, at: Instant::now() }),
+        }))
     }
 
-    fn stamps(dir: &Path) -> Option<[Stamp; 2]> {
-        let of = |name| std::fs::metadata(dir.join(name)).and_then(|meta| stamp(&meta)).ok();
-        Some([of(SERVER_CERT)?, of(SERVER_KEY)?])
-    }
-
-    /// The chain and its key; an error when one is unreadable or the key is not the leaf's.
-    fn read(dir: &Path) -> io::Result<rustls::sign::CertifiedKey> {
+    /// The chain and its key with the versions of the two files they came from. An error when one
+    /// is not a regular file, is past the size limit or unreadable, or the key is not the leaf's.
+    fn read(files: &[PathBuf; 2]) -> io::Result<(rustls::sign::CertifiedKey, [Stamp; 2])> {
         let invalid = |err: &dyn std::fmt::Display| io::Error::new(io::ErrorKind::InvalidData, err.to_string());
-        let chain = CertificateDer::pem_file_iter(dir.join(SERVER_CERT))
-            .map_err(|err| invalid(&err))?
+        let (cert, cert_meta) = read_input(&files[0], false, MAX_PEM)?;
+        let (key, key_meta) = read_input(&files[1], false, MAX_PEM)?;
+        let chain = CertificateDer::pem_slice_iter(&cert)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|err| invalid(&err))?;
         if chain.is_empty() {
             return Err(invalid(&"empty certificate chain"));
         }
-        let key = PrivateKeyDer::from_pem_file(dir.join(SERVER_KEY)).map_err(|err| invalid(&err))?;
-        rustls::sign::CertifiedKey::from_der(chain, key, &rustls::crypto::aws_lc_rs::default_provider())
-            .map_err(|err| invalid(&err))
+        let key = PrivateKeyDer::from_pem_slice(&key).map_err(|err| invalid(&err))?;
+        let pair = rustls::sign::CertifiedKey::from_der(chain, key, &rustls::crypto::aws_lc_rs::default_provider())
+            .map_err(|err| invalid(&err))?;
+        Ok((pair, [stamp(&cert_meta)?, stamp(&key_meta)?]))
+    }
+
+    /// Whether the files are other ones than `seen`; not while one of them is missing.
+    fn changed(&self, seen: &[Stamp; 2]) -> bool {
+        let now = |file: &PathBuf| std::fs::symlink_metadata(file).and_then(|meta| stamp(&meta)).ok();
+        matches!((now(&self.files[0]), now(&self.files[1])), (Some(cert), Some(key)) if [cert, key] != *seen)
+    }
+
+    /// Whether a replacement may be served: a leaf within its dates that covers every advertised name.
+    fn usable(&self, pair: &rustls::sign::CertifiedKey) -> bool {
+        use x509_parser::prelude::{FromDer, X509Certificate};
+
+        X509Certificate::from_der(&pair.cert[0]).is_ok_and(|(_, leaf)| {
+            leaf.validity().is_valid()
+                && (self.advertised.is_empty()
+                    || dns_names(&leaf).is_ok_and(|dns_names| {
+                        self.advertised.iter().all(|name| dns_names.iter().any(|dns| dns.eq_ignore_ascii_case(name)))
+                    }))
+        })
     }
 
     /// The pair to serve now. The key and the certificate are two files, so a look between their
-    /// two renames finds a pair that does not match: it, like a leaf outside its dates, is left
-    /// alone, the old pair stays and the next look tries again.
+    /// two renames finds a pair that does not match: it, like one that is not [`Self::usable`], is
+    /// left alone, the old pair stays and the next look tries again.
     fn current(&self) -> Arc<rustls::sign::CertifiedKey> {
         self.current_with(Self::read)
     }
 
     fn current_with(
         &self,
-        read: impl FnOnce(&Path) -> io::Result<rustls::sign::CertifiedKey>,
+        read: impl FnOnce(&[PathBuf; 2]) -> io::Result<(rustls::sign::CertifiedKey, [Stamp; 2])>,
     ) -> Arc<rustls::sign::CertifiedKey> {
-        use x509_parser::prelude::{FromDer, X509Certificate};
-
-        let mut served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
-        if served.looked.elapsed() >= CERTIFICATE_LOOK {
-            served.looked = Instant::now();
-            let seen = Self::stamps(&self.dir);
-            if seen.is_some() && seen != served.seen {
-                let valid = |pair: &rustls::sign::CertifiedKey| {
-                    X509Certificate::from_der(&pair.cert[0]).is_ok_and(|(_, leaf)| leaf.validity().is_valid())
-                };
-                if let Some(pair) = read(&self.dir).ok().filter(valid) {
-                    served.pair = Arc::new(pair);
-                    served.seen = seen;
-                }
+        let look = match self.look.try_lock() {
+            Ok(look) => Some(look),
+            Err(TryLockError::Poisoned(look)) => Some(look.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if let Some(mut look) = look.filter(|look| look.at.elapsed() >= CERTIFICATE_LOOK) {
+            if self.changed(&look.seen)
+                && let Some((pair, seen)) = read(&self.files).ok().filter(|(pair, _)| self.usable(pair))
+            {
+                *self.pair.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(pair);
+                look.seen = seen;
             }
+            look.at = Instant::now();
         }
-        served.pair.clone()
+        self.pair.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -521,10 +553,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5807: a look at the replaced files holds up or breaks the working listener"]
     fn the_old_leaf_is_served_while_another_handshake_reads_the_new_files() {
         let (fixture, old) = node_folder();
-        let certificate = Arc::new(NodeCertificate::open(fixture.path()).unwrap());
+        let certificate = Arc::new(NodeCertificate::open(fixture.path()).unwrap().unwrap());
         let names = ["first.local".to_owned(), "second.local".to_owned()];
         assert!(crate::node_tls::ensure(fixture.path(), "first", &names).unwrap());
         let new = CertificateDer::from_pem_file(fixture.path().join(SERVER_CERT)).unwrap();
@@ -550,12 +581,11 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #5807: a look at the replaced files holds up or breaks the working listener"]
     fn a_pipe_or_a_link_in_place_of_the_leaf_keeps_the_old_leaf() {
         use std::os::unix::ffi::OsStrExt;
 
         let (fixture, old) = node_folder();
-        let certificate = Arc::new(NodeCertificate::open(fixture.path()).unwrap());
+        let certificate = Arc::new(NodeCertificate::open(fixture.path()).unwrap().unwrap());
         let cert = fixture.path().join(SERVER_CERT);
         let pipe = std::ffi::CString::new(cert.as_os_str().as_bytes()).unwrap();
         std::fs::remove_file(&cert).unwrap();
@@ -584,11 +614,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5807: a look at the replaced files holds up or breaks the working listener"]
     fn files_past_the_size_limit_keep_the_old_leaf() {
         for name in [SERVER_CERT, SERVER_KEY] {
             let (fixture, old) = node_folder();
-            let certificate = Arc::new(NodeCertificate::open(fixture.path()).unwrap());
+            let certificate = Arc::new(NodeCertificate::open(fixture.path()).unwrap().unwrap());
             let names = ["first.local".to_owned(), "second.local".to_owned()];
             assert!(crate::node_tls::ensure(fixture.path(), "first", &names).unwrap());
             let good = std::fs::read(fixture.path().join(name)).unwrap();
@@ -604,13 +633,12 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #5807: a look at the replaced files holds up or breaks the working listener"]
     async fn a_replaced_leaf_without_the_advertised_names_is_not_taken() {
         let (fixture, old) = node_folder();
         let dir = fixture.path();
         let (config, covered) = load_lan(dir, &["first.local".to_owned()]).unwrap();
         assert!(covered.contains(&"first.local".to_owned()));
-        let generic = NodeCertificate::open(dir).unwrap();
+        let generic = NodeCertificate::open(dir).unwrap().unwrap();
         let tcp = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = tcp.local_addr().unwrap();
         let mut listener = SniffingListener::with_lan_policy(tcp, config, true).unwrap();

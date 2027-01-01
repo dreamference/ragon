@@ -13,8 +13,12 @@ head="$(git rev-parse HEAD 2>/dev/null || echo "${RAGON_RUN_HEAD:-unknown}")"
 result=PASS
 log="$(cargo test --lib --test public_wiring -- leaf 2>&1)" || result=FAIL
 printf '%s\n' "$log" | tail -n 40
-# By name, so a test that is gone or renamed cannot pass unnoticed. The second is the public page's.
+# By name, so a test that is gone or renamed cannot pass unnoticed. The last is the public page's.
 for name in tls::tests::lan_listener_uses_replaced_leaf_on_later_handshake \
+    tls::tests::the_old_leaf_is_served_while_another_handshake_reads_the_new_files \
+    tls::tests::a_pipe_or_a_link_in_place_of_the_leaf_keeps_the_old_leaf \
+    tls::tests::files_past_the_size_limit_keep_the_old_leaf \
+    tls::tests::a_replaced_leaf_without_the_advertised_names_is_not_taken \
     running_page_presents_the_renewed_leaf_without_restarting; do
     case "$log" in *"test $name ... ok"*) ;; *) echo "not green: $name"; result=FAIL ;; esac
 done
