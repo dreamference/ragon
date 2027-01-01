@@ -351,6 +351,105 @@ fn rotation_archive_rename_failure_keeps_previous_log() {
     );
 }
 
+/// Rotates `live` in `dir`, which has an `engine.1.log`, while no archive can be moved: the live log gets
+/// its new name and the archive of the previous one stays pending.
+fn stage_and_interrupt(dir: &std::path::Path, live: &[u8]) {
+    use std::fs;
+
+    let archive = |number| dir.join(format!("engine.{number}.log.gz"));
+    for number in 2..=4 {
+        fs::create_dir(archive(number)).unwrap();
+        fs::write(archive(number).join("keep"), b"obstacle").unwrap();
+    }
+    fs::write(dir.join("engine.log"), live).unwrap();
+    let mut sink = FileSink::new(dir, "engine", Rotation { max_bytes: 8, ..Rotation::default() });
+    assert!(sink.write(Level::Info, "next", 1_000));
+    assert_eq!(fs::read(dir.join("engine.1.log")).unwrap(), live);
+    assert!(dir.join("engine.rotation.pending").exists());
+    for number in 2..=4 {
+        fs::remove_dir_all(archive(number)).unwrap();
+    }
+}
+
+/// The live log was renamed and the archive of the one before was not put in place yet: that archive is the
+/// only copy of its generation, also when the next one begins with the same bytes (tracker #6601).
+#[test]
+fn a_pending_generation_is_kept_when_the_next_one_begins_with_its_bytes() {
+    use std::{fs, io::{Read, Write}};
+
+    let previous = b"same line\n";
+    for live in [&b"same line\nmore\n"[..], previous] {
+        // An archive that names no source, as an older version writes it, is a generation too.
+        for named in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let pending = dir.path().join("engine.rotation.pending");
+            fs::write(dir.path().join("engine.1.log"), previous).unwrap();
+            stage_and_interrupt(dir.path(), live);
+            if !named {
+                let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                out.write_all(previous).unwrap();
+                fs::write(&pending, out.finish().unwrap()).unwrap();
+            }
+            let mut peer = FileSink::new(dir.path(), "engine", Rotation { max_bytes: 1_000, ..Rotation::default() });
+            assert!(peer.write(Level::Info, "peer", 2_000));
+            let mut kept = Vec::new();
+            flate2::read::GzDecoder::new(fs::File::open(dir.path().join("engine.2.log.gz")).expect("the generation is kept"))
+                .read_to_end(&mut kept)
+                .unwrap();
+            assert_eq!(kept, previous);
+            assert_eq!(fs::read(dir.path().join("engine.1.log")).unwrap(), live);
+            assert!(!pending.exists());
+        }
+    }
+}
+
+/// The archive names the file it was made of in the gzip header, as the Python writer does (tracker #6601).
+#[cfg(unix)]
+#[test]
+fn a_pending_archive_names_its_source() {
+    use std::{fs, os::unix::fs::MetadataExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let previous = dir.path().join("engine.1.log");
+    fs::write(&previous, b"previous\n").unwrap();
+    let source = fs::metadata(&previous).unwrap().ino();
+    stage_and_interrupt(dir.path(), b"over the limit\n");
+    let head = fs::read(dir.path().join("engine.rotation.pending")).unwrap();
+    assert_eq!(head[3], 8, "only the name is in the header");
+    assert!(head[10..].starts_with(format!("source-{source}\0").as_bytes()));
+}
+
+/// A staged copy that cannot be removed is a quiet delay only where Windows refuses it; any other error is
+/// counted (tracker #6601).
+#[cfg(unix)]
+#[test]
+fn a_pending_copy_that_cannot_be_removed_is_an_error() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    // SAFETY: geteuid has no arguments and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root may remove it
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let previous = dir.path().join("engine.1.log");
+    let pending = dir.path().join("engine.rotation.pending");
+    let mut sink = FileSink::new(dir.path(), "engine", Rotation::default());
+    assert!(sink.write(Level::Info, "first", 1_000));
+    fs::write(&previous, b"previous\n").unwrap();
+    fs::hard_link(&previous, other.path().join("engine.1.log")).unwrap();
+    stage_and_interrupt(other.path(), b"over the limit\n");
+    fs::rename(other.path().join("engine.rotation.pending"), &pending).unwrap();
+    fs::write(dir.path().join("engine.lock"), b"").unwrap();
+
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    let written = sink.write(Level::Info, "second", 2_000);
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!written);
+    assert!(pending.exists());
+    assert_eq!(fs::read(&previous).unwrap(), b"previous\n");
+}
+
 /// A rotation that got as far as the compressed copy leaves a pending archive and the previous log beside
 /// it. The next writer does not count that copy as a generation (tracker #6601).
 #[test]
@@ -372,7 +471,11 @@ fn a_pending_copy_of_the_previous_log_is_not_a_generation() {
         };
         fs::write(path("log"), live).unwrap();
         fs::write(path("1.log"), "previous\n").unwrap();
-        fs::write(path("rotation.pending"), gz(b"previous\n")).unwrap();
+        // Staged by a real rotation of the same file in another folder, so that it names its source.
+        let other = tempfile::tempdir_in(dir.path()).unwrap();
+        fs::hard_link(path("1.log"), other.path().join("engine.1.log")).unwrap();
+        stage_and_interrupt(other.path(), b"another log over the limit\n");
+        fs::rename(other.path().join("engine.rotation.pending"), path("rotation.pending")).unwrap();
         for (number, old) in [(2, "second\n"), (3, "third\n"), (4, "fourth\n")] {
             fs::write(path(&format!("{number}.log.gz")), gz(old.as_bytes())).unwrap();
         }

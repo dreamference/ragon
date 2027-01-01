@@ -768,6 +768,96 @@ def test_a_staged_archive_that_stays_behind_is_not_a_generation(tmp_path, monkey
     assert not pending.exists()
 
 
+def _stage_and_interrupt(folder, live):
+    """Rotate `live` while no archive can be moved: the archive of the previous log stays pending."""
+    obstacles = [folder / f"held.{number}.log.gz" for number in range(2, 5)]
+    for obstacle in obstacles:
+        obstacle.mkdir()
+        (obstacle / "keep").write_bytes(b"obstacle")
+    (folder / "held.log").write_bytes(live)
+    sink = LogFileSink(folder, "held", max_bytes=8, clock=lambda: EPOCH)
+    assert sink.rotate() is False
+    sink.close()
+    assert (folder / "held.1.log").read_bytes() == live
+    assert (folder / "held.rotation.pending").exists()
+    for obstacle in obstacles:
+        (obstacle / "keep").unlink()
+        obstacle.rmdir()
+
+
+@pytest.mark.parametrize("live", [b"same line\nmore\n", b"same line\n"], ids=["prefix", "equal"])
+@pytest.mark.parametrize("named", [True, False], ids=["named", "older-version"])
+def test_a_pending_generation_is_kept_when_the_next_one_begins_with_its_bytes(
+    tmp_path, live, named
+):
+    """Tracker #6601: after the live rename the pending archive is the only copy of its generation."""
+    previous, pending = tmp_path / "held.1.log", tmp_path / "held.rotation.pending"
+    previous.write_bytes(b"same line\n")
+    _stage_and_interrupt(tmp_path, live)
+    if not named:
+        pending.write_bytes(gzip.compress(b"same line\n"))
+    peer = LogFileSink(tmp_path, "held", max_bytes=1, clock=lambda: EPOCH)
+    peer.write("peer")
+    peer.close()
+    assert gzip.decompress((tmp_path / "held.2.log.gz").read_bytes()) == b"same line\n"
+    assert previous.read_bytes() == live
+    assert not pending.exists()
+
+
+def test_a_pending_archive_names_its_source_as_the_rust_writer_does(tmp_path):
+    """Tracker #6601: the gzip header names the file the archive was made of; both writers read it."""
+    previous, pending = tmp_path / "held.1.log", tmp_path / "held.rotation.pending"
+    previous.write_bytes(b"previous\n")
+    source = b"source-%d\0" % previous.stat().st_ino
+    _stage_and_interrupt(tmp_path, b"over the limit\n")
+    head = pending.read_bytes()
+    assert head[3] == 8  # only the name is in the header
+    assert head[10:].startswith(source)
+
+    # The Rust writer's header has no time and another system byte.
+    kept = b"source-%d\0" % previous.stat().st_ino
+    body = gzip.compress(b"over the limit\n", mtime=0)[10:]
+    pending.write_bytes(b"\x1f\x8b\x08\x08\0\0\0\0\0\xff" + kept + body)
+    sink = LogFileSink(tmp_path, "held", max_bytes=1000, clock=lambda: EPOCH)
+    sink.rotate()
+    sink.close()
+    assert not pending.exists()
+    assert not (tmp_path / "held.2.log.gz").exists()
+    assert previous.read_bytes() == b"over the limit\n"
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EIO])
+def test_a_pending_copy_that_cannot_be_removed_is_a_delay_only_when_refused(
+    tmp_path, monkeypatch, code
+):
+    """Tracker #6601: an error that no other handle causes is not a quiet delay."""
+    folder = tmp_path / "other"
+    folder.mkdir()
+    previous, pending = tmp_path / "held.1.log", tmp_path / "held.rotation.pending"
+    previous.write_bytes(b"previous\n")
+    os.link(previous, folder / "held.1.log")
+    _stage_and_interrupt(folder, b"over the limit\n")
+    (folder / "held.rotation.pending").replace(pending)
+    (tmp_path / "held.log").write_bytes(b"over the limit\n")
+    real_unlink = Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if self == pending:
+            raise OSError(code, "unlink")  # a PermissionError for EACCES
+        return real_unlink(self, missing_ok=missing_ok)
+
+    sink = LogFileSink(tmp_path, "held", max_bytes=8, clock=lambda: EPOCH)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    if code == errno.EACCES:
+        assert sink.rotate() is False
+    else:
+        with pytest.raises(OSError, match="unlink"):
+            sink.rotate()
+    sink.close()
+    assert pending.exists()
+    assert previous.read_bytes() == b"previous\n"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="only Windows keeps a file in place for a reader")
 @pytest.mark.parametrize("during", [False, True], ids=["before", "during"])
 def test_on_windows_a_reader_never_makes_the_previous_log_compressed_for_nothing(
