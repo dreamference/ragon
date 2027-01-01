@@ -3037,10 +3037,7 @@ test("admin_mode_labels_fit_in_german_and_russian", async () => {
       await page.close();
     }
   }
-  const checkLines = () => assert.deepEqual(wrapped, [], "translated mode labels broken across lines");
-  // Strict expected failure for bug #5910. The red proof runs the bare assertion.
-  if (process.env.RAGON_SHOW_5910_FAILURE) checkLines();
-  else assert.throws(checkLines, { message: /translated mode labels broken across lines/ });
+  assert.deepEqual(wrapped, [], "translated mode labels broken across lines");
 });
 
 test("Usage export downloads the report the page shows (tracker 714)", async () => {

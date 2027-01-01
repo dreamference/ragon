@@ -87,6 +87,8 @@
 :is(.admin-shell, .admin-dialog) input[type="checkbox"] { accent-color: var(--accent-text); }
 .admin-shell li > button { margin: 2px 0; margin-inline-start: 4px; }
 .admin-shell button, .admin-dialog button { white-space: normal; overflow-wrap: anywhere; }
+.admin-shell > aside > .views { flex-wrap: wrap; }
+.admin-shell > aside > .views > button { flex-basis: auto; overflow-wrap: normal; }
 .admin-shell a, .admin-dialog a { color: var(--accent-text); }
 .admin-shell :is(ul, ol) { padding: 0; list-style: none; }
 .admin-shell li, .admin-labs .admin-field { padding: 10px 14px; }
