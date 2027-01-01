@@ -507,6 +507,22 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
   assert.equal(shown(await push({ ...event, host: null, kind: "turn" }))[0][1], "A turn finished.");
   assert.equal(shown(await push(event, [["https://h/phone", "hidden"]])).length, 1);
   assert.equal(shown(await push(event, [["https://h/phone", "visible"]])).length, 0, "someone is looking at the page");
+  async function visible_page_on_other_host_preserves_push() {
+    const browser = on({ node: { linked: new Set(["h2"]) } });
+    const other = await page({ browser, hash: "#host=h2&thread=t2" });
+    await flush(); await flush();
+    assert.ok(other.socket.sent.some((frame) => frame.message?.type === "work/start" && frame.message.host === "h2"));
+    const windows = [["https://h/phone#host=h2&thread=t2", "visible"]];
+    assert.equal(shown(await push(event, windows)).length, 1, "an unrelated phone page cannot handle this push");
+  }
+  if (process.env.RAGON_TEST_SHOW_FAILURE === "6084") {
+    await visible_page_on_other_host_preserves_push();
+  } else {
+    // Strict expected failure for bug #6084. Other failures and an unexpected pass fail the file.
+    await assert.rejects(visible_page_on_other_host_preserves_push, {
+      code: "ERR_ASSERTION", actual: 0, expected: 1, message: /^an unrelated phone page cannot handle this push/,
+    });
+  }
   for (const node of [[401, {}], [403, {}], [404, {}], [200, { allowed: false }], [200, {}]]) {
     assert.equal(shown(await push(event, [], node)).length, 0, "refused: " + JSON.stringify(node));
   }
