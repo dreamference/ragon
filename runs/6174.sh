@@ -19,4 +19,10 @@ exec "$(dirname "$0")/advisor-crate.sh" 6174 \
     a_ledger_entry_names_its_files_whole \
     a_name_that_git_escapes_is_read_as_it_is_and_as_it_is_spelled \
     a_text_names_a_path_only_as_a_whole \
-    a_path_is_compared_as_git_names_it
+    a_path_is_compared_as_git_names_it \
+    a_finding_keeps_its_literal_repository_prefix \
+    a_displayed_patch_directive_names_the_entire_field \
+    a_dotted_prior_advice_path_identifies_the_file \
+    an_ambiguous_clipped_rename_names_only_its_two_files \
+    an_omitted_step_cannot_supply_a_word_of_the_stop_question \
+    clipped_prior_advice_cannot_supply_a_word_of_the_stuck_question

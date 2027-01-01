@@ -748,6 +748,81 @@ fn a_revise_that_asks_for_unrelated_work_is_dropped() {
     assert_eq!(hook(&b, Event::Stop, &turn_lines(), false), None);
 }
 
+#[test]
+fn a_finding_keeps_its_literal_repository_prefix() {
+    assert_eq!(finding_on("a/parser.py", "src/cli.py", "Files changed (git status):\n-  M parser.py", false), None);
+    assert!(finding_on("a/parser.py", "src/cli.py", "-  M a/parser.py", false).is_some());
+}
+
+#[test]
+fn a_displayed_patch_directive_names_the_entire_field() {
+    assert_eq!(finding_on("notes.txt", "my notes.txt", "", true), None);
+    assert!(finding_on("my notes.txt", "my notes.txt", "", true).is_some());
+}
+
+#[test]
+fn a_dotted_prior_advice_path_identifies_the_file() {
+    let first = ADVICE.replace("return early when the input is empty", "read src/./limits.py");
+    let stub = Stub::start(Mode::Normal, vec![first, ADVICE.replace("src/parser.py", "src/limits.py")]);
+    let mut b = session_box(&stub);
+    ample_limits(&mut b);
+    assert!(stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false)).contains("src/./limits.py"));
+    let second = hook(&b, Event::PostToolUse, &failing_rollout(4), false);
+    assert!(packets(&stub)[1].1.contains("src/./limits.py"));
+    assert!(stuck_ok(&second).contains("src/limits.py:12"));
+}
+
+#[test]
+fn an_ambiguous_clipped_rename_names_only_its_two_files() {
+    let names = ["old", "name.rs b/new.rs", "old b/name.rs", "new.rs"];
+    let findings: Vec<_> = names.iter().map(|name| json!({"file": name, "line": 12, "text": "wrong"})).collect();
+    let stub = Stub::start(Mode::Normal, vec![json!({"verdict": "revise", "next_step": "", "findings": findings}).to_string()]);
+    let mut b = session_box(&stub);
+    ample_limits(&mut b);
+    git(&b.dir, &["init", "--quiet"]);
+    std::fs::create_dir(b.dir.join("old b")).unwrap();
+    for file in ["a.txt", "old b/name.rs", "z.txt"] {
+        std::fs::write(b.dir.join(file), file).unwrap();
+    }
+    git(&b.dir, &["add", "--", "a.txt", "old b/name.rs", "z.txt"]);
+    git(&b.dir, &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "base"]);
+    git(&b.dir, &["mv", "old b/name.rs", "new.rs"]);
+    for name in ["a.txt", "z.txt"] {
+        std::fs::write(b.dir.join(name), "changed line\n".repeat(2_000)).unwrap();
+    }
+    let reply = hook(&b, Event::Stop, &turn_lines(), false).expect("the real names were in the diff");
+    assert!(!packets(&stub)[0].1.contains("rename from"), "the rename is in the cut middle");
+    for name in &names[2..] { assert!(reply.contains(&format!("{name}:12")), "{reply}"); }
+    for name in &names[..2] { assert!(!reply.contains(&format!("{name}:12")), "{reply}"); }
+}
+
+#[test]
+fn an_omitted_step_cannot_supply_a_word_of_the_stop_question() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.replace("src/parser.py", "line")]);
+    let mut b = session_box(&stub);
+    b.env.short_context = true;
+    let mut lines = turn_lines();
+    lines.splice(1..1, [assistant("inspect line"), assistant("after that")]);
+    let reply = hook(&b, Event::Stop, &lines, false);
+    let sent = &packets(&stub)[0].1;
+    assert!(!sent.contains("inspect line") && sent.contains("file and line"));
+    assert_eq!(reply, None);
+}
+
+#[test]
+fn clipped_prior_advice_cannot_supply_a_word_of_the_stuck_question() {
+    let prior = format!("{} check command {}", "x".repeat(400), "y".repeat(400));
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.replace("return early when the input is empty", &prior), ADVICE.replace("src/parser.py", "command")]);
+    let mut b = session_box(&stub);
+    ample_limits(&mut b);
+    b.env.short_context = true;
+    assert!(stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false)).contains("check command"));
+    let second = hook(&b, Event::PostToolUse, &failing_rollout(4), false);
+    let sent = &packets(&stub)[1].1;
+    assert!(sent.contains("the command") && !sent.contains("check command"));
+    assert_eq!(second, None);
+}
+
 /// What the coder is told when the advisor finds something in `file`, after a turn that changed `patched`.
 fn finding_on(file: &str, patched: &str, ledger: &str, short: bool) -> Option<String> {
     let answer = json!({"verdict": "revise", "next_step": "", "findings": [{"file": file, "line": 12, "text": "wrong"}]});
