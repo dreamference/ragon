@@ -558,7 +558,16 @@ pub(crate) async fn meet(codex_home: &Path, gate: &str, info: &Info, presented: 
                 let cluster = cluster_of(codex_home, gate, info, presented).await;
                 Err(pin::Replaced { cluster, ..replaced(host, info, former, presented) }.into())
             }
-            Some(pin::Outcome::Known(path) | pin::Outcome::Pinned(path)) => Ok(Some(path)),
+            Some(pin::Outcome::Known(path)) => {
+                let bytes = pin::read_file(&path).map_err(anyhow::Error::msg)?.context("The pinned authority disappeared. Try again.")?;
+                if !pin::same(&String::from_utf8_lossy(&bytes), presented) {
+                    let door = Door { gate: gate.into(), info: info.clone(), presented: presented.into() };
+                    door.confirm_renewal(codex_home).await?;
+                }
+                pin::refresh_known(codex_home, &info.node_id, &path, presented)?;
+                Ok(Some(path))
+            }
+            Some(pin::Outcome::Pinned(path)) => Ok(Some(path)),
             None => Ok(None),
         };
     }
@@ -635,7 +644,7 @@ fn is_question(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> a
         return Ok(false);
     }
     match pin::held(codex_home, &info.node_id)? {
-        Some(held) => Ok(!pin::same(&held, presented)),
+        Some(held) => Ok(!pin::same_authority(&held, presented)),
         None => {
             let host = node_label(gate);
             Ok(pin::replaces(codex_home, pin::trusted_at(codex_home, &host)?.as_deref(), &info.node_id, presented)? && !pin::is_known_at(codex_home, &host, presented)?)
@@ -703,6 +712,16 @@ impl Door {
         Trust { pem: authority.as_bytes().to_vec(), node: Some(self.info.node_id.clone()), at_door, system: false, any_name: false }
     }
 
+    async fn confirm_renewal(&self, home: &Path) -> anyhow::Result<()> {
+        let client = self.client(home, Duration::from_secs(5))?;
+        let verified = fetch_info(&client, &self.gate).await.context("The primary could not prove the renewed authority.")?;
+        let shown = fetch(&client, &format!("{}/ragon/v1/ca.pem", self.gate)).await;
+        anyhow::ensure!(verified.node_id == self.info.node_id && verified.primary_id == self.info.primary_id
+            && shown.is_some_and(|pem| pin::same(&pem, &self.presented)),
+            "The primary changed its identity during the connection. Try again.");
+        Ok(())
+    }
+
     /// Whether this is the machine it says it is, by the pin held for that one, which is returned;
     /// `Some(None)` when none is held (first contact), `None` when it does not prove it, or when it took
     /// the place of another primary at its name ([`pin::replaces`]). A pin that is
@@ -717,12 +736,21 @@ impl Door {
             return Ok(None);
         }
         let Some(held) = pin::held(codex_home, &self.info.node_id)? else { return Ok(Some(None)) };
+        if !pin::same(&held, &self.presented) && pin::same_authority(&held, &self.presented) {
+            self.confirm_renewal(codex_home).await?;
+            return Ok(Some(Some(held)));
+        }
         let proven = pin::same(&held, &self.presented) || self.vouched_by(&held).await;
         Ok(proven.then_some(Some(held)))
     }
 
     /// Keeps the authority of this door, proven by the pin `held`, beside that pin. Returns its file.
     fn keep(&self, codex_home: &Path, held: &str) -> anyhow::Result<PathBuf> {
+        if !pin::same(held, &self.presented) && pin::same_authority(held, &self.presented) {
+            let file = pin::path(codex_home, &self.info.node_id);
+            pin::refresh_known(codex_home, &self.info.node_id, &file, &self.presented)?;
+            return Ok(file);
+        }
         let (path, news) = pin::keep_door(codex_home, &node_label(&self.gate), &self.info.node_id, held, &self.presented)?;
         if news && !pin::same(held, &self.presented) {
             // Under a name of its own: the copy of the pin in that store stays too.
@@ -852,7 +880,8 @@ pub(crate) async fn door_gate(host: &str, codex_home: &Path, node_id: &str, node
     match held {
         Some(held) => {
             door.keep(codex_home, &held)?;
-            door.keep_machine(codex_home, &held).await?;
+            let current = pin::held(codex_home, &door.info.node_id)?.unwrap_or(held);
+            door.keep_machine(codex_home, &current).await?;
         }
         // Not confirmed yet: only this process trusts it, for public pages.
         None => drop(meet(codex_home, &door.gate, &door.info, &door.presented, false).await?),

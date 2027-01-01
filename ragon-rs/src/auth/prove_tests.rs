@@ -96,6 +96,7 @@ fn only_a_door_that_the_machine_vouches_for_joins_the_two_authorities() {
 fn candidate(gate: &str, authority: &Authority, machine: &Authority, attested: bool) -> Candidate {
     Candidate {
         overlay: crate::proxy::is_overlay_host(gate),
+        renewed: None,
         gate: gate.into(), client: Client::new(), info: info(), authority: authority.pem.clone(), machine: machine.pem.clone(),
         attested_machine: attested.then(|| machine.pem.clone()),
     }

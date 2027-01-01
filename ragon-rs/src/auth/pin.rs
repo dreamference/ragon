@@ -95,8 +95,11 @@ pub fn check_or_pin(codex_home: &Path, node_id: &str, presented: &str) -> anyhow
     storable(node_id, presented)?;
     let target = path(codex_home, node_id);
     let _lock = lock_pins(&target)?;
-    match held_matches(&target, presented)? {
-        Some(true) => Ok(Outcome::Known(target)),
+    match held_authority_matches(&target, presented)? {
+        Some(true) => {
+            renew_pin_locked(codex_home, &target, node_id, presented)?;
+            Ok(Outcome::Known(target))
+        }
         Some(false) => Ok(Outcome::Changed),
         None => {
             // What was proven by a pin now gone counts for nothing.
@@ -121,7 +124,7 @@ pub(crate) fn look(codex_home: &Path, gate: &str, host: &str, node_id: &str, pre
         return Ok(Some(Outcome::Known(kept)));
     }
     let target = path(codex_home, node_id);
-    Ok(held_matches(&target, presented)?.map(|same| if same { Outcome::Known(target) } else { Outcome::Changed }))
+    Ok(held_authority_matches(&target, presented)?.map(|same| if same { Outcome::Known(target) } else { Outcome::Changed }))
 }
 
 fn lock_pins(target: &Path) -> anyhow::Result<std::fs::File> {
@@ -135,6 +138,61 @@ fn lock_pins(target: &Path) -> anyhow::Result<std::fs::File> {
 fn held_matches(path: &Path, presented: &str) -> std::io::Result<Option<bool>> {
     let stored = read_file(path).map_err(|why| std::io::Error::other(format!("{}: {why}", path.display())))?;
     Ok(stored.map(|stored| canonical(&String::from_utf8_lossy(&stored)) == canonical(presented)))
+}
+
+fn held_authority_matches(path: &Path, presented: &str) -> std::io::Result<Option<bool>> {
+    let stored = read_file(path).map_err(|why| std::io::Error::other(format!("{}: {why}", path.display())))?;
+    Ok(stored.map(|stored| same_authority(&String::from_utf8_lossy(&stored), presented)))
+}
+
+pub(super) fn authority_cache(home: &Path, digest: &str) -> PathBuf {
+    home.join("authorities").join(format!("{digest}.pem"))
+}
+
+pub(super) fn bound_authority(home: &Path, id: &str, digest: &str) -> anyhow::Result<Option<String>> {
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(None);
+    }
+    for file in [authority_cache(home, &digest.to_ascii_lowercase()), path(home, id), door_path(home, id), machine_path(home, id)] {
+        if let Some(bytes) = read_file(&file).map_err(anyhow::Error::msg)?
+            && let Ok(cert) = String::from_utf8(bytes)
+            && fingerprint(&cert).eq_ignore_ascii_case(digest)
+        {
+            return Ok(Some(cert));
+        }
+    }
+    Ok(None)
+}
+
+fn renew_pin_locked(home: &Path, target: &Path, name: &str, presented: &str) -> anyhow::Result<()> {
+    let Some(old) = read_file(target).map_err(anyhow::Error::msg)? else { return Ok(()) };
+    let old = std::str::from_utf8(&old)?;
+    if !same_authority(old, presented) {
+        return Ok(());
+    }
+    if !same(old, presented) {
+        // Keep the original DER reachable by the old binding if the process stops here.
+        let archive = authority_cache(home, &fingerprint(old));
+        write_private(&archive, old.as_bytes())?;
+        write_private(target, presented.as_bytes())?;
+    }
+    refresh_copies(home, name, presented);
+    Ok(())
+}
+
+pub(super) fn refresh_known(home: &Path, id: &str, file: &Path, presented: &str) -> anyhow::Result<()> {
+    let _lock = lock_pins(file)?;
+    anyhow::ensure!(held_authority_matches(file, presented)? == Some(true), "The pinned authority changed. Try again.");
+    let name = if is_of_door(file) { format!("{id}-door") } else { id.to_string() };
+    renew_pin_locked(home, file, &name, presented)
+}
+
+pub(super) fn renew_held(home: &Path, id: &str, presented: &str) -> anyhow::Result<()> {
+    let primary = path(home, id);
+    let _lock = lock_pins(&primary)?;
+    renew_pin_locked(home, &primary, id, presented)?;
+    renew_pin_locked(home, &door_path(home, id), &format!("{id}-door"), presented)?;
+    renew_pin_locked(home, &machine_path(home, id), id, presented)
 }
 
 /// Who holds `id` here, for a refusal: the node's name when `node.json` is for that id, else the id.
@@ -302,7 +360,7 @@ pub(crate) fn path_at(codex_home: &Path, node_id: &str, gate: &str) -> PathBuf {
 /// The kept file cannot be read.
 pub(crate) fn known_beside(codex_home: &Path, gate: &str, node_id: &str, presented: &str) -> anyhow::Result<Option<PathBuf>> {
     let kept = path_at(codex_home, node_id, gate);
-    Ok((kept != path(codex_home, node_id) && held_matches(&kept, presented)? == Some(true)).then_some(kept))
+    Ok((kept != path(codex_home, node_id) && held_authority_matches(&kept, presented)? == Some(true)).then_some(kept))
 }
 
 /// [`known_beside`] for the primary met at `host`, the name in `gate`, which is remembered as the one
@@ -318,8 +376,11 @@ pub(crate) fn meet_beside(codex_home: &Path, gate: &str, host: &str, node_id: &s
         return Ok(None);
     }
     let kept = known_beside(codex_home, gate, node_id, presented)?;
-    if kept.is_some() && trusted.as_deref() != Some(node_id) {
-        write_private(&record, node_id.as_bytes())?;
+    if let Some(path) = &kept {
+        refresh_known(codex_home, node_id, path, presented)?;
+        if trusted.as_deref() != Some(node_id) {
+            write_private(&record, node_id.as_bytes())?;
+        }
     }
     Ok(kept)
 }
@@ -337,7 +398,7 @@ fn authorities(codex_home: &Path, node_id: &str) -> anyhow::Result<Vec<String>> 
 
 /// Whether `presented` is one of the authorities held of `node_id`.
 fn holds(codex_home: &Path, node_id: &str, presented: &str) -> anyhow::Result<bool> {
-    Ok(authorities(codex_home, node_id)?.iter().any(|one| same(one, presented)))
+    Ok(authorities(codex_home, node_id)?.iter().any(|one| same_authority(one, presented)))
 }
 
 /// The pin of `node_id`, as text; `None` when there is none.
@@ -407,6 +468,166 @@ fn der(pem: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(canonical(body)).ok().filter(|der| !der.is_empty())
 }
 
+/// One definite-length DER value. Return both its original encoding and its contents.
+fn take_der<'a>(input: &mut &'a [u8], tag: u8) -> Option<(&'a [u8], &'a [u8])> {
+    let (&actual, rest) = input.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    if actual != tag {
+        return None;
+    }
+    let (length, rest) = if first < 128 {
+        (usize::from(first), rest)
+    } else {
+        let count = usize::from(first & 127);
+        if count == 0 || count > std::mem::size_of::<usize>() {
+            return None;
+        }
+        let (bytes, rest) = rest.split_at_checked(count)?;
+        if bytes[0] == 0 {
+            return None;
+        }
+        let length = bytes.iter().fold(0usize, |n, b| (n << 8) | usize::from(*b));
+        if length < 128 {
+            return None;
+        }
+        (length, rest)
+    };
+    let (contents, remaining) = rest.split_at_checked(length)?;
+    let encoded = &input[..input.len() - remaining.len()];
+    *input = remaining;
+    Some((encoded, contents))
+}
+
+struct Authority<'a> {
+    tbs: &'a [u8],
+    signature: &'a [u8],
+    signature_algorithm: &'a [u8],
+    key_algorithm: &'a [u8],
+    key: &'a [u8],
+    // These are the two slices of the signed body around its serial number and validity.
+    issuer_and_algorithm: &'a [u8],
+    subject_key_and_extensions: &'a [u8],
+    validity: &'a [u8],
+}
+
+impl<'a> Authority<'a> {
+    fn parse(mut bytes: &'a [u8]) -> Option<Self> {
+        let (_, mut envelope) = take_der(&mut bytes, 0x30)?;
+        let (tbs, mut fields) = take_der(&mut envelope, 0x30)?;
+        let (_, signature_algorithm) = take_der(&mut envelope, 0x30)?;
+        let (_, signature) = take_der(&mut envelope, 0x03)?;
+        if !bytes.is_empty() || !envelope.is_empty() {
+            return None;
+        }
+        let (_, version) = take_der(&mut fields, 0xa0)?;
+        if version != [0x02, 0x01, 0x02] {
+            return None;
+        }
+        take_der(&mut fields, 0x02)?;
+        let issuer_and_algorithm = fields;
+        let (_, algorithm) = take_der(&mut fields, 0x30)?;
+        let (_, issuer) = take_der(&mut fields, 0x30)?;
+        let issuer_and_algorithm = &issuer_and_algorithm[..issuer_and_algorithm.len() - fields.len()];
+        let (_, validity) = take_der(&mut fields, 0x30)?;
+        let subject_key_and_extensions = fields;
+        let (_, subject) = take_der(&mut fields, 0x30)?;
+        let (_, mut spki) = take_der(&mut fields, 0x30)?;
+        let (_, key_algorithm) = take_der(&mut spki, 0x30)?;
+        let (_, key) = take_der(&mut spki, 0x03)?;
+        if !spki.is_empty() || issuer != subject || algorithm != signature_algorithm {
+            return None;
+        }
+        // The remainder stays byte-for-byte identical, including every extension and its
+        // critical bit. Also require an explicit CA basic constraint before treating it as one.
+        for tag in [0x81, 0x82] {
+            if fields.first() == Some(&tag) {
+                take_der(&mut fields, tag)?;
+            }
+        }
+        let (_, mut extensions) = take_der(&mut fields, 0xa3)?;
+        let (_, mut entries) = take_der(&mut extensions, 0x30)?;
+        if !fields.is_empty() || !extensions.is_empty() {
+            return None;
+        }
+        let mut ca = false;
+        while !entries.is_empty() {
+            let (_, mut extension) = take_der(&mut entries, 0x30)?;
+            let (_, oid) = take_der(&mut extension, 0x06)?;
+            if extension.first() == Some(&0x01) {
+                take_der(&mut extension, 0x01)?;
+            }
+            let (_, value) = take_der(&mut extension, 0x04)?;
+            if !extension.is_empty() {
+                return None;
+            }
+            if oid == [0x55, 0x1d, 0x13] {
+                let mut value = value;
+                let (_, mut constraints) = take_der(&mut value, 0x30)?;
+                let (_, is_ca) = take_der(&mut constraints, 0x01)?;
+                if ca || is_ca != [0xff] || !value.is_empty() {
+                    return None;
+                }
+                ca = true;
+            }
+        }
+        ca.then_some(Self {
+            tbs, signature: signature.strip_prefix(&[0])?, signature_algorithm,
+            key_algorithm, key: key.strip_prefix(&[0])?, issuer_and_algorithm,
+            subject_key_and_extensions, validity,
+        })
+    }
+
+    fn dates(&self) -> Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> {
+        fn date(input: &mut &[u8]) -> Option<chrono::DateTime<chrono::Utc>> {
+            let tag = *input.first()?;
+            let (_, bytes) = take_der(input, tag)?;
+            let text = std::str::from_utf8(bytes).ok()?;
+            let text = match tag {
+                0x17 if text.len() == 13 => {
+                    let year = text.get(..2)?.parse::<u8>().ok()?;
+                    format!("{}{text}", if year < 50 { "20" } else { "19" })
+                }
+                0x18 if text.len() == 15 => text.to_string(),
+                _ => return None,
+            };
+            chrono::NaiveDateTime::parse_from_str(&text, "%Y%m%d%H%M%SZ").ok().map(|date| date.and_utc())
+        }
+
+        let mut fields = self.validity;
+        let dates = (date(&mut fields)?, date(&mut fields)?);
+        fields.is_empty().then_some(dates)
+    }
+
+    fn signed_by(&self, old: &Self) -> bool {
+        rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms.all.iter().any(|algorithm| {
+            algorithm.public_key_alg_id().as_ref() == old.key_algorithm
+                && algorithm.signature_alg_id().as_ref() == self.signature_algorithm
+                && algorithm.verify_signature(old.key, self.tbs, self.signature).is_ok()
+        })
+    }
+}
+
+/// For a saved pin, accept an in-date successor that changes only validity and serial.
+pub(crate) fn same_authority(held: &str, presented: &str) -> bool {
+    if same(held, presented) {
+        return true;
+    }
+    successor(held, presented).unwrap_or(false)
+}
+
+fn successor(held: &str, presented: &str) -> Option<bool> {
+    let old = der(held)?;
+    let new = der(presented)?;
+    let old = Authority::parse(&old)?;
+    let new = Authority::parse(&new)?;
+    let now = chrono::Utc::now();
+    let (starts, ends) = new.dates()?;
+    Some(old.issuer_and_algorithm == new.issuer_and_algorithm
+        && old.subject_key_and_extensions == new.subject_key_and_extensions
+        && starts <= now && now < ends
+        && new.signed_by(&old))
+}
+
 /// Whether what a node answers as its authority is one whole certificate.
 pub(crate) fn is_certificate(pem: &str) -> bool {
     der(pem).is_some()
@@ -461,7 +682,7 @@ pub(crate) fn replaces(codex_home: &Path, trusted: Option<&str>, node_id: &str, 
         return Ok(false);
     }
     let own = authorities(codex_home, node_id)?;
-    Ok(own.is_empty() || theirs.iter().any(|one| same(one, presented) || own.iter().any(|other| same(one, other))))
+    Ok(own.is_empty() || theirs.iter().any(|one| same_authority(one, presented) || own.iter().any(|other| same_authority(one, other) || same_authority(other, one))))
 }
 
 /// Whether `node_id` and the other id last trusted at `host` are both held with no authority in common: two
@@ -518,9 +739,9 @@ fn bundle_pins_locked(home: &Path, id: &str, gate: &str, web: &str, store: bool)
     let _lock = lock_pins(&target)?;
     let pairs = [(&target, gate), (&target.with_file_name("web-ca.pem"), web)];
     // Of a primary first met at its door the pin is the cluster's authority; the file names the machine's.
-    let known = !gate.is_empty() && held_matches(&of_machine(home, id), gate)? == Some(true);
+    let known = !gate.is_empty() && held_authority_matches(&of_machine(home, id), gate)? == Some(true);
     for (path, pem) in &pairs {
-        if !(pem.is_empty() || known && *path == &target) && held_matches(path, pem)? == Some(false) {
+        if !(pem.is_empty() || known && *path == &target) && held_authority_matches(path, pem)? == Some(false) {
             anyhow::bail!(
                 "The join file's certificate for {id} differs from the one this computer holds for {}. Nothing was changed; \
                  if that node was set up again, run `ragon node remote reset-pin --node {id}` first, otherwise ask the node's owner.",
@@ -530,11 +751,16 @@ fn bundle_pins_locked(home: &Path, id: &str, gate: &str, web: &str, store: bool)
     }
     if store {
         for (path, pem) in &pairs {
-            if !pem.is_empty() && held_matches(path, pem)?.is_none() {
+            if pem.is_empty() || known && *path == &target {
+                continue;
+            }
+            if held_matches(path, pem)?.is_none() {
                 if *path == &target {
                     remove_beside(home, id)?;
                 }
                 write_private(path, pem.as_bytes())?;
+            } else {
+                renew_pin_locked(home, path, id, pem)?;
             }
         }
     }
@@ -645,6 +871,141 @@ pub fn trust_commands(os: &str, home: &Path, name: &str) -> Vec<Vec<OsString>> {
 /// Where the user's certificate directory keeps the copy the desktop app reads (Linux).
 pub fn user_certificate_copy(home: &Path, name: &str) -> PathBuf {
     home.join(".local").join("share").join("ca-certificates").join(format!("ragon-{name}.crt"))
+}
+
+fn copy_notice(
+    place: &str,
+    copy: &str,
+    presented: &str,
+    now: chrono::DateTime<chrono::Utc>,
+    remedy: &str,
+) -> Option<String> {
+    if !same_authority(copy, presented) {
+        return None;
+    }
+    let bytes = der(copy)?;
+    let (_, end) = Authority::parse(&bytes)?.dates()?;
+    let due = end.checked_sub_months(chrono::Months::new(12))?;
+    (now >= due).then(|| {
+        format!("The authority copy in {place} ends on {}. {remedy}", end.format("%Y-%m-%d"))
+    })
+}
+
+fn refresh_file_copy(path: &Path, presented: &str) -> anyhow::Result<()> {
+    let Some(old) = read_file(path).map_err(anyhow::Error::msg)? else { return Ok(()) };
+    let old = std::str::from_utf8(&old)?;
+    if !same(old, presented) && same_authority(old, presented) {
+        write_private(path, presented.as_bytes())?;
+        let read_back = read_file(path).map_err(anyhow::Error::msg)?.context("the copy disappeared")?;
+        anyhow::ensure!(same(std::str::from_utf8(&read_back)?, presented), "the store still shows a different certificate");
+    }
+    Ok(())
+}
+
+fn copy_warning(
+    path: &Path,
+    presented: &str,
+    now: chrono::DateTime<chrono::Utc>,
+    remedy: &str,
+) -> Option<String> {
+    let copy = read_file(path).ok()??;
+    copy_notice(&path.display().to_string(), std::str::from_utf8(&copy).ok()?, presented, now, remedy)
+}
+
+fn refresh_copies(_codex_home: &Path, id: &str, presented: &str) {
+    // Unit tests explicitly place stand-ins under their private launcher home.
+    #[cfg(test)]
+    let home = _codex_home.to_path_buf();
+    #[cfg(not(test))]
+    let Some(home) = ragon_node_locator::home_dir() else { return };
+
+    let name: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    if cfg!(target_os = "linux") {
+        let copy = user_certificate_copy(&home, &name);
+        if let Err(why) = refresh_file_copy(&copy, presented) {
+            eprintln!("Could not refresh the authority copy in {}: {why:#}. Retry on the next connection.", copy.display());
+        }
+    }
+
+    #[cfg(not(test))]
+    {
+        if let Err(why) = refresh_native_copy(&home, &name, presented) {
+            eprintln!("Could not refresh the authority copy in this account's trust store: {why:#}. Retry on the next connection.");
+        }
+        if let Some(copy) = crate::remote_join::system_store().and_then(|store| store.file_for(id)) {
+            if let Some(notice) = copy_warning(&copy, presented, chrono::Utc::now(), "To refresh the system store, run ragon node remote trust-ca (asks for sudo).") {
+                eprintln!("{notice}");
+            }
+        }
+        for var in ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE"] {
+            if let Some(path) = std::env::var_os(var)
+                && let Some(notice) = copy_warning(Path::new(&path), presented, chrono::Utc::now(), "Replace this copy with the current authority exported from the node.")
+            {
+                eprintln!("{notice}");
+            }
+        }
+    }
+}
+
+#[cfg(all(not(test), not(windows)))]
+fn refresh_native_copy(home: &Path, name: &str, presented: &str) -> anyhow::Result<()> {
+    let os = std::env::consts::OS;
+    let commands = trust_commands(os, home, name);
+    let Some((program, add)) = commands.first().and_then(|command| command.split_first()) else { return Ok(()) };
+    let executable = || ragon_safegit::programs::given(program)?.into_program();
+    let read = || -> anyhow::Result<String> {
+        if os == "linux" && !home.join(".pki/nssdb/cert9.db").is_file() {
+            return Ok(String::new());
+        }
+        let mut command = executable()?;
+        if os == "linux" {
+            let store = &add[1];
+            command.arg("-d").arg(store).args(["-L", "-a", "-n", &format!("ragon-{name}")]);
+        } else {
+            command.args(["find-certificate", "-a", "-p"]).arg(&add[4]);
+        }
+        let output = command.output()?;
+        if !output.status.success() {
+            return Ok(String::new());
+        }
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    let certificates = |text: &str| {
+        text.split_inclusive("-----END CERTIFICATE-----")
+            .filter_map(|block| block.find("-----BEGIN CERTIFICATE-----").map(|start| block[start..].to_string()))
+            .collect::<Vec<_>>()
+    };
+    let copies = certificates(&read()?);
+    if copies.iter().any(|copy| same(copy, presented))
+        || !copies.iter().any(|copy| same_authority(copy, presented))
+    {
+        return Ok(());
+    }
+    let mut command = executable()?;
+    command.args(add);
+    run_with_input(command, presented, std::io::pipe()?, os == "macos")?;
+    anyhow::ensure!(certificates(&read()?).iter().any(|copy| same(copy, presented)), "the store did not read back the renewed certificate");
+    Ok(())
+}
+
+#[cfg(all(not(test), windows))]
+fn refresh_native_copy(_home: &Path, _name: &str, presented: &str) -> anyhow::Result<()> {
+    let store = root_store::Store::user_root()?;
+    let der = der(presented).context(NOT_A_CERTIFICATE)?;
+    let held = store.certificates();
+    if held.contains(&der) {
+        return Ok(());
+    }
+    use base64::Engine as _;
+    if held.iter().any(|bytes| {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let pem = format!("-----BEGIN CERTIFICATE-----\n{encoded}\n-----END CERTIFICATE-----");
+        same_authority(&pem, presented)
+    }) {
+        store.add(&der)?;
+        anyhow::ensure!(store.certificates().contains(&der), "the store did not read back the renewed certificate");
+    }
+    Ok(())
 }
 
 /// How long a start waits for the user's trust store to take the CA.
@@ -794,7 +1155,7 @@ mod root_store {
 
     use windows_sys::Win32::Security::Cryptography::{
         CERT_STORE_ADD_REPLACE_EXISTING, CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_CURRENT_USER_ID, CERT_SYSTEM_STORE_LOCATION_SHIFT,
-        CertAddEncodedCertificateToStore, CertCloseStore, CertOpenStore, HCERTSTORE, X509_ASN_ENCODING,
+        CertAddEncodedCertificateToStore, CertCloseStore, CertEnumCertificatesInStore, CertOpenStore, HCERTSTORE, X509_ASN_ENCODING,
     };
 
     /// An open certificate store, closed when dropped.
@@ -811,6 +1172,24 @@ mod root_store {
 
         fn opened(store: HCERTSTORE) -> Result<Self> {
             if store.is_null() { Err(Error::last_os_error()) } else { Ok(Self(store)) }
+        }
+
+        #[cfg(not(test))]
+        pub(super) fn certificates(&self) -> Vec<Vec<u8>> {
+            let mut certificates = Vec::new();
+            let mut previous = std::ptr::null();
+            loop {
+                // SAFETY: this store is open and enumeration releases the last context.
+                previous = unsafe { CertEnumCertificatesInStore(self.0, previous) };
+                if previous.is_null() {
+                    return certificates;
+                }
+                // SAFETY: the bytes live until the next enumeration call.
+                let bytes = unsafe {
+                    std::slice::from_raw_parts((*previous).pbCertEncoded, (*previous).cbCertEncoded as usize)
+                };
+                certificates.push(bytes.to_vec());
+            }
         }
 
         /// Adds the certificate, in place of the same one. Windows asks the user first when the
@@ -835,7 +1214,7 @@ mod root_store {
 
     #[cfg(test)]
     mod tests {
-        use windows_sys::Win32::Security::Cryptography::{CERT_STORE_PROV_MEMORY, CertEnumCertificatesInStore};
+        use windows_sys::Win32::Security::Cryptography::CERT_STORE_PROV_MEMORY;
 
         use super::*;
 
@@ -901,6 +1280,58 @@ mod name_tests {
 
         assert_eq!(meet(home.path(), "fixture.local", "fixture", &renewed).unwrap(), Outcome::Known(file.clone()));
         assert_eq!(std::fs::read_to_string(file).unwrap(), renewed);
+    }
+
+    #[test]
+    fn renewal_refuses_a_different_name_or_wider_limits() {
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, date_time_ymd};
+
+        let mut params = CertificateParams::default();
+        params.distinguished_name.push(DnType::CommonName, "cluster fixture");
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        params.not_after = date_time_ymd(2040, 1, 1);
+        let key = KeyPair::generate().unwrap();
+        let old = params.self_signed(&key).unwrap().pem();
+        let home = tempfile::tempdir().unwrap();
+        let node = "fixture";
+        meet(home.path(), "fixture.local", node, &old).unwrap();
+
+        params.not_after = date_time_ymd(2055, 1, 1);
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+        let wider = params.self_signed(&key).unwrap().pem();
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        params.distinguished_name.push(DnType::CommonName, "other fixture");
+        let renamed = params.self_signed(&key).unwrap().pem();
+        for other in [wider, renamed] {
+            assert_eq!(meet(home.path(), "fixture.local", node, &other).unwrap(), Outcome::Changed);
+            assert_eq!(std::fs::read_to_string(path(home.path(), node)).unwrap(), old);
+        }
+    }
+
+    #[test]
+    fn an_exported_copy_warns_one_year_before_its_own_end() {
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, date_time_ymd};
+
+        let mut params = CertificateParams::default();
+        params.distinguished_name.push(DnType::CommonName, "cluster fixture");
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        params.not_after = date_time_ymd(2040, 2, 29);
+        let key = KeyPair::generate().unwrap();
+        let old = params.self_signed(&key).unwrap().pem();
+        params.not_after = date_time_ymd(2055, 1, 1);
+        let renewed = params.self_signed(&key).unwrap().pem();
+        let home = tempfile::tempdir().unwrap();
+        let copy = home.path().join("exported.pem");
+        std::fs::write(&copy, &old).unwrap();
+
+        let time = |text| chrono::DateTime::parse_from_rfc3339(text).unwrap().to_utc();
+        let warning = |now| copy_warning(&copy, &renewed, time(now), "Replace the exported copy.");
+        assert!(warning("2039-02-27T23:59:59Z").is_none());
+        let note = warning("2039-02-28T00:00:00Z").unwrap();
+        assert!(note.contains("exported.pem") && note.contains("2040-02-29") && note.contains("Replace the exported copy."));
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), old);
+        std::fs::write(&copy, &renewed).unwrap();
+        assert!(warning("2039-02-28T00:00:00Z").is_none());
     }
 
     #[test]
