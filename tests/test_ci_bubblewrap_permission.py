@@ -5,6 +5,9 @@ rule off with sysctl does it for the whole runner and every later step. Each ste
 stand-in runner that refuses bwrap until its profile is loaded.
 """
 
+import contextlib
+import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -189,8 +192,11 @@ esac"""
     answer = "\n".join(
         ("Docs egress audit: pass", "Processes started: systemd-run (1), bwrap (1), ragon-docs (1)")
     )
+    probe_pid = tmp_path / "probe.pid"
+    refuse_probe_signal = probe_pid.exists()
+    save_pid = f'echo "$$" >"{probe_pid}"; ' if refuse_probe_signal else ""
     program = f'''{record}
-[ "$1" = --help ] && echo usage && exit
+if [ "$1" = --help ]; then {save_pid}echo usage; exit; fi
 test -e "{loaded}/{{0}}"'''
     # What the kernel says confines a running program: the image's profile (`_image`), ours once it
     # is loaded, or none. An empty answer is a label that cannot be read.
@@ -249,6 +255,7 @@ bwrap traced""",
             "GITHUB_ENV": str(tmp_path / "github-env"),
             "RUNNER_TEMP": str(tmp_path),
             "APPARMOR_DIR": str(apparmor),
+            **({"BASH_FUNC_kill%%": "() { return 1; }"} if refuse_probe_signal else {}),
             "JAVA_HOME_17_X64": str(tmp_path / "jdk"),
         },
         stdin=subprocess.DEVNULL,
@@ -266,6 +273,26 @@ def _image(tmp_path: Path, program: str, label: str, *, starts: bool) -> None:
     if starts:
         (tmp_path / "loaded").mkdir(exist_ok=True)
         (tmp_path / "loaded" / program).touch()
+
+
+@linux_only
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #4452: the probe keeps a FIFO reader"
+)
+def test_the_probe_exits_when_sigterm_is_refused(tmp_path: Path) -> None:
+    _image(tmp_path, "bwrap", "bwrap (enforce)\n", starts=True)
+    workflow, job, name, _ = STEPS[0]
+    probe_pid = tmp_path / "probe.pid"
+    probe_pid.touch()
+    done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
+    if done.returncode != 0:
+        pytest.fail(log + done.stdout + done.stderr)
+    pid = int(probe_pid.read_text(encoding="utf-8"))
+    try:
+        assert not Path(f"/proc/{pid}").exists(), "the help probe stayed blocked after the step"
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
 
 
 @linux_only
