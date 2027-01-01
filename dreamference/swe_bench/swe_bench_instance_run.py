@@ -853,10 +853,10 @@ class SweBenchInstanceRun:
         if outcome == OUTCOME_TIMEOUT:
             # A partial patch is still submitted; the status says the agent did not finish.
             return "timeout", patch
+        if outcome == OUTCOME_ERROR:
+            return "error", patch if patch.strip() else ""
         if patch.strip():
             return "done", patch
-        if outcome == OUTCOME_ERROR:
-            return "error", ""
         return (
             "stalled" if NightShiftTaskRun.announces_work(self._last_message()) else "empty"
         ), ""

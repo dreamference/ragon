@@ -1733,7 +1733,6 @@ def test_a_timeout_stops_the_container_and_still_submits_what_was_changed(bench)
     assert any(call[0] == "stop" for call in bench["docker"].calls)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5287: partial patch masks agent error")
 def test_an_agent_error_still_submits_the_partial_patch(bench):
     bench["docker"].default_mode = "partial_error"
     assert run(bench, instances=["acme__widget-1"]) == 0
