@@ -220,7 +220,6 @@ def test_a_failed_merge_leaves_no_run_and_can_be_retried(monkeypatch):
     assert target.log_path("i1").read_text(encoding="utf-8") == "agent log"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6883: shard merges ignore the runtime build")
 def test_shards_with_different_runtime_hashes_are_refused(capsys):
     shard("a", ["i1"], index=1, runtime_hash="hash-a")
     shard("b", ["i2"], index=2, runtime_hash="hash-b")

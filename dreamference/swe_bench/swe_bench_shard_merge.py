@@ -40,7 +40,6 @@ PER_SHARD_KEYS: Final[frozenset] = frozenset(
         "excluded",
         "stripped_issues",
         "parallelism",
-        "runtime_hash",
         "shard",
     }
 )
@@ -316,8 +315,6 @@ class SweBenchShardMerge:
                     k: v for manifest in manifests for k, v in (manifest.get(key) or {}).items()
                 }
         merged["parallelism"] = max(int(manifest.get("parallelism") or 0) for manifest in manifests)
-        hashes = {manifest.get("runtime_hash") for manifest in manifests}
-        merged["runtime_hash"] = hashes.pop() if len(hashes) == 1 else "several (see shards)"
         # Shards of different forms make a run of no one form; the largest would mislabel it.
         forms = {SweBenchForm.of({}, manifest) for manifest in manifests}
         merged[FORM_KEY] = forms.pop() if len(forms) == 1 else UNKNOWN
