@@ -554,7 +554,10 @@ def test_user_session_limit_edit_keeps_the_daily_limit(primary_env) -> None:
 
 def test_user_limit_edit_clears_only_the_limit_sent_as_null(primary_env) -> None:
     made = {"name": "ana", "sessions": 4, "tokensPerDay": 50000}
-    assert primary_env.run("node.user.limits", made)["ok"]
+    first = primary_env.run("node.user.limits", made)
+    assert first["ok"]
+    # Leaving a limit out keeps it, so the way back is to clear both.
+    assert "To undo, clear both limits" in first["summary"]
     for sent, saved in (
         ({"tokensPerDay": None}, {"sessions": 4, "tokensPerDay": None}),
         ({"sessions": None}, {"sessions": None, "tokensPerDay": None}),

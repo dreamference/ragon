@@ -862,7 +862,7 @@ class AdminAccounts:
         )
         old = changes["old"]
         if old["sessions"] is None and old["tokensPerDay"] is None:
-            undo = " To undo, leave both limits empty for the group or fleet default."
+            undo = " To undo, clear both limits for the group or fleet default."
         else:
             undo = (
                 f" To undo, set sessions={old['sessions']} and tokensPerDay={old['tokensPerDay']}."
