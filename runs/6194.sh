@@ -11,7 +11,9 @@ finish() {
 }
 trap finish EXIT
 if "${RUN_PYTHON:-python3}" -m pytest -q \
-    tests/test_logging_writer.py::test_logs_prune_removes_oldest_closed_archives_across_components; then
+    tests/test_logging_writer.py::test_logs_prune_removes_oldest_closed_archives_across_components \
+    tests/test_logging_writer.py::test_diag_and_server_start_prune_closed_logs \
+    tests/test_logging_writer.py::test_logs_prune_says_when_live_logs_stay_over_budget; then
     result=PASS
 else
     exit 1
