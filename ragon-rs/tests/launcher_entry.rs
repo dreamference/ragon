@@ -1063,10 +1063,10 @@ fn a_trusted_thread_wins_over_the_defaults_of_a_read_only_config() {
 #[test]
 fn a_prompt_does_not_change_the_read_only_config_project() {
     let project = machine().canonicalize().unwrap();
-    std::fs::create_dir(project.join("other")).unwrap();
+    std::fs::create_dir(project.join("../other")).unwrap();
     write(&project.join(".codex/config.toml"), OTHER_CHOICES);
     let text = format!("[projects.'{}']\ntrust_level = \"trusted\"\n", project.display());
-    let (unsaved, saved, _) = unsaved_and_saved(&project, &text, &["exec", "--", "-Cother"], None);
+    let (unsaved, saved, _) = unsaved_and_saved(&project, &text, &["exec", "--", "-C../other"], None);
     assert_eq!(choices(&saved), [Some(false), Some(true), Some(true)]);
     assert_eq!(choices(&unsaved), choices(&saved), "the file read-only");
 }
