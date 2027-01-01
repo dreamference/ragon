@@ -179,6 +179,49 @@ it("looks it up too when its window was closed before or after the server ended,
   expect(await take("3")).toEqual([["A", expect.stringContaining("before it had")]]);
 });
 
+/** A message the server may have, its window asking for it: the look-up runs until `answer`. */
+async function takeDuringLookUp(more: Partial<QueuedMessage> = {}) {
+  await put("1", "A", more);
+  ask("1", "A");
+  hub.reset();
+  await settle("1", "A", "ended");
+  hub.incoming({ id: (hub.outgoing("1", { id: 9, method: "initialize" }).send as { id: string }).id, result: {} });
+  let answer = (_: boolean) => {};
+  lookUp.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  const taking = take("1");
+  await rest();
+  expect(lookUp).toHaveBeenCalledTimes(1);
+  return { taking, answer };
+}
+
+it.fails.each([["its page is loaded again", "1", () => hub.pageGone("1")], ["another window takes the composer", "2", takeOver]] as const)(
+  "gives a message once, to the page with the composer, when during the look-up %s (#7013)", async (_, now, change) => {
+    const { taking, answer } = await takeDuringLookUp();
+    change();
+    expect(told(now)).toBe(true);
+    answer(false);
+    expect(await taking).toEqual([]);
+    expect(await take(now)).toEqual([["A", expect.stringContaining("before it had")]]);
+    expect([await take("1"), await take("2")]).toEqual([[], []]);
+    expect(hub.sends.busy).toBe(false);
+  });
+
+it("gives a message once when its page asks twice during the look-up (#7013)", async () => {
+  const { taking, answer } = await takeDuringLookUp();
+  const again = take("1");
+  answer(false);
+  expect([...await taking, ...await again]).toEqual([["A", expect.stringContaining("before it had")]]);
+});
+
+it("does not keep an incognito message whose page is loaded again during the look-up (#7013)", async () => {
+  const { taking, answer } = await takeDuringLookUp({ incognito: true });
+  hub.pageGone("1");
+  answer(false);
+  await taking;
+  expect(await take("1")).toEqual([]);
+  expect(hub.sends.busy).toBe(false);
+});
+
 it("settles by the server's answer alone what the page before had on its way (#6311)", async () => {
   await put("1", "A");
   const asked = ask("1", "A");
