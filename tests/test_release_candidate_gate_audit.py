@@ -125,7 +125,10 @@ def run_candidate_stage(
     )
     names = {f"ragon-rescue-{target}.gz" for target in targets}
     names.update(f"ragon-telemetry-export-{target}.gz" for target in targets[2:])
-    names.update(f"ragon-desktop-{version}-windows-{arch}.files" for arch in ("arm64", "x64"))
+    names.add(f"ragon-desktop-{version}-windows-x64.files")
+    if version != "0.9.12":
+        names.add(f"Ragon-Setup-{version}-arm64.exe")
+        names.add(f"ragon-desktop-{version}-windows-arm64.files")
     names.update(
         {
             "ragon-glm53-pair-aarch64-unknown-linux-gnu.gz",

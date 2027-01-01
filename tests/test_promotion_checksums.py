@@ -167,6 +167,35 @@ def python3_on_windows(folder: Path) -> None:
         python3.chmod(0o755)
 
 
+def _stage_predecessor(tmp_path, old, previous_version, latest):
+    previous_names = {name.replace("0.9.11.1", previous_version) for name in old}
+    if previous_version == "0.9.12":
+        previous_names.remove("Ragon-Setup-0.9.12-arm64.exe")
+    previous_assets = {
+        "assets": [
+            {"name": name}
+            for name in [
+                *sorted(previous_names),
+                "SHA256SUMS",
+                "SHA256SUMS.sig",
+                "SHA256SUMS.digest",
+                "SHA256SUMS.digest.sig",
+            ]
+        ]
+    }
+    (tmp_path / "old-release").write_text(json.dumps(previous_assets), newline="\n")
+    # Neither a draft nor a pre-release is the release before this one.
+    stable = [
+        {"tag_name": tag, "draft": False, "prerelease": False}
+        for tag in dict.fromkeys([latest, "v0.9.9", f"v{previous_version}", "v0.9.10"])
+    ]
+    unfit = [
+        {"tag_name": "v0.9.11.2", "draft": True, "prerelease": False},
+        {"tag_name": "v0.9.11.3", "draft": False, "prerelease": True},
+    ]
+    (tmp_path / "releases").write_text(json.dumps(unfit + stable), newline="\n")
+
+
 @pytest.mark.parametrize(
     ("version", "absent", "stages"),
     [
@@ -231,30 +260,11 @@ def test_the_stage_step_misses_no_file_of_the_last_release(
     (tmp_path / "specs").mkdir()
     notes = ROOT / "specs/DREAMFERENCE_RELEASE_0.9.12.md"
     shutil.copy(notes, tmp_path / f"specs/DREAMFERENCE_RELEASE_{version}.md")
-    (tmp_path / f"specs/DREAMFERENCE_KNOWN_ISSUES_{version}.md").write_text("- Known slow start.\n", newline="\n")
-    previous_assets = {
-        "assets": [
-            {"name": name}
-            for name in [
-                *old,
-                "SHA256SUMS",
-                "SHA256SUMS.sig",
-                "SHA256SUMS.digest",
-                "SHA256SUMS.digest.sig",
-            ]
-        ]
-    }
-    (tmp_path / "old-release").write_text(json.dumps(previous_assets), newline="\n")
-    # Neither a draft nor a pre-release is the release before this one.
-    stable = [
-        {"tag_name": tag, "draft": False, "prerelease": False}
-        for tag in dict.fromkeys([latest, "v0.9.9", "v0.9.11.1", "v0.9.10"])
-    ]
-    unfit = [
-        {"tag_name": "v0.9.11.2", "draft": True, "prerelease": False},
-        {"tag_name": "v0.9.11.3", "draft": False, "prerelease": True},
-    ]
-    (tmp_path / "releases").write_text(json.dumps(unfit + stable), newline="\n")
+    (tmp_path / f"specs/DREAMFERENCE_KNOWN_ISSUES_{version}.md").write_text(
+        "- Known slow start.\n", newline="\n"
+    )
+    previous_version = "0.9.11.1" if version == "0.9.12" else "0.9.12"
+    _stage_predecessor(tmp_path, old, previous_version, latest)
     gh = tmp_path / "bin/gh"
     gh.parent.mkdir()
     gh.write_text(
@@ -262,7 +272,7 @@ def test_the_stage_step_misses_no_file_of_the_last_release(
         'case "$*" in\n'
         f"  *tagName*) echo {latest} ;;\n"
         '  "api --paginate "*) jq -r "$5" releases ;;\n'
-        '  "release view v0.9.11.1 "*"--json assets"*) jq -r "$9" old-release ;;\n'
+        f'  "release view v{previous_version} "*"--json assets"*) jq -r "$9" old-release ;;\n'
         '  *"--json assets"*) echo "only-in-$3" ;;\n'
         '  "release create "*) echo "$*" > created ;;\n'
         "esac\n",
@@ -297,7 +307,7 @@ def test_the_stage_step_misses_no_file_of_the_last_release(
         assert f"--title Ragon {version}+g{'a' * 12} " in created
         assert INTEL_APP.replace("0.9.12", version) in created
     else:
-        assert f"Missing against v0.9.11.1: {absent}." in done.stdout
+        assert f"Missing against v{previous_version}: {absent}." in done.stdout
 
 
 @pytest.mark.parametrize(
@@ -305,6 +315,4 @@ def test_the_stage_step_misses_no_file_of_the_last_release(
 )
 def test_a_newer_release_is_not_the_one_before_a_candidate(tmp_path, monkeypatch, version, latest):
     """#6786: another version published meanwhile does not change what staging compares with."""
-    test_the_stage_step_misses_no_file_of_the_last_release(
-        tmp_path, monkeypatch, version, None, True, latest
-    )
+    test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, monkeypatch, version, None, True, latest)
