@@ -57,7 +57,6 @@
 /docs/overrides/partials/header.html            @dreamference/docs
 /website/src/next/css/tokens.css                @dreamference/docs
 /specs/                                         @dreamference/docs
-/specs/DREAMFERENCE_RELEASE_0.9.13.md            @dreamference/docs
 /specs/DREAMFERENCE_PACKAGING.md                 @dreamference/docs
 /specs/DREAMFERENCE_ENTERPRISE_AUTH.md          @dreamference/docs
 /specs/DREAMFERENCE_OBSERVABILITY.md @dreamference/docs
