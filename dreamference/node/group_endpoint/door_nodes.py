@@ -14,6 +14,7 @@ No file, or no node in it, means a primary without nodes. `placement.json` is no
 names machines that may run remote sessions, with their keys, and turns that placement on.
 """
 
+import contextlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,8 @@ MAX_PORT: Final[int] = 65535
 MAX_SPEED: Final[float] = 1e9
 # What this primary serves, written when its model server starts (`ModelGate.write_served`).
 SERVED_FILE: Final[str] = "served.json"
+# The version of its gate, which can be newer than that start (`ModelGate.write_gate_version`).
+GATE_VERSION_FILE: Final[str] = "gate-version.json"
 OTHER_VERSION: Final[str] = "version"
 OTHER_MODEL: Final[str] = "model"
 
@@ -115,7 +118,12 @@ def _own(folder: Path) -> tuple[str, str] | None:
     try:
         served = json.loads((folder / SERVED_FILE).read_text(encoding="utf-8"))
         version, build = served["version"], served["build"]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        gate = json.loads((folder / GATE_VERSION_FILE).read_text(encoding="utf-8"))
+        gate_version = gate["version"]
+        if isinstance(gate_version, str) and gate_version:
+            version = gate_version
     usable = isinstance(version, str) and isinstance(build, str) and version and build
     return (version, build) if usable else None

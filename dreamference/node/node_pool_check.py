@@ -39,7 +39,7 @@ from dreamference.node import node_verdict
 from dreamference.node.cluster_tls import ClusterTlsError
 from dreamference.node.door_node_list import DoorNodeList, Row
 from dreamference.node.group_endpoint.advisor_pool import AdvisorPool
-from dreamference.node.group_endpoint.door_nodes import SERVED_FILE
+from dreamference.node.group_endpoint.door_nodes import GATE_VERSION_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import NodeReport
@@ -94,7 +94,13 @@ class NodePoolCheck:
 
         path = DoorNodeList.path().with_name(SERVED_FILE)
         served = ModelGateService.read_json(str(path)) or {}
-        return str(served.get("version") or __version__), str(served.get("build") or "")
+        gate = ModelGateService.read_json(str(path.with_name(GATE_VERSION_FILE))) or {}
+        version = gate.get("version")
+        if not isinstance(version, str) or not version:
+            version = served.get("version")
+        if not isinstance(version, str) or not version:
+            version = __version__
+        return version, str(served.get("build") or "")
 
     @classmethod
     def expect(cls, node_id: str) -> None:
