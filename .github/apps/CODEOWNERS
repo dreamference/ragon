@@ -101,7 +101,6 @@
 /runs/5281.sh @dreamference/nodes
 /runs/5505.sh @dreamference/models
 /runs/5502.sh @dreamference/models
-/runs/5493.sh @dreamference/agent
 /runs/6029.sh                                   @dreamference/release
 /runs/6966.sh @dreamference/release
 /runs/6960.sh @dreamference/release
