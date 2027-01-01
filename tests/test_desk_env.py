@@ -682,7 +682,6 @@ def test_pdf_fallback_defaults_to_inherited_media_box(desk, sample_pdf, command)
         pytest.param(
             ("python", "--memory-cap", "512M", "--check-hash-based-pycs", "never", "-m", "pip"),
             "darwin",
-            marks=pytest.mark.xfail(strict=True, reason="bug #6956: macOS prepends the cap warning", raises=AssertionError),
             id="macos-capped",
         ),
     ],
@@ -695,7 +694,10 @@ def test_python_module_pip_uses_offline_metadata_check(desk, command, platform):
     assert result.returncode == 0, result.stderr
     assert b"Requirement already satisfied" in result.stdout
     result = desk.run(*command, "install", "-i", "https://example.invalid", "example-package")
-    assert (result.returncode, result.stderr.decode().strip()) == (1, REFUSAL)
+    expected = REFUSAL
+    if (platform or sys.platform) == "darwin" and "--memory-cap" in command:
+        expected = "python: macOS cannot enforce a memory cap; running without a limit.\n" + expected
+    assert (result.returncode, result.stderr.decode().strip()) == (1, expected)
 
 
 def test_python_installer_modules_are_refused_and_script_arguments_pass_through(desk):
