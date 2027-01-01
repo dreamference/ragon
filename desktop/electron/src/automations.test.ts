@@ -446,6 +446,9 @@ describe("desktop automations bridge", () => {
         Object.defineProperty(process, "platform", real);
       }
     };
+    // Bug #6995: one request for both cases below, so that a simulated host here turns the Linux case red.
+    const clockRequest = (codexHome: string, home: string) =>
+      automationsRequest(codexHome, home, "POST", "/api/automations", DAILY, undefined, platform);
 
     it("refuses it still when the last tick is old or cannot be read", async () => {
       const { home, codexHome, cleanup } = tempHome();
@@ -469,7 +472,7 @@ describe("desktop automations bridge", () => {
           fs.mkdirSync(sidecars, { recursive: true });
           fs.writeFileSync(path.join(sidecars, "scheduler.json"), JSON.stringify({ last_tick_ms: Date.now() + 3 * 60_000 }));
           setStoreLockOptionsForTests({ commands: [] });
-          await expect(automationsRequest(codexHome, home, "POST", "/api/automations", DAILY, undefined, platform))
+          await expect(clockRequest(codexHome, home))
             .rejects.toThrow("automations store lock unavailable");
         } finally {
           setStoreLockOptionsForTests(null);
@@ -486,9 +489,9 @@ describe("desktop automations bridge", () => {
         try {
           const state = path.join(sidecars, "scheduler.json");
           fs.writeFileSync(state, JSON.stringify({ last_tick_ms: Date.now() + 6 * 60_000 }));
-          await expect(automationsRequest(codexHome, home, "POST", "/api/automations", DAILY, undefined, platform)).rejects.toThrow(why);
+          await expect(clockRequest(codexHome, home)).rejects.toThrow(why);
           fs.writeFileSync(state, JSON.stringify({ last_tick_ms: Date.now() + 3 * 60_000 }));
-          const request = automationsRequest(codexHome, home, "POST", "/api/automations", DAILY, undefined, platform);
+          const request = clockRequest(codexHome, home);
           // The store lock follows the real host: on Windows a local write is refused (bug #5938).
           if (process.platform === "win32") {
             await expect(request).rejects.toMatchObject({ status: 503, message: expect.stringContaining("lock the store") });

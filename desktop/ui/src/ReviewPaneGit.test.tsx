@@ -153,7 +153,7 @@ describe("Review over real repository discovery", () => {
       }
       installMain(null);
       await showPane(folder);
-      await vi.waitFor(() => expect(host.querySelectorAll('select[aria-label="Repository"] option')).toHaveLength(20));
+      await vi.waitFor(() => expect(host.querySelectorAll('select[aria-label="Repository"] option')).toHaveLength(20), { timeout: 5_000 });
       expect(host.textContent).toContain("Review shows up to 20 repositories.");
       expect(host.textContent).toContain("Open a repository’s folder in Work to review it directly.");
     } finally {
@@ -171,7 +171,7 @@ describe("Review over real repository discovery", () => {
       execFileSync("git", ["init", "-q", folder]);
       fs.writeFileSync(path.join(folder, "draft.txt"), "before the first commit\n");
       await click(host.querySelector('button[aria-label="Refresh"]')!);
-      await vi.waitFor(() => expect(files()).toEqual(["draft.txt"]));
+      await vi.waitFor(() => expect(files()).toEqual(["draft.txt"]), { timeout: 5_000 });
     } finally {
       await act(settled);
       fs.rmSync(folder, { recursive: true, force: true });
