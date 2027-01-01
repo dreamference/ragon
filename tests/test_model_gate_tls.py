@@ -151,12 +151,16 @@ def ask(port, path, headers=None, context=None, method="GET"):
 
 def test_the_ca_is_made_once_with_private_keys(tmp_path):
     folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
-    assert sorted(path.name for path in folder.iterdir()) == [
-        "ca.key",
-        "ca.pem",
-        "server.key",
-        "server.pem",
-    ]
+    current = (folder / "current").resolve(strict=True)
+    assert all(
+        (folder / name).resolve() == current / name
+        for name in (
+            "ca.key",
+            "ca.pem",
+            "server.key",
+            "server.pem",
+        )
+    )
     if os.name == "nt":
         from dreamference.node.service_key import is_private_path
 
@@ -182,16 +186,17 @@ def test_the_ca_is_made_once_with_private_keys(tmp_path):
 
 def test_staging_never_copies_the_cas_key(certificates):
     staged = certificates["gate"] / "tls"
-    assert sorted(path.name for path in staged.iterdir()) == ["ca.pem", "server.key", "server.pem"]
+    assert all((staged / name).is_file() for name in ("ca.pem", "server.key", "server.pem"))
     if os.name == "nt":
         from dreamference.node.service_key import is_private_path
 
         assert is_private_path(staged / "server.key")
     else:
         assert (staged / "server.key").stat().st_mode & 0o777 == 0o600
-    (certificates["folder"] / "server.key").unlink()
-    assert not ModelGateTls.stage(certificates["folder"], certificates["gate"])
-    assert not staged.exists()  # an incomplete set is not served
+    assert not list(staged.rglob("ca.key"))
+    (certificates["folder"] / "current" / "server.key").unlink()
+    assert ModelGateTls.stage(certificates["folder"], certificates["gate"])
+    assert ModelGateTls.server_context(staged) is not None
 
 
 def test_paired_info_attests_only_the_staged_public_leaf(certificates, monkeypatch):
@@ -524,7 +529,7 @@ def test_starting_the_gate_stages_the_certificate_and_the_node_info(monkeypatch)
             model_gate.SERVICE_SOURCE.with_name(source).read_text(encoding="utf-8")
         )
     staged = model_gate.GATE_DIR / "tls"
-    assert sorted(path.name for path in staged.iterdir()) == ["ca.pem", "server.key", "server.pem"]
+    assert all((staged / name).is_file() for name in ("ca.pem", "server.key", "server.pem"))
     assert not list(model_gate.GATE_DIR.rglob("ca.key"))
     assert (staged / "ca.pem").read_bytes() == (ModelGateTls.directory() / "ca.pem").read_bytes()
     node = json.loads((model_gate.GATE_DIR / "node.json").read_text(encoding="utf-8"))
@@ -559,7 +564,7 @@ def test_a_node_that_cannot_make_its_certificate_serves_plain_http(monkeypatch, 
 
     monkeypatch.setattr(ModelGateTls, "ensure", classmethod(broken))
     assert ModelGate.start(8000, "image")
-    assert not stale.exists()
+    assert ModelGateTls.server_context(stale) is None
     assert "serves plain HTTP" in capsys.readouterr().out
 
 

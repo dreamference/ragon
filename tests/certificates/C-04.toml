@@ -7,7 +7,7 @@ renewed_by = "Node certificate renewal path"
 at = "dreamference/vllm_server/model_gate_tls.py::ModelGateTls.create_ca"
 call = "x509.builder"
 role = "Python node authority"
-owed = "step 6"
+clock_test = "tests/test_certificate_authority_life.py::test_node_authority_keeps_its_identity_across_renewal"
 
 [[maker]]
 at = "ragon-rs/web/src/node_tls.rs::create_ca"
