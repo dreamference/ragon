@@ -813,7 +813,8 @@ impl NodeHost for CommandHost<'_> {
         // after a tree that had sidecars (in `failed` until this has succeeded), that tree's ragon
         // removes the rules it made, through the supervisor's own command: given a descriptor folder
         // that holds its policy alone, it makes no rule and removes every one under the service's
-        // sidecar prefix. On a failure the folder stays with `failed`, for the retry.
+        // sidecar prefix. A launcher that does not work may be why that tree failed: then this program,
+        // the updater, runs the same command. When both fail the folder stays with `failed`, for the retry.
         let newer = self.install.root.join("failed").join("bin");
         let policy = newer.join("sidecars").join(ragon_node_package::manifest::POLICY);
         if !policy.is_file() {
@@ -826,8 +827,16 @@ impl NodeHost for CommandHost<'_> {
         let (exe, dir) = (newer.join("ragon.exe"), none.display().to_string());
         let args = ["server", "sidecar", "firewall", "--name", self.install.service.as_str(), "--state-dir", state.as_str(), "--sidecars-dir", dir.as_str()];
         let retry = || format!("{} {} (from an elevated shell) removes them", exe.display(), args.join(" "));
-        let output = std::process::Command::new(&exe).args(args).output().with_context(|| format!("could not run {}", exe.display()));
-        output.and_then(succeeded).with_context(retry)?;
+        let run = |exe: &Path| {
+            let output = std::process::Command::new(exe).args(args).output();
+            output.with_context(|| format!("could not run {}", exe.display())).and_then(succeeded)
+        };
+        run(&exe)
+            .or_else(|error| {
+                let own = std::env::current_exe().unwrap_or_default();
+                run(&own).map_err(|again| anyhow::anyhow!("{error:#}; and with {}: {again:#}", own.display()))
+            })
+            .with_context(retry)?;
         let _ = std::fs::remove_dir_all(&none);
         Ok(())
     }

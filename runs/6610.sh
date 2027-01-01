@@ -8,7 +8,9 @@ if [ -z "${RAGON_TEST_WORKSPACE:-}" ]; then
     export_codex
     RAGON_TEST_WORKSPACE="$fixture/src/codex-rs"
 fi
-cmp "$RUN_REPO/ragon-rs/src/node_update.rs" "$RAGON_TEST_WORKSPACE/ragon/src/node_update.rs"
+for file in src/node_update.rs tests/node_update_command_host.rs; do
+    cmp "$RUN_REPO/ragon-rs/$file" "$RAGON_TEST_WORKSPACE/ragon/$file"
+done
 cd "$RAGON_TEST_WORKSPACE"
 tests=(
     node_update::tests::retry_clears_swap_journal_when_restored_old_version_cannot_start
@@ -19,4 +21,11 @@ tests=(
 cargo test --release -j "${CARGO_BUILD_JOBS:-6}" -p ragon-launcher --lib -- --exact "${tests[@]}" \
     2>&1 | tee "$RUN_EVIDENCE/tests.log"
 for test in "${tests[@]}"; do grep -Fxq "test $test ... ok" "$RUN_EVIDENCE/tests.log"; done
+host_tests=(
+    an_interrupted_update_is_recovered_when_the_failed_launcher_cannot_remove_its_sidecar_rules
+    an_update_is_rolled_back_when_the_failed_launcher_cannot_remove_its_sidecar_rules
+)
+cargo test --release -j "${CARGO_BUILD_JOBS:-6}" -p ragon-launcher --test node_update_command_host -- --exact "${host_tests[@]}" \
+    2>&1 | tee "$RUN_EVIDENCE/host-tests.log"
+for test in "${host_tests[@]}"; do grep -Fxq "test $test ... ok" "$RUN_EVIDENCE/host-tests.log"; done
 finish_run
