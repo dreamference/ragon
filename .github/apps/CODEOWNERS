@@ -248,6 +248,7 @@
 /tests/test_cloud_report_persistence.py          @dreamference/quality
 /tests/test_ci_built_program_lanes.py            @dreamference/quality
 /runs/4968.sh                                    @dreamference/quality
+/runs/5243.sh                                    @dreamference/quality
 /tests/test_github_review_action.py            @dreamference/quality
 /tests/test_matrix_homeserver_live.py           @dreamference/quality
 /tests/desk/                                    @dreamference/quality

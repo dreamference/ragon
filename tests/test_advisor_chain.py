@@ -65,6 +65,7 @@ class ChainBox(AdvisorBox):
         super().__init__(homes[stage], homes[max(stage - 1, 0)], stage, ports)
         self.homes = homes
         self.limits: dict[str, float | str] = {}  # what this machine's box.json sets of the waits
+        self.traits["peer_probe_s"] = 10.0  # the stand-in ssh starts a Python for every record
 
     def config(self) -> dict:
         others = {
@@ -96,7 +97,7 @@ class ChainBox(AdvisorBox):
 
     def front(self) -> str:
         url = f"http://127.0.0.1:{self.ports['front']}/v1/models"
-        with urllib.request.urlopen(url, timeout=10) as reply:
+        with urllib.request.urlopen(url, timeout=12) as reply:
             return json.load(reply)["data"][0]["state"]
 
 

@@ -46,7 +46,8 @@ def choose(box: AdvisorBox, drafts: bool, eight_bit: bool) -> None:
 
 def with_draft_layer(pair: list[AdvisorBox], **traits: object) -> None:
     for box in pair:
-        box.traits = {"draft_layer": True, **traits}
+        # The stand-in ssh starts a Python for every record, so the front waits longer for one.
+        box.traits = {"draft_layer": True, "peer_probe_s": 10.0, **traits}
         box.write()
 
 
@@ -103,11 +104,6 @@ def test_a_settings_file_that_names_neither_switch_has_8bit_weights_and_drafts(b
     assert ask(boxes)[0] == 200
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #5243: the stand-in machines get the product's 2 s",
-)
 def test_a_pair_of_slow_stand_in_machines_answers(boxes) -> None:  # noqa: F811
     """No test of this file asks for a longer wait itself: every pair with a draft layer has it."""
     with_draft_layer(boxes)
