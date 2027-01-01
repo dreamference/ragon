@@ -11,7 +11,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from stat import S_ISREG
-from typing import Final
+from typing import IO, Final
 
 from dreamference.config.file_lock import FileLock
 
@@ -37,6 +37,9 @@ WIN_OPEN_EXISTING: Final[int] = 3
 WIN_OPEN_ALWAYS: Final[int] = 4
 WIN_REFUSED: Final[tuple[int, int]] = (5, 32)  # access denied, sharing violation
 WIN_ATTR_NORMAL: Final[int] = 0x80
+# A gzip header with a name and nothing else: its flags, and where the name starts.
+GZIP_NAME_ONLY: Final[int] = 8
+GZIP_NAME_AT: Final[int] = 10
 
 
 _CLOSED_LOG: Final[re.Pattern[str]] = re.compile(
@@ -276,8 +279,7 @@ class LogFileSink:
         has_plain = plain.exists()
         if has_plain:
             try:
-                with plain.open("rb") as source_file, gzip.open(temporary, "wb") as out:
-                    shutil.copyfileobj(source_file, out, length=1 << 20)
+                self._compress(plain, temporary)
                 temporary.replace(pending)
             finally:
                 with suppress(OSError):
@@ -293,8 +295,31 @@ class LogFileSink:
             raise
         return False
 
+    @staticmethod
+    def _source_name(file: IO[bytes]) -> str:
+        """What an archive says about the file it is made of, in its gzip header; the Rust sink does the same.
+
+        The next log that gets the name `.1.log` is another file, whatever it holds. Empty where the
+        filesystem has no file numbers.
+        """
+        number = os.fstat(file.fileno()).st_ino
+        return f"source-{number}" if number else ""
+
+    def _compress(self, plain: Path, archive: Path) -> None:
+        with plain.open("rb") as source:
+            # gzip writes the name of the file object into the header: here the source's.
+            name = self._source_name(source) or archive.name
+            with (
+                open(name, "wb", opener=lambda _, flags: os.open(archive, flags, 0o666)) as file,
+                gzip.open(file, "wb") as out,
+            ):
+                shutil.copyfileobj(source, out, length=1 << 20)
+
     def _is_copy(self, pending: Path) -> bool:
-        """Whether all that the pending archive holds is still in the previous log."""
+        """Whether the pending archive was made of the previous log that is there now, and all it holds is in it.
+
+        An archive that names no source, from an older version, counts as a generation of its own.
+        """
         try:
             plain = self._own("1.log").open("rb")
         except FileNotFoundError:
@@ -306,20 +331,24 @@ class LogFileSink:
                 except (gzip.BadGzipFile, EOFError, zlib.error):
                     return False  # not an archive this writer finished: nothing to compare
                 if not kept:
-                    return True
+                    break
                 if plain.read(len(kept)) != kept:
                     return False
+            name = self._source_name(plain).encode()
+            file.seek(0)
+            head = file.read(GZIP_NAME_AT + len(name) + 1)
+            return bool(name) and head[3] == GZIP_NAME_ONLY and head[GZIP_NAME_AT:] == name + b"\0"
 
     def _shift(self) -> bool:
         """Move the files up by one; True while another handle delays that."""
         pending = self._own("rotation.pending")
         second = self._own("2.log.gz")
         # A copy of a log that is still there was left before the live one was renamed: no generation yet
-        # (tracker #6601). While it cannot be removed, nothing is shifted.
+        # (tracker #6601). While another handle keeps it from being removed, nothing is shifted.
         if pending.exists() and self._is_copy(pending):
             try:
                 pending.unlink()
-            except OSError:
+            except PermissionError:
                 return True
             if self._size() < self.max_bytes:
                 return True

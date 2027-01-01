@@ -219,10 +219,14 @@ impl FileSink {
         let second = self.numbered(2, true);
         let result = (|| {
             // A copy of a log that is still there was left before the live one was renamed: no generation yet
-            // (tracker #6601). While it cannot be removed, nothing is shifted.
-            if pending.try_exists()? {
-                if is_copy(&self.numbered(1, false), &pending)? && fs::remove_file(&pending).is_err() {
-                    return Ok(false);
+            // (tracker #6601). While another handle keeps it from being removed, nothing is shifted.
+            if pending.try_exists()? && is_copy(&self.numbered(1, false), &pending)? {
+                if let Err(error) = fs::remove_file(&pending) {
+                    #[cfg(windows)]
+                    if refused(&error) {
+                        return Ok(false);
+                    }
+                    return Err(error);
                 }
             }
             // An archive that cannot be put in place, one a reader holds on Windows for example, only
@@ -329,7 +333,19 @@ fn make_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether all that the archive `pending` holds is still in `plain`.
+/// What an archive says about the file it is made of: the name in its gzip header, which the Python sink
+/// writes and reads too. The next log that gets the name `.1.log` is another file, whatever it holds. Nothing
+/// where the filesystem has no file numbers.
+fn source_name(file: &File) -> io::Result<Option<String>> {
+    #[cfg(not(windows))]
+    let (_, number) = file_id(&file.metadata()?);
+    #[cfg(windows)]
+    let (_, number) = file_id(file)?;
+    Ok((number != 0).then(|| format!("source-{number}")))
+}
+
+/// Whether the archive `pending` was made of `plain`, the file that is there now, and all it holds is still
+/// in it. An archive that names no source, from an older version, counts as a generation of its own.
 fn is_copy(plain: &Path, pending: &Path) -> io::Result<bool> {
     let mut plain = match File::open(plain) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -339,7 +355,11 @@ fn is_copy(plain: &Path, pending: &Path) -> io::Result<bool> {
     let (mut kept, mut here) = (vec![0; 1 << 16], vec![0; 1 << 16]);
     loop {
         let length = match archive.read(&mut kept) {
-            Ok(0) => return Ok(true),
+            Ok(0) => {
+                let source = source_name(&plain)?;
+                let named = archive.header().and_then(|header| header.filename());
+                return Ok(source.is_some_and(|source| named == Some(source.as_bytes())));
+            }
             Ok(length) => length,
             // Not an archive this crate finished: nothing to compare.
             Err(error) if error.raw_os_error().is_none() => return Ok(false),
@@ -357,7 +377,11 @@ fn is_copy(plain: &Path, pending: &Path) -> io::Result<bool> {
 
 fn compress(from: &Path, to: &Path) -> io::Result<()> {
     let mut input = File::open(from)?;
-    let mut out = flate2::write::GzEncoder::new(File::create(to)?, flate2::Compression::default());
+    let mut header = flate2::GzBuilder::new();
+    if let Some(source) = source_name(&input)? {
+        header = header.filename(source);
+    }
+    let mut out = header.write(File::create(to)?, flate2::Compression::default());
     io::copy(&mut input, &mut out)?;
     out.finish().map(|_| ())
 }
