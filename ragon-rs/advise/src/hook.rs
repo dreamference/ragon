@@ -3,6 +3,7 @@
 use crate::client::{self, CallError, Endpoint, Probe};
 use crate::gate::{self, Consult};
 use crate::packet::{self, Inputs};
+use crate::related::{Shown, related};
 use crate::rollout::{self, Item};
 use crate::schema::{self, Answer, Verdict};
 use crate::store::Store;
@@ -457,13 +458,14 @@ fn git_head(cwd: &Path, deadline: Option<Instant>) -> String {
     git_output(cwd, &["rev-parse", "HEAD"], Some(limit)).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or_default()
 }
 
+/// Asks with the packet of the environment's kind. An answer comes with the packet it was given for.
 fn consult_packet(
     env: &Env,
     items: &[Item],
     question: &str,
     full: impl FnOnce() -> Option<String>,
     display: &mut impl FnMut(&str) -> io::Result<()>,
-) -> (Result<Answer, Ended>, u128) {
+) -> (Result<(Answer, String), Ended>, u128) {
     let (system, user) = if env.short_context {
         let system = if env.stream { crate::stream::PROMPT } else { packet::SHORT_SYSTEM_PROMPT };
         match packet::short(system, items, question) {
@@ -474,7 +476,8 @@ fn consult_packet(
         (packet::SYSTEM_PROMPT, full())
     };
     let started = Instant::now();
-    let mut result = consult(env, system, user, gate::reasoning_effort(env.effort_rule, question), display);
+    let sent = user.clone().unwrap_or_default();
+    let mut result = consult(env, system, user, gate::reasoning_effort(env.effort_rule, question), display).map(|answer| (answer, sent));
     // A skip counts whatever came of the question, also one pressed just before its last reply.
     if env.take_skip() {
         result = Err(skipped_by_user());
@@ -863,29 +866,6 @@ fn last_written(file: &Path) -> Option<u64> {
     Some(crate::store::secs(meta.modified().ok()?).max(placed?))
 }
 
-/// Advice that asks for work on a file that neither the session nor `shown`, the rest of what the advisor
-/// was given, names is dropped.
-fn related(answer: &mut Answer, items: &[Item], shown: &[&str]) {
-    let mut haystack = shown.join("\n");
-    for item in items {
-        match item {
-            Item::User(t) | Item::Assistant(t) => haystack.push_str(t),
-            Item::Parts { task, context } => haystack.extend([task.as_str(), context]),
-            Item::Patch { text, .. } => haystack.push_str(text),
-            Item::Command { command, output, .. } => {
-                haystack.push_str(command);
-                haystack.push_str(output.as_deref().unwrap_or_default());
-            }
-        }
-    }
-    let before = answer.findings.len();
-    answer.findings.retain(|f| f.file.is_empty() || haystack.contains(&f.file));
-    if before > 0 && answer.findings.is_empty() {
-        // The next step answered the dropped findings.
-        answer.next_step.clear();
-    }
-}
-
 fn context_output(event: &str, text: &str) -> String {
     json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}).to_string()
 }
@@ -1090,8 +1070,12 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             let general = || (env.says_failures && !failure.user_skipped).then_some(NO_ANSWER);
             failure.notice(env).or_else(general).map(|message| json!({"systemMessage": message}).to_string())
         }
-        Ok(mut answer) => {
-            related(&mut answer, items, &[&question, &ledger_text, &current_diff.file_lines, &current_diff.text]);
+        Ok((mut answer, sent)) => {
+            let prior = match &consult_kind {
+                Consult::Stuck { prior, .. } => prior.as_deref(),
+                _ => None,
+            };
+            related(&mut answer, &Shown { packet: &sent, items, prior, ledger: &ledger_text, file_lines: &current_diff.file_lines, cwd: &cwd });
             let advice = answer.render();
             store.record_call(&session, kind, round, "answered", millis);
             match &consult_kind {
@@ -1167,7 +1151,7 @@ pub fn ask_answer(env: &Env, question: &str, cwd: &Path, mut display: impl FnMut
         items: &[Item::Parts { task: question.to_owned(), context: String::new() }], ledger: "", diff: &git_diff(cwd, "HEAD", env.deadline, &[&env.home], None, None).text, question, cap_chars: env.cap_chars,
     }), &mut display);
     match result {
-        Ok(answer) => {
+        Ok((answer, _)) => {
             store.record_call("manual", "manual", 1, "answered", millis);
             Ok(answer)
         }

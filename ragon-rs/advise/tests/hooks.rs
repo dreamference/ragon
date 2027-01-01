@@ -651,6 +651,40 @@ fn a_revise_that_asks_for_unrelated_work_is_dropped() {
     assert_eq!(hook(&b, Event::Stop, &turn_lines(), false), None);
 }
 
+/// What the coder is told when the advisor finds something in `file`, after a turn that changed `patched`.
+fn finding_on(file: &str, patched: &str, ledger: &str, short: bool) -> Option<String> {
+    let answer = json!({"verdict": "revise", "next_step": "", "findings": [{"file": file, "line": 12, "text": "wrong"}]});
+    let stub = Stub::start(Mode::Normal, vec![answer.to_string()]);
+    let mut b = session_box(&stub);
+    b.env.short_context = short;
+    let path = b.dir.join("rollout.jsonl");
+    let lines = [user("add the flag"), patch(patched), call("t", "pytest"), output("t", 0, "1 passed"), assistant("Done, the flag works.")];
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "stop_hook_active": false});
+    let said = run_hook(Event::Stop, &input.to_string(), &b.env, &|_, _| ledger.to_string());
+    assert_eq!(stub.completions(), 1);
+    said
+}
+
+#[test]
+fn a_finding_on_a_file_named_like_a_word_of_the_packet_is_dropped() {
+    // Of the question, a heading, the label of a step, and the ledger's own words.
+    for file in ["line", "Session", "assistant", "history"] {
+        assert_eq!(finding_on(file, "src/cli.py", "Ledger built from the tool history by rule.", false), None, "{file}");
+    }
+    assert!(finding_on("Makefile", "Makefile", "", false).is_some());
+    assert!(finding_on("Makefile", "src/cli.py", "- M  Makefile", false).is_some());
+}
+
+#[test]
+fn a_finding_on_a_part_of_a_shown_path_is_dropped() {
+    for (file, shown) in [("src/a.rs", "src/a.rs.bak"), ("src/a.rs", "lib/src/a.rs"), ("a.rs", "src/a.rs"), ("notes.txt", "my notes.txt")] {
+        assert_eq!(finding_on(file, shown, &format!("Files changed (git status):\n- ?? {shown}"), false), None, "{file} is not {shown}");
+        assert!(finding_on(shown, shown, "", false).is_some(), "{shown}");
+        assert!(finding_on(shown, "src/cli.py", &format!("Files changed (git status):\n-  M {shown}"), false).is_some(), "{shown}");
+    }
+}
+
 #[test]
 fn the_verdict_gate_reviews_only_a_turn_that_changed_files_and_tested_or_completed() {
     let stub = Stub::start(Mode::Normal, vec![]);

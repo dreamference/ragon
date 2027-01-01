@@ -1,0 +1,198 @@
+//! Whether a finding is about a file of the consult. A finding on any other file asks for unrelated work and is
+//! dropped. Whole paths are compared, never a part of one: `src/a.rs` is not `src/a.rs.bak`.
+use crate::rollout::Item;
+use crate::schema::Answer;
+use std::collections::HashSet;
+use std::path::Path;
+
+/// What the advisor was given.
+pub(crate) struct Shown<'a> {
+    /// The packet as it was sent.
+    pub packet: &'a str,
+    pub items: &'a [Item],
+    /// The earlier advice that the question quotes.
+    pub prior: Option<&'a str>,
+    pub ledger: &'a str,
+    /// The line of each file of the diff, also of those cut out of the packet.
+    pub file_lines: &'a str,
+    pub cwd: &'a Path,
+}
+
+/// Drops the findings on files that the advisor was not shown.
+///
+/// The cost is bounded. An answer has at most 3,500 characters, so its findings are few. The names are collected once.
+/// Each finding is then looked for in the packet, which has a cap, and one without a folder or an ending also in the
+/// session's texts, which a transcript of at most 16 MiB holds.
+pub(crate) fn related(answer: &mut Answer, shown: &Shown) {
+    if answer.findings.is_empty() {
+        return;
+    }
+    let mut files = HashSet::new();
+    shown.file_lines.lines().for_each(|line| diff_names(line, &mut files));
+    shown.ledger.lines().filter_map(|line| line.strip_prefix("- ")).for_each(|entry| ledger_names(entry, &mut files));
+    answer.findings.retain(|finding| finding.file.is_empty() || names(shown, &files, &finding.file));
+    if answer.findings.is_empty() {
+        // The next step answered the dropped findings.
+        answer.next_step.clear();
+    }
+}
+
+fn names(shown: &Shown, files: &HashSet<String>, file: &str) -> bool {
+    let name = normalised(file, shown.cwd);
+    // A diff shows a file as `a/PATH` and `b/PATH`.
+    let bare = name.strip_prefix("a/").or_else(|| name.strip_prefix("b/"));
+    if files.contains(&name) || bare.is_some_and(|bare| files.contains(bare)) {
+        return true;
+    }
+    if name.is_empty() || !mentions(shown.packet, &name, files, shown.cwd) {
+        return false;
+    }
+    // The packet's own words (its headings, the question) look like no path, but a file can have such a name.
+    // One without a folder or an ending counts only where the session or the earlier advice names it.
+    name.trim_end_matches('.').contains(['/', '.'])
+        || shown.items.iter().flat_map(texts).chain(shown.prior).any(|text| mentions(text, &name, files, shown.cwd))
+}
+
+fn texts(item: &Item) -> Vec<&str> {
+    match item {
+        Item::User(text) | Item::Assistant(text) | Item::Patch { text, .. } => vec![text],
+        Item::Parts { task, context } => vec![task, context],
+        Item::Command { command, output, .. } => vec![command, output.as_deref().unwrap_or_default()],
+    }
+}
+
+/// A path as git names it: from `cwd` when it is in there, without `.`, `..` and empty steps.
+fn normalised(file: &str, cwd: &Path) -> String {
+    let inside = Path::new(file).strip_prefix(cwd).ok().and_then(Path::to_str).unwrap_or(file);
+    let mut steps: Vec<&str> = Vec::new();
+    for step in inside.split('/') {
+        match step {
+            "" | "." => {}
+            ".." if steps.last().is_some_and(|last| *last != "..") => {
+                steps.pop();
+            }
+            step => steps.push(step),
+        }
+    }
+    let root = if inside.starts_with('/') { "/" } else { "" };
+    format!("{root}{}", steps.join("/"))
+}
+
+/// Whether `text` names the path itself: nothing before or after it makes it a part of a longer one.
+fn mentions(text: &str, name: &str, files: &HashSet<String>, cwd: &Path) -> bool {
+    let slash = std::path::MAIN_SEPARATOR;
+    let before = ["./".to_string(), format!(".{slash}"), format!("{}{slash}", cwd.display()), "--- a/".to_string(), "+++ b/".to_string()];
+    // Names with a space in them: `file.txt` is not the end of `my file.txt`.
+    let longer: Vec<&String> = files.iter().filter(|file| file.len() > name.len() && file.contains(name)).collect();
+    text.match_indices(name).any(|(at, _)| {
+        let (head, tail) = (&text[..at], &text[at + name.len()..]);
+        let begins = starts_a_path(head) || before.iter().any(|prefix| head.strip_suffix(prefix.as_str()).is_some_and(starts_a_path));
+        begins && ends_a_path(tail) && !longer.iter().any(|file| {
+            file.match_indices(name).any(|(into, _)| at >= into && text.as_bytes()[at - into..].starts_with(file.as_bytes()))
+        })
+    })
+}
+
+fn in_a_path(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '\\' | '+' | '~')
+}
+
+/// Whether a path can begin after `head`. An output recorded as JSON has `\n` for the end of a line.
+fn starts_a_path(head: &str) -> bool {
+    let mut back = head.chars().rev();
+    let (last, one_before) = (back.next(), back.next());
+    match last {
+        Some('+' | '-') => matches!(one_before, None | Some('\n')),
+        Some('n' | 'r' | 't') => one_before == Some('\\'),
+        last => !last.is_some_and(in_a_path),
+    }
+}
+
+/// Whether a path can end before `tail`; a dot may end the sentence.
+fn ends_a_path(tail: &str) -> bool {
+    let rest = tail.trim_start_matches('.');
+    let mut next = rest.chars();
+    match next.next() {
+        Some('\\') => matches!(next.next(), Some('n' | 'r' | 't' | '"')),
+        next => !next.is_some_and(in_a_path),
+    }
+}
+
+/// The names in the line that begins a file's diff (`diff --git a/OLD b/NEW`, `diff --cc NAME`).
+fn diff_names(line: &str, files: &mut HashSet<String>) {
+    let Some(pair) = line.strip_prefix("diff --git ") else {
+        files.extend(line.strip_prefix("diff --cc ").map(str::to_string));
+        return;
+    };
+    let splits = || pair.match_indices(" b/").map(|(at, _)| (&pair[..at], &pair[at + 1..]));
+    let bare = |path: &str| path.get(2..).unwrap_or_default().to_string();
+    // The two are the same but for a renamed file. Only then can a name that holds ` b/` be read in two ways.
+    match splits().find(|(old, new)| old.get(1..) == new.get(1..)) {
+        Some((_, new)) => files.extend([bare(new)]),
+        None => splits().for_each(|(old, new)| files.extend([bare(old), bare(new)])),
+    }
+}
+
+/// The names in an entry of the ledger: a path, or a line of `git status --porcelain` (`XY PATH`, `XY OLD -> NEW`).
+fn ledger_names(entry: &str, files: &mut HashSet<String>) {
+    files.insert(entry.to_string());
+    let Some((state, path)) = entry.split_at_checked(3) else { return };
+    if state.ends_with(' ') && state.chars().all(|c| " MADRCTU?!".contains(c)) {
+        let (old, new) = path.split_once(" -> ").unwrap_or((path, path));
+        files.extend([old, new].map(str::to_string));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(from: fn(&str, &mut HashSet<String>), line: &str) -> Vec<String> {
+        let mut files = HashSet::new();
+        from(line, &mut files);
+        let mut files: Vec<_> = files.into_iter().collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn a_diff_line_names_its_files_whole() {
+        assert_eq!(read(diff_names, "diff --git a/my file.rs b/my file.rs"), ["my file.rs"]);
+        assert_eq!(read(diff_names, "diff --git a/x b/y b/x b/y"), ["x b/y"]);
+        assert_eq!(read(diff_names, "diff --git a/old name.rs b/src/new.rs"), ["old name.rs", "src/new.rs"]);
+        assert_eq!(read(diff_names, "diff --cc src/both.rs"), ["src/both.rs"]);
+    }
+
+    #[test]
+    fn a_ledger_entry_names_its_files_whole() {
+        assert_eq!(read(ledger_names, "src/a.rs"), ["src/a.rs"]);
+        assert_eq!(read(ledger_names, " M src/a.rs"), [" M src/a.rs", "src/a.rs"]);
+        assert_eq!(read(ledger_names, "R  old.rs -> src/new.rs"), ["R  old.rs -> src/new.rs", "old.rs", "src/new.rs"]);
+    }
+
+    #[test]
+    fn a_text_names_a_path_only_as_a_whole() {
+        let files = HashSet::from(["my notes.txt".to_string()]);
+        let named = |text: &str, name: &str| mentions(text, name, &files, Path::new("/repo"));
+        for text in [
+            "src/a.rs", "see src/a.rs.", "src/a.rs:12: error", "(`src/a.rs`)", "./src/a.rs", "at /repo/src/a.rs,", "--- a/src/a.rs",
+            "+++ b/src/a.rs\t", "@src/a.rs", "+src/a.rs", r#"ok\nsrc/a.rs\n"#, "修复src/a.rs的错误", "src/a.rs.bak and src/a.rs",
+        ] {
+            assert!(named(text, "src/a.rs"), "{text}");
+        }
+        for text in ["src/a.rs.bak", "lib/src/a.rs", "/other/src/a.rs", "xsrc/a.rs", "src/a.rs/b", "src/a.rs-old", "../src/a.rs"] {
+            assert!(!named(text, "src/a.rs"), "{text}");
+        }
+        assert!(!named("*** Update File: my notes.txt", "notes.txt"));
+        assert!(named("my notes.txt and notes.txt", "notes.txt"));
+    }
+
+    #[test]
+    fn a_path_is_compared_as_git_names_it() {
+        for file in ["src/a.rs", "./src/a.rs", "/repo/src/a.rs", "src//b/../a.rs", "src/./a.rs"] {
+            assert_eq!(normalised(file, Path::new("/repo")), "src/a.rs", "{file}");
+        }
+        assert_eq!(normalised("/other/src/a.rs", Path::new("/repo")), "/other/src/a.rs");
+        assert_eq!(normalised("../a.rs", Path::new("/repo")), "../a.rs");
+    }
+}
