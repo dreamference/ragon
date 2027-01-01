@@ -37,6 +37,7 @@ from dreamference.advisor import (
     SshLinkProbe,
 )
 from dreamference.advisor.pair_refused_error import PairRefusedError
+from dreamference.advisor.stage_log import StageLog
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.config.port_claim import PortClaim
 from dreamference.node.node_serve import REFUSAL
@@ -268,6 +269,23 @@ def test_a_dead_start_reads_only_the_end_of_a_long_log(root: Path) -> None:
     finally:
         tracemalloc.stop()
     assert peak < 4 << 20, f"{peak >> 20} MB to describe a stage refusal"
+
+
+@needs_proc
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6784: it counts every thread")
+def test_memory_of_another_part_of_the_process_is_no_read_of_the_log(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = []
+    tail = StageLog.tail
+
+    def beside(log: StageLog) -> bytes:
+        held.append(bytearray(4 << 20))  # what another thread may hold at that moment
+        return tail(log)
+
+    monkeypatch.setattr(StageLog, "tail", beside)
+    test_a_dead_start_reads_only_the_end_of_a_long_log(root)
+    assert held
 
 
 def test_a_pack_listed_without_sizes_still_needs_its_space(tmp_path: Path) -> None:
