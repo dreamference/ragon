@@ -11,6 +11,7 @@
 //! drive the hub through a scripted stand-in on the same two channels.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -43,15 +44,34 @@ pub const CONNECTED: &str = "ragon/connected";
 pub const ANSWERS_LOST: &str = "ragon/answers-lost";
 
 /// The event a keyed link sends when `ragon web` refuses its binding key with 403 (the key's account
-/// is not the one this home belongs to): `{"method": FORBIDDEN_EVENT, "params": {"key": <key>}}`.
+/// is not the one this home belongs to): `{"method": FORBIDDEN_EVENT, "params": {"key": <key>, "state":
+/// <ragon web's state folder>, "account": <the user id it served before the refused attempt, or null>}}`.
 pub const FORBIDDEN_EVENT: &str = "ragon/forbidden";
 
 /// The error every request of a refused keyed link gets, until its next attempt.
 pub const FORBIDDEN_ERROR: &str = "ragon web on this machine does not serve this account (403)";
 
 /// How long a refused keyed link waits before it asks `ragon web` again: the home's account can
-/// change, so the link is not left dead, but it does not loop either.
+/// change, so the link is not left dead, but it does not loop either. What is asked of it once another
+/// account is served ends the wait.
 pub const FORBIDDEN_RETRY: Duration = Duration::from_secs(600);
+
+/// The user id `ragon web` with the state folder `state` serves, by its own reading; `None` when it serves
+/// nobody or that cannot be read.
+fn served_account(state: &Path) -> Option<String> {
+    ragon_web_server::server::served_account_in(state, state.parent()?)
+}
+
+/// Whether `ragon web` serves another account than `then`. Nobody, or a sign-in that cannot be read, is no
+/// other account: there is nothing to ask it again for.
+fn serves_another(state: &Path, then: Option<&str>) -> bool {
+    served_account(state).is_some_and(|now| Some(now.as_str()) != then)
+}
+
+/// [`serves_another`] since the refusal that the `params` of a [`FORBIDDEN_EVENT`] tell of.
+pub(crate) fn refusal_outdated(params: &Value) -> bool {
+    params.get("state").and_then(Value::as_str).is_some_and(|state| serves_another(Path::new(state), params.get("account").and_then(Value::as_str)))
+}
 
 /// When the bridge accepted a messenger's message, and as which component of the telemetry schema
 /// (specs/DREAMFERENCE_OBSERVABILITY.md §2.1): nothing of the message itself.
@@ -453,10 +473,27 @@ pub async fn run_link_traced(target: WebTarget, commands: mpsc::UnboundedReceive
     serve_link(target, "/ws", commands, events, channels).await;
 }
 
+/// Fails `command`: there is no connection to `ragon web`, for the reason `err`.
+fn refuse(command: AgentCommand, err: &str) {
+    let error = format!("ragon web is not reachable: {err}");
+    match command {
+        AgentCommand::Request { reply, .. } | AgentCommand::Web { reply, .. } | AgentCommand::WebRequest { reply, .. } => { let _ = reply.send(Err(error)); }
+        AgentCommand::Respond { sent, .. } => { if let Some(sent) = sent { let _ = sent.send(false); } }
+        AgentCommand::Upload { reply, .. } => { let _ = reply.send(Err(error)); }
+        AgentCommand::Transcribe { reply, .. } => { let _ = reply.send(Err(error)); }
+        AgentCommand::MadeFiles { reply, .. } => { let _ = reply.send(Err(error)); }
+        AgentCommand::MadeFile { reply, .. } => { let _ = reply.send(Err(error)); }
+    }
+}
+
 async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::UnboundedReceiver<AgentCommand>, events: mpsc::UnboundedSender<Value>, channels: Channels) {
     let answers = path == ANSWERS_PATH;
     let mut backoff = Duration::from_secs(1);
+    // What ended the wait of a refused link: the first thing asked over the next connection.
+    let mut held: Option<AgentCommand> = None;
     loop {
+        // Read before the attempt: a sign-in that overtakes the refusal, or the word of it, still differs.
+        let served = target.key.as_ref().and_then(|_| served_account(&target.state));
         let mut session = match connect(&target, path, &events, &channels).await {
             Ok(session) => session,
             Err(err) => {
@@ -465,9 +502,12 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
                 let forbidden = target.key.is_some() && err == FORBIDDEN_ERROR;
                 let wait = if forbidden { FORBIDDEN_RETRY } else { backoff };
                 if forbidden {
-                    let _ = events.send(json!({ "method": FORBIDDEN_EVENT, "params": { "key": target.key } }));
+                    let _ = events.send(json!({ "method": FORBIDDEN_EVENT, "params": { "key": target.key, "state": target.state.to_string_lossy(), "account": served } }));
                 } else {
                     eprintln!("ragon chat: could not reach ragon web ({err}); retrying in {}s", backoff.as_secs());
+                }
+                if let Some(command) = held.take() {
+                    refuse(command, &err);
                 }
                 // Requests made meanwhile fail fast rather than wait for a connection.
                 let deadline = tokio::time::sleep(wait);
@@ -477,14 +517,11 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
                         () = &mut deadline => break,
                         command = commands.recv() => match command {
                             None => return,
-                            Some(AgentCommand::Request { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
-                            Some(AgentCommand::Respond { sent, .. }) => { if let Some(sent) = sent { let _ = sent.send(false); } }
-                            Some(AgentCommand::Upload { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
-                            Some(AgentCommand::Transcribe { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
-                            Some(AgentCommand::MadeFiles { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
-                            Some(AgentCommand::MadeFile { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
-                            Some(AgentCommand::Web { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
-                            Some(AgentCommand::WebRequest { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
+                            Some(command) if forbidden && serves_another(&target.state, served.as_deref()) => {
+                                held = Some(command);
+                                break;
+                            }
+                            Some(command) => refuse(command, &err),
                         },
                     }
                 }
@@ -504,7 +541,7 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
         }
         loop {
             tokio::select! {
-                command = commands.recv() => match command {
+                command = async { match held.take() { None => commands.recv().await, held => held } } => match command {
                     None => {
                         let _ = session.socket.close(None).await;
                         return;

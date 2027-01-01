@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tracker #6912: a chat refused while nobody was signed in is served by the first message after its account signs in.
-# The named test against stand-ins on loopback; no messenger account, model or GPU.
+# The named tests against stand-ins on loopback; no messenger account, model or GPU.
 # est_minutes=15 needs=none platform=linux,spark,mac scope=shared kit=none
 set -uo pipefail
 
@@ -50,6 +50,13 @@ work=$(cd "$work" && pwd -P) || exit 1
 export CI=1 GIT_TERMINAL_PROMPT=0 CARGO_INCREMENTAL=0
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin"
 mkdir -p "$work/source" || exit 1
+tests=(
+    a_refused_chat_is_answered_once_its_account_signs_in
+    a_sign_in_before_the_hub_hears_of_the_refusal_still_serves_the_chat
+    a_message_ahead_of_the_word_of_the_refusal_is_served_after_the_sign_in
+    a_served_account_known_by_its_id_alone_serves_the_refused_chat
+    a_sign_in_that_cannot_be_read_is_no_reason_to_ask_again
+)
 
 if (cd "$repo" && tar --exclude=target -cf - ragon-rs tests/fixtures codex-patches/Cargo.lock) |
     tar -xf - -C "$work/source" &&
@@ -68,9 +75,9 @@ if (cd "$repo" && tar --exclude=target -cf - ragon-rs tests/fixtures codex-patch
             -p ragon-chat --test link &&
         TMPDIR="$work" cargo test --release -j "${CARGO_BUILD_JOBS:-4}" \
             --target-dir "${CARGO_TARGET_DIR:-$work/target}" \
-            -p ragon-chat --test link -- --exact a_refused_chat_is_answered_once_its_account_signs_in
+            -p ragon-chat --test link -- --exact "${tests[@]}"
     ) > "$work/log" 2>&1 &&
-        [[ $(awk '/^test result: ok\./ { passed += $4; ignored += $8 } END { print passed + 0, ignored + 0 }' "$work/log") == "1 0" ]]; then
+        [[ $(awk '/^test result: ok\./ { passed += $4; ignored += $8 } END { print passed + 0, ignored + 0 }' "$work/log") == "${#tests[@]} 0" ]]; then
         result=PASS
     fi
     if [[ -n ${RUN_EVIDENCE:-} ]]; then

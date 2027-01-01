@@ -1351,7 +1351,6 @@ impl RefusedChat {
 /// Bug #6912: the account signs in after `ragon web` refused the chat and before the hub takes note of that.
 /// The refusal is still one of the time before the sign-in, for a text and for a message with a file.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "bug #6912"]
 async fn a_sign_in_before_the_hub_hears_of_the_refusal_still_serves_the_chat() {
     let file = ragon_chat::attachments::Media { name: "notes.txt".into(), mime: "text/plain".into(), bytes: b"notes".to_vec() };
     let media = Inbound::Media { chat: REFUSED_CHAT.into(), text: "Make the report".into(), attachments: vec![file], dropped: vec![] };
@@ -1366,7 +1365,6 @@ async fn a_sign_in_before_the_hub_hears_of_the_refusal_still_serves_the_chat() {
 /// Bug #6912: the message after the sign-in overtakes the link's word of the refusal. The link that waits
 /// out the refusal asks again for it.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "bug #6912"]
 async fn a_message_ahead_of_the_word_of_the_refusal_is_served_after_the_sign_in() {
     let mut chat = RefusedChat::start("overtaken-word", None).await;
     chat.serve(&json!({ "user_id": "7", "username": "owner-user" }));
@@ -1375,7 +1373,6 @@ async fn a_message_ahead_of_the_word_of_the_refusal_is_served_after_the_sign_in(
 
 /// Bug #6912: `ragon web` goes by the user id it serves, and its record may hold nothing else.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "bug #6912"]
 async fn a_served_account_known_by_its_id_alone_serves_the_refused_chat() {
     for (tag, before) in [("id-after-nobody", None), ("id-after-another", Some(json!({ "user_id": "8" })))] {
         let mut chat = RefusedChat::start(tag, before).await;
@@ -1388,7 +1385,6 @@ async fn a_served_account_known_by_its_id_alone_serves_the_refused_chat() {
 /// Bug #6912: a sign-in that cannot be read for a moment is no other account, so `ragon web` is not asked
 /// again for it; the sign-in that follows is.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "bug #6912"]
 async fn a_sign_in_that_cannot_be_read_is_no_reason_to_ask_again() {
     let mut chat = RefusedChat::start("unreadable", Some(json!({ "user_id": "8", "username": "other-user" }))).await;
     chat.hub_hears_of_the_refusal().await;
