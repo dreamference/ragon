@@ -5,10 +5,16 @@ list and ignore unknown flags. The workflow must run the `real-*.e2e.ts` specs o
 built, with the sandbox profile and a display, and fail when they do not run in full.
 """
 
+import json
+import os
 import re
+import ssl
 import subprocess
+import sys
+import urllib.request
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -234,3 +240,45 @@ def test_the_fuse_spec_names_every_fuse_forge_flips():
     )
     spec = (E2E / "real-app.e2e.ts").read_text(encoding="utf-8")
     assert flipped and all(f'{name}: state("{name}")' in spec for name in flipped), flipped
+
+
+def test_no_real_node_case_is_parked_so_the_real_node_run_skips_nothing():
+    spec = (E2E / "real-node.e2e.ts").read_text(encoding="utf-8")
+    # A parked case names itself; the file's own opt-in guards pass a condition instead.
+    assert not re.findall(r"""^\s*test\.(?:fixme|skip)\(\s*["'`].*$""", spec, re.M)
+    assert len(re.findall(r"^\s*test\(", spec, re.M)) == 3
+
+
+@pytest.mark.xfail(strict=True, reason="bug #298: two real-node cases are parked with test.fixme")
+def test_no_real_node_case_is_parked_so_the_real_node_run_skips_nothing():
+    spec = (E2E / "real-node.e2e.ts").read_text(encoding="utf-8")
+    # A parked case names itself; the file's own opt-in guards pass a condition instead.
+    assert not re.findall(r"""^\s*test\.(?:fixme|skip)\(\s*["'`].*$""", spec, re.M)
+    assert len(re.findall(r"^\s*test\(", spec, re.M)) == 3
+
+
+@pytest.mark.xfail(strict=True, reason="bug #298: the real-node gate serves plain HTTP only")
+@pytest.mark.skipif(sys.platform != "linux", reason="the scratch HOME isolates Linux only")
+def test_the_real_node_gate_is_reached_over_https_as_a_node_with_accounts_is(tmp_path):
+    # The shipped launcher signs in to a node with accounts over HTTPS only.
+    env = {**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(ROOT)}
+    gate = subprocess.Popen(
+        [sys.executable, str(E2E / "real" / "gate.py"), str(tmp_path)],
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        port = json.loads(gate.stdout.readline())["port"]
+        [ca] = tmp_path.rglob("ca.pem")
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(ca))),
+        )
+        with opener.open(f"https://127.0.0.1:{port}/ragon/v1/info", timeout=30) as answer:
+            assert json.load(answer)["accounts"] is True
+    finally:
+        gate.stdin.close()
+        gate.kill()
+        gate.wait(timeout=30)
