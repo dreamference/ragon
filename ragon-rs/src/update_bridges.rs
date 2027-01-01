@@ -14,7 +14,8 @@ const MATRIX_PROXY: &str = "ragon-matrix-proxy.service";
 const MATRIX_TLS: &str = "ragon-matrix-tls.service";
 /// What Docker calls the homeserver, and where Tailscale finds it (dreamference/chat/matrix_homeserver.py).
 const MATRIX_CONTAINER: &str = "name=^dreamference-matrix$";
-const MATRIX_ADDRESS: &str = "127.0.0.1:6167";
+const MATRIX_ADDRESS: &str = "http://127.0.0.1:6167";
+const MATRIX_UNFINISHED: &str = ".local/share/dreamference/matrix-stop-unfinished";
 /// Under the home: what was said, kept for the user.
 const MOVED: &str = ".local/share/dreamference/bridges-moved.txt";
 
@@ -48,32 +49,87 @@ fn answer(program: &str, args: &[&str]) -> Option<String> {
     done.status.success().then(|| String::from_utf8_lossy(&done.stdout).trim().to_owned())
 }
 
-/// Whether the homeserver runs or Tailscale offers it, whatever its units say. Where it was set up and
-/// Docker does not answer, it counts as running: `ragon-admin matrix stop` then says what is wrong.
-fn homeserver_is_on(home: &Path) -> bool {
-    let set_up = home.join(".config/systemd/user").join(MATRIX).exists();
-    let runs = ragon_safegit::programs::find("docker").is_ok()
-        && answer("docker", &["ps", "--quiet", "--filter", MATRIX_CONTAINER]).map_or(set_up, |found| !found.is_empty());
-    runs || set_up && answer("tailscale", &["serve", "status", "--json"]).is_some_and(|served| served.contains(MATRIX_ADDRESS))
+/// The Matrix HTTPS root in a successful Tailscale reply. A malformed reply is unknown.
+fn matrix_route(reply: &str) -> Option<bool> {
+    let status: serde_json::Value = serde_json::from_str(reply).ok()?;
+    if status.is_null() {
+        return Some(false);
+    }
+    let Some(web) = status.as_object()?.get("Web") else {
+        return Some(false);
+    };
+    let mut found = false;
+    for (name, site) in web.as_object()? {
+        let Some(handlers) = site.as_object()?.get("Handlers").filter(|value| !value.is_null()) else {
+            continue;
+        };
+        let Some(root) = handlers.as_object()?.get("/") else {
+            continue;
+        };
+        let proxy = root.as_object()?.get("Proxy").and_then(serde_json::Value::as_str);
+        found |= name.ends_with(":443") && proxy == Some(MATRIX_ADDRESS);
+    }
+    Some(found)
 }
 
-/// Stops what is on of the Matrix bridge: its units, the homeserver and the way in to it. Whether there was
-/// something and all of it is off now. What stays on is found again by the next update.
+/// Whether the homeserver runs or Tailscale serves it. With evidence of a Matrix setup, both
+/// probes must confirm absence. An uninstalled program cannot run or serve the homeserver.
+fn homeserver_is_on(home: &Path, known: bool) -> Option<bool> {
+    let codex_home = std::env::var_os("CODEX_HOME").filter(|path| !path.is_empty()).map_or_else(
+        || home.join(".ragon"),
+        std::path::PathBuf::from,
+    );
+    let set_up = known
+        || home.join(".config/systemd/user").join(MATRIX).exists()
+        || ragon_chat::store::chat_dir(&codex_home).join("matrix-admin.json").exists();
+    let runs = if ragon_safegit::programs::find("docker").is_ok() {
+        answer("docker", &["ps", "--quiet", "--filter", MATRIX_CONTAINER]).map(|found| !found.is_empty())
+    } else {
+        Some(false)
+    };
+    if !set_up || runs == Some(true) {
+        return Some(runs == Some(true));
+    }
+    let offered = if ragon_safegit::programs::find("tailscale").is_ok() {
+        answer("tailscale", &["serve", "status", "--json"]).as_deref().and_then(matrix_route)
+    } else {
+        Some(false)
+    };
+    if offered == Some(true) {
+        return Some(true);
+    }
+    runs.and(offered)
+}
+
+/// Stop the Matrix units and require both a successful admin command and a confirmed inventory.
+/// The marker stays until the move notice is saved so the next migration can resume.
 fn stop_matrix(home: &Path, admin: Option<&Path>) -> bool {
     let units: Vec<_> = [MATRIX, MATRIX_TLS, MATRIX_PROXY].into_iter().filter(|unit| is_on(home, unit)).collect();
-    if units.is_empty() && !homeserver_is_on(home) {
+    let unfinished = home.join(MATRIX_UNFINISHED);
+    let known = !units.is_empty() || unfinished.exists();
+    let on = homeserver_is_on(home, known);
+    let warn = || eprintln!("⚠️  The Matrix homeserver shutdown could not be confirmed here. Run `ragon-admin matrix stop`");
+    if !known && on != Some(true) {
+        if on.is_none() {
+            warn();
+        }
+        return false;
+    }
+    if let Err(error) = std::fs::write(&unfinished, "") {
+        eprintln!("⚠️  Could not record the pending Matrix bridge migration: {error}");
         return false;
     }
     let failed = units.into_iter().filter(|unit| !stop(unit)).count();
-    // It says itself what it did; what counts is what runs afterwards.
-    if let Some(admin) = admin {
-        let _ = ragon_safegit::programs::given(admin).and_then(|mut admin| admin.args(["matrix", "stop"]).stdin(Stdio::null()).status());
+    let stopped = admin.is_some_and(|admin| {
+        ragon_safegit::programs::given(admin)
+            .and_then(|mut admin| admin.args(["matrix", "stop"]).stdin(Stdio::null()).status())
+            .is_ok_and(|status| status.success())
+    });
+    let off = homeserver_is_on(home, true) == Some(false);
+    if !stopped || !off {
+        warn();
     }
-    let left = homeserver_is_on(home);
-    if left {
-        eprintln!("⚠️  The Matrix homeserver may still run here. Run `ragon-admin matrix stop`");
-    }
-    failed == 0 && !left
+    stopped && off && failed == 0
 }
 
 /// Held while the bridges are looked at, stopped and written down: an update that runs beside this one waits,
@@ -104,8 +160,13 @@ pub fn stop_on_secondary(home: &Path, admin: Option<&Path>, browse: &dyn Fn(&str
     let ragon_node_locator::NodeRole::Secondary { primary_id } = ragon_node_locator::node_role(home) else {
         return;
     };
-    // Without the lock they are stopped all the same; `keep` then says what is wrong with the folder.
-    let _alone = one_at_a_time(home);
+    let _alone = match one_at_a_time(home) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("⚠️  Could not lock secondary bridge migration: {error}");
+            return;
+        }
+    };
     let mut moved: Vec<(&str, String)> = Vec::new();
     if is_on(home, CHAT) && stop(CHAT) {
         // Its unit names no CODEX_HOME, and `ragon chat start` refuses every folder but this one.
@@ -121,7 +182,8 @@ pub fn stop_on_secondary(home: &Path, admin: Option<&Path>, browse: &dyn Fn(&str
             moved.push(("The chat bridge was stopped", "set up its messenger with `ragon chat`, then run `ragon chat start`.".into()));
         }
     }
-    if stop_matrix(home, admin) {
+    let matrix_stopped = stop_matrix(home, admin);
+    if matrix_stopped {
         moved.push((
             "The Matrix bridge was stopped",
             "run `ragon-admin matrix start`, then `ragon-admin matrix add-user` for each user. The old rooms stay on this node until `ragon-admin matrix remove` here.".into(),
@@ -148,6 +210,10 @@ pub fn stop_on_secondary(home: &Path, admin: Option<&Path>, browse: &dyn Fn(&str
     }
     if let Err(error) = keep(&home.join(MOVED), &lines) {
         eprintln!("⚠️  {MOVED} in your home could not be written: {error}");
+    } else if matrix_stopped {
+        if let Err(error) = std::fs::remove_file(home.join(MATRIX_UNFINISHED)) {
+            eprintln!("⚠️  Could not clear the pending Matrix bridge migration: {error}");
+        }
     }
 }
 
