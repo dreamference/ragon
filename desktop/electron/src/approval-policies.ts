@@ -5,6 +5,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { replaceFileSync } from "./durable";
+
 const MODE_POLICY = "on-request";
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -70,10 +72,8 @@ export class ApprovalPolicies {
   private keep(thread: string, policy: unknown): void {
     if (policy === undefined ? !this.before.delete(thread) : this.before.get(thread) === policy) return;
     if (policy !== undefined) this.before.set(thread, policy);
-    const staging = `${this.file}.tmp`;
     try {
-      fs.writeFileSync(staging, JSON.stringify(Object.fromEntries(this.before)), { mode: 0o600 });
-      fs.renameSync(staging, this.file);
+      replaceFileSync(this.file, JSON.stringify(Object.fromEntries(this.before)), { mode: 0o600 });
     } catch {
       // Without the file the policy is still restored, until the app is closed.
     }

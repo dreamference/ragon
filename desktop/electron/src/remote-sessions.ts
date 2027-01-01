@@ -1,9 +1,9 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import WebSocket from "ws";
 import { pinnedHttps } from "./admin-forward";
+import { replaceFileSync } from "./durable";
 import { primarySocket } from "./primary-trust";
 import { authorityAt, storedSignIn, tokenClaims } from "./stored-sign-in";
 import type { Requester } from "../../shared/login";
@@ -246,14 +246,11 @@ export class RemoteSessions {
         }
         const stored = readPairings(pairings);
         const paired = this.paired(stored, auth.scope);
-        const temp = `${pairings}.${randomUUID()}.tmp`;
         try {
-          fs.writeFileSync(temp, JSON.stringify({
+          replaceFileSync(pairings, JSON.stringify({
             ...stored, [auth.scope]: { ...paired, [result.server_id]: result.client_token },
-          }), { mode: 0o600, flag: "wx" });
-          fs.renameSync(temp, pairings);
+          }), { mode: 0o600 });
         } catch {
-          fs.rmSync(temp, { force: true });
           throw new Error("The pairing could not be saved");
         }
         return null;

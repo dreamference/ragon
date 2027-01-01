@@ -11,6 +11,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import { validThreadId } from "./ask";
+import { STAGING, replaceFileSync } from "./durable";
 
 /** The folder of the copies, under `$CODEX_HOME`. */
 export const HISTORY_DIR = "ask-history";
@@ -66,11 +67,8 @@ export function enableRecall(home: string): void {
   }
   fs.mkdirSync(skillDir(home), { recursive: true });
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  try {
-    fs.writeFileSync(file, skillText(dir), { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-  }
+  // A skill that came there meanwhile is not Ragon's.
+  replaceFileSync(file, skillText(dir), { mode: 0o600, fresh: true });
 }
 
 /** Turns it off: removes the generated skill and every copy. */
@@ -101,8 +99,7 @@ export function recallIndex(home: string): Record<string, number> {
 
 function writeIndex(home: string, index: Record<string, number>): void {
   const file = path.join(historyDir(home), INDEX);
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(index), { mode: 0o600 });
-  fs.renameSync(`${file}.tmp`, file);
+  replaceFileSync(file, JSON.stringify(index), { mode: 0o600 });
 }
 
 /** Keeps one question's copy; refused when keeping copies is off or the id is not a thread's. */
@@ -111,7 +108,7 @@ export function writeRecall(home: string, thread: unknown, updatedAt: unknown, m
   if (typeof thread !== "string" || !validThreadId(thread)) throw new Error("not a thread id");
   if (typeof markdown !== "string") throw new Error("the copy is text");
   const text = Buffer.byteLength(markdown) > MAX_BYTES ? `${new StringDecoder("utf8").write(Buffer.from(markdown).subarray(0, MAX_BYTES))}\n\n(The rest of this question is not kept.)\n` : markdown;
-  fs.writeFileSync(path.join(historyDir(home), `${thread}.md`), text, { mode: 0o600 });
+  replaceFileSync(path.join(historyDir(home), `${thread}.md`), text, { mode: 0o600, through: true });
   writeIndex(home, { ...recallIndex(home), [thread]: typeof updatedAt === "number" && Number.isFinite(updatedAt) ? updatedAt : 0 });
 }
 
@@ -122,6 +119,8 @@ export function pruneRecall(home: string, keep: unknown): number {
   const index = recallIndex(home);
   let dropped = 0;
   for (const name of fs.readdirSync(historyDir(home))) {
+    // What a killed app left of a copy it was writing.
+    if (name.startsWith(STAGING)) fs.rmSync(path.join(historyDir(home), name), { force: true });
     const id = name.endsWith(".md") ? name.slice(0, -3) : null;
     if (!id || !validThreadId(id) || kept.has(id)) continue;
     fs.rmSync(path.join(historyDir(home), name), { force: true });

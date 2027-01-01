@@ -7,12 +7,11 @@
 // per-platform overrides, actions with a name, an icon and a script with per-platform overrides)
 // under the obvious names, and writes Ragon's own. No Electron here.
 
-import { randomUUID } from "node:crypto";
-import fsp from "node:fs/promises";
 import path from "node:path";
 
 import { stringify } from "smol-toml";
 
+import { replaceFile } from "./durable";
 import * as userFs from "./userfs";
 import { parseToml } from "./toml";
 
@@ -209,13 +208,6 @@ export async function writeEnvironment(project: string, edit: unknown): Promise<
   updateActions(document, edit.actions, platform);
   await userFs.mkdir(path.dirname(target));
   const header = "# Ragon's local environment for this project (setup when a worktree is made; actions in the\n# app's top bar). Read by the Ragon desktop app; .codex/ environments are read too.\n";
-  const partial = `${target}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    await fsp.writeFile(partial, header + stringify(document) + "\n", { flag: "wx" });
-    await fsp.rename(partial, target);
-  } catch (error) {
-    await fsp.rm(partial, { force: true });
-    throw error;
-  }
+  await replaceFile(target, header + stringify(document) + "\n");
   return file;
 }

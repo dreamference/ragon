@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
+import { replaceFile, stage, syncFolder } from "./durable";
 import { GitError, INTERNAL_IDENTITY, git, present, printedPath, unfinished } from "./git";
 import { parseToml } from "./toml";
 
@@ -123,13 +124,7 @@ async function readFile(file: string, limit = MAX_FILE): Promise<Buffer> {
 async function atomicSave(file: string, transfer: Transfer): Promise<void> {
   const data = JSON.stringify(transfer);
   if (Buffer.byteLength(data) > MAX_FILE) throw new Error("This handoff is larger than 64 MB.");
-  const temporary = path.join(path.dirname(file), ".ragon-handoff-" + randomUUID());
-  try {
-    await fs.writeFile(temporary, data, { mode: 0o600, flag: "wx" });
-    await fs.rename(temporary, file);
-  } finally {
-    await fs.rm(temporary, { force: true });
-  }
+  await replaceFile(file, data, 0o600);
 }
 
 async function result<T>(request: Request, method: string, params: unknown): Promise<T> {
@@ -293,8 +288,9 @@ async function install(home: string, encoded: string, cwd: string): Promise<{ id
   const staging = await fs.mkdtemp(path.join(folder, ".ragon-import-"));
   const temporary = path.join(staging, "history");
   try {
-    await fs.writeFile(temporary, JSON.stringify(meta) + text.slice(first), { mode: 0o600, flag: "wx" });
+    await stage(temporary, JSON.stringify(meta) + text.slice(first), 0o600);
     await fs.link(temporary, file);
+    await syncFolder(folder);
   } finally {
     await fs.rm(staging, { recursive: true, force: true });
   }

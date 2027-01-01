@@ -12,6 +12,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import schemaFile from "../../ui/src/prefs.json";
+import { replaceFileSync } from "./durable";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -174,9 +175,7 @@ export class Prefs {
       this.recoveredDamagedPrefs = true;
       fs.copyFileSync(this.file, `${this.file}.${randomUUID()}.bak`, fs.constants.COPYFILE_EXCL);
     }
-    const temporary = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(temporary, text, { mode: 0o600, flush: true });
-    fs.renameSync(temporary, this.file);
+    replaceFileSync(this.file, text, { mode: 0o600 });
     return next;
   }
 }

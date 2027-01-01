@@ -81,7 +81,8 @@ it("bug #6357: a failed pet corner save is reported without escaping the timer",
     expect(prefs.read().petCorner).toEqual({ right: 50, bottom: 60 });
 
     // A real write failure on every host, even if the test account can bypass file permissions.
-    fs.mkdirSync(path.join(home, `prefs.json.${process.pid}.tmp`));
+    fs.rmSync(path.join(home, "prefs.json"));
+    fs.mkdirSync(path.join(home, "prefs.json"));
     later();
     expect(() => vi.advanceTimersByTime(400)).not.toThrow();
     expect(report).toHaveBeenCalledWith("Could not save the pet's position:", expect.any(Error));

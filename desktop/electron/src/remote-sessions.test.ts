@@ -119,7 +119,7 @@ itWithOpenssl.each(["machine", "cluster"])("sends every code the relay can issue
   }
 }, 15_000);
 
-itWithOpenssl.fails("has a paired computer's secret on the disk before the file takes its name (#6353)", async () => {
+itWithOpenssl("has a paired computer's secret on the disk before the file takes its name (#6353)", async () => {
   const dir = home();
   const key = path.join(dir, "key.pem");
   const cert = path.join(dir, "ca.pem");

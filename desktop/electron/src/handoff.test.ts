@@ -231,7 +231,7 @@ describe("a handoff the app was closed in", () => {
 });
 
 describe("cross-computer chat handoff", () => {
-  it.fails("has the handoff, and the chat it brings, on the disk when it says so (#6353)", async () => {
+  it("has the handoff, and the chat it brings, on the disk when it says so (#6353)", async () => {
     const { root, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
     const destination = appServer(root, "home-b", subB);

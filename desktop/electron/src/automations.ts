@@ -16,6 +16,7 @@ import type { TLSSocket } from "node:tls";
 import { stringify as stringifyToml } from "smol-toml";
 import { execTimed, ONLY_READS } from "../../shared/server";
 import { requirementsFileFault } from "./ask";
+import { replaceFileSync } from "./durable";
 import { command } from "./platform";
 import { parseToml } from "./toml";
 
@@ -323,9 +324,7 @@ function privateDir(dir: string): void {
 
 function atomicWrite(target: string, text: string): void {
   privateDir(path.dirname(target));
-  const tmp = `${target}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
-  fs.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-  fs.renameSync(tmp, target);
+  replaceFileSync(target, text, { mode: 0o600 });
 }
 
 const PYTHON_FLOCK_SCRIPT = [

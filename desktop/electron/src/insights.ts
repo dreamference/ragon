@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { replaceFileSync } from "./durable";
 import { versionOf } from "./memoryfiles";
 
 export interface Insights {
@@ -150,18 +151,14 @@ export function readPersonal(codexHome: string): { text: string; version: string
 export function writePersonal(codexHome: string, text: unknown, version: string): null | "changed" {
   if (typeof text !== "string" || text.length > PERSONAL_MAX) throw new Error("the instructions must be text of at most 256 KB");
   const file = path.join(codexHome, "AGENTS.md");
-  if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
+  const held = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (held?.isSymbolicLink()) {
     throw new Error("Personal instructions are a symbolic link. Edit the linked file directly.");
   }
   fs.mkdirSync(codexHome, { recursive: true });
-  const temporary = `${file}.${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(temporary, text);
-    // Compared last, right before the new text takes the file's place.
-    if (readPersonal(codexHome).version !== version) return "changed";
-    fs.renameSync(temporary, file);
-    return null;
-  } finally {
-    fs.rmSync(temporary, { force: true });
-  }
+  const saved = replaceFileSync(file, text, {
+    mode: held ? held.mode & 0o777 : 0o600,
+    unless: () => readPersonal(codexHome).version !== version,
+  });
+  return saved ? null : "changed";
 }

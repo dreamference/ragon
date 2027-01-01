@@ -8,6 +8,8 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import { publish, syncFolderSync } from "./durable";
+
 /** The files shown, in order, with what each is for. */
 export const MEMORY_FILES = [
   { name: "memory_summary.md", about: "What every new chat starts with" },
@@ -62,22 +64,12 @@ export async function writeMemoryFile(codexHome: string, name: unknown, text: un
   try {
     try {
       await handle.writeFile(text);
+      await handle.sync();
     } finally {
       await handle.close();
     }
     if (version === undefined) {
-      // Windows can briefly refuse a replacement while another save is renaming over the same file.
-      for (let attempt = 1; ; attempt++) {
-        try {
-          await fs.promises.rename(temp, full);
-          break;
-        } catch (error) {
-          if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EPERM" || attempt >= 5) {
-            throw error;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 10 * attempt));
-        }
-      }
+      await publish(temp, full);
     } else {
       // Keep the comparison and publish together in this process, after the temporary file is ready. Nothing holds
       // another process off: the memory pipeline takes no lock on its files.
@@ -92,6 +84,7 @@ export async function writeMemoryFile(codexHome: string, name: unknown, text: un
       }
       if (versionOf(bytes) !== version) return "changed";
       fs.renameSync(temp, full);
+      syncFolderSync(root);
     }
     published = true;
     return null;
