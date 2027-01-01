@@ -917,6 +917,30 @@ def test_on_a_client_the_command_names_the_node(capsys):
     assert "installed on the node" in capsys.readouterr().out
 
 
+@pytest.mark.xfail(strict=True, reason="bug #4208: unreadable installed set reported as empty")
+@pytest.mark.parametrize("command", [["list"], ["verify"], ["remove", "rust"]])
+def test_adapter_command_reports_an_unreadable_installed_set(monkeypatch, capsys, command):
+    from dreamference.node.node_identity import NodeIdentity
+
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "test-node"))
+    monkeypatch.setattr(AdapterVerifier, "served_base", classmethod(lambda cls, host, model: None))
+    path = AdapterStore.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    incomplete = b'{"adapters":'
+    path.write_bytes(incomplete)
+
+    with pytest.raises(SystemExit) as stopped:
+        DreamferenceCLIController.run_cli(["adapter", *command])
+
+    out = capsys.readouterr().out
+    assert (stopped.value.code, "installed.json" in out, "could not be read" in out) == (
+        1,
+        True,
+        True,
+    )
+    assert path.read_bytes() == incomplete
+
+
 def test_adapter_list_on_a_node_prints_what_the_store_holds(tmp_path, monkeypatch, capsys):
     """`ragon-admin adapter list` on the node: through the real dispatch, from the node's home."""
     import uuid
