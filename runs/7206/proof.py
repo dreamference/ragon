@@ -101,7 +101,7 @@ class Fixture:
         self.ip = None
         self.rust = None
         self.server = path / "server"
-        self.server.mkdir()
+        (self.server / "data").mkdir(parents=True)
         self.ca = self.server / "ca.crt"
         self.key = self.server / "tls.key"
         self.tls = None
@@ -124,7 +124,7 @@ class Fixture:
         name = f"{self.name}-{self.container_count}"
         container = (
             docker(
-                "create", "--name", name, "--network", self.network, "--log-driver", "none", *args
+                "create", "--name", name, "--network", self.network, "--log-driver", "local", *args
             )
             .stdout.decode()
             .strip()
