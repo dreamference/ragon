@@ -2151,6 +2151,18 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, should_panic(expected = "the first operation can lock the state parent"))] // bug #7259
+    fn lifecycle_operations_share_a_lock_until_the_holder_releases_it() {
+        let node = Node::new("lifecycle-lock");
+        let host = node.host();
+        assert!(lifecycle_lock(&host, true).unwrap().is_none());
+        let held = lifecycle_lock(&host, false).expect("the first operation can lock the state parent").unwrap();
+        assert!(matches!(lifecycle_lock(&host, false), Err(1)));
+        drop(held);
+        assert!(lifecycle_lock(&host, false).unwrap().is_some());
+    }
+
+    #[test]
     fn with_several_bridges_the_commands_need_a_name() {
         let node = Node::new("several").with("default").with("work");
         let invocation = node.invocation();

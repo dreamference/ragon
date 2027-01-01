@@ -2981,6 +2981,30 @@ done
     }
 
     #[tokio::test]
+    #[should_panic(expected = "the third turn received no WebSocket close frame")] // bug #7259
+    async fn the_trace_fixture_closes_the_websocket_after_the_third_turn() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let (port, _turns) = turn_envelopes().await;
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (mut socket, _) = tokio_tungstenite::client_async(format!("ws://127.0.0.1:{port}/ws"), stream).await.unwrap();
+        for call in 1..=3 {
+            let frame = json!({ "call": call, "message": { "message": { "id": call, "method": "turn/start" } } });
+            socket.send(Message::Text(frame.to_string().into())).await.unwrap();
+        }
+        let closed = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(frame)) = socket.next().await {
+                if matches!(frame, Message::Close(_)) {
+                    return true;
+                }
+            }
+            false
+        }).await.expect("the trace fixture did not end after three turns");
+        assert!(closed, "the third turn received no WebSocket close frame");
+    }
+
+    #[tokio::test]
     async fn an_accepted_message_is_one_trace_named_beside_the_turn_and_nothing_with_telemetry_off() {
         for on in [true, false] {
             let dir = exclusive_dir();
