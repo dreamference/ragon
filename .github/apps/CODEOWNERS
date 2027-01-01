@@ -1808,6 +1808,7 @@
 /tests/live_node.py @dreamference/security
 /tests/ask_page_driver.js @dreamference/security
 /tests/accounts_unit_session.py @dreamference/security
+/tests/server_command.py @dreamference/security
 /tests/test_accounts_restart_and_outage.py @dreamference/security
 /tests/test_accounts_service_unit.py @dreamference/security
 /tests/test_accounts_open_faults.py @dreamference/security

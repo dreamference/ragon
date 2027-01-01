@@ -1,8 +1,8 @@
 """The accounts service under a real service manager: started, stopped, started again, and off (#6890).
 
 `systemd --user` runs in a home, process and network namespace of its own (bubblewrap), so the shipped unit
-keeps its name and port and no service of this machine is touched. What `ragon-admin server start` and
-`server stop` run for the accounts service is run here; the model server they also start is a stand-in.
+keeps its name and port and no service of this machine is touched. The commands are `ragon-admin server
+start` and `server stop`, whole; Docker, the engine and the GPU are stand-ins (tests/server_command.py).
 Linux only. Gated like tests/test_accounts_restart_and_outage.py.
 """
 
@@ -36,13 +36,14 @@ def seen():
         pytest.fail(message) if REQUIRED and sys.platform == "linux" else pytest.skip(message)
     # A scope with a control group of its own, which the inner service manager may divide.
     scope = ["systemd-run", "--user", "--scope", "--quiet", "--property=Delegate=yes"]
-    apart = [BWRAP, "--dev-bind", "/", "/", "--unshare-net", "--unshare-pid", "--die-with-parent"]
-    apart += ["--proc", "/proc", "--tmpfs", "/run/user"]
+    apart = [BWRAP, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "--unshare-pid"]
+    apart += ["--die-with-parent", "--proc", "/proc", "--tmpfs", "/run/user"]
+    apart += ["--bind", "/sys/fs/cgroup", "/sys/fs/cgroup"]
     with ExitStack() as stack:
         folder = short_folder(stack)
         session = [sys.executable, "-m", "tests.accounts_unit_session", str(folder)]
         done = subprocess.run(
-            [*scope, *apart, *session],
+            [*scope, *apart, "--bind", str(folder), str(folder), *session],
             cwd=REPO,
             env={
                 **os.environ,
@@ -62,16 +63,15 @@ def seen():
 
 
 def test_the_unit_stops_and_starts_again_with_the_same_person_signed_in(seen):
-    up = {"said": "True", "unit": "active", "listens": True, "command": SERVICE}
+    up = {"exit": 0, "unit": "active", "listens": True, "command": SERVICE}
     assert seen["started"] == up
     assert seen["me"][0] == 200 and seen["me"][1]["username"] == "alice"
-    assert seen["stopped"] == {"said": "True", "unit": "inactive", "listens": False, "command": []}
-    assert "Signed in as alice" in seen["status while stopped"]
-    assert "(authentication server unreachable)" in seen["status while stopped"]
+    down = {"exit": 0, "unit": "inactive", "listens": False, "command": []}
+    assert seen["stopped"] == down, "`server stop` left the accounts service"
+    assert "The primary did not answer." in seen["status while stopped"]
     assert seen["started again"] == up, "another role or command after the restart"
     assert seen["me again"] == seen["me"]
     assert "unreachable" not in seen["status again"] and "alice" in seen["status again"]
     assert seen["answer"] == "done"
-    assert seen["accounts off"] == {
-        "said": "False", "unit": "inactive", "listens": False, "command": [],
-    }  # fmt: skip
+    assert seen["accounts off"] == down, "`server start` started the accounts service, which is off"
+    assert seen["answer without accounts"] == "done"

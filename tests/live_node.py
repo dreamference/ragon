@@ -185,8 +185,10 @@ class LiveNode:
             self.gate = None
 
     def stop(self):
-        self.stop_gate()
-        self.stop_accounts()
+        try:
+            self.stop_gate()
+        finally:
+            self.stop_accounts()
 
     def call(self, method, path, token=None, body=None):
         """Status and JSON answer of one request through the gate."""

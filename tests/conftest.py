@@ -3111,11 +3111,14 @@ USER_MANAGER_SCOPE: tuple = (
     *("/usr/lib/systemd/systemd", "--user", "--unit=basic.target", "--log-target=console"),
 )
 # tests/test_accounts_service_unit.py starts its manager behind bubblewrap: no network but its own, no
-# process but its own, and an empty /run/user, where the sockets of this machine's managers would be.
+# process but its own, an empty /run/user, where the sockets of this machine's managers would be, and no
+# file it can write but the test's own folder and the control groups.
 APART_MANAGER_SCOPE: tuple = (
     *("systemd-run", "--user", "--scope", "--quiet", "--property=Delegate=yes"),
-    *("/usr/bin/bwrap", "--dev-bind", "/", "/", "--unshare-net", "--unshare-pid"),
+    *("/usr/bin/bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "--unshare-pid"),
     *("--die-with-parent", "--proc", "/proc", "--tmpfs", "/run/user"),
+    *("--bind", "/sys/fs/cgroup", "/sys/fs/cgroup"),
+    *("--bind", r"/tmp/ln[A-Za-z0-9_]+", r"/tmp/ln[A-Za-z0-9_]+"),
     *(r"/\S+", "-m", r"tests\.accounts_unit_session", r"/tmp/ln[A-Za-z0-9_]+"),
 )
 USER_MANAGERS: dict = {
