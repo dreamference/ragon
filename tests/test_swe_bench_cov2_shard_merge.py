@@ -198,3 +198,24 @@ def test_a_merge_that_leaves_out_a_shard_of_the_list_says_so(capsys):
     shard("b", ["i2"], index=2, of=3)
     assert SweBenchShardMerge.merge("m", ["a", "b"]) == 0
     assert "Shard(s) 3 of 3 are not in the merge" in capsys.readouterr().out
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6857: failed merges publish partial runs")
+def test_a_failed_merge_leaves_no_run_and_can_be_retried(monkeypatch):
+    first = shard("a", ["i1"], index=1)
+    shard("b", ["i2"], index=2)
+    first.log_path("i1").write_text("agent log", encoding="utf-8")
+    target = SweBenchRunStore("merged")
+
+    def fail_copy(*args, **kwargs):
+        raise OSError("no space copying the agent log")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("dreamference.swe_bench.swe_bench_shard_merge.shutil.copy2", fail_copy)
+        with pytest.raises(OSError, match="no space copying the agent log"):
+            SweBenchShardMerge.merge("merged", ["a", "b"])
+
+    assert target.name not in SweBenchRunStore.runs()
+    assert not target.directory.exists()
+    assert SweBenchShardMerge.merge("merged", ["a", "b"]) == 0
+    assert target.log_path("i1").read_text(encoding="utf-8") == "agent log"
