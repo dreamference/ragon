@@ -160,6 +160,28 @@ def test_promotions_of_different_versions_take_turns() -> None:
     assert groups.isdisjoint({load("release")["concurrency"]["group"]})
 
 
+def test_candidate_builds_overlap_but_one_version_and_head_stages_at_a_time() -> None:
+    candidate = load("release-candidate")
+    build_lock = candidate["concurrency"]
+    stage_lock = candidate["jobs"]["stage"]["concurrency"]
+    first = Github(run_id=1, sha="a" * 40)
+    second = Github(run_id=2, sha=first.sha)
+    changed = Github(run_id=3, sha="b" * 40)
+    version = Github(version="0.9.13")
+    legacy = Github(version="0.9.12")
+
+    first_build = evaluate(build_lock["group"], first, version)
+    second_build = evaluate(build_lock["group"], second, version)
+    staged = evaluate(stage_lock["group"], first, version)
+    assert first_build != second_build
+    assert staged == evaluate(stage_lock["group"], second, version)
+    assert staged != evaluate(stage_lock["group"], changed, version)
+    assert staged != evaluate(stage_lock["group"], first, legacy)
+    assert staged not in {first_build, second_build}
+    assert build_lock["cancel-in-progress"] is stage_lock["cancel-in-progress"] is False
+    assert "concurrency" not in candidate["jobs"]["stage-trial"]
+
+
 def test_a_newer_push_to_a_pull_request_replaces_its_messengers_run_only() -> None:
     older, _ = run("messengers-e2e", "pull_request", "refs/pull/7/merge", 1, pull=7)
     newer, cancel = run("messengers-e2e", "pull_request", "refs/pull/7/merge", 2, pull=7)
