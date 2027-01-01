@@ -171,6 +171,14 @@ def test_the_windows_launcher_tests_get_the_accounts_packages_from_a_hashed_file
 def test_d13_the_job_installs_from_a_hashed_requirements_file_only(workflow, requirements):
     text = (ROOT / ".github" / "workflows" / workflow).read_text()
     installs = [line.strip() for line in text.splitlines() if re.search(r"\bpip install\b", line)]
+    if workflow == "build-clients.yml":
+        assert (
+            "python scripts/install_test_deps.py python "
+            f"--lock .github/ci-requirements/{requirements} --editable ."
+        ) in [line.strip().removeprefix("run: ") for line in text.splitlines()]
+        assert not installs
+        return
+
     assert installs
     for line in installs:
         if "-e ." in line:

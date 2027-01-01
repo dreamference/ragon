@@ -6,6 +6,9 @@ const { createRequire } = require("node:module");
 const { spawnSync } = require("node:child_process");
 
 const LOAD_CONFIRMED = "P7-NATIVE-ADDON-LOADED";
+// @electron/rebuild 4.2.1 invokes node-gyp to rebuild other packages and ships no native addon.
+const electronRebuildIntegrity =
+  "sha512-IS4pG3BysRrCLJ8xTAfvg+IQDbiUoAzdJy2SfjcYKnLDy5DpCdjnPdhS5Zf5UMfrkB24xu0KC+TqcOxg+eG+6w==";
 const buildDependencies = ["node-gyp", "prebuild-install", "node-pre-gyp", "@mapbox/node-pre-gyp"];
 
 function inside(parent, child) {
@@ -20,10 +23,15 @@ function active(list = [], value) {
     && (includes.length === 0 || includes.includes(value) || includes.includes("any"));
 }
 
-function nativeAddon(directory, manifest) {
-  return manifest.gypfile === true
-    || fs.existsSync(path.join(directory, "binding.gyp"))
-    || buildDependencies.some((dependency) => Object.hasOwn(manifest.dependencies ?? {}, dependency));
+function nativeAddon(directory, manifest, location, entry) {
+  if (manifest.gypfile === true || fs.existsSync(path.join(directory, "binding.gyp"))) {
+    return true;
+  }
+  if (location === "node_modules/@electron/rebuild" && manifest.name === "@electron/rebuild"
+      && entry.integrity === electronRebuildIntegrity) {
+    return false;
+  }
+  return buildDependencies.some((dependency) => Object.hasOwn(manifest.dependencies ?? {}, dependency));
 }
 
 function probe(root, expected, parent, identifier) {
@@ -64,7 +72,7 @@ function verify(root, platform) {
       throw new Error("Installed package resolves outside the project: " + location);
     }
     const manifest = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
-    if (!nativeAddon(directory, manifest)
+    if (!nativeAddon(directory, manifest, location, entry)
         || !active(manifest.os, process.platform) || !active(manifest.cpu, process.arch)) {
       continue;
     }
