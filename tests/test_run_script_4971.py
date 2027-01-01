@@ -88,7 +88,14 @@ def test_a_run_counts_the_rounds_of_its_own_run_only(tmp_path):
     python = _program(
         tmp_path / "programs",
         "python",
-        f'if [ "$1" = - ]; then mkdir -p "$2/source/codex-rs"; : > "$2/cargo-env"; exit; fi\n{lines}',
+        f"""if [ "$1" = - ]; then
+    # The timeout fallback takes SECONDS and a command after the script on stdin.
+    if [ "$#" -gt 2 ]; then exec {shlex.quote(sys.executable)} "$@"; fi
+    mkdir -p "$2/source/codex-rs"
+    : > "$2/cargo-env"
+    exit
+fi
+{lines}""",
     )
     _program(
         tmp_path / "programs",
