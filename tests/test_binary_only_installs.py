@@ -397,3 +397,11 @@ def test_npm_wrapper_verifies_the_selected_native_prebuild(
             in completed.stderr
         )
         assert not stamp.exists()
+
+
+def test_unrun_ide_job_installs_npm_through_the_wrapper() -> None:
+    text = (ROOT / ".github" / "workflows" / "unrun-tests.yml").read_text(encoding="utf-8")
+    job = text.split("\n  ide-vscode:\n")[1].split("\n  ide-jetbrains:\n")[0]
+    assert "npm ci" not in job
+    assert job.count("install_test_deps.py npm") == 2
+    assert job.count('--node-version "$TEST_NODE_VERSION"') == 2
