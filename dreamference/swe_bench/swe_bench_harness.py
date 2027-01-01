@@ -458,6 +458,29 @@ class SweBenchHarness:
         return report.get(instance_id) if isinstance(report, dict) else None
 
     @classmethod
+    def instance_timed_out(
+        cls, work_dir: Path, run_id: str, model_name: str, instance_id: str, timeout_s: int
+    ) -> bool:
+        """Check the harness's own timeout exception, separate from container test output."""
+        path = (
+            work_dir
+            / HARNESS_LOG_DIR
+            / run_id
+            / model_name.replace("/", "__")
+            / instance_id
+            / "run_instance.log"
+        )
+        exception = (
+            f"swebench.harness.utils.EvaluationError: Error in evaluation for {instance_id}: "
+            f"Test timed out after {timeout_s} seconds."
+        )
+        try:
+            with path.open(encoding="utf-8", errors="replace") as log:
+                return any(line.rstrip("\n") == exception for line in log)
+        except OSError:
+            return False
+
+    @classmethod
     def test_patch_failed(
         cls, work_dir: Path, run_id: str, model_name: str, instance_id: str
     ) -> bool:

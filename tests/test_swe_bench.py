@@ -2160,7 +2160,6 @@ def test_eval_grades_only_the_ungraded_and_never_hands_the_harness_an_empty_patc
     assert len(bench["harness"].calls) == validation_calls + 1
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5277: test timeouts are retried as missing grades")
 def test_eval_records_a_test_timeout_without_retrying_or_counting_it(bench):
     instance_id = "acme__widget-1"
     run(bench, instances=[instance_id])
@@ -2177,6 +2176,11 @@ def test_eval_records_a_test_timeout_without_retrying_or_counting_it(bench):
     assert len(harness.calls) == calls + 1
     assert store.grading(1)["timeouts"][instance_id]["seconds"] == settings.eval_timeout_s
     assert instance_id not in store.grading(1)["results"]
+
+    harness.grading_timeouts.clear()
+    settings.eval_timeout_s += 1
+    assert SweBenchEvaluator.grade(store, settings)[instance_id]["resolved"] is True
+    assert store.grading(1)["timeouts"] == {}
 
 
 def test_a_changed_grader_starts_a_new_grading_of_every_instance(bench):

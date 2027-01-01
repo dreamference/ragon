@@ -330,7 +330,7 @@ class SweBenchEvaluator:
         if latest["grader"] and latest["grader"] != grader:
             return numbers[-1] + 1
         images = (store.manifest() or {}).get("images", {})
-        for instance_id, result in latest["results"].items():
+        for instance_id, result in (latest["results"] | latest.get("timeouts", {})).items():
             image = (images.get(instance_id) or {}).get("image")
             current = SweBenchDocker.image_digest(image) if image else None
             if current and result.get("digest") and current != result["digest"]:
@@ -365,6 +365,8 @@ class SweBenchEvaluator:
         number = cls.grading_number(store, grader, variant)
         record = store.grading(number, variant)
         record["grader"] = grader
+        timeouts = record.setdefault("timeouts", {})
+        timeout_s = settings.eval_timeout_s
         record[FORM_KEY] = SweBenchForm.of({}, manifest)
         images = {
             instance_id: entry["image"] for instance_id, entry in manifest.get("images", {}).items()
@@ -374,15 +376,20 @@ class SweBenchEvaluator:
         # A patch with no test file is the patch the plain grading graded: its verdict is taken
         # from there, by the same grader, so the regrade differs from the plain grading only where
         # a patch changed, never by a flaky test, and pulls no image for it.
-        plain_number, plain = None, {}
+        plain_number, plain, plain_timeouts = None, {}, {}
         if variant is not None:
             numbers = store.gradings()
             if numbers and store.grading(numbers[-1])["grader"] == cls.grader(manifest):
-                plain_number, plain = numbers[-1], store.grading(numbers[-1])["results"]
+                plain_number = numbers[-1]
+                plain_record = store.grading(plain_number)
+                plain, plain_timeouts = plain_record["results"], plain_record.get("timeouts", {})
         for prediction in store.predictions():
             instance_id = prediction["instance_id"]
             if instance_id in record["results"] or (only is not None and instance_id not in only):
                 continue
+            if timeouts.get(instance_id, {}).get("seconds") == timeout_s:
+                continue
+            timeouts.pop(instance_id, None)
             if variant == DROP_TEST_HUNKS:
                 patch, dropped[instance_id] = SweBenchPatchFilter.drop_test_hunks(
                     prediction["model_patch"]
@@ -393,6 +400,13 @@ class SweBenchEvaluator:
                         plain[instance_id], dropped=[], reused=f"plain grading {plain_number}"
                     )
                     continue
+                plain_timeout = plain_timeouts.get(instance_id, {})
+                if not dropped[instance_id] and plain_timeout.get("seconds") == timeout_s:
+                    image = images.get(instance_id)
+                    current = SweBenchDocker.image_digest(image) if image else None
+                    if current is None or current == plain_timeout.get("digest"):
+                        timeouts[instance_id] = plain_timeout
+                        continue
             if not prediction["model_patch"].strip():
                 # The harness starts no container for an empty patch; it is unresolved by definition.
                 record["results"][instance_id] = {"resolved": False, "empty": True}
@@ -454,8 +468,10 @@ class SweBenchEvaluator:
             instance_id, model = prediction["instance_id"], prediction["model_name_or_path"]
             report = SweBenchHarness.instance_report(work, run_id, model, instance_id)
             if report is None:
-                # No verdict: the container failed before the tests ran. Left ungraded, so the
-                # next `eval` tries it again, and counted as "not graded" meanwhile.
+                if SweBenchHarness.instance_timed_out(work, run_id, model, instance_id, timeout_s):
+                    timeouts[instance_id] = {"seconds": timeout_s, "digest": digests[instance_id]}
+                    cls._say(f"⚠️  {instance_id} grading timed out after {timeout_s}s")
+                # Other failures without a verdict can still be retried by the next `eval`.
                 continue
             record["results"][instance_id] = {
                 "resolved": bool(report.get("resolved")),
