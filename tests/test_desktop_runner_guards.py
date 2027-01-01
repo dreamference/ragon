@@ -38,3 +38,29 @@ def test_an_install_that_left_no_node_modules_is_not_stamped(tmp_path):
     DesktopRunner.mark_installed(tmp_path)
     assert not (tmp_path / "node_modules").exists()
     assert not DesktopRunner.packages_current(tmp_path)
+
+
+def test_desktop_runner_install_packages_and_codex_builder_build_web_ui_pass_ignore_scripts(
+    tmp_path, monkeypatch
+):
+    """Check the actual subprocess arguments of both source builders."""
+    from dreamference.chat import desktop_runner
+    from dreamference.runner import codex_branded_builder
+
+    ui = tmp_path / "ui"
+    electron = tmp_path / "electron"
+    for project in (ui, electron):
+        project.mkdir()
+        (project / "package.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(desktop_runner, "UI_DIR", ui)
+    monkeypatch.setattr(desktop_runner, "ELECTRON_DIR", electron)
+    monkeypatch.setattr(codex_branded_builder, "WEB_UI_DIR", ui)
+    with (
+        patch("shutil.which", return_value="/tools/npm"),
+        patch("subprocess.call", return_value=0) as call,
+    ):
+        assert DesktopRunner.install_packages()
+        codex_branded_builder.CodexBrandedBuilder.build_web_ui()
+    installs = [item.args[0] for item in call.call_args_list if item.args[0][1] == "ci"]
+    assert len(installs) == 3
+    assert all("--ignore-scripts" in argv for argv in installs), installs
