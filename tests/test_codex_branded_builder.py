@@ -2547,7 +2547,6 @@ def _names_left_for_cargo(env):
     return sorted({"RAGON_UPSTREAM_TESTS", "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS"} & set(env))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5388: the builds keep the test settings of the shell")
 def test_a_codex_build_leaves_out_the_test_settings_of_the_shell(tmp_path, monkeypatch):
     _a_shell_set_up_for_the_upstream_tests(monkeypatch)
     calls, _ = _codex_build(tmp_path, monkeypatch)
@@ -2555,7 +2554,6 @@ def test_a_codex_build_leaves_out_the_test_settings_of_the_shell(tmp_path, monke
     assert [_names_left_for_cargo(env) for _, env in calls] == [[], [], []]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5388: the builds keep the test settings of the shell")
 def test_a_crate_build_leaves_out_the_test_settings_of_the_shell(tmp_path, monkeypatch):
     _a_shell_set_up_for_the_upstream_tests(monkeypatch)
     left = []

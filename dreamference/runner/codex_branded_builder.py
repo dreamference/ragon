@@ -242,6 +242,13 @@ RELEASE_PROFILE_OVERRIDES: Final[dict] = {
     "CARGO_PROFILE_RELEASE_STRIP": "debuginfo",
 }
 
+# What a shell set up for the upstream tests may hold. Neither belongs in a release build: the one
+# compiles the test-only code into the binaries, the other turns on the debug assertions.
+TEST_ONLY_VARIABLES: Final[tuple[str, ...]] = (
+    "RAGON_UPSTREAM_TESTS",
+    "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS",
+)
+
 # A shared compile cache (docs/dev/codex-build.md#the-compile-cache): when `sccache` is on PATH,
 # every cargo build here runs rustc through it, so a crate compiled once -- by any of the target
 # directories on the machine, the Codex export's, a launcher test's, the standalone crates' -- is
@@ -1132,6 +1139,8 @@ class CodexBrandedBuilder:
         # variable rustc sees, so the variable would key the cache on the folder and no other
         # target directory could reuse a crate (measured: 1 hit in 203 with it, 177 without).
         environment.pop("CARGO_TARGET_DIR", None)
+        for name in TEST_ONLY_VARIABLES:
+            environment.pop(name, None)
         environment.update(RELEASE_PROFILE_OVERRIDES)
         cached = cls.compiler_cache_environment(environment)
         environment.update(cached)
@@ -1528,6 +1537,8 @@ class CodexBrandedBuilder:
         environment = DesktopRunner._environment()
         # A flag rather than CARGO_TARGET_DIR, which would key sccache's cache on the folder.
         environment.pop("CARGO_TARGET_DIR", None)
+        for name in TEST_ONLY_VARIABLES:
+            environment.pop(name, None)
         cached = cls.compiler_cache_environment(environment)
         environment.update(cached)
         command = [

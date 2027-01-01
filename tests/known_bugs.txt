@@ -14,8 +14,6 @@
 4867 tests/test_native_service_port_conflicts.py::test_netbird_control_plane_conflict
 4901 ragon-rs/sync/tests/sync.rs::remote_delete_and_archive_are_retried_after_a_local_failure
 4909 ragon-rs/sync/tests/cli_commands.rs::enable_moves_existing_pairing_to_new_port
-5388 tests/test_codex_branded_builder.py::test_a_codex_build_leaves_out_the_test_settings_of_the_shell
-5388 tests/test_codex_branded_builder.py::test_a_crate_build_leaves_out_the_test_settings_of_the_shell
 5400 ragon-rs/web/src/public_log.rs::restoring_counts_keeps_complete_rows_before_a_cut_last_line
 5461 ragon-web-rs/src/fetch.rs::a_short_page_about_human_checks_is_read
 4428 ragon-rs/web/src/admin/ask.rs::changing_the_model_includes_the_model_name_field_in_the_ask_reference
