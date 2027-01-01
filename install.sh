@@ -1676,7 +1676,7 @@ GROW_NOTE="Add another machine to go faster"
 # The Mac's: it works alone or for a primary, and has no nodes of its own yet (FRONTDOOR OP25).
 ASK_ALONE_NOTE="It works alone for now: it can be added to a cluster, but it cannot have nodes yet."
 
-# A machine that can become the primary is told so first (FRONTDOOR 2.1.1).
+# What a machine that is to be the primary is told, and one that joins is not (FRONTDOOR 2.1.1).
 FIRST_ADVICE="The first node is the primary until an administrator moves it. Choose a machine connected by cable that stays on."
 
 INSTALL_KIND="first"   # first, or join: a node of a primary that is already there
@@ -1771,7 +1771,6 @@ ask_install_kind() {
     fi
     if [ "${RAGON_JOINS_CLUSTER:-0}" = 1 ] || [ "$HOST_SETUP" = 0 ]; then return 0; fi
     NEW_MACHINE=1
-    if [ "$MAC_NODE" = 0 ]; then advise_first_machine; fi
     # A regular output file would hide the question. Keep asking when piped through tee.
     [ ! -f /dev/stdout ] || return 0
     have_terminal || return 0
@@ -1797,6 +1796,8 @@ if [ "$DISK_SHORT" -gt 0 ] && [ "$ROLE" = "node" ] && [ "$MODEL" = 1 ] && [ "$IN
     fi
     fail "${DISK_CAPACITY}free at least $DISK_SHORT GB and run this again, or pass --no-model to install the node without the model. $disk_recovery"
 fi
+# After the answer, which may be to join, and before anything is changed.
+if [ "$NEW_MACHINE" = 1 ] && [ "$MAC_NODE" = 0 ] && [ "$INSTALL_KIND" = first ]; then advise_first_machine; fi
 
 # -- root, asked for once --------------------------------------------------------------------
 
@@ -2772,7 +2773,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             (request_pairing) || request=$?
             case "$request" in
                 0) PAIRED=1; rm -f "$JOINING"; step done "added to the cluster (\`ragon-admin node status\` shows its primary)" ;;
-                4) INSTALL_KIND="first"; ASKED_JOIN=1; rm -f "$JOINING"; open_door ;;
+                4) INSTALL_KIND="first"; ASKED_JOIN=1; rm -f "$JOINING"; advise_first_machine; open_door ;;
                 *) step todo "not paired yet: run \`ragon-admin node request\` here; the primary must not set \`node_pairing_v2 = false\` under [features] in its config.toml, and an admin there who approves" ;;
             esac
         fi
