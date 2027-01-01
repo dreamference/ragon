@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 pub const GC_MAX_AGE_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
 pub const GC_MAX_VOLUME_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 90;
+// A different process can be writing to the same cache, outside this Store's mutex.
+const TEMP_WRITE_GRACE_SECONDS: f64 = 3600.0;
 
 /// A stored image found by its source URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +50,18 @@ pub fn file_id(source_url: &str) -> String {
 /// Whether `id` is an image id: 16 lowercase hex digits, nothing else.
 pub fn valid_id(id: &str) -> bool {
     id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn is_image_temporary(name: &str) -> bool {
+    let Some((id, writer)) = name.split_once(".jpg.") else {
+        return false;
+    };
+    let Some((pid, thread)) = writer.split_once(".ThreadId(") else {
+        return false;
+    };
+    valid_id(id)
+        && pid.parse::<u32>().is_ok()
+        && thread.strip_suffix(").tmp").is_some_and(|id| id.parse::<u64>().is_ok())
 }
 
 /// Re-encodes an image as a JPEG (which also strips anything that is not the picture); the
@@ -170,34 +184,53 @@ impl Store {
             .flatten()
             .filter_map(|entry| {
                 let name = entry.file_name();
-                let id = name.to_str()?.strip_suffix(".jpg")?;
-                if !valid_id(id) || known.contains(id) {
-                    return None;
-                }
+                let name = name.to_str()?;
+                let id = if let Some(id) = name.strip_suffix(".jpg") {
+                    if !valid_id(id) || known.contains(id) {
+                        return None;
+                    }
+                    Some(id.to_owned())
+                } else {
+                    if !is_image_temporary(name) {
+                        return None;
+                    }
+                    None
+                };
                 let metadata = entry.metadata().ok()?;
                 if !metadata.is_file() {
                     return None;
                 }
                 let created = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs_f64();
-                Some((id.to_owned(), created, metadata.len()))
+                Some((entry.path(), id, created, metadata.len()))
             })
             .collect::<Vec<_>>();
         let mut files: Vec<_> = rows
             .into_iter()
             .map(|(id, created)| {
-                let size = std::fs::symlink_metadata(self.path(&id)).map_or(0, |m| m.len());
-                (id, created, size)
+                let path = self.path(&id);
+                let size = std::fs::symlink_metadata(&path).map_or(0, |m| m.len());
+                (path, Some(id), created, size)
             })
             .chain(orphans)
             .collect();
-        files.sort_by(|a, b| a.1.total_cmp(&b.1));
+        files.sort_by(|a, b| a.2.total_cmp(&b.2));
 
-        let mut total: u64 = files.iter().map(|(_, _, size)| size).sum();
+        let mut total: u64 = files.iter().map(|(_, _, _, size)| size).sum();
         let mut removed = 0;
-        for (id, created, size) in files {
-            if (now - created > max_age || total > max_bytes) && self.delete(&db, &id) {
-                total -= size;
-                removed += 1;
+        for (path, id, created, size) in files {
+            let age = now - created;
+            if id.is_none() && age < TEMP_WRITE_GRACE_SECONDS {
+                continue;
+            }
+            if age > max_age || total > max_bytes {
+                let deleted = match id {
+                    Some(id) => self.delete(&db, &id),
+                    None => std::fs::remove_file(path).is_ok(),
+                };
+                if deleted {
+                    total -= size;
+                    removed += 1;
+                }
             }
         }
         removed
@@ -251,7 +284,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "stale image temporary file survived the disk cap (bug #7045)")]
     fn an_old_temporary_file_is_collected() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
