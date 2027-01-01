@@ -14,6 +14,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "release-build.yml"
 STEP = "Messenger round trip against the built ragon"
 ROUND_TRIP = "tests/test_messenger_round_trip.py"
 BOUND = "tests/test_messenger_bound_round_trip.py"
+# Where the crate tests of the same job leave the supervisor.
+SUPERVISOR = ".cache/dreamference/ragon-codex/target/release/ragon-supervisor"
 
 
 def _steps() -> list[dict[str, Any]]:
@@ -56,18 +58,29 @@ def test_without_a_binary_all_cases_skip_and_fail_under_the_gate() -> None:
     assert _round_trip(RAGON_RELEASE_GATE="1").startswith("7 failed")
 
 
-def _run_step(tmp_path: Path, summary: str, status: int = 0, binary: str = "/bin/sh") -> int:
+def _run_step(
+    tmp_path: Path, summary: str, status: int = 0, binary: str = "/bin/sh", supervised: bool = True
+) -> int:
     """The step's own script against a stand-in python that prints the given pytest summary."""
     python = tmp_path / "bin" / "python"
     python.parent.mkdir(parents=True)
     python.write_text(
         "#!/bin/sh\n"
         f'[ "$1" = -c ] && {{ echo {binary}; exit 0; }}\n'
-        '[ "$RAGON_RELEASE_GATE" = 1 ] && [ -x "$RAGON_MESSENGER_BIN" ] || exit 9\n'
+        '[ "$RAGON_RELEASE_GATE" = 1 ] && [ -x "$RAGON_MESSENGER_BIN" ] && [ -x "$RAGON_SUPERVISOR_BIN" ] || exit 9\n'
         f'case "$*" in *"{ROUND_TRIP} {BOUND}"*) echo "{summary}"; exit {status};; esac\nexit 9\n'
     )
     python.chmod(0o755)
-    env = {"RUNNER_TEMP": str(tmp_path), "PATH": f"{python.parent}:{os.environ['PATH']}"}
+    supervisor = tmp_path / SUPERVISOR
+    supervisor.parent.mkdir(parents=True)
+    if supervised:
+        supervisor.write_text("#!/bin/sh\n")
+        supervisor.chmod(0o755)
+    env = {
+        "RUNNER_TEMP": str(tmp_path),
+        "HOME": str(tmp_path),
+        "PATH": f"{python.parent}:{os.environ['PATH']}",
+    }
     # GitHub runs a step without `shell:` as `bash -e`.
     script = _steps()[_index(STEP)]["run"]
     return subprocess.run(
@@ -83,3 +96,4 @@ def test_the_step_needs_all_cases_passed(tmp_path: Path) -> None:
     assert _run_step(tmp_path / "failed", "7 failed in 3.00s", status=1) != 0
     assert _run_step(tmp_path / "crash", "7 passed in 36.90s", status=1) != 0
     assert _run_step(tmp_path / "no-binary", "7 passed in 36.90s", binary="/nonexistent") != 0
+    assert _run_step(tmp_path / "unsupervised", "7 passed in 36.90s", supervised=False) != 0
