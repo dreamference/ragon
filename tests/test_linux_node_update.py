@@ -345,3 +345,73 @@ def test_linux_node_update_migrates_from_the_installed_venv_and_can_roll_back(
     assert _venv_version(venv) == f"{venv} 9.9.8"
     assert timer.is_file()
     assert (night / UPDATE_MIGRATION_DONE).read_text() == "undo\n"
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug #6911: ragon update leaves the running services on the old program"
+)
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd user units")
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_ragon_update_restarts_the_services_that_run_a_replaced_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, comes_back: bool
+) -> None:
+    """Run the real `ragon update` on a current release.
+
+    The web server and the chat bridge run a replaced program, the sync agent does not.
+    """
+    launcher = os.environ.get(LAUNCHER_ENV)
+    if launcher is None:
+        pytest.skip(f"pass {LAUNCHER_ENV} from the Linux launcher build")
+    home = tmp_path / "home"
+    programs = home / ".local/share/dreamference/ragon/bin"
+    units = home / ".config/systemd/user"
+    fake_bin = home / "fakebin"
+    for folder in (programs, units, fake_bin):
+        folder.mkdir(parents=True)
+    state = tmp_path / "units"
+    state.mkdir()
+    binary = programs / "ragon"
+    sleep = shutil.which("sleep")
+    assert sleep
+    running = []
+    try:
+        shutil.copy2(sleep, binary)
+        running += [subprocess.Popen([binary, "300"]) for _ in range(2)]
+        binary.unlink()
+        shutil.copy2(launcher, binary)
+        running.append(subprocess.Popen([sleep, "300"]))
+        for name, process in zip(("web", "chat", "sync"), running, strict=True):
+            (units / f"ragon-{name}.service").write_text("[Service]\n", encoding="utf-8")
+            (state / f"ragon-{name}.service").write_text(f"{process.pid}\n", encoding="utf-8")
+        after = str(running[2].pid) if comes_back else "0"
+        systemctl = fake_bin / "systemctl"
+        systemctl.write_text(
+            f"#!/bin/sh\nstate={state}\n"
+            "for unit; do :; done\n"
+            'case "$*" in\n'
+            '  "--user show --property=MainPID --value "*) cat "$state/$unit";;\n'
+            '  "--user try-restart "*)\n'
+            f'    echo "$unit" >> "$state/restarted"; echo {after} > "$state/$unit";;\n'
+            "  *) exit 1;;\nesac\n",
+            encoding="utf-8",
+        )
+        systemctl.chmod(0o755)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("CODEX_HOME", str(home / ".ragon"))
+        monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
+        with monkeypatch.context() as proxy_env, _release_proxy(proxy_env):
+            update = subprocess.run(
+                [binary, "update"], capture_output=True, text=True, timeout=90, check=False
+            )
+    finally:
+        for process in running:
+            process.kill()
+            process.wait()
+    said = update.stdout + update.stderr
+    log = state / "restarted"
+    restarted = log.read_text(encoding="utf-8").split() if log.is_file() else []
+    assert restarted == ["ragon-web.service", "ragon-chat.service"], said
+    assert "An answer being written there right now stops" in update.stdout
+    assert (update.returncode == 0) is comes_back, said
+    if not comes_back:
+        assert "systemctl --user restart ragon-web.service ragon-chat.service" in update.stderr
