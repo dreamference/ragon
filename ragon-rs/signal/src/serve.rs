@@ -70,6 +70,9 @@ const AIRGAP_EVERY: Duration = Duration::from_secs(5);
 const ROLE_EVERY: Duration = Duration::from_secs(60);
 /// How often it is asked for again while `ragon web` does not answer and the bridge has not started.
 const ROLE_AGAIN: Duration = Duration::from_secs(2);
+/// What a bridge that is to end still gives the work in hand, as an answer being sent. After it that work
+/// is dropped: a `ragon web` that never answers keeps no bridge connected to Signal (tracker #6932).
+const END_GRACE: Duration = Duration::from_secs(5);
 /// Edits of one status line, the answer's included: Signal's clients keep at most ten versions of
 /// a message (§19.8).
 const STATUS_EDITS: u32 = 8;
@@ -553,6 +556,7 @@ async fn told_role(port: u16, credentials: &[String]) -> Result<agent::NodeRole,
 }
 
 /// Why [`run_bridge`] ended without an error.
+#[derive(Clone, Copy)]
 enum Ended {
     Stopped,
     /// The role is to be asked again: the node was paired with a primary while the bridge ran, or
@@ -639,6 +643,37 @@ async fn run_bridge(
         eprintln!("ragon signal: could not restore group refusal counts: {err}");
         Strangers::default()
     });
+    // Beside the work, whose every step may wait for an answer: the first questions to `ragon web` too.
+    let (paired, stopping) = (role.paired(state_dir, &role_config), stop_request()?);
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let ending = async {
+        tokio::pin!(stopping);
+        let ended = tokio::select! {
+            () = paired => Ended::AskRole,
+            () = &mut stopping => Ended::Stopped,
+        };
+        let _ = tell.send(ended);
+        tokio::select! {
+            () = tokio::time::sleep(END_GRACE) => ended,
+            () = &mut stopping, if matches!(ended, Ended::AskRole) => Ended::Stopped,
+        }
+    };
+    let ended = tokio::select! {
+        ended = work(&mut daemon, &mut messages, state_dir, readiness, told) => ended?,
+        ended = ending => ended,
+    };
+    daemon.end().await;
+    Ok(ended)
+}
+
+/// The bridge's work, until signal-cli ends or `ending` tells why the bridge is to end.
+async fn work(
+    daemon: &mut Daemon,
+    messages: &mut crate::rpc::Notifications,
+    state_dir: &Path,
+    readiness: Option<&tokio::sync::watch::Sender<crate::sidecar::Phase>>,
+    mut ending: tokio::sync::oneshot::Receiver<Ended>,
+) -> Result<Ended, Stop> {
     let mut group_admin_retention = groups::AdminRetention::default();
     group_admin_retention.tick(state_dir, now_ms() / 1000);
     daemon.sweep_attachments(SystemTime::now());
@@ -649,11 +684,6 @@ async fn run_bridge(
     let mut airgap = tokio::time::interval(AIRGAP_EVERY);
     let mut node_pairs = tokio::time::interval(Duration::from_secs(30));
     node_pairs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Beside the other work, so that a `ragon web` that does not answer holds up none of it.
-    let paired = role.paired(state_dir, &role_config);
-    tokio::pin!(paired);
-    let stopping = stop_request()?;
-    tokio::pin!(stopping);
     if let Some(readiness) = readiness {
         readiness.send_replace(crate::sidecar::Phase::Running);
     }
@@ -715,14 +745,7 @@ async fn run_bridge(
             }
             _ = airgap.tick() => daemon.poll_airgap().await,
             _ = node_pairs.tick() => daemon.push_node_pairs().await,
-            () = &mut paired => {
-                daemon.end().await;
-                return Ok(Ended::AskRole);
-            }
-            _ = &mut stopping => {
-                daemon.end().await;
-                return Ok(Ended::Stopped);
-            }
+            Ok(ended) = &mut ending => return Ok(ended),
         }
     }
 }
