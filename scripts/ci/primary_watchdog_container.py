@@ -71,8 +71,9 @@ print(text.decode())
 class Computer:
     """One container with systemd, removed at the end."""
 
-    def __init__(self, programs: Path, *options: str) -> None:
+    def __init__(self, programs: Path, *options: str, may_restart: bool = False) -> None:
         """Name the container and keep what it is started with."""
+        self.may_restart = may_restart
         self.name = f"ragon-watchdog-{uuid.uuid4().hex[:12]}"
         self.programs = programs
         self.options = options
@@ -88,6 +89,10 @@ class Computer:
             stdout=subprocess.DEVNULL,
         )
         self.wait("the account's service manager", 40, lambda: self.user("is-system-running") != "")
+        if not self.may_restart:
+            # Docker's socket with no program to ask: the watchdog cannot tell that no model would
+            # start with this computer, so it does not restart the computer under a case.
+            self.run(["touch", "/run/docker.sock"])
         # A home on a volume of its own starts as root's.
         self.run(["chown", f"{USER}:{USER}", HOME])
         for folder in (PROGRAMS, UNITS, f"{HOME}/.config/dreamference"):
@@ -103,6 +108,12 @@ class Computer:
         subprocess.run(
             ["podman", "rm", "-f", "-t", "1", self.name], check=False, stdout=subprocess.DEVNULL
         )
+
+    def runs(self) -> bool:
+        """Whether the computer is on."""
+        command = ["podman", "inspect", "--format", "{{.State.Running}}", self.name]
+        done = subprocess.run(command, capture_output=True, text=True, timeout=60, check=True)
+        return done.stdout.strip() == "true"
 
     @staticmethod
     def rights() -> list[str]:
@@ -281,22 +292,27 @@ class Restarts:
         self.own = own
 
 
+def with_brief_services(node: Computer) -> None:
+    """The watchdog beside a web server that runs, and two services that will end by themselves."""
+    for name in ("web", "chat"):
+        node.unit(
+            UNITS, f"ragon-{name}.service", f"{PROGRAMS}/ragon {name} serve", "default.target"
+        )
+    signal = f"{SIGNAL} serve --state /var/lib/ragon-signal --runtime /run/ragon-signal"
+    node.unit("/etc/systemd/system", "ragon-signal.service", signal, "multi-user.target")
+    node.user("daemon-reload")
+    node.system("daemon-reload")
+    node.user("enable", "--now", "ragon-web")
+    node.set_up()
+    node.switch(True)
+    node.run([BROUGHT, "install"])
+    node.write(f"{HOME}/brief", "")
+
+
 def short_life(programs: Path, unit: str) -> str:
     """A service that systemd starts again and again, too slowly to give up, gets one restart."""
     with Computer(programs) as node:
-        for name in ("web", "chat"):
-            node.unit(
-                UNITS, f"ragon-{name}.service", f"{PROGRAMS}/ragon {name} serve", "default.target"
-            )
-        signal = f"{SIGNAL} serve --state /var/lib/ragon-signal --runtime /run/ragon-signal"
-        node.unit("/etc/systemd/system", "ragon-signal.service", signal, "multi-user.target")
-        node.user("daemon-reload")
-        node.system("daemon-reload")
-        node.user("enable", "--now", "ragon-web")
-        node.set_up()
-        node.switch(True)
-        node.run([BROUGHT, "install"])
-        node.write(f"{HOME}/brief", "")
+        with_brief_services(node)
         ask = node.system if unit == "ragon-signal" else node.user
         ask("enable", "--now", unit)
         restarts = Restarts(ask, unit)
@@ -317,6 +333,34 @@ def short_life_chat(programs: Path) -> str:
 def short_life_signal(programs: Path) -> str:
     """The one service of the computer."""
     return short_life(programs, "ragon-signal")
+
+
+def one_restart_of_the_computer(programs: Path) -> str:
+    """Signal stays dead after its own restart: the computer is restarted once, and never again."""
+    with Computer(programs, may_restart=True) as node:
+        # systemd runs this as its last act, with what it was asked for.
+        last_act = "/usr/lib/systemd/system-shutdown/ragon-test"
+        node.write(last_act, '#!/bin/sh\necho "$1" >> /ended\n', mode="755")
+        with_brief_services(node)
+        begin = time.monotonic()
+        node.system("enable", "--now", "ragon-signal")
+        while node.runs():
+            assert time.monotonic() < begin + 300, f"no restart of the computer\n{node.page()}"
+            time.sleep(1)
+        first = time.monotonic() - begin
+
+        subprocess.run(["podman", "start", node.name], check=True, stdout=subprocess.DEVNULL)
+        assert node.run(["cat", "/ended"]) == "reboot"
+        node.wait("web server", 40, lambda: node.user("is-active", "ragon-web") == "active")
+        # The same service is as dead as before, for longer than the first restart took.
+        end = time.monotonic() + first + 30
+        while time.monotonic() < end:
+            assert node.runs(), "the computer was restarted again"
+            time.sleep(1)
+        assert node.system("is-active", UNIT) == "active"
+        assert node.system("is-active", "ragon-signal") != "inactive"
+        assert node.run(["cat", "/ended"]) == "reboot"
+    return f"one restart of the computer, after {first:.0f} s"
 
 
 def off_then_on(programs: Path) -> str:
@@ -418,6 +462,7 @@ CASES: Final = (
     killed_and_hung,
     short_life_chat,
     short_life_signal,
+    one_restart_of_the_computer,
     off_then_on,
     installed_and_removed,
 )
