@@ -2735,7 +2735,11 @@ fn job_start_with(home: &Path, request: &Value, write: impl Fn(&Path, &Value) ->
     let cut_off = req_key
         .as_ref()
         .and_then(|key| receipts.get(key)?.get("job")?.as_str())
-        .filter(|id| valid_hex_len(id, 16) && jobs_dir(home).join(format!("{id}.json")).exists());
+        .filter(|id| {
+            valid_hex_len(id, 16)
+                && read_json_file(&jobs_dir(home).join(format!("{id}.json"))).is_some()
+                && never_started(home, id) == Some(true)
+        });
     let job_id = cut_off.map_or_else(|| format!("{:016x}", rand::random::<u64>()), str::to_string);
     let record = json!({
         "id": job_id,
