@@ -50,7 +50,7 @@ class _Session:
     def run(self, command, timeout=None):
         return _answer(self.code, err="bad", out="bad")
 
-    def run_admin(self, args, docker=False):
+    def run_admin(self, args, timeout=None, docker=False):
         self.admin.append(args)
         return _answer(self.code, out="bad")
 
