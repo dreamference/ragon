@@ -17,7 +17,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -188,7 +188,7 @@ impl Shared {
     }
 
     /// One question to the engine: its text, or why there is none.
-    fn ask(&self, id: u64, messages: Value, max_new: u64) -> Result<String, String> {
+    fn ask(&self, id: u64, messages: Value, max_new: u64, caller_gone: impl Fn() -> bool) -> Result<String, String> {
         if !self.up() {
             let (state, why) = lock(&self.said).clone();
             return Err(match state.as_str() {
@@ -201,44 +201,59 @@ impl Shared {
         job.set("id", Value::num(id as f64));
         job.set("messages", messages);
         job.set("max_new", Value::num(max_new as f64));
-        let line = job.to_json();
-        let (send, answer): (Sender<Value>, Receiver<Value>) = channel();
-        {
-            let mut delivery = lock(&self.delivery);
-            if let Delivery::TimedOut(why) = &*delivery {
-                return Err(why.clone());
-            }
-            *delivery = Delivery::Writing(Instant::now());
-        }
+        let (send, answer) = channel();
         *lock(&self.asked) = Some((id, send));
-        let sent = lock(&self.engine).as_mut().is_some_and(|engine| writeln!(engine, "{line}").and_then(|()| engine.flush()).is_ok());
+        let ended = || "the stage has ended".to_string();
+        let answer = self.send_line(&job.to_json()).and_then(|()| loop {
+            match answer.recv_timeout(LOOK_EVERY) {
+                Ok(answer) => break Ok(answer),
+                Err(RecvTimeoutError::Disconnected) => break Err(ended()),
+                Err(RecvTimeoutError::Timeout) if caller_gone() => {
+                    // Hold the busy slot until the engine finishes this ID, even after the caller goes.
+                    break self.send_line(&format!(r#"{{"cancel":{id}}}"#))
+                        .and_then(|()| answer.recv().map_err(|_| ended()));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        });
         {
             let mut delivery = lock(&self.delivery);
-            if let Delivery::TimedOut(why) = &*delivery {
-                lock(&self.asked).take();
-                return Err(why.clone());
-            }
-            if !sent {
-                *delivery = Delivery::Idle;
-                lock(&self.asked).take();
-                return Err("the stage has ended".into());
-            }
-            *delivery = Delivery::Awaiting(Instant::now());
-        }
-        let answer = answer.recv();
-        {
-            let mut delivery = lock(&self.delivery);
+            lock(&self.asked).take();
             if let Delivery::TimedOut(why) = &*delivery {
                 return Err(why.clone());
             }
             *delivery = Delivery::Idle;
         }
-        let answer = answer.map_err(|_| "the stage has ended".to_string())?;
+        let answer = answer?;
         let text = |name: &str| answer.get(name).and_then(Value::as_str).map(str::to_string);
         match text("text").filter(|_| answer.get("error").is_none()) {
             Some(text) => Ok(text),
             None => Err(text("why").or_else(|| text("error")).unwrap_or_else(|| "the engine gave no answer".into())),
         }
+    }
+
+    fn send_line(&self, line: &str) -> Result<(), String> {
+        let waiting_since = {
+            let mut delivery = lock(&self.delivery);
+            let waiting_since = match &*delivery {
+                Delivery::TimedOut(why) => return Err(why.clone()),
+                Delivery::Awaiting(at) => Some(*at),
+                _ => None,
+            };
+            *delivery = Delivery::Writing(Instant::now());
+            waiting_since
+        };
+        let sent = lock(&self.engine).as_mut().is_some_and(|engine| writeln!(engine, "{line}").and_then(|()| engine.flush()).is_ok());
+        let mut delivery = lock(&self.delivery);
+        if let Delivery::TimedOut(why) = &*delivery {
+            return Err(why.clone());
+        }
+        if !sent {
+            return Err("the stage has ended".into());
+        }
+        // Sending cancellation keeps the original deadline for the stage's reply.
+        *delivery = Delivery::Awaiting(waiting_since.unwrap_or_else(Instant::now));
+        Ok(())
     }
 }
 
@@ -510,7 +525,12 @@ fn answer(mut caller: TcpStream, shared: &Shared) -> io::Result<()> {
             };
             *id += 1;
             let max_new = asked.get("max_tokens").and_then(Value::as_u64).filter(|max| *max > 0).unwrap_or(DEFAULT_MAX_NEW);
-            match shared.ask(*id, messages.clone(), max_new) {
+            caller.set_read_timeout(Some(Duration::from_millis(1)))?;
+            let caller_gone = || match caller.peek(&mut [0]) {
+                Ok(bytes) => bytes == 0,
+                Err(err) => !matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted),
+            };
+            match shared.ask(*id, messages.clone(), max_new, caller_gone) {
                 Err(why) => reply(&mut caller, "503 Service Unavailable", &error(&why)),
                 Ok(text) if matches!(asked.get("stream"), Some(Value::Bool(true))) => {
                     let text = Value::str(text).to_json();
@@ -582,7 +602,7 @@ mod tests {
             }
             // Hold the writer so a normal question cannot be delivered. No network or model is involved.
             let writer = (!await_reply).then(|| lock(&shared.engine));
-            let caller = scope.spawn(|| shared.ask(1, Value::Array(Vec::new()), 1));
+            let caller = scope.spawn(|| shared.ask(1, Value::Array(Vec::new()), 1, || false));
             let start = Instant::now();
             while !service.is_finished() && start.elapsed() < Duration::from_secs(13) {
                 if await_reply {

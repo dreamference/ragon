@@ -273,7 +273,6 @@ fn a_second_question_is_refused_while_one_is_answered() {
 }
 
 #[test]
-#[ignore = "bug #6710"]
 fn caller_disconnect_cancels_only_its_question() {
     let node = TestBox::new("cancel", r#"echo '{"state":"up"}'
 while read -r line; do
