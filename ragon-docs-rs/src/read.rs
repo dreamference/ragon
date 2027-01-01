@@ -163,7 +163,7 @@ fn read_from(
             [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
-        .map_err(|_| anyhow!("no document {doc_id}"))?;
+        .map_err(|e| store::no_row(e, format!("no document {doc_id}")))?;
     if status != "ok" && status != "refreshing" {
         bail!("{doc_id} ({rel}) is not indexed: {status}");
     }

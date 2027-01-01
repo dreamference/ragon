@@ -640,8 +640,8 @@ fn index_ready(name: &str) -> bool {
 
 fn text_in(db: &Path) -> bool {
     match store::open_ro(db) {
-        // `index_file` rolls it back under the entry's lock, and then looks at the text.
-        Err(e) => e.is::<store::Interrupted>(),
+        // `index_file` rolls it back under the entry's lock, or says that it is busy.
+        Err(e) => e.is::<store::Interrupted>() || e.is::<store::Busy>(),
         Ok(conn) => conn.is_some_and(|conn| {
             conn.query_row(
                 "SELECT count(*) FROM documents WHERE status = 'ok'",

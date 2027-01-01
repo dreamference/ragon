@@ -156,9 +156,62 @@ impl std::fmt::Display for Interrupted {
 
 impl std::error::Error for Interrupted {}
 
-/// Reads the first page, which is where SQLite finds a journal that a dead writer left.
-pub(crate) fn user_version(conn: &Connection) -> rusqlite::Result<i64> {
+/// An index whose writer did not let a reader in for as long as the reader waits.
+#[derive(Debug)]
+pub struct Busy(std::path::PathBuf);
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: the index is being written and is busy, try again",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for Busy {}
+
+/// Starts a read that holds the database until [`end_read`] (or the connection's end), and
+/// returns the schema version. A writer cannot change the file meanwhile, so a journal that a
+/// dead writer left is found here or not at all: no later query of the read fails on one.
+pub(crate) fn begin_read(conn: &Connection, path: &Path) -> Result<i64> {
+    if conn.is_autocommit() {
+        conn.execute_batch("BEGIN")?;
+    }
     conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| {
+            end_read(conn);
+            match e {
+                // Only a writer can roll the journal back.
+                rusqlite::Error::SqliteFailure(f, _)
+                    if f.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK =>
+                {
+                    Interrupted(path.to_path_buf()).into()
+                }
+                rusqlite::Error::SqliteFailure(f, _)
+                    if f.code == rusqlite::ErrorCode::DatabaseBusy =>
+                {
+                    Busy(path.to_path_buf()).into()
+                }
+                e => anyhow::Error::new(e).context(format!("reading {}", path.display())),
+            }
+        })
+}
+
+/// Lets go of the database: a connection kept between reads must not stop the writers.
+pub(crate) fn end_read(conn: &Connection) {
+    if !conn.is_autocommit() {
+        let _ = conn.execute_batch("ROLLBACK");
+    }
+}
+
+/// The error of a query for one document: `missing` only when the index has no such row.
+pub(crate) fn no_row(error: rusqlite::Error, missing: String) -> anyhow::Error {
+    match error {
+        rusqlite::Error::QueryReturnedNoRows => anyhow::anyhow!(missing),
+        e => anyhow::Error::new(e).context("reading the index"),
+    }
 }
 
 /// Rolls back what an interrupted writer left in an existing database. Only for a caller that
@@ -173,7 +226,8 @@ pub(crate) fn recover(path: &Path) -> Result<()> {
     }
 }
 
-/// Opens a database read-only, as queries do. None when it does not exist yet.
+/// Opens a database read-only for one read, as queries do ([`begin_read`]): writers wait until
+/// the connection is dropped. None when it does not exist yet.
 pub fn open_ro(path: &Path) -> Result<Option<Connection>> {
     if !path.is_file() {
         return Ok(None);
@@ -187,16 +241,8 @@ pub fn open_ro(path: &Path) -> Result<Option<Connection>> {
     // `open_rw` sets the version once every table is there: before that, a first run is still
     // making the database, and there is no index to read yet. A file that cannot be asked is
     // reported: a caller would take the failing queries for an empty index.
-    match user_version(&conn) {
-        Ok(0) => return Ok(None),
-        Ok(_) => {}
-        // A writer that died in mid-write left a journal that only a writer can roll back.
-        Err(rusqlite::Error::SqliteFailure(e, _))
-            if e.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK =>
-        {
-            return Err(Interrupted(path.to_path_buf()).into());
-        }
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    if begin_read(&conn, path)? == 0 {
+        return Ok(None);
     }
     Ok(Some(conn))
 }

@@ -221,13 +221,7 @@ impl Searcher {
             if let Some(index) = self
                 .opened
                 .iter()
-                // A kept connection is asked again: a journal left since it was opened changes
-                // nothing in the stamp.
-                .position(|o| {
-                    o.collection.name == collection.name
-                        && o.stamp == now
-                        && store::user_version(&o.conn).is_ok()
-                })
+                .position(|o| o.collection.name == collection.name && o.stamp == now)
             {
                 let mut opened = self.opened.swap_remove(index);
                 opened.collection = collection.clone();
@@ -235,12 +229,15 @@ impl Searcher {
                 continue;
             }
             match store::open_ro(&path) {
-                Ok(Some(conn)) => kept.push(Opened {
-                    collection: collection.clone(),
-                    conn,
-                    vectors: None,
-                    stamp: now,
-                }),
+                Ok(Some(conn)) => {
+                    store::end_read(&conn); // kept: `search` holds it only while it reads
+                    kept.push(Opened {
+                        collection: collection.clone(),
+                        conn,
+                        vectors: None,
+                        stamp: now,
+                    })
+                }
                 Ok(None) => {}
                 // One collection that cannot be read does not stop the search of the others.
                 Err(e) => self
@@ -266,14 +263,13 @@ impl Searcher {
         bm25_weight: f64,
     ) -> Result<Answer> {
         let mut answer = Answer::default();
-        let (words, runs) = query_terms(query);
         answer.notes.extend(
             self.unreadable
                 .iter()
                 .filter(|(name, _)| filters.collection.as_ref().is_none_or(|c| c == name))
                 .map(|(_, why)| why.clone()),
         );
-        let chosen: Vec<usize> = (0..self.opened.len())
+        let mut chosen: Vec<usize> = (0..self.opened.len())
             .filter(|i| {
                 filters
                     .collection
@@ -281,6 +277,39 @@ impl Searcher {
                     .is_none_or(|c| *c == self.opened[*i].collection.name)
             })
             .collect();
+        // Held from here to the last query. A collection that cannot be read now (a journal left
+        // since it was opened changes nothing in the stamp) does not stop the others.
+        chosen.retain(|i| {
+            let opened = &self.opened[*i];
+            let path = crate::config::db_path(&opened.collection.name);
+            match store::begin_read(&opened.conn, &path) {
+                Ok(_) => true,
+                Err(e) => {
+                    answer.notes.push(format!("{e:#}"));
+                    false
+                }
+            }
+        });
+        let result = self.search_held(&chosen, query, k, filters, embedder, bm25_weight, answer);
+        for opened in &self.opened {
+            store::end_read(&opened.conn);
+        }
+        result
+    }
+
+    /// [`Searcher::search`] in the collections `chosen`, which are held for reading.
+    #[allow(clippy::too_many_arguments)]
+    fn search_held(
+        &mut self,
+        chosen: &[usize],
+        query: &str,
+        k: usize,
+        filters: &Filters,
+        embedder: Option<&dyn Embed>,
+        bm25_weight: f64,
+        mut answer: Answer,
+    ) -> Result<Answer> {
+        let (words, runs) = query_terms(query);
         if chosen.is_empty() {
             if answer.notes.is_empty() {
                 answer.notes.push(match &filters.collection {
@@ -309,7 +338,7 @@ impl Searcher {
             .map(|g| format!("\"{}\"", g.replace('"', "\"\"")))
             .collect::<Vec<_>>()
             .join(" OR ");
-        for &i in &chosen {
+        for &i in chosen {
             let conn = &self.opened[i].conn;
             let eligible = allowed[&i]
                 .as_ref()
@@ -349,7 +378,7 @@ impl Searcher {
             Some(embedder) => {
                 let q = embedder.embed(&format!("{QUERY_PREFIX}{query}"))?;
                 let mut missing = 0i64;
-                for &i in &chosen {
+                for &i in chosen {
                     let opened = &mut self.opened[i];
                     if opened.vectors.is_none() {
                         opened.vectors = Some(load_vectors(&opened.conn, q.len())?);
