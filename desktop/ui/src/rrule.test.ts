@@ -1,7 +1,7 @@
 // Verifies the desktop Scheduled form's RRULE parser, presets and next-runs preview against the
 // shared vector file `ragon-rs/vectors/automations/rrule_vectors.json` (AUTOMATIONS §6.1).
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, test } from "vitest";
 
 import vectorDoc from "../../../ragon-rs/vectors/automations/rrule_vectors.json";
 import { buildPresetRrule, describeRrule, parseRrule, previewRrule } from "./rrule";
@@ -135,6 +135,15 @@ describe("an old heartbeat with a filtered minutely rule (#6788)", () => {
       "2026-08-01T09:00:00Z",
       "2026-08-02T09:00:00Z",
       "2026-08-03T09:00:00Z",
+    ]);
+  });
+
+  test.fails("bug #6788: an all-hours heartbeat keeps its anchor phase past the replay limit", () => {
+    const allHours = Array.from({ length: 24 }, (_, hour) => hour).join(",");
+    expect(next(`FREQ=MINUTELY;INTERVAL=2;BYHOUR=${allHours}`, "2026-12-01T00:02:00Z")).toEqual([
+      "2026-12-01T00:06:00Z",
+      "2026-12-01T00:12:00Z",
+      "2026-12-01T00:18:00Z",
     ]);
   });
 
