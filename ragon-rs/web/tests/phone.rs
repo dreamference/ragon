@@ -905,9 +905,11 @@ async fn renewing_accounts() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
                     ("401 Unauthorized", json!({}))
                 };
                 let answer = answer.to_string();
-                let _ = stream
+                let sent = stream
                     .write_all(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes())
                     .await;
+                // Shown when the test fails: whether a 503 (tracker #4351) came before, in or after this answer.
+                eprintln!("accounts stand-in: {} -> {status}, sent: {sent:?}", text.lines().next().unwrap_or_default());
             });
         }
     });
