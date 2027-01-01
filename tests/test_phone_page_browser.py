@@ -12,6 +12,8 @@ form are tested over TLS under the public name.
 Gated like tests/test_accounts_page_browser.py.
 """
 
+from __future__ import annotations
+
 import asyncio
 import base64
 import datetime
