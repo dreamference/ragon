@@ -112,6 +112,7 @@ MODE_NONE: Final[str] = "none"
 EVENT_MSG_TYPE: Final[str] = "event_msg"
 TOKEN_COUNT_SUBTYPE: Final[str] = "token_count"
 TURN_COMPLETED_TYPE: Final[str] = "turn.completed"
+ITEM_COMPLETED_TYPE: Final[str] = "item.completed"
 AGENT_MESSAGE_SUBTYPE: Final[str] = "agent_message"
 RESPONSE_ITEM_TYPE: Final[str] = "response_item"
 MESSAGE_SUBTYPE: Final[str] = "message"
@@ -625,6 +626,10 @@ def _extract_event_usage(record: Mapping[str, object]) -> TokenUsage | None:
 
 def _extract_assistant_text(record: Mapping[str, object]) -> str:
     rec_type = record.get("type")
+    item = record.get("item")
+    if rec_type == ITEM_COMPLETED_TYPE and isinstance(item, Mapping):
+        text = item.get("text")
+        return text if item.get("type") == AGENT_MESSAGE_SUBTYPE and isinstance(text, str) else ""
     payload = record.get("payload")
     if not isinstance(payload, Mapping):
         return ""
