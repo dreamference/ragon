@@ -611,6 +611,13 @@ pub(crate) mod tests {
     /// Leaves `path` as a writer that dies in mid-write does: with a hot journal. The writer is
     /// this test binary again, so no other program is needed.
     pub(crate) fn interrupt_a_write(path: &Path) {
+        run_a_dying_writer(path);
+        let journal = std::fs::read(path.with_extension("db-journal")).unwrap();
+        assert!(journal.len() > 512 && journal.starts_with(&[0xd9, 0xd5, 0x05, 0xf9]));
+    }
+
+    /// The same writer where a reader may hold the database: it then cannot change the file.
+    pub(crate) fn run_a_dying_writer(path: &Path) {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "store::tests::a_writer_that_dies_mid_write"])
             .env("RAGON_DOCS_TEST_DIE_IN", path)
@@ -618,8 +625,6 @@ pub(crate) mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        let journal = std::fs::read(path.with_extension("db-journal")).unwrap();
-        assert!(journal.len() > 512 && journal.starts_with(&[0xd9, 0xd5, 0x05, 0xf9]));
     }
 
     /// The child of [`interrupt_a_write`]; does nothing in an ordinary test run. The small cache
@@ -630,6 +635,7 @@ pub(crate) mod tests {
             return;
         };
         let conn = Connection::open(path).unwrap();
+        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
         conn.execute_batch(
             "PRAGMA cache_size=2; BEGIN IMMEDIATE; UPDATE documents SET status='pending';
              CREATE TABLE scratch(payload BLOB); INSERT INTO scratch VALUES(zeroblob(1048576));",
@@ -661,6 +667,29 @@ pub(crate) mod tests {
         assert!(format!("{error:#}").contains("interrupted"), "{error:#}");
         // The next writer rolls the journal back, and the index reads again.
         drop(open_rw(&path).unwrap());
+        assert!(open_ro(&path).unwrap().is_some());
+    }
+
+    /// A database another process is writing: the lock is held until the connection is dropped.
+    pub(crate) fn busy_index(path: &Path) -> Connection {
+        let conn = open_rw(path).unwrap();
+        conn.execute_batch(
+            "INSERT INTO documents(path, kind, size, mtime_ns, status, title)
+             VALUES ('a.md', 'markdown', 1, 0, 'ok', 'a');
+             BEGIN EXCLUSIVE;",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn a_database_that_stays_locked_is_reported_as_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.db");
+        let writer = busy_index(&path);
+        let error = format!("{:#}", open_ro(&path).unwrap_err());
+        assert!(error.contains("busy, try again"), "{error}");
+        drop(writer);
         assert!(open_ro(&path).unwrap().is_some());
     }
 

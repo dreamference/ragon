@@ -4708,6 +4708,50 @@ fn a_kept_searcher_notes_a_collection_interrupted_since_it_was_opened() {
     );
 }
 
+/// The writer dies after the searcher looked at its collections and before it searches them.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_collection_interrupted_after_the_look_is_named_and_the_others_are_searched() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home, mut docs, host) = one_note();
+    std::fs::create_dir_all(home.join("Downloads")).unwrap();
+    std::fs::write(home.join("Downloads/list.md"), "The kettle is green.\n").unwrap();
+    docs.ensure_defaults(&home);
+    let env = env(&host, &home, exe());
+    for (name, outcome) in index::run(&env, &docs, None, false).unwrap() {
+        assert_eq!(outcome, Outcome::Ok, "{name}");
+    }
+    let collections = docs.enabled().cloned().collect::<Vec<_>>();
+    let mut searcher = Searcher::default();
+    searcher.refresh(&collections).unwrap();
+    let whole = searcher
+        .search("kettle", 5, &Filters::default(), None, 1.0)
+        .unwrap();
+    assert!(whole.hits.iter().any(|h| h.collection == "downloads"));
+    // Between two calls the kept connections stop no writer: this one reaches the file.
+    die_in_mid_write(
+        &ragon_docs::config::db_path("downloads"),
+        "UPDATE documents SET title='b'; CREATE TABLE scratch(payload BLOB); \
+         INSERT INTO scratch VALUES(zeroblob(1048576));",
+    );
+    let answer = searcher
+        .search("kettle", 5, &Filters::default(), None, 1.0)
+        .expect("the other collection is still searched");
+    assert!(answer.hits.iter().any(|h| h.collection == "documents"));
+    assert!(
+        answer.notes.iter().any(|n| n.contains("interrupted")),
+        "{:?}",
+        answer.notes
+    );
+    // A failed search lets go of the databases too.
+    let bad = Filters {
+        path_glob: Some("[".into()),
+        ..Filters::default()
+    };
+    assert!(searcher.search("kettle", 5, &bad, None, 1.0).is_err());
+    assert!(searcher.opened().iter().all(|o| o.conn.is_autocommit()));
+}
+
 /// A database put in another's place, with the same size and time, is opened anew.
 #[test]
 #[cfg(target_os = "linux")]

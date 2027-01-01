@@ -974,4 +974,12 @@ mod recovery_tests {
         store::tests::interrupted_index(&db);
         assert!(text_in(&db), "index_file has to see it to recover it");
     }
+
+    #[test]
+    fn a_busy_entry_is_not_taken_for_one_removed_from_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("docs/c.db");
+        let _writer = store::tests::busy_index(&db);
+        assert!(text_in(&db), "index_file has to see it to say it is busy");
+    }
 }
