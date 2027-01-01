@@ -154,7 +154,11 @@ def test_install_ps1_checks_the_installer_then_runs_it_silently_with_no_mark_of_
     assert placed < text.index("} finally {\n    $Held | ") < cleaned and run < cleaned
     assert "[switch]$NoApp" in text and "if (-not $NoApp)" in text
     desktop = yaml.safe_load(WINDOWS_YML.read_text(encoding="utf-8"))["jobs"]["desktop"]
-    smoke = next(step for step in desktop["steps"] if step.get("name") == "Install, start and quit, uninstall")
+    smoke = next(
+        step
+        for step in desktop["steps"]
+        if step.get("name") == "Install, start and quit, uninstall"
+    )
     calls = [
         line.strip()
         for line in smoke["run"].splitlines()
