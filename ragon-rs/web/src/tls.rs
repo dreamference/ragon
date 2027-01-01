@@ -364,6 +364,65 @@ pub async fn peer_as_socket_addr(mut request: Request) -> Request {
 mod tests {
     use super::*;
 
+    // Expected failure for bug #5807 until the LAN listener reloads its leaf.
+    #[tokio::test]
+    #[should_panic(expected = "the live LAN listener did not offer the replacement leaf")]
+    async fn lan_listener_uses_replaced_leaf_on_later_handshake() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let names = ["first.local".to_owned(), "second.local".to_owned()];
+        crate::node_tls::ensure(dir, "first", &names[..1]).unwrap();
+        let (config, covered) = load_lan(dir, &names).unwrap();
+        assert_eq!(covered, names[..1]);
+
+        let tcp = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = tcp.local_addr().unwrap();
+        let mut listener = SniffingListener::with_lan_policy(tcp, config, true).unwrap();
+        let service = tokio::spawn(async move {
+            loop {
+                drop(listener.accept().await);
+            }
+        });
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_file(dir.join(crate::node_tls::CA_CERT)).unwrap()).unwrap();
+        let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions().unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        client.resumption = rustls::client::Resumption::disabled();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+        let leaf = async |name: &'static str| {
+            let stream = TcpStream::connect(address).await.unwrap();
+            connector.connect(name.try_into().unwrap(), stream).await
+                .map(|stream| stream.get_ref().1.peer_certificates().unwrap()[0].clone())
+        };
+
+        let old_leaf = leaf("first.local").await.unwrap();
+        let old_cert = std::fs::read(dir.join(SERVER_CERT)).unwrap();
+        assert!(crate::node_tls::ensure(dir, "first", &names).unwrap());
+        let new_cert = std::fs::read(dir.join(SERVER_CERT)).unwrap();
+        let expected = CertificateDer::from_pem_slice(&new_cert).unwrap();
+        assert_ne!(expected, old_leaf);
+
+        // Model the interval between publishing the new key and its matching leaf.
+        std::fs::write(dir.join(SERVER_CERT), old_cert).unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(leaf("first.local").await.unwrap(), old_leaf);
+        std::fs::write(dir.join(SERVER_CERT), new_cert).unwrap();
+
+        let replacement = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(cert) = leaf("second.local").await {
+                    break cert;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await;
+        service.abort();
+        assert_eq!(replacement.expect("the live LAN listener did not offer the replacement leaf"), expected);
+    }
+
     #[test]
     fn listener_certificate_distinguishes_absent_invalid_and_available_without_key() {
         let dir = std::env::temp_dir().join(format!("ragon-tls-meta-{}", std::process::id()));
