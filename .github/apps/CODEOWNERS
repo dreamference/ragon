@@ -3870,3 +3870,4 @@
 /runs/7217.sh @dreamference/desktop
 /runs/6786.sh @dreamference/release
 /scripts/stable_release_channel.sh @dreamference/release
+/tests/test_site_hold.py @dreamference/release
