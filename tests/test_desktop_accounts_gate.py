@@ -6,8 +6,6 @@ import sys
 from pathlib import Path
 from typing import Final
 
-import pytest
-
 ROOT: Final = Path(__file__).resolve().parents[1]
 GATE_PROBE: Final = """
 import asyncio
@@ -55,7 +53,6 @@ class GateProbePortTakenError(AssertionError):
     """The real gate failed to bind the port held by the regression fixture."""
 
 
-@pytest.mark.xfail(strict=True, raises=GateProbePortTakenError, reason="bug #7217: probe port taken")
 def test_accounts_gate_retries_a_taken_probe_port(tmp_path: Path) -> None:
     gate = ROOT / "desktop/electron/e2e/real-accounts-gate.py"
     result = subprocess.run(
@@ -72,7 +69,9 @@ def test_accounts_gate_retries_a_taken_probe_port(tmp_path: Path) -> None:
         timeout=30,
     )
     if result.returncode == 73:
-        raise GateProbePortTakenError("serve() failed with PortTakenError on the first candidate port")
+        raise GateProbePortTakenError(
+            "serve() failed with PortTakenError on the first candidate port"
+        )
     assert result.returncode == 0, result.stderr[-4000:]
     lines = result.stdout.splitlines()
     gate_url = next(line.removeprefix("GATE ") for line in lines if line.startswith("GATE "))
