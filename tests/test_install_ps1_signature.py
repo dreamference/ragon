@@ -13,6 +13,16 @@ CHECKS = Path(__file__).resolve().parent / "windows" / "test-signature.tests.ps1
 LIMIT_S = 120
 
 
+# Not in the test itself: on Windows conftest.py skips a test whose own source names a POSIX call.
+def _stop_tree(process):
+    """Ends the shell and the ssh-keygen that hangs under it."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False)
+    else:
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
 @pytest.mark.skipif(
     sys.platform == "darwin", reason="it runs on Windows, and on Linux with stand-ins"
 )
@@ -35,12 +45,7 @@ def test_a_signed_list_of_any_length_is_checked(tmp_path, name):
             code = process.wait(LIMIT_S)
         except subprocess.TimeoutExpired:
             code = f"no end after {LIMIT_S} s"
-            # The ssh-keygen that hangs is a child of this process.
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False)
-            else:
-                os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+            _stop_tree(process)
     said = log.read_text(encoding="utf-8", errors="replace")
     assert code == 0, f"{code}\n{said}"
     assert "ok   the long list passes" in said

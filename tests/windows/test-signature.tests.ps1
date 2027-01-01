@@ -5,8 +5,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\test-signature.tests.ps1
 #
 # It works in a new folder under TEMP, with a key made for this run. No elevation, no Pester.
-# On Linux small scripts stand in for cmd.exe, taskkill.exe and ssh-keygen; the last one hangs on a
-# signed file over 8192 bytes, as the one of Windows does (#5370).
+# On Linux small scripts stand in for cmd.exe, taskkill.exe and ssh-keygen. On both, the check of a
+# signed file over 8192 bytes hangs, as it does with some versions of the ssh-keygen of Windows (#5370).
 param([string]$Script)
 $ErrorActionPreference = "Stop"
 if (-not $Script) { $Script = Join-Path $PSScriptRoot "..\..\install.ps1" }
@@ -39,6 +39,16 @@ if ($env:SystemRoot) {
     $Hanging = Join-Path $Temp "hanging.cmd"
     $Loopback = [Net.IPAddress]::Loopback.ToString()
     [IO.File]::WriteAllText($Hanging, "@`"$env:SystemRoot\System32\ping.exe`" -n 600 $Loopback`r`n")
+<<<<<<< HEAD
+=======
+    # Not every ssh-keygen of Windows hangs on a signed file over 8192 bytes (9.5p2 does not): the one
+    # that hangs takes its place for such a file, so the result is the same on every PC.
+    function Start-Process {
+        if ($env:RAGON_VERIFY -match '< "([^"]+)"' -and ([IO.FileInfo]$Matches[1]).Length -gt 8192) {
+            $env:RAGON_VERIFY = $env:RAGON_VERIFY.Replace($Keygen, $Hanging)
+        }
+        Microsoft.PowerShell.Management\Start-Process @args
+    }
 } else {
     $SystemFolder = Join-Path $Temp "system"
     New-Item -ItemType Directory -Path $SystemFolder | Out-Null
@@ -141,7 +151,7 @@ try {
     # Linux has no such lock.
     if ($env:SystemRoot) { Check "nobody can write the file that was checked" $Written $false }
 
-    # The ssh-keygen of Windows never returns for a signed file over 8192 bytes (#5370): it gets the
+    # An ssh-keygen of Windows may never return for a signed file over 8192 bytes (#5370): it gets the
     # signed digest of the list.
     $NotSigned = "failed its signature check: SHA256SUMS is not signed by Ragon's release key"
     $Long = New-Release "long" 400

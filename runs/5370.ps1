@@ -2,6 +2,8 @@
 # covers: install.ps1 checks a SHA256SUMS well over 8192 bytes by its signed digest, in Windows PowerShell 5.1 and in
 # PowerShell 7: the list passes, the same list changed at its end does not, an older release without the digest is
 # checked or refused but never waited for, and a signed release installs.
+# A stand-in hangs on a signed file over 8192 bytes: the OpenSSH_9.5p2 of Windows 10.0.26300 does not. With the
+# install.ps1 from before the fix (b1bb46c5b5) this run fails after 120 seconds in each PowerShell, whatever the version.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 Invoke-IssueRun '5370' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
     $python = if ($env:RUN_PYTHON) { $env:RUN_PYTHON } else { 'python3' }
