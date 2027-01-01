@@ -8,5 +8,5 @@ cd "$RUN_REPO"
 if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, toml, rich, argon2, cryptography, numpy, tzlocal, openai'; then
     prepare_run_python tzlocal openai
 fi
-run_pytest 26 tests/test_model_name_clients.py
+run_pytest 33 tests/test_model_name_clients.py
 finish_run

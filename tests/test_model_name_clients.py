@@ -2,6 +2,8 @@
 
 import json
 import re
+import socket
+import ssl
 import threading
 import time
 from contextlib import contextmanager, suppress
@@ -20,6 +22,7 @@ from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.node_self_test import NodeSelfTest
 from scripts import signal_latency_probe
+from tests.enterprise_certificates import make_certificates
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -241,6 +244,16 @@ class Backend:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
 
+    def secure(self, folder):
+        """Serve over TLS from now on, with a certificate for localhost; returns the file of who signed it."""
+        signer, certificate, key = make_certificates(folder, "localhost")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificate, key)
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        self.url = f"https://localhost:{self.server.server_port}"
+        (folder / "signer.pem").write_text(signer)
+        return str(folder / "signer.pem")
+
     def write(self, out, name, body):
         """Answer with a body; a paused part comes in pieces, so that no single read of it is slow."""
         head = f"HTTP/1.0 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
@@ -347,11 +360,14 @@ def test_the_assistant_gives_up_on_a_model_list_that_comes_in_small_pieces(
     assert events[-1]["type"] == "done" and events[-1]["unknown"]
 
 
+@pytest.mark.parametrize("scheme", ["http", "https"])
 @pytest.mark.parametrize("paused", ["list head", "list", "reply head", "reply"])
 def test_the_assistant_ends_at_its_deadline_when_an_answer_comes_in_pieces(
-    backend, assistant, paused
+    backend, assistant, paused, scheme, monkeypatch, tmp_path
 ):
     service, _ = assistant
+    if scheme == "https":
+        monkeypatch.setenv("SSL_CERT_FILE", backend.secure(tmp_path))
     model = service.ModelServer(f"{backend.url}/v1", "", "", "")
     # Each piece is in time by itself; the second one after the first is not.
     backend.paused, backend.step, backend.pause = paused, 16, 1.4
@@ -363,6 +379,39 @@ def test_the_assistant_ends_at_its_deadline_when_an_answer_comes_in_pieces(
         model.complete("system", "question", 5, 2.0)
     assert 1.9 < time.monotonic() - started < 2.4
     assert backend.sent == ([] if in_list else [backend.listed])
+
+
+def test_the_assistant_ends_at_its_deadline_when_a_handshake_stalls(assistant, monkeypatch):
+    service, _ = assistant
+    connect = socket.create_connection
+
+    def slowly(*args, **options):
+        time.sleep(0.8)
+        return connect(*args, **options)
+
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        model = service.ModelServer(f"https://127.0.0.1:{silent.getsockname()[1]}/v1", "", "", "")
+        monkeypatch.setattr(socket, "create_connection", slowly)
+        started = time.monotonic()
+        with pytest.raises(OSError, match="timed out"):
+            model.complete("system", "question", 5, 2.0)
+    assert 1.9 < time.monotonic() - started < 2.4
+
+
+@pytest.mark.parametrize("wrong", ["signer", "name"])
+def test_the_assistant_refuses_a_wrong_certificate(
+    backend, assistant, wrong, monkeypatch, tmp_path
+):
+    service, _ = assistant
+    signer = backend.secure(tmp_path)
+    if wrong == "name":
+        monkeypatch.setenv("SSL_CERT_FILE", signer)
+        backend.url = backend.url.replace("localhost", "127.0.0.1")
+    model = service.ModelServer(f"{backend.url}/v1", "", "", "")
+    with pytest.raises(service.urllib.error.URLError) as refused:
+        model.complete("system", "question", 5, 5.0)
+    assert isinstance(refused.value.reason, ssl.SSLCertVerificationError)
+    assert backend.lists == backend.sent == []
 
 
 def test_the_assistant_sends_no_generation_when_no_time_is_left(backend, assistant):
