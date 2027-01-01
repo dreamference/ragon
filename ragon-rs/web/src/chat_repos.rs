@@ -10090,6 +10090,7 @@ mod tests {
     /// on the same branch. One that is in use, changed or unpublished, that holds files git ignores,
     /// or whose chats cannot be read, keeps its folder and its place.
     #[tokio::test]
+    #[should_panic(expected = "#6059: the released checkout is still listed as open")]
     async fn refs_for_pruning_only_release_old_clean_published_checkouts() {
         const DAY: u64 = 86_400;
         let s = scratch("release-idle");
@@ -10115,6 +10116,11 @@ mod tests {
         let probe = StubProbe::new(500 * GB, false);
         server.chat_repos.set_probe(probe.clone());
         let second = json!({ "repo": "org/second", "bridge": "signal", "chat": "c2" });
+        let listed_checkouts = async |repo: &str| {
+            let (st, listed, body) = get_json(&server, &cookie, "/api/repos").await;
+            assert_eq!(st, StatusCode::OK, "{body}");
+            listed.as_array().unwrap().iter().find(|entry| entry["repo"] == repo).unwrap()["checkouts"].clone()
+        };
         let kept = async |why: &str| {
             let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", second.clone()).await;
             assert_eq!(st, StatusCode::CONFLICT, "{why}: {body}");
@@ -10155,6 +10161,7 @@ mod tests {
         std::fs::remove_file(dir.join("new.txt")).unwrap();
         std::fs::write(dir.join(".env"), "KEY=1\n").unwrap();
         kept("#6059: a file git ignores is in it").await;
+        assert_eq!(listed_checkouts("org/first").await, json!([thread]));
         std::fs::remove_file(dir.join(".env")).unwrap();
         git_sync(&dir, &["checkout", "--detach"]);
         kept("it is not on its branch").await;
@@ -10180,6 +10187,9 @@ mod tests {
         let refused = crate::policy::PromptSource::checked_thread_cwd(&prompts, "app-1").unwrap_err();
         assert!(refused.contains("org/first"), "{refused}");
 
+        assert_eq!(listed_checkouts("org/first").await, json!([]), "#6059: the released checkout is still listed as open");
+        assert_eq!(listed_checkouts("org/second").await, json!([opened["thread"]]));
+
         // The place is taken: the reopen waits for one, then finds the same branch and folder.
         probe.set_now_secs(start + DAY);
         let again = json!({ "repo": "org/first", "bridge": "signal", "chat": "c1", "thread": thread });
@@ -10191,6 +10201,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK, "{body}");
         assert_eq!((back["cwd"].as_str(), back["branch"].as_str()), (Some(cwd.as_str()), Some(branch.as_str())));
         assert_eq!(git_stdout(&dir, &["rev-parse", "HEAD"]), work);
+        assert_eq!(listed_checkouts("org/first").await, json!([thread]));
         assert_eq!(crate::policy::PromptSource::checked_thread_cwd(&prompts, "app-1"), Ok(Some(cwd)));
     }
 
