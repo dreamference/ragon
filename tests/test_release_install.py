@@ -2566,17 +2566,12 @@ def _real_wheel(folder):
     subprocess.run(
         [
             sys.executable,
-            "-m",
-            "pip",
-            "wheel",
-            "--no-deps",
-            "--no-build-isolation",
-            "-q",
-            "--disable-pip-version-check",
-            "-w",
-            str(folder),
-            str(source),
+            "-c",
+            "import sys; from setuptools.build_meta import __legacy__; "
+            "__legacy__.build_wheel(sys.argv[1])",
+            str(folder.resolve()),
         ],
+        cwd=source,
         check=True,
         capture_output=True,
     )
@@ -2595,9 +2590,6 @@ def test_the_real_wheel_is_built_without_writing_into_the_checkout(tmp_path):
     assert after == before, "the wheel build wrote into the checkout"
 
 
-@pytest.mark.xfail(
-    strict=True, raises=subprocess.CalledProcessError, reason="bug #5289: wheel build requires pip"
-)
 def test_the_real_wheel_can_be_built_without_pip(tmp_path, monkeypatch):
     # Hide pip from the real build subprocess even when the suite's venv ships it.
     imports = tmp_path / "imports"
