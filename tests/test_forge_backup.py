@@ -1020,6 +1020,39 @@ def test_a_backup_round_trips_a_repository_with_a_commit(tmp_path, monkeypatch):
         assert head.strip() == sha
 
 
+@pytest.mark.parametrize("fault", ["missing", "loose", "pack", "borrowed"])
+@pytest.mark.parametrize("operation", ["check", "install"])
+def test_restore_refuses_unreadable_repository_objects(tmp_path, capsys, fault, operation):
+    repos, sha = _build_repositories(tmp_path)
+    repo = repos / "owner" / "demo.git"
+    if fault == "pack":
+        subprocess.run(["git", "-C", str(repo), "repack", "-a", "-d", "-q"], check=True)
+        next((repo / "objects" / "pack").glob("*.pack")).write_bytes(b"")
+    elif fault == "borrowed":
+        source = tmp_path / "source.git"
+        repo.rename(source)
+        subprocess.run(
+            ["git", "clone", "-q", "--bare", "--shared", str(source), str(repo)], check=True
+        )
+    else:
+        loose = repo / "objects" / sha[:2] / sha[2:]
+        if fault == "missing":
+            loose.unlink()
+        else:
+            loose.write_bytes(b"")
+    folder = tmp_path / "sets" / NAME
+    make_set(folder, repos)
+    keep = ForgeSettings.data_dir() / "keep"
+    keep.touch()
+
+    if operation == "check":
+        assert ForgeBackup.check(folder) == 1
+    else:
+        assert ForgeBackup.install_data(folder) == (None, None)
+    assert "owner/demo" in capsys.readouterr().out
+    assert keep.is_file()
+
+
 @pytest.mark.parametrize("with_snapshot", [True, False])
 @pytest.mark.parametrize(
     "fault",
@@ -1034,19 +1067,30 @@ def test_a_backup_round_trips_a_repository_with_a_commit(tmp_path, monkeypatch):
         "no refs folder",
         "an empty object folder",
         "a pack without its data",
+        "borrowed objects",
+        "a corrupt loose object",
+        "a corrupt pack",
     ],
 )
 def test_backup_keeps_the_previous_set_when_the_dump_would_not_restore(
     tmp_path, monkeypatch, capsys, fault, with_snapshot
 ):
     """The refs come from the live repositories: only the archive shows what a restore finds."""
-    repos_root, _ = _build_repositories(tmp_path)
+    repos_root, sha = _build_repositories(tmp_path)
     NodeIdentity.ensure()
     previous = ForgeBackup.local_dir() / "forge-20151027-063000"
     make_set(previous, repos_root)
     if with_snapshot:
         _live_database()
     whole = _fake_dump(repos_root, fault != "no repositories").__func__
+
+    def archive_member(member):
+        if re.search(left_out[fault], member.name):
+            if fault in {"a corrupt loose object", "a corrupt pack"}:
+                member.size = 0
+            else:
+                return None
+        return member
 
     def dump(cls, arguments, timeout=0):
         done = whole(cls, arguments, timeout)
@@ -1065,10 +1109,15 @@ def test_backup_keeps_the_previous_set_when_the_dump_would_not_restore(
                 archive.add(
                     repos_root,
                     arcname="repos",
-                    filter=lambda member: (
-                        None if re.search(left_out[fault], member.name) else member
-                    ),
+                    filter=archive_member,
                 )
+                if fault == "borrowed objects":
+                    objects = repos_root / "owner" / "demo.git" / "objects"
+                    _add_member(
+                        archive,
+                        "repos/owner/demo.git/objects/info/alternates",
+                        os.fsencode(objects) + b"\n",
+                    )
                 _add_member(archive, "forgejo-db.sql", FORGE_SQL)
                 _add_member(archive, "custom/conf/app.ini", b"[security]\nSECRET_KEY = kept\n")
         return done
@@ -1079,8 +1128,11 @@ def test_backup_keeps_the_previous_set_when_the_dump_would_not_restore(
         "no refs folder": r"demo\.git/refs(/|$)",
         "an empty object folder": r"demo\.git/objects/.",
         "a pack without its data": r"demo\.git/objects/pack/.*\.pack$",
+        "borrowed objects": r"demo\.git/objects/.",
+        "a corrupt loose object": f"demo\\.git/objects/{sha[:2]}/{sha[2:]}$",
+        "a corrupt pack": r"demo\.git/objects/pack/.*\.pack$",
     }
-    if fault in left_out:
+    if fault in left_out and fault != "a corrupt loose object":
         demo = ["git", "-C", str(repos_root / "owner" / "demo.git")]
         subprocess.run([*demo, "pack-refs", "--all"], check=True)
         subprocess.run([*demo, "repack", "-a", "-d", "-q"], check=True)
@@ -1109,6 +1161,9 @@ def test_backup_keeps_the_previous_set_when_the_dump_would_not_restore(
         "no refs folder": "the dump holds no refs folder for owner/demo",
         "an empty object folder": "the dump lacks the object of owner/demo: refs/heads/main",
         "a pack without its data": "the dump lacks the object of owner/demo: refs/heads/main",
+        "borrowed objects": "owner/demo",
+        "a corrupt loose object": "owner/demo",
+        "a corrupt pack": "owner/demo",
     }
     assert said[fault] in capsys.readouterr().out
     assert ForgeBackup.check(previous) == 0
@@ -1151,9 +1206,9 @@ def test_a_backup_takes_every_dump_a_restore_takes(tmp_path, monkeypatch, ini):
     assert ForgeBackup.check(folder) == 0
 
 
-def test_a_backup_takes_packed_and_borrowed_objects(tmp_path, monkeypatch):
-    """Objects in packs, of both formats, and a repository that borrows another one's."""
-    repos_root, _ = _build_repositories(tmp_path)
+def test_a_backup_recovers_packed_objects_without_the_alternate_source(tmp_path, monkeypatch):
+    """Both pack formats and a complete repository carrying an alternates file."""
+    repos_root, sha = _build_repositories(tmp_path)
     owner = repos_root / "owner"
     subprocess.run(
         ["git", "init", "-q", "--bare", "--object-format=sha256", str(owner / "long.git")],
@@ -1170,6 +1225,9 @@ def test_a_backup_takes_packed_and_borrowed_objects(tmp_path, monkeypatch):
         ["git", "clone", "-q", "--bare", "--shared", str(owner / "demo.git"), str(owner / "b.git")],
         check=True,
     )
+    borrower = owner / "b.git"
+    subprocess.run(["git", "-C", str(borrower), "repack", "-a", "-q"], check=True)
+    assert (borrower / "objects" / "info" / "alternates").is_file()
     NodeIdentity.ensure()
     monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
 
@@ -1182,7 +1240,14 @@ def test_a_backup_takes_packed_and_borrowed_objects(tmp_path, monkeypatch):
         "owner/demo": 2,
         "owner/long": 2,
     }
+    repos_root.rename(tmp_path / "offline-source")
     assert ForgeBackup.check(folder) == 0
+    manifest, _ = ForgeBackup.install_data(folder)
+    assert manifest is not None
+    restored = repos_root / "owner" / "b.git"
+    assert not (restored / "objects" / "info" / "alternates").exists()
+    commit = subprocess.check_output(["git", "-C", str(restored), "cat-file", "-p", sha], text=True)
+    assert commit.endswith("\n\none\n")
 
 
 def test_a_refused_backup_in_the_second_of_the_last_one_leaves_that_one(tmp_path, monkeypatch):
