@@ -21,6 +21,7 @@ for name in tests::a_start_keeps_a_linked_config_toml "$acl" \
     settings::tests::a_link_moved_during_a_change_does_not_move_the_write \
     settings::tests::two_changes_at_once_are_both_kept \
     tests::enabling_an_offered_skill_needs_no_lock tests::enabling_an_offered_skill_leaves_a_file_that_is_not_toml \
+    tests::enable_reports_catalogue_errors_without_writable_settings \
     tests::disabling_a_skill_keeps_a_linked_settings_file \
     kept::recovery_tests::a_file_saved_just_before_the_old_one_is_put_back_stays \
     kept::recovery_tests::a_failed_write_of_the_new_file_puts_nothing_back \
