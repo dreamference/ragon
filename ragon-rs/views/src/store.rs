@@ -199,6 +199,11 @@ impl Store {
     /// Changes the index and saves it. A change that is refused, or cannot be saved, did not happen.
     fn change<T>(&self, context: &Context, change: impl FnOnce(&mut Index) -> Result<T, Refusal>) -> Result<T, Refusal> {
         let _held = self.hold()?;
+        self.change_locked(context, change)
+    }
+
+    /// Changes the index while the caller holds the store lock.
+    fn change_locked<T>(&self, context: &Context, change: impl FnOnce(&mut Index) -> Result<T, Refusal>) -> Result<T, Refusal> {
         let before = self.load()?;
         let mut index = before.clone();
         expire(&mut index, context.now);
@@ -637,7 +642,8 @@ impl Store {
         before_cleanup: impl FnOnce(),
     ) -> Result<Value, Refusal> {
         let number = erase.session;
-        self.change(context, |index| {
+        let _held = self.hold()?;
+        self.change_locked(context, |index| {
             if done {
                 return erase_session(index, number, &erase.by, context.now);
             }
@@ -648,9 +654,8 @@ impl Store {
         })?;
         if done {
             before_cleanup();
-            // The index forgot the words first, so a failure here leaves a file that nothing reads; the
-            // next start removes it.
-            let _held = self.hold()?;
+            // Keep the lock through removal so a new Home message cannot be written here.
+            // If removal fails, the index no longer refers to the old history.
             files::remove(&self.history_file(number))?;
         }
         Ok(json!({ "erased": done, "session": number }))
