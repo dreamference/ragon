@@ -134,7 +134,6 @@ fn paired(codex_home: &Path, local: bool) {
 }
 
 #[tokio::test]
-#[ignore = "bug #6949: a second agent runs a sync cycle in the same home"]
 async fn a_second_agent_on_one_home_ends() {
     let root = Root::new("one-agent");
     let codex = root.codex();

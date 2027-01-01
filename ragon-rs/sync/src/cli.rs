@@ -14,6 +14,7 @@
 //! Nothing here runs, listens or writes before `enable`: a device that never ran it has no unit, no
 //! `~/.ragon/sync/` and a hub whose routes answer 404.
 
+use std::fs::OpenOptions;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::path::Path;
@@ -521,9 +522,35 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
             return 1;
         }
     };
-    let Some(mut agent) = Agent::load(&environment.codex_home, &environment.ragon, settings) else {
+    let not_enabled = || {
         eprintln!("Sync is not enabled on this device: `ragon sync enable`.");
-        return 3;
+        3
+    };
+    if !config::device_path(&environment.codex_home).exists() {
+        return not_enabled();
+    }
+    // Keep this file outside sync/ so forget can remove that directory without replacing the lock.
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(environment.codex_home.join("sync-agent.lock"));
+    let _agent_lock = match lock.and_then(|file| {
+        file.try_lock()?;
+        Ok(file)
+    }) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+            eprintln!("Another sync agent is already running for this home.");
+            return 1;
+        }
+        Err(err) => {
+            eprintln!("Could not lock the sync agent: {err}");
+            return 1;
+        }
+    };
+    let Some(mut agent) = Agent::load(&environment.codex_home, &environment.ragon, settings) else {
+        return not_enabled();
     };
     let mut hub: Option<HubClient> = None;
     // The agent as a host (live.rs), one per hub address: started when the hub is found, and
