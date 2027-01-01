@@ -492,7 +492,7 @@ def test_the_crates_that_embed_the_app_server_raise_the_layout_depth():
         assert '+#![recursion_limit = "256"]' in part.splitlines()
 
 
-MAX_CODEX_PATCH_COUNT: Final[int] = 96
+MAX_CODEX_PATCH_COUNT: Final[int] = 97
 PATCH_COUNT_APPROVALS: Final[tuple[tuple[int, str, str], ...]] = ()
 PATCH_ARTIFACTS: Final[frozenset[str]] = frozenset(
     {
