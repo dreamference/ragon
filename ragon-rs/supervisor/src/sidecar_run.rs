@@ -1351,9 +1351,19 @@ fn private_dir(dir: &Path, _account: &str, _reach: Reach) -> Result<Vec<String>,
 pub fn put_folders_back(name: &str, state_dir: &Path, dir: &Path) -> Result<Vec<String>, String> {
     let account = crate::windows_service::account(name).map_err(|e| e.to_string())?;
     let account = service_account_name(&account.ok_or_else(|| format!("service {name} is not installed"))?);
+    folders_back(state_dir, &plans(state_dir, dir)?, |folder| crate::beside_state::put_folder_back(folder, &account))
+}
+
+/// Has `back` put back the folder of each of `plans`; the first that it cannot is the error.
+#[cfg(any(windows, test))]
+pub(crate) fn folders_back(
+    state_dir: &Path,
+    plans: &[Plan],
+    back: impl Fn(&Path) -> Result<Option<String>, String>,
+) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
-    for folder in own_folders(state_dir, &plans(state_dir, dir)?) {
-        said.extend(crate::beside_state::put_folder_back(&folder, &account)?);
+    for folder in own_folders(state_dir, plans) {
+        said.extend(back(&folder)?);
     }
     Ok(said)
 }

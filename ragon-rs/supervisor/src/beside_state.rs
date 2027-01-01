@@ -618,6 +618,22 @@ fn put_back(place: &Path, trust: &Trust, on: &impl Computer) -> Result<Option<St
     )))
 }
 
+/// [`put_back`] when an update is undone, before the service starts.
+#[cfg(any(windows, test))]
+fn back_before_start(
+    folder: &Path,
+    accounts: &Accounts,
+    on: &impl Computer,
+) -> Result<Option<String>, String> {
+    no_link_in(folder)?;
+    let trust = Trust {
+        sids: &accounts.trusted(),
+        administrator: &|sid| on.administrator(sid),
+        readers: &[],
+    };
+    put_back(folder, &trust, on)
+}
+
 /// The advice for what Windows does not let go.
 const LET_GO: &str =
     "Close the programs that use it, or restart the computer, then install or update again";
@@ -1066,8 +1082,9 @@ fn renew_file(place: &Path, accounts: &Accounts, on: &impl Computer) -> Result<(
 #[cfg(windows)]
 mod on_windows {
     use super::{
-        Accounts, Computer, List, Look, Reach, Trust, Which, close_private, close_root, close_tree,
-        look, none_was_cut_off, places, put_back, renew_file, renew_root, same, strangers, told,
+        Accounts, Computer, List, Look, Reach, Trust, Which, back_before_start, close_private,
+        close_root, close_tree, look, none_was_cut_off, places, renew_file, renew_root, same,
+        strangers, told,
     };
     use crate::kept_rights::{judged, passed_on};
     use crate::sidecar::SETTINGS_FILE;
@@ -1312,17 +1329,11 @@ mod on_windows {
         close_private(folder, accounts, reach, &Here)
     }
 
-    /// [`put_back`] on this computer, for the service that runs as `account`.
+    /// [`back_before_start`] on this computer, for the service that runs as `account`.
     pub fn put_folder_back(folder: &Path, account: &str) -> Result<Option<String>, String> {
         let accounts = Accounts::of(account)?;
         win::enable_backup();
-        no_link_in(folder)?;
-        let trust = Trust {
-            sids: &accounts.trusted(),
-            administrator: &win::is_administrator,
-            readers: &[],
-        };
-        put_back(folder, &trust, &Here)
+        back_before_start(folder, &accounts, &Here)
     }
 }
 #[cfg(windows)]
@@ -1770,6 +1781,15 @@ mod tests {
         after: Option<fn(&Drawn)>,
         /// The run ends for good, as when the power fails, once it looks at the folder it set aside.
         cut: Cell<bool>,
+        /// What happens once, right before the named step ([`Drawn::step`]).
+        at: Cell<Option<(&'static str, Step)>>,
+    }
+
+    /// Another run that comes in between, a step that fails, or the power that does ([`power_fails`]).
+    type Step = fn(&Drawn) -> Result<(), String>;
+
+    fn power_fails(_: &Drawn) -> Result<(), String> {
+        std::panic::resume_unwind(Box::new("cut off"));
     }
 
     impl Drawn {
@@ -1811,6 +1831,7 @@ mod tests {
                 deaf: None,
                 after: None,
                 cut: Cell::new(false),
+                at: Cell::new(None),
             }
         }
 
@@ -1883,22 +1904,7 @@ mod tests {
             apply: impl FnOnce(&str, &[crate::firewall::SidecarRule]) -> Result<(), String>,
             install: bool,
         ) -> Result<Vec<String>, String> {
-            use crate::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
-            let state = self.base.join("node");
-            let folders = Folders {
-                install: self.base.clone(),
-                data_root: self.base.clone(),
-                state: state.clone(),
-            };
-            let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
-            let text = r#"{"schema": 1, "id": "standin", "program": "standin.exe"}"#;
-            let plan = Descriptor::parse(text, "standin").unwrap();
-            let plan = plan.plan(&policy, &Settings::default(), Tier::Large, &folders);
-            let plans = vec![plan.unwrap(); plans];
-            let accounts = Accounts {
-                service: SERVICE.into(),
-                installer: UPDATING.into(),
-            };
+            let (state, plans, accounts) = self.node(plans);
             let close = |dir: &Path, _: &str, reach| {
                 assert_eq!(dir, self.home);
                 close_private(dir, &accounts, reach, self)
@@ -1916,6 +1922,44 @@ mod tests {
                 },
                 apply,
             )
+        }
+
+        /// The state folder, `plans` times the one sidecar, and who runs the node.
+        fn node(&self, plans: usize) -> (PathBuf, Vec<crate::sidecar::Plan>, Accounts) {
+            use crate::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
+            let state = self.base.join("node");
+            let folders = Folders {
+                install: self.base.clone(),
+                data_root: self.base.clone(),
+                state: state.clone(),
+            };
+            let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+            let text = r#"{"schema": 1, "id": "standin", "program": "standin.exe"}"#;
+            let plan = Descriptor::parse(text, "standin").unwrap();
+            let plan = plan.plan(&policy, &Settings::default(), Tier::Large, &folders);
+            let accounts = Accounts {
+                service: SERVICE.into(),
+                installer: UPDATING.into(),
+            };
+            (state, vec![plan.unwrap(); plans], accounts)
+        }
+
+        /// What an update that is undone does before it starts the node; an error, and it does not start.
+        fn roll_back(&self) -> Result<Vec<String>, String> {
+            let (state, plans, accounts) = self.node(1);
+            crate::sidecar_run::folders_back(&state, &plans, |folder| {
+                back_before_start(folder, &accounts, self)
+            })
+        }
+
+        fn step(&self, name: &str) -> Result<(), String> {
+            match self.at.get() {
+                Some((at, then)) if at == name => {
+                    self.at.set(None);
+                    then(self)
+                }
+                _ => Ok(()),
+            }
         }
 
         /// All there is: which file or folder, whose, with which list, and what it holds.
@@ -1969,6 +2013,9 @@ mod tests {
         fn which(&self, place: &Path) -> Result<Which, String> {
             if place.ends_with("source") && self.cut.take() {
                 std::panic::resume_unwind(Box::new("cut off"));
+            }
+            if place.ends_with("source") {
+                self.step("compare")?;
             }
             #[cfg(unix)]
             {
@@ -2051,6 +2098,9 @@ mod tests {
             if self.held.iter().any(|(held, ..)| held.starts_with(from)) {
                 return Err(told(from, "it cannot be moved"));
             }
+            if from == self.home {
+                self.step("set aside")?;
+            }
             std::fs::rename(from, to).map_err(|e| told(from, e))?;
             let mut kept = self.kept.borrow_mut();
             let moved: Vec<PathBuf> = kept
@@ -2074,6 +2124,7 @@ mod tests {
         }
 
         fn remove(&self, place: &Path) -> Result<(), String> {
+            self.step("remove")?;
             self.kept.borrow_mut().retain(|p, _| !p.starts_with(place));
             let done = if place.is_dir() {
                 std::fs::remove_dir_all(place)
@@ -2084,6 +2135,7 @@ mod tests {
         }
 
         fn remove_empty(&self, folder: &Path) -> Result<(), String> {
+            self.step("remove empty")?;
             std::fs::remove_dir(folder).map_err(|e| told(folder, e))?;
             self.kept.borrow_mut().remove(folder);
             Ok(())
@@ -2454,6 +2506,97 @@ mod tests {
             let (node, old, new) = cut_off("rule-hand");
             node.owned(&old, SOMEBODY);
             node.refuses(reach(), &["did not finish", &new.display().to_string()]);
+        }
+    }
+
+    #[test]
+    #[ignore = "bug #6611: the rest of a cut-off clean-up stays"]
+    fn rule_the_clean_up_after_a_cut_off_run_is_finished_by_the_next_one() {
+        let fails: Step = |node| Err(told(&node.base, "it is in use"));
+        for reach in BOTH {
+            for how in [power_fails as Step, fails] {
+                for step in ["remove", "remove empty"] {
+                    for undone in [false, true] {
+                        let whole = Drawn::new("rule-rest");
+                        let names: Vec<PathBuf> = whole.all().into_keys().collect();
+                        let (node, ..) = cut_off("rule-rest");
+                        node.at.set(Some((step, how)));
+                        let run = std::panic::AssertUnwindSafe(|| node.prepare(reach()));
+                        let run = std::panic::catch_unwind(run);
+                        assert!(!matches!(run, Ok(Ok(_))), "{step}: nothing stopped it");
+                        // It is in its place again, and the node may have used it since.
+                        std::fs::write(node.home.join("file"), "saved since").unwrap();
+                        if undone {
+                            node.roll_back().unwrap();
+                        } else {
+                            node.prepare(reach()).unwrap();
+                        }
+                        let holds = |place: PathBuf| std::fs::read_to_string(place).unwrap();
+                        assert_eq!(holds(node.home.join("file")), "saved since", "{step}");
+                        assert_eq!(holds(node.deep()), "kept", "{step}");
+                        let now: Vec<PathBuf> = node.all().into_keys().collect();
+                        assert_eq!(now, names, "{step}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "bug #6611: the node starts without the data"]
+    fn rule_an_update_undone_after_a_cut_off_run_puts_the_folder_back_or_stops_before_the_start() {
+        let (node, ..) = cut_off("rule-undo");
+        let said = node.roll_back().unwrap();
+        assert!(
+            said.len() == 1 && said[0].contains("was put back"),
+            "{said:?}"
+        );
+        assert_eq!(std::fs::read_to_string(node.deep()).unwrap(), "kept");
+        assert_eq!(node.roll_back(), Ok(Vec::new()), "nothing is left to do");
+
+        // A person has to look: the node does not start, and is told where the data is.
+        type Then = fn(&Drawn, &Path);
+        let by_hand: [Then; 2] = [
+            |node, new| node.remove(new).unwrap(),
+            |node, _| node.make(&node.home).unwrap(),
+        ];
+        for then in by_hand {
+            let (node, old, new) = cut_off("rule-undo");
+            then(&node, &new);
+            let before = node.all();
+            let why = node.roll_back().expect_err("the node would start");
+            let source = old.join("source").display().to_string();
+            assert!(
+                why.contains("did not finish") && why.contains(&source),
+                "{why}"
+            );
+            assert_eq!(node.all(), before, "{why}");
+        }
+
+        // A run that was cut off while it copied had set nothing aside: the folder is in its place.
+        let node = Drawn::new("rule-undo");
+        node.make(&node.base.join("standin.new-7")).unwrap();
+        let before = node.all();
+        assert_eq!(node.roll_back(), Ok(Vec::new()));
+        assert_eq!(node.all(), before);
+    }
+
+    /// Two runs are not kept apart by a lock: one that takes the other for a cut-off run undoes it, and
+    /// the other fails. What the node kept is in its place afterwards, whoever comes first.
+    #[test]
+    #[ignore = "bug #6611: the rest of a cut-off clean-up stays"]
+    fn rule_what_looks_like_a_cut_off_run_and_is_still_at_work_fails_and_loses_nothing() {
+        for reach in BOTH {
+            for step in ["set aside", "compare"] {
+                let node = Drawn::new("rule-two");
+                let before = node.all();
+                node.at
+                    .set(Some((step, |node| node.roll_back().map(|_| ()))));
+                assert!(node.prepare(reach()).is_err(), "{step}");
+                let _ = node.roll_back().unwrap();
+                assert_eq!(node.all(), before, "{step}");
+                node.prepare(reach()).unwrap();
+            }
         }
     }
 
