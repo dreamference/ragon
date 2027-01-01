@@ -787,6 +787,51 @@ mod tests {
         assert!(Settings::load(&machine.codex_home).enabled.is_empty());
     }
 
+    /// #6204: a skill that is offered already needs no change, so nothing has to be writable.
+    #[test]
+    fn enabling_an_offered_skill_needs_no_lock() {
+        let fixture = Fixture::new("enable-offered-no-lock");
+        fixture.skill(".ragon/skills/pdf", "pdf", "");
+        fixture.skill(".claude/skills/deploy", "deploy", "disable-model-invocation: true\n");
+        let machine = fixture.machine();
+        let (file, kept) = (Settings::path(&machine.codex_home), "# mine\ndisabled = [\"other\"]\n");
+        std::fs::write(&file, kept).unwrap();
+        // A folder under the lock's name: the lock cannot be opened, as in a folder that is read-only.
+        std::fs::create_dir(machine.codex_home.join(".ragon-skills.toml.lock")).unwrap();
+        assert_eq!(enable(&machine, "pdf"), Ok(vec!["pdf is already offered.".to_string()]));
+        // A change does need the lock.
+        assert!(enable(&machine, "deploy").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), kept);
+    }
+
+    /// #6204: the same with a settings file that is not TOML, which is left as it is.
+    #[test]
+    fn enabling_an_offered_skill_leaves_a_file_that_is_not_toml() {
+        let fixture = Fixture::new("enable-offered-typo");
+        fixture.skill(".ragon/skills/pdf", "pdf", "");
+        let machine = fixture.machine();
+        let (file, typo) = (Settings::path(&machine.codex_home), "disabled = [\"terse-stats\"\n");
+        std::fs::write(&file, typo).unwrap();
+        assert_eq!(enable(&machine, "pdf"), Ok(vec!["pdf is already offered.".to_string()]));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), typo);
+    }
+
+    /// #6204: `ragon skill disable` writes through a linked `ragon-skills.toml`.
+    #[cfg(unix)]
+    #[test]
+    fn disabling_a_skill_keeps_a_linked_settings_file() {
+        let fixture = Fixture::new("disable-linked");
+        fixture.skill(".ragon/skills/pdf", "pdf", "");
+        let machine = fixture.machine();
+        let (target, link) = (fixture.home.join("shared.toml"), Settings::path(&machine.codex_home));
+        std::fs::write(&target, "disabled = [\"other\"]\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(disable(&machine, "pdf").is_ok());
+        assert!(link.is_symlink(), "the link was replaced");
+        let written = Settings::from_toml(&std::fs::read_to_string(&target).unwrap());
+        assert_eq!(written.disabled, ["other".to_string(), "pdf".to_string()].into());
+    }
+
     /// #6204: the start's skill entries are written through a linked `config.toml`.
     #[cfg(unix)]
     #[test]
