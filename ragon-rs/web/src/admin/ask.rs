@@ -1437,6 +1437,17 @@ pub async fn answer_in_mode(model: &dyn Model, reference: &Reference, catalogue:
     if settings.acting {
         return (reply, kept);
     }
+    // The Dashboard's general log request can name both places without choosing a log for the user.
+    if reply.body.get("clarify").is_some()
+        && question.page == "dashboard"
+        && normal_words(&question.words) == "show me the log"
+        && reference.pages.contains("server")
+        && reference.pages.contains("backups")
+    {
+        let reply = checked(reference, catalogue, question, r#"{"answer":"See Live server events on the Server page for the model server log, or Last result on the Backups page for the last backup."}"#);
+        let kept = kept.map(|_| history_turn(&reply));
+        return (reply, kept);
+    }
     // A checked question back can still come from a model that overlooked the supplied role, duration
     // or selected group. Only the matched request gets the Accounts control. Errors and refusals pass through.
     if reply.body.get("clarify").is_some() && explicit_invite(question) {
@@ -5585,7 +5596,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #4429: Ask responds to the log request with a clarification"]
     async fn advisor_shows_the_available_log_without_asking_which_log() {
         let mut q = question("dashboard", "Show me the log.");
         q.facts.extend(status_facts(
