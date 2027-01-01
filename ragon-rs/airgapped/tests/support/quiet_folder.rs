@@ -2,7 +2,7 @@
 //! ones it watches. Shared by this crate, the launcher and the web server, whose tests include it by path.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Relaxed, SeqCst}};
 
 /// A folder for a test's own one, where no other program disturbs a look. On Linux and Windows that is the
 /// root of a disk, which cannot move, so what comes and goes in it does not count. Elsewhere, and where
@@ -33,7 +33,9 @@ pub(crate) fn beside_a_busy_program<T>(folder: &Path, during: impl FnOnce() -> T
             self.0.store(true, SeqCst);
         }
     }
-    let other = folder.join("of-another-program");
+    static NEXT_WORKER: AtomicUsize = AtomicUsize::new(0);
+    let worker = NEXT_WORKER.fetch_add(1, Relaxed);
+    let other = folder.join(format!("of-another-program-{}-{worker}", std::process::id()));
     let [started, ended, stop] = [const { AtomicBool::new(false) }; 3];
     std::thread::scope(|scope| {
         let _stop = Raised(&stop);

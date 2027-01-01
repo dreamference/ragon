@@ -2380,14 +2380,14 @@ mod tests {
         in_a_home_of_its_own("user_policy_probe", "");
     }
 
-    /// Whether `run` ends, by a return or by a panic: a run that hangs is a red line here, not a hung suite.
+    /// Whether `run` unwinds promptly. A normal return or a hang fails the test.
     fn ends(run: impl FnOnce() + Send + 'static) -> bool {
         let (over, wait) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
-            over.send(()).unwrap();
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err();
+            let _ = over.send(panicked);
         });
-        wait.recv_timeout(std::time::Duration::from_secs(10)).is_ok()
+        wait.recv_timeout(std::time::Duration::from_secs(10)) == Ok(true)
     }
 
     /// #5092: the test waited for ever for a program that had failed before its first folder.
@@ -2403,7 +2403,15 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("ragon-open-fails-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let beside = folder.clone();
-        assert!(ends(move || beside_a_busy_program(&beside, || panic!("the test fails"))));
+        let entered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let in_worker = entered.clone();
+        let panicked = ends(move || {
+            beside_a_busy_program(&beside, || {
+                in_worker.store(true, std::sync::atomic::Ordering::SeqCst);
+                panic!("the test fails");
+            });
+        });
+        assert!(panicked && entered.load(std::sync::atomic::Ordering::SeqCst));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
