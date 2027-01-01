@@ -3086,6 +3086,78 @@ done
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A stand-in signal-cli that lives as long as its connection to the returned listener.
+    async fn signal_cli_on_a_line(state: &std::path::Path) -> tokio::net::TcpListener {
+        let line = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let code = "import socket, sys\nsocket.create_connection(('127.0.0.1', int(sys.argv[1]))).recv(1)";
+        let mut config = Config::load(state).unwrap();
+        config.signal_cli_args = vec!["-c".into(), code.into(), line.local_addr().unwrap().port().to_string()];
+        config.save(state).unwrap();
+        line
+    }
+
+    /// BRIDGES_ON_PRIMARY §2.2: a running bridge ends its connection to Signal once its node is a
+    /// secondary, also while `ragon web` holds another of its questions open: the first ones after
+    /// signal-cli has started, or a later one.
+    #[tokio::test]
+    async fn a_bridge_whose_web_holds_a_question_still_ends_once_its_node_is_a_secondary() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const AIRGAP: &str = "GET /api/airgapped ";
+        const SETTINGS: &str = "GET /api/chat/settings ";
+        for (held, answered_before) in [(AIRGAP, 0), (SETTINGS, 0), (AIRGAP, 2)] {
+            let dir = exclusive_dir();
+            let secondary = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (holds, mut holding) = tokio::sync::mpsc::unbounded_channel();
+            let paired = secondary.clone();
+            let web = tokio::spawn(async move {
+                let (mut asked, mut open) = (0, Vec::new());
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let mut request = vec![0u8; 4096];
+                    let read = stream.read(&mut request).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..read]);
+                    if request.starts_with(held) {
+                        asked += 1;
+                        if asked > answered_before {
+                            open.push(stream);
+                            let _ = holds.send(());
+                            continue;
+                        }
+                    }
+                    let (status, body) = match paired.load(std::sync::atomic::Ordering::Relaxed) {
+                        true if request.starts_with("GET /api/node/role ") => (200, r#"{"role":"secondary","primary_id":"node-7c1e0c7a"}"#),
+                        false if request.starts_with("GET /api/node/role ") => (200, r#"{"role":"single"}"#),
+                        _ if request.starts_with(AIRGAP) => (200, r#"{"level":"off"}"#),
+                        _ => (404, "{}"),
+                    };
+                    let _ = stream.write_all(format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                }
+            });
+            let case = format!("{held}held after {answered_before}");
+            // Only its folder's configuration is wanted of this one: it is replaced before it starts.
+            serve_with_role(&dir, port, vec![]).abort();
+            let line = signal_cli_on_a_line(&dir.join("state")).await;
+            let (state, runtime) = (dir.join("state"), dir.join("run"));
+            let daemon = tokio::spawn(async move {
+                serve_inner(&state, Some(&runtime), None, RoleCheck { homes: &[], every: Duration::from_millis(500) }).await
+            });
+            let bounded = Duration::from_secs(20);
+            let (mut signal_cli, _) = tokio::time::timeout(bounded, line.accept()).await.unwrap_or_else(|_| panic!("{case}: signal-cli never started")).unwrap();
+            tokio::time::timeout(bounded, holding.recv()).await.unwrap_or_else(|_| panic!("{case}: never asked"));
+
+            secondary.store(true, std::sync::atomic::Ordering::Relaxed);
+            // The end of its process closes the line, with or without an error.
+            let ended = tokio::time::timeout(bounded, signal_cli.read(&mut [0u8; 1])).await;
+            assert!(ended.is_ok(), "{case}: the secondary stays connected to Signal");
+            until_status(&dir, refused).await;
+            assert!(!daemon.is_finished(), "{case}: it waits, so its unit does not start it again and again");
+            daemon.abort();
+            web.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// A node whose binding key is refused answers with its old device cookie (`Daemon::connect`), so
     /// the role is asked with that cookie too.
     #[tokio::test]

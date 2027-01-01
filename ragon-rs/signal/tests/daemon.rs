@@ -430,6 +430,48 @@ async fn a_web_that_never_answers_the_role_is_given_up_and_said_in_the_status() 
     assert!(!started, "signal-cli was started");
 }
 
+/// A `ragon web` that holds the air-gap question open does not keep a running bridge from ending when
+/// its service is told to stop. The program itself: the signal goes to the whole process.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bridge_whose_web_holds_the_air_gap_question_still_ends_when_told_to_stop() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-held-stop-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let (state, log) = (dir.0.join("state"), dir.0.join("signal-cli.log"));
+    std::fs::create_dir_all(&state).unwrap();
+    let (holds, mut holding) = tokio::sync::mpsc::unbounded_channel();
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let port = web_answering(move |request| {
+        if request.starts_with("GET /api/node/role ") {
+            return Some(answer("200 OK", r#"{"role":"single"}"#));
+        }
+        if !request.starts_with("GET /api/airgapped ") {
+            return Some(answer("404 Not Found", "{}"));
+        }
+        if asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+            return Some(answer("200 OK", r#"{"level":"off"}"#));
+        }
+        let _ = holds.send(());
+        None
+    })
+    .await;
+    linked_config(port, &log, &[]).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    let mut bridge = tokio::process::Command::new(env!("CARGO_BIN_EXE_ragon-signal"))
+        .arg("serve").arg("--state").arg(&state).arg("--runtime").arg(dir.0.join("run"))
+        .env("HOME", &dir.0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), holding.recv()).await.expect("the running bridge never asked for the air-gap level");
+    // SAFETY: the process is this test's own child and has not been waited for.
+    unsafe { libc::kill(bridge.id().unwrap() as i32, libc::SIGTERM) };
+    let ended = tokio::time::timeout(Duration::from_secs(20), bridge.wait()).await.expect("the bridge goes on after it was told to stop").unwrap();
+    assert!(ended.success(), "{ended}");
+    let status: Value = serde_json::from_str(&std::fs::read_to_string(dir.0.join("run/status.json")).unwrap()).unwrap();
+    assert_eq!(status["running"], false, "{status}");
+}
+
 /// The role counts only for the `ragon web` that gave it: a bridge moved to another one while it
 /// asked asks that one too, before it connects.
 #[tokio::test]
