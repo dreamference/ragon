@@ -4,7 +4,9 @@
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 7146 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
-manifest=$RUN_REPO/ragon-rs/web/Cargo.toml
+# The launcher manifest belongs to the patched workspace, outside this standalone test.
+copy_source --exclude=ragon-rs/Cargo.toml ragon-rs contracts dreamference
+manifest=$fixture/source/ragon-rs/web/Cargo.toml
 for test in encrypted_push_is_posted_to_the_tls_peer push_key_survives_restart_and_a_damaged_key_is_replaced; do
     cargo test -j "${CARGO_BUILD_JOBS:-4}" --manifest-path "$manifest" \
         --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" --lib -- "phone_push::tests::$test" --exact \
