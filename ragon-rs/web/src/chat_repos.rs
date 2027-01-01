@@ -11846,6 +11846,10 @@ mod tests {
         ListSilent,
         /// Lists the turn before this one: the running one is not stored yet.
         ListBehind,
+        /// Lists the turn before this one and never answers `thread/resume`.
+        ListBehindResumeSilent,
+        /// Lists the turn before this one and refuses `thread/resume`.
+        ListBehindResumeError,
         /// Goes away with `turn/interrupt` unread.
         LosesInterrupt,
     }
@@ -11920,11 +11924,11 @@ mod tests {
                             let method = request["method"].as_str().unwrap_or("");
                             let refused = match fault {
                                 Some(Fault::LosesInterrupt) if method == "turn/interrupt" => return,
-                                Some(Fault::ResumeSilent) if method == "thread/resume" => continue,
+                                Some(Fault::ResumeSilent | Fault::ListBehindResumeSilent) if method == "thread/resume" => continue,
                                 Some(Fault::LoadedListSilent) if method == "thread/loaded/list" => continue,
                                 Some(Fault::ListSilent) if method == "thread/turns/list" => continue,
                                 Some(Fault::ListsError) => matches!(method, "thread/turns/list" | "thread/loaded/list"),
-                                Some(Fault::ResumeError) => method == "thread/resume",
+                                Some(Fault::ResumeError | Fault::ListBehindResumeError) => method == "thread/resume",
                                 Some(Fault::ListError | Fault::ListErrorNotLoaded | Fault::LoadedListSilent | Fault::LoadedListFirstPage) => {
                                     method == "thread/turns/list"
                                 }
@@ -11948,7 +11952,12 @@ mod tests {
                                     let loaded = if fault == Some(Fault::ListErrorNotLoaded) { json!([]) } else { json!(["thr-r1"]) };
                                     (json!({ "data": loaded, "nextCursor": null }), Vec::new())
                                 }
-                                "thread/turns/list" if fault == Some(Fault::ListBehind) => {
+                                "thread/turns/list"
+                                    if matches!(
+                                        fault,
+                                        Some(Fault::ListBehind | Fault::ListBehindResumeSilent | Fault::ListBehindResumeError)
+                                    ) =>
+                                {
                                     (json!({ "data": [{ "id": "turn-r0", "status": "completed" }] }), after.clone())
                                 }
                                 "thread/resume" => {
@@ -12301,6 +12310,18 @@ mod tests {
     async fn an_unanswered_resume_still_holds_the_bounds() {
         let mut o = Orphan::start("orphan-resume-silent", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
         o.is_held_to_its_bounds_under(Fault::ResumeSilent).await;
+    }
+
+    /// Bug #6675: a list that ends with an older turn shows an end only beside the answer of the resume, which
+    /// alone has a turn that is not stored yet.
+    #[tokio::test]
+    async fn an_older_listed_turn_without_an_answered_resume_still_holds_the_bounds() {
+        for (name, fault) in
+            [("orphan-behind-silent", Fault::ListBehindResumeSilent), ("orphan-behind-refused", Fault::ListBehindResumeError)]
+        {
+            let mut o = Orphan::start(name, "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+            o.is_held_to_its_bounds_under(fault).await;
+        }
     }
 
     /// Bug #6675: with the turn list refused, the tool calls of the resume and of the notifications after it count.
