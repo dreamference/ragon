@@ -647,6 +647,40 @@ async fn the_link_of_a_replaced_binding_waits_until_its_decline_arrived() {
     until("the old link's end", || *old.closed.lock().unwrap()).await;
 }
 
+/// The same for a card that its person declines: that is no stale yes, and goes another way (#6940).
+#[tokio::test]
+async fn the_link_of_a_replaced_binding_waits_until_a_pressed_decline_arrived() {
+    let bound = [("telegram:7", "account-one", "initial-key", "telegram:7")];
+    let mut rig = rig("replaced-pressed", Some("account-one"), &bound, ok_script(), |_| {});
+    rig.inbound.send(text("telegram:7", "clean up")).unwrap();
+    pause(300).await;
+    let command = json!({ "threadId": "th1", "turnId": "tu1", "itemId": "i1", "command": "rm -rf build", "cwd": "/w" });
+    rig.events.send(json!({ "id": 40, "method": "item/commandExecution/requestApproval", "params": command })).unwrap();
+    pause(200).await;
+    let (approval, options) = all(&mut rig.telegram)
+        .into_iter()
+        .find_map(|out| if let Outbound::Approval { id, options, .. } = out { Some((id, options)) } else { None })
+        .expect("the command is asked first");
+    let old = rig.link("initial-key").unwrap();
+    *old.unconfirmed.lock().unwrap() = Some(Vec::new());
+    let mut bindings = Bindings::load(&rig.dir);
+    bindings.bind("telegram", "7", Binding { username: "account-two".into(), key: "replacement-key".into(), chat: "telegram:7".into() });
+    bindings.save(&rig.dir).unwrap();
+    rig.inbound.send(text("telegram:7", "/new")).unwrap();
+    rig.inbound.send(text("telegram:7", "hello")).unwrap();
+    until("the new link", || rig.link("replacement-key").is_some()).await;
+    let choice = options.iter().position(|option| option == "Decline").unwrap();
+    rig.inbound.send(Inbound::Answer { chat: "telegram:7".into(), approval, choice }).unwrap();
+    until("the decline", || !old.responses.lock().unwrap().is_empty()).await;
+    assert_eq!(old.responses.lock().unwrap()[0], (json!(40), json!({ "decision": "decline" })));
+    pause(200).await;
+    assert!(!*old.closed.lock().unwrap(), "the link closed before ragon web took the decline");
+    for sent in old.unconfirmed.lock().unwrap().take().unwrap() {
+        sent.send(true).unwrap();
+    }
+    until("the old link's end", || *old.closed.lock().unwrap()).await;
+}
+
 /// `/desk` while the accounts server does not answer says so, not that desk work is someone else's,
 /// and the next call asks again at once (#3863).
 #[tokio::test]

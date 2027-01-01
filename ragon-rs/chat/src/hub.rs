@@ -5070,11 +5070,13 @@ impl Hub {
         }
     }
 
-    /// Closes a retired card with `outcome` only once `ragon web` took the answer (`sent`).
-    fn close_when_sent(&self, to: String, id: String, sent: tokio::sync::oneshot::Receiver<bool>, outcome: String) {
+    /// Closes a retired card with `outcome` only once `ragon web` took the answer (`sent`), and keeps the
+    /// link that carries it (`agent`) until then.
+    fn close_when_sent(&self, to: String, id: String, agent: AgentHandle, sent: tokio::sync::oneshot::Receiver<bool>, outcome: String) {
         let settled = self.settled_tx.clone();
         tokio::spawn(async move {
             let outcome = confirmed(sent, outcome).await;
+            drop(agent);
             let _ = settled.send((to, id, outcome));
         });
     }
@@ -5206,7 +5208,7 @@ impl Hub {
         };
         let sent = agent.respond_confirmed(pending.request.clone(), payload);
         self.retire(pending.chat.clone(), approval);
-        self.close_when_sent(pending.to, approval.to_string(), sent, outcome);
+        self.close_when_sent(pending.to, approval.to_string(), agent, sent, outcome);
     }
 
     fn answer(&mut self, chat: &str, approval: &str, choice: usize) {
