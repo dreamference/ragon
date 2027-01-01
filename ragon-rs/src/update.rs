@@ -4644,6 +4644,26 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "bug #6959"]
+    fn an_update_tells_why_the_nodes_own_part_failed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let admin = dir.path().join("ragon-admin");
+        std::fs::write(
+            &admin,
+            "#!/bin/sh\n[ \"$*\" = \"node upgrade --notice\" ] || exit 99\necho 'the node registry is damaged' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let error = tell_node_upgrade(&admin).unwrap_err().to_string();
+        assert!(error.contains("exit status: 1"), "{error}");
+        assert!(error.contains("the node registry is damaged"), "{error}");
+    }
+
     /// Runs `install_binaries` for a release that carries only the two required assets, serving
     /// `served` (asset name to bytes) from memory: no network. Returns the result and how many
     /// downloads were asked for.
