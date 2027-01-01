@@ -8,12 +8,5 @@ copy_source ragon-code-rs ragon-rs
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}"
 cd "$fixture/source/ragon-code-rs"
 
-# Strict expected failure for bug #6648. An unexpected pass fails this check.
-if cargo clippy --locked --all-targets -- -D warnings 2>&1 | tee "$RUN_EVIDENCE/clippy.log"; then
-    echo "XPASS bug #6648"
-else
-    grep -Fxq 'error: field `runtime` is never read' "$RUN_EVIDENCE/clippy.log"
-    grep -Fq 'runtime: Option<std::ffi::OsString>' "$RUN_EVIDENCE/clippy.log"
-    echo "XFAIL bug #6648"
-fi
-exit 1
+cargo clippy --locked --all-targets -- -D warnings 2>&1 | tee "$RUN_EVIDENCE/clippy.log"
+finish_run

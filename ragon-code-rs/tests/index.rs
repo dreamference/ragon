@@ -18,6 +18,7 @@ struct Env {
     _dir: tempfile::TempDir,
     home: PathBuf,
     /// The machine's own runtime directory, where the user's systemd is reached.
+    #[cfg(target_os = "linux")]
     runtime: Option<std::ffi::OsString>,
 }
 
@@ -39,6 +40,7 @@ fn env() -> &'static Env {
             "RAGON_CODE_SELF",
             std::fs::canonicalize(env!("CARGO_BIN_EXE_ragon-code")).unwrap(),
         );
+        #[cfg(target_os = "linux")]
         let runtime = std::env::var_os("XDG_RUNTIME_DIR");
         // Nothing of the account's own index settings, stores or caches reaches a test.
         for (name, _) in std::env::vars_os() {
@@ -85,6 +87,7 @@ fn env() -> &'static Env {
         Env {
             _dir: dir,
             home,
+            #[cfg(target_os = "linux")]
             runtime,
         }
     })
