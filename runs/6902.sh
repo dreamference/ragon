@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux,spark scope=shared tools=python3.11,bwrap,git
+# est_minutes=8 needs=none platform=linux,spark scope=shared tools=python3.11,bwrap,git,cargo
 # covers: Patches of the built ragon in unusual files, a /worktree edit that /worktree apply brings
 #   home, and the release steps that run these tests and the direct exec-server's.
 set -euo pipefail
@@ -21,4 +21,15 @@ run_pytest 8 \
     tests/test_ragon_session_with_stand_in.py::test_a_worktree_sessions_edit_reaches_the_checkout_only_with_apply \
     tests/test_ci_built_program_lanes.py::test_a_skipped_proof_of_the_built_ragon_fails_the_release_build \
     tests/test_ci_built_program_lanes.py::test_the_release_build_runs_the_patch_and_worktree_tests || exit 1
+workspace=${RUN_CODEX_WORKSPACE:-$HOME/.cache/dreamference/ragon-codex/src/codex-rs}
+export RAGON_DIRECT_EXECUTOR_PROOF
+RAGON_DIRECT_EXECUTOR_PROOF=$(realpath "$RAGON_BIN")
+(
+    cd "$workspace"
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/dreamference/ragon-codex/target}" \
+    CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+        cargo test --release -j "${CARGO_BUILD_JOBS:-4}" -p ragon-launcher \
+        --test direct_executor -- --ignored --nocapture
+) 2>&1 | tee "$RUN_EVIDENCE/direct-executor.log"
+grep -q '^test result: ok\. 2 passed; 0 failed; 0 ignored' "$RUN_EVIDENCE/direct-executor.log"
 finish_run
