@@ -947,6 +947,32 @@ fn place_rig(answer: &str) -> (tempfile::TempDir, host::HostMachine, ragon_autom
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "bug #7221"]
+fn an_automation_runner_that_dies_early_records_its_error() {
+    use ragon_automations::{AutomationStore, RunRecord, RunState};
+    use ragon_automations_sched::engine::Machine;
+
+    let (dir, machine, file, _) = place_rig("echo start");
+    let runner = dir.path().join("failing-runner");
+    common::script(&runner, 0o755, "#!/bin/sh\nprintf '%05000d\n' 0 >&2\necho 'runner startup failed' >&2\nexit 1\n");
+    let mut machine = machine.with_runner(vec![runner.into_os_string()]);
+    let store = AutomationStore::new(&dir.path().join("ragon-home"));
+    let record = RunRecord::starting("run-1", &file.id, 0, 0, None);
+    store.create(&file, None).unwrap();
+    store.save_run(&record).unwrap();
+    machine.start(&file, &Default::default(), &record).unwrap();
+    assert!(common::soon(|| {
+        machine.refresh();
+        machine.running(false) == 0
+    }));
+
+    let saved = store.load_run(&file.id, &record.run_id).unwrap();
+    assert_eq!(saved.state, RunState::Failed);
+    assert!(saved.error.as_deref().is_some_and(|error| error.len() <= 500 && error.ends_with("runner startup failed")));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn the_queue_is_held_until_the_runner_exists_and_then_told_so() {
     use ragon_automations_sched::{engine::Machine, place::Place};
     let (_dir, mut machine, file, log) = place_rig("echo start\nTOLD");
