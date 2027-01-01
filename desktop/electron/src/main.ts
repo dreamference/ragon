@@ -286,6 +286,7 @@ export async function main(options: MainOptions): Promise<void> {
         if (isMainFrame) auditPageProblems.push(`the page ${url} failed to load: ${description} (${code})`);
       });
     }
+    for (const event of ["did-navigate", "render-process-gone"] as const) win.webContents.on(event as "did-navigate", () => hub.pageGone(key));
     win.on("focus", () => {
       hub.focus(key);
       session.focused(key);
@@ -963,10 +964,10 @@ export function createMessageHandler({
   const hasMessage = async (threadId: string, id: string): Promise<boolean | null> => {
     const [read, queue] = (await Promise.all([
       server.request("thread/read", { threadId, includeTurns: true }), server.request("thread/queue/list", { threadId }),
-    ])) as [{ result?: { thread?: { turns?: { items?: { clientId?: unknown }[] }[] } } }, { result?: { data?: { clientUserMessageId?: unknown }[] } }];
+    ])) as [{ result?: { thread?: { turns?: { items?: { clientId?: unknown }[] }[] } } }, { result?: { data?: { clientUserMessageId?: unknown }[]; nextCursor?: unknown } }];
     const turns = read.result?.thread?.turns;
     if (turns?.some((turn) => turn.items?.some((item) => item.clientId === id)) || queue.result?.data?.some((item) => item.clientUserMessageId === id)) return true;
-    return turns && queue.result?.data ? false : null;
+    return turns && queue.result?.data && !queue.result.nextCursor ? false : null;
   };
   const rootKey = (root: string) => process.platform === "win32" ? path.normalize(root).toLowerCase() : root;
   return async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {

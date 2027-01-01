@@ -51,8 +51,8 @@ export interface Settled { back: ReturnedMessage[]; unsure: boolean }
 /** Whether the server has the message `id` in `chat`; null when it does not say. */
 export type LookUp = (chat: string, id: string) => Promise<boolean | null>;
 
-export const WINDOW_CLOSED = "Its window was closed before this message was sent.";
-export const MAYBE_DONE = "Its window was closed while this was carried out. Look whether it was done before you send it again.";
+export const WINDOW_CLOSED = "Its window was closed or loaded again before this message was sent.";
+export const MAYBE_DONE = "Its window was closed or loaded again while this was carried out. Look whether it was done before you send it again.";
 export const MAYBE_SENT = "The agent ended before it answered, and it cannot be told whether it has this message. Look in the chat before you send it again.";
 const NOT_RECEIVED = "The agent ended before it had this message.";
 
@@ -61,6 +61,8 @@ interface Entry {
   at: number;
   message: QueuedMessage;
   window: string;
+  /** The page that wrote it is gone, though its window may be there with another one. */
+  left: boolean;
   /** `asked`: on its way to the server; `accepted`: the server has it; `unsure`: the server ended without an answer. */
   state: "waits" | "turn" | "asked" | "accepted" | "unsure";
   /** The id under which it went to the server. */
@@ -140,7 +142,7 @@ export class SendQueues {
     const owner = chat === null ? null : this.windows.owner(chat);
     if (owner !== null && owner !== window) throw new Error("the composer of this thread is in another window: it is sent from there");
     return new Promise((go) => {
-      const entry: Entry = { at: this.count++, message: { ...message }, window, state: "waits", request: null, starts: false, go };
+      const entry: Entry = { at: this.count++, message: { ...message }, window, left: false, state: "waits", request: null, starts: false, go };
       const lane = (chat !== null && this.lanes.get(chat)) || { entries: [], back: [] };
       if (chat !== null) this.lanes.set(chat, lane);
       lane.entries.push(entry);
@@ -265,7 +267,7 @@ export class SendQueues {
     for (const entry of this.entries.values()) {
       if (entry.state !== "asked" || entry.request !== request) continue;
       entry.state = "turn";
-      if (!this.windows.open(entry.window)) this.end(entry, WINDOW_CLOSED);
+      if (this.alone(entry)) this.end(entry, WINDOW_CLOSED);
       return this.tell();
     }
   }
@@ -288,17 +290,27 @@ export class SendQueues {
     const turn = (message.result as { turn?: { id?: unknown; status?: unknown } } | null | undefined)?.turn;
     if (!refused && entry.starts && typeof turn?.id === "string" && turn.status === "inProgress" && this.ended.get(chat) !== turn.id) this.turns.set(chat, turn.id);
     // Its window is there to say how it ended, unless it was closed since.
-    if (this.windows.open(entry.window)) return;
+    if (!this.alone(entry)) return;
     if (refused) this.end(entry, typeof refused.message === "string" ? refused.message : "the server refused the request");
     else this.end(entry);
     this.tell();
   }
 
-  /** A window is gone: what it had not sent comes back to another one, and what is on its way waits for the server's answer. */
+  /** Whether no page is there any more to say how it ended. */
+  private alone(entry: Entry): boolean {
+    return entry.left || !this.windows.open(entry.window);
+  }
+
+  /**
+   * A window was closed, or its page is gone or loaded again: what it had not sent comes back, to another window or to its new page, and
+   * what is on its way waits for the server's answer.
+   */
   closed(window: string): void {
     // The last ones first: none of them gets a turn that its window cannot use.
     for (const entry of [...this.entries.values()].reverse()) {
-      if (entry.window !== window || entry.state === "asked") continue;
+      if (entry.window !== window) continue;
+      entry.left = true;
+      if (entry.state === "asked") continue;
       if (entry.state === "accepted" || entry.message.incognito) this.end(entry);
       else if (entry.state === "unsure") this.end(entry, MAYBE_SENT, true);
       else this.end(entry, entry.state === "turn" && !entry.message.message ? MAYBE_DONE : WINDOW_CLOSED);
@@ -315,7 +327,7 @@ export class SendQueues {
     for (const entry of [...this.entries.values()]) {
       if (entry.state !== "asked") continue;
       entry.state = "unsure";
-      if (!this.windows.open(entry.window)) this.end(entry, MAYBE_SENT, true);
+      if (this.alone(entry)) this.end(entry, MAYBE_SENT, true);
     }
     this.tell();
   }
