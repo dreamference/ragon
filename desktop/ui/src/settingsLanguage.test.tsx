@@ -233,6 +233,9 @@ describe("Settings in the chosen language", () => {
   });
 
   it("collects Settings translations without the launcher warning (bug #5107)", async () => {
+    // The packaged window test reads Settings through the same helper.
+    const spec = import.meta.glob<string>("../../electron/e2e/real-app.e2e.ts", { query: "?raw", import: "default", eager: true });
+    expect(Object.values(spec)[0]).toContain(".evaluate(readSettingsLines)");
     const warning = "WARNING: proceeding, even though we could not create PATH aliases";
     vi.mocked(bridge.statusText).mockResolvedValue(warning);
     try {
