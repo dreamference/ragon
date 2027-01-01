@@ -260,12 +260,16 @@ describe("the app's first start", () => {
   it("#6472 keeps focus on Welcome while continuing to the selected destination", async () => {
     await start({ ask: false, self: null, command: null }, {}, true);
     await vi.waitFor(() => expect(dialog("Welcome to Ragon")).not.toBeNull());
-    await click("Ask a question");
-    await click("Continue");
+    // The card of first steps in the sidebar has buttons of the same names.
+    const press = (label: string) => act(async () => {
+      [...dialog("Welcome to Ragon")!.querySelectorAll("button")].find((each) => each.textContent?.startsWith(label))!.click();
+    });
+    await press("Ask a question");
+    await press("Continue");
     expect(document.activeElement?.textContent).toBe("Two things worth knowing");
-    await click("Continue");
+    await press("Continue");
     expect(document.activeElement?.textContent).toBe("You are set");
-    await click("Start");
+    await press("Start");
     expect(dialog("Welcome to Ragon")).toBeNull();
     await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector(".composer textarea")));
   });
