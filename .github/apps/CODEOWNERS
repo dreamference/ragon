@@ -3525,6 +3525,8 @@
 /runs/6883.sh @dreamference/benchmarks
 /runs/6876.sh @dreamference/benchmarks
 /runs/6855.sh @dreamference/benchmarks
+/runs/5396.sh @dreamference/agent
+/runs/4730.sh @dreamference/desktop
 /runs/6933.sh @dreamference/messengers
 /runs/7017.sh @dreamference/messengers
 /runs/5393.sh @dreamference/agent

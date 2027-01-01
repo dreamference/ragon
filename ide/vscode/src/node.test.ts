@@ -444,8 +444,7 @@ describe("POSIX executable check on candidate binaries (I2-f1)", () => {
 });
 
 describe("AppServer (Requester + PolicyFilter)", () => {
-  // bug #4730: Windows keeps the account fixture's SQLite files locked until the child closes.
-  it.fails("waits for the app-server child to close before fixture cleanup (#4730)", async () => {
+  it("waits for the app-server child to close before fixture cleanup (#4730)", async () => {
     const proc = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
     let closed = false;
     const close = new Promise<void>((resolve) => {

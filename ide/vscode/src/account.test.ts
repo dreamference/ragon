@@ -981,8 +981,7 @@ realAccountDescribe("AccountGate against the built ragon app-server and login st
       } finally {
         watchA?.close();
         watchB?.close();
-        winA.server.stop();
-        winB.server.stop();
+        await Promise.all([winA.server.stop(), winB.server.stop()]);
         await gateFixture.close();
         stub.kill("SIGKILL");
         fs.rmSync(root, { recursive: true, force: true });

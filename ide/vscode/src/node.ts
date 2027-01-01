@@ -426,16 +426,17 @@ export class AppServer implements Requester {
     }
   }
 
-  /** Stops the child and rejects any pending host-owned requests. */
-  stop(): void {
+  /** Stops the child, rejects pending host-owned requests, and waits for the child to close. */
+  stop(): Promise<void> {
     const child = this.child;
-    if (!child) return;
+    if (!child) return Promise.resolve();
     this.filter.reset();
     this.rejectOwn("the agent's server is not running");
     this.clearBusy();
-    child.stop();
+    const closed = child.stop();
     this.child = null;
     this.launch = null;
+    return closed;
   }
 
   private incoming(line: string): void {
