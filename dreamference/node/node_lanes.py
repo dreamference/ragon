@@ -199,17 +199,20 @@ class NodeLanes:
         port = info.get("model_port") or DEFAULT_MODEL_PORT
         url = f"http://{cls.url_host(address)}:{port}"
         theirs = host.served_model(url)
-        if theirs is None:
-            return None, f"{name}: its model server at {url} is not answering, so it was not used."
-        if theirs[0] != served[0]:
-            return None, (
-                f"{name}: serves {theirs[0]}, not {served[0]}; a run measures one model, "
-                f"so it was not used."
+        if theirs is None or theirs[0] != served[0]:
+            reason = (
+                f"its model server at {url} is not answering"
+                if theirs is None
+                else f"serves {theirs[0]}, not {served[0]}; a run measures one model"
             )
+            return None, f"{name}: {reason}, so it was not used."
         their_status = host.node_status(url) or {}
         their_pool = their_status.get("kv_pool_tokens")
         if their_pool is None:
-            return None, f"{name}: its KV capacity is unavailable, so its model server was not used."
+            return (
+                None,
+                f"{name}: its KV capacity is unavailable, so its model server was not used.",
+            )
         their_parallel, their_limit = budget(their_pool)
         return (
             {
