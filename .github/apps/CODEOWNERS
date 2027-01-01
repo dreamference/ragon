@@ -3702,3 +3702,5 @@
 /runs/6499.sh                                     @dreamference/agent
 /runs/6542.sh                                     @dreamference/agent
 /runs/4844.sh @dreamference/quality
+/tests/test_company_site.py @dreamference/nodes
+/tests/company_site_probe.py @dreamference/nodes

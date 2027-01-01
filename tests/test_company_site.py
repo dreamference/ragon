@@ -1,0 +1,81 @@
+"""The company network of `scripts/company_site.py` on a real kernel (tracker #5515).
+
+Each test builds the site with its one command and runs `company_site_probe.py` in it. Where no
+network namespace can be made the test skips; with `RAGON_REQUIRE_NETNS=1` it fails instead.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SITE = ROOT / "scripts" / "company_site.py"
+PROBE = ROOT / "tests" / "company_site_probe.py"
+REQUIRED = os.environ.get("RAGON_REQUIRE_NETNS") == "1"
+CANNOT_BUILD = 75
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux" and not REQUIRED, reason="Linux namespaces")
+
+
+def in_site(*command: str) -> subprocess.CompletedProcess[str]:
+    done = subprocess.run(
+        [sys.executable, str(SITE), "run", "--", *command],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+    )
+    if done.returncode == CANNOT_BUILD and not REQUIRED:
+        pytest.skip(done.stderr.strip())
+    return done
+
+
+def probe(check: str) -> dict[str, Any]:
+    done = in_site(sys.executable, str(PROBE), check)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+def drop(rule: str, source: str, target: str, port: int) -> dict[str, Any]:
+    return {"rule": rule, "from": source, "to": target, "protocol": "tcp", "port": port}
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5515: no command builds a company network")
+def test_subnets_are_routed_and_the_firewall_logs_what_it_drops() -> None:
+    seen = probe("subnets")
+    at = seen["address"]
+
+    assert seen["own_interfaces"] == ["lo"]
+    # The named flows pass, and no address is rewritten on the way.
+    assert seen["staff_to_staff"] == at["staff-1"]
+    assert seen["staff_to_door"] == at["staff-1"]
+    assert seen["primary_to_node"] == at["primary"]
+    # Every other flow between two subnets, and to the router itself, is dropped and logged.
+    for blocked in (
+        "staff_to_node",
+        "staff_to_primary_ssh",
+        "primary_to_node_ssh",
+        "node_to_staff",
+        "staff_to_router",
+    ):
+        assert seen[blocked] is None, blocked
+    expected = [
+        drop("forward", at["staff-1"], at["node"], 18200),
+        drop("forward", at["staff-1"], at["primary"], 22),
+        drop("forward", at["primary"], at["node"], 22),
+        drop("forward", at["node"], at["staff-1"], 22),
+        drop("router", at["staff-1"], at["staff-1"].rsplit(".", 1)[0] + ".1", 22),
+    ]
+    tcp = [line for line in seen["drops"] if line["protocol"] == "tcp"]
+    assert sorted(tcp, key=str) == sorted(expected, key=str)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5515: no command builds a company network")
+def test_the_exit_code_of_the_command_is_passed_on() -> None:
+    assert in_site("sh", "-c", "exit 7").returncode == 7
