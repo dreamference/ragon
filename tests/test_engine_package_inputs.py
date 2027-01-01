@@ -2,12 +2,14 @@
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE_SCRIPT = ROOT / "scripts" / "build_ragon_serve_image.sh"
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Spark image recipe needs Linux")
 
 
 @pytest.fixture
@@ -25,7 +27,9 @@ def image_environment(tmp_path: Path) -> dict[str, str]:
         tool.write_text(f"#!/bin/bash\n{script}")
         tool.chmod(0o755)
     return {
-        **os.environ,
+        "HOME": os.environ["HOME"],
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
         "WORK": str(tmp_path / "work"),
         "DEPS": str(tmp_path / "deps"),
         "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
@@ -71,9 +75,6 @@ def test_spark_image_stages_linked_xgrammar_notices(
     )
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #5502: proxygen HEAD is unpinned"
-)
 def test_spark_source_build_refuses_a_proxygen_checkout_at_another_commit(
     image_environment: dict[str, str],
 ) -> None:
@@ -94,6 +95,7 @@ def test_spark_source_build_refuses_a_proxygen_checkout_at_another_commit(
             "fixture",
             "--allow-empty",
         ],
+        env=image_environment,
         check=True,
     )
     actual = subprocess.check_output(["git", "-C", prox, "rev-parse", "HEAD"], text=True).strip()

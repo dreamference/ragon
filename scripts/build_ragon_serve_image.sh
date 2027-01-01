@@ -37,7 +37,8 @@
 #   the check prints the file and the count, never the matched text.
 #
 # The dependencies (proxygen with folly, fizz, wangle, mvfst, glog, ...; ragon-engine docs/V0.md),
-# built once per machine, in a proxygen checkout at DEPS/src/proxygen:
+# built once per machine, in a proxygen checkout at DEPS/src/proxygen. Check out PROXYGEN_SHA
+# below with git checkout --detach before building the dependencies:
 #
 #   M="-ffile-prefix-map=/opt/ragon-deps=/build -fdebug-prefix-map=/opt/ragon-deps=/build"
 #   HOME=/opt/ragon-deps/home CCACHE_DISABLE=1 CFLAGS="$M" CXXFLAGS="$M" nice -n 19 \
@@ -100,6 +101,7 @@
 set -euo pipefail
 ENGINE_REPO=${ENGINE_REPO:-$HOME/ragon-engine}
 DEPS=${DEPS:-/opt/ragon-deps}
+PROXYGEN_SHA=ef29c6c7f438e60e660e76fafc675c3ce8a4adf8
 DENYLIST=${DENYLIST:-$HOME/.config/dreamference/anonymity-denylist.txt}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 PLATFORM=cuda
@@ -302,7 +304,17 @@ fi
 
 # The CUDA engine's source at COMMIT, configured in the build directory $1 with the cmake arguments after it.
 configure_cuda() {
-    local build=$1; shift
+    local build=$1 proxygen=$DEPS/src/proxygen proxygen_head
+    shift
+    if ! proxygen_head=$(git -C "$proxygen" rev-parse --verify HEAD 2>/dev/null); then
+        log "no proxygen checkout at $proxygen (expected $PROXYGEN_SHA)"; exit 1
+    fi
+    if [ "$proxygen_head" != "$PROXYGEN_SHA" ]; then
+        log "proxygen checkout is $proxygen_head, expected $PROXYGEN_SHA"; exit 1
+    fi
+    if ! git -C "$proxygen" diff --quiet HEAD --; then
+        log "proxygen checkout has tracked changes; expected clean $PROXYGEN_SHA"; exit 1
+    fi
     if [ ! -d "$WORK/src" ]; then
         git -C "$ENGINE_REPO" fetch -q origin || true
         mkdir -p "$WORK/src"
