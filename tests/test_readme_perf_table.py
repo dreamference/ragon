@@ -1,7 +1,16 @@
-"""The README links the published documentation site named by mkdocs.yml."""
+"""The README links the published site and describes the default DGX Spark launch."""
 
 import re
 from pathlib import Path
+
+import pytest
+
+from dreamference.hardware.gpu_platform import PLATFORM_ENV, PLATFORM_GB10
+from dreamference.hardware.model_matrix_registry import (
+    DEFAULT_MODEL_ALIAS,
+    ENGINE_RAGON,
+    ModelMatrixRegistry,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -25,3 +34,22 @@ def test_readme_links_the_pages_site_from_mkdocs_site_url() -> None:
     assert "github.com/dreamference/ragon" in (ROOT / "docs" / "index.md").read_text(
         encoding="utf-8"
     )
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7096: the README gives only the paged measurement")
+def test_dgx_spark_conversations_match_the_default_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(PLATFORM_ENV, PLATFORM_GB10)
+    recipe = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
+    default = recipe["sessions"] if recipe["kv_pages"] else recipe["flat_sessions"]
+    paged = recipe["sessions"]
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    (spark,) = [row for row in readme.splitlines() if row.startswith("| **NVIDIA DGX Spark**")]
+    assert spark.split("|")[5].strip() == f"{default} by default, {paged} measured with paging"
+
+    overview = (ROOT / "docs" / "models" / "overview.md").read_text(encoding="utf-8")
+    (bullet,) = re.findall(
+        r"^- \*\*[^\n]*conversations at once[^\n]*DGX Spark[^\n]*\n(?:  [^\n]+\n)+", overview, re.M
+    )
+    assert f"**{default} conversations at once by default**" in bullet
+    assert "DREAMFERENCE_RAGON_PAGING=1" in bullet and f"{paged} paged conversations" in bullet
