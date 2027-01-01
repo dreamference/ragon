@@ -8,9 +8,7 @@ self.addEventListener("push", (event) => {
   let m; try { m = event.data.json(); } catch (_) { return; }
   if (m?.v !== 1 || !id(m.thread) || (m.host !== null && !id(m.host)) || !["turn", "approval"].includes(m.kind)) return;
   event.waitUntil((async () => {
-    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    // Someone looking at the page needs no notification.
-    if (windows.some((c) => new URL(c.url).pathname === "/phone" && c.visibilityState === "visible")) return;
+    // A visible phone page may be disconnected or listening to another host.
     // The node may have refused this browser since it sent the push. A node that cannot be reached
     // from here is no refusal: the phone may be off the LAN, and the text names nothing.
     try {
