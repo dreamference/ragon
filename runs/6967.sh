@@ -9,5 +9,5 @@ cd "$RUN_REPO"
 RAGON_LINUX_UPDATE_BIN=$(linux_launcher)
 export RAGON_LINUX_UPDATE_BIN
 prepare_run_python
-run_pytest 16 tests/test_update_secondary_bridges.py
+run_pytest 20 tests/test_update_secondary_bridges.py
 finish_run
