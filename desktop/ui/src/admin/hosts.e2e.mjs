@@ -2995,6 +2995,54 @@ for (const host of ["web", "electron"]) {
   });
 }
 
+test("admin_mode_labels_fit_in_german_and_russian", async () => {
+  const origin = new URL(server.resolvedUrls.local[0]).origin;
+  const wrapped = [];
+  for (const [locale, width, labels] of [
+    ["de", 1280, ["Fragen", "Arbeiten", "Verwaltung"]],
+    ["ru", 1280, ["Спросить", "Работать", "Админ"]],
+    ["ar", 390, ["اسأل", "عمل", "الإدارة"]],
+  ]) {
+    const page = await browser.newPage({ bypassCSP: true, viewport: { width, height: 860 } });
+    try {
+      await page.addInitScript(language => localStorage.setItem("ragon.language", language), locale);
+      await stubKeysRenderer(page, origin, "web", syntheticKeysAdmin(), [], []);
+      const adminUrl = `${origin}/?admin-preview&admin=dashboard`;
+      await page.goto(adminUrl);
+
+      const modes = page.locator(".admin-shell > aside > nav.views");
+      await modes.getByRole("button", { name: labels[2], exact: true }).waitFor();
+      if (locale === "ar") assert.equal(await modes.evaluate(nav => getComputedStyle(nav).direction), "rtl");
+
+      for (const label of labels) {
+        const button = modes.getByRole("button", { name: label, exact: true });
+        const layout = await button.evaluate(element => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const lines = [...new Set([...range.getClientRects()].map(rect => rect.top))];
+          const bounds = element.getBoundingClientRect();
+          const nav = element.parentElement.getBoundingClientRect();
+          return { lines: lines.length, inside: bounds.left >= nav.left && bounds.right <= nav.right };
+        });
+        assert.equal(layout.inside, true, `${locale}: ${label} is inside the mode navigation`);
+        if (layout.lines !== 1) wrapped.push(`${locale}: ${label}`);
+        await button.click({ trial: true });
+      }
+      await modes.getByRole("button", { name: labels[0], exact: true }).click();
+      await modes.waitFor({ state: "detached" });
+      await page.goto(adminUrl);
+      await modes.getByRole("button", { name: labels[1], exact: true }).click();
+      await modes.waitFor({ state: "detached" });
+    } finally {
+      await page.close();
+    }
+  }
+  const checkLines = () => assert.deepEqual(wrapped, [], "translated mode labels broken across lines");
+  // Strict expected failure for bug #5910. The red proof runs the bare assertion.
+  if (process.env.RAGON_SHOW_5910_FAILURE) checkLines();
+  else assert.throws(checkLines, { message: /translated mode labels broken across lines/ });
+});
+
 test("Usage export downloads the report the page shows (tracker 714)", async () => {
   const context = await browser.newContext({ bypassCSP: true, acceptDownloads: true });
   const page = await context.newPage();
