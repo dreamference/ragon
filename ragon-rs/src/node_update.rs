@@ -219,6 +219,12 @@ pub trait NodeHost {
     fn sidecar_restore(&self) -> anyhow::Result<()> {
         Ok(())
     }
+    /// Keeps every other run off the sidecars' folders. Whoever puts the old tree back holds this from
+    /// before `sidecar_restore` until `start_healthy` is over: a preparation that is still at work is
+    /// left alone (an error, and nothing is started), and none begins before the service runs.
+    fn hold_sidecars(&self) -> anyhow::Result<Option<ragon_supervisor::cli::StateLock>> {
+        Ok(None)
+    }
 }
 
 /// The message for a failed `server job list`: a service from before node jobs does not know
@@ -1293,6 +1299,8 @@ mod tests {
         told: RefCell<Vec<String>>,
         /// What was done to the web pages, each after the last call before it.
         page_calls: RefCell<Vec<String>>,
+        /// At which steps no other run could begin on the sidecars' folders.
+        kept_off: RefCell<Vec<String>>,
     }
 
     use ragon_web_server::page_process::{Answer, Facts, Held, Listed, Machine, node::Node};
@@ -1351,6 +1359,11 @@ mod tests {
     }
 
     impl FakeHost<'_> {
+        fn look_at_the_folders(&self, step: &str) {
+            if ragon_supervisor::cli::hold_folders(&self.install.state_dir).is_err() {
+                self.kept_off.borrow_mut().push(step.to_string());
+            }
+        }
         fn note(&self, what: &str) {
             let after = self.calls.borrow().last().cloned().unwrap_or_default();
             self.page_calls.borrow_mut().push(format!("{what} after {after}"));
@@ -1412,6 +1425,7 @@ mod tests {
             let number = self.calls.borrow().iter().filter(|c| c.starts_with("start")).count() + 1;
             let version = std::fs::read_to_string(self.install.current().join("bin/ragon.exe")).unwrap_or_default();
             self.calls.borrow_mut().push(format!("start {version}"));
+            self.look_at_the_folders(&format!("start {version}"));
             if self.failing_starts.contains(&number) { bail!("not healthy") } else { Ok(()) }
         }
         fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
@@ -1454,7 +1468,11 @@ mod tests {
         fn sidecar_restore(&self) -> anyhow::Result<()> {
             self.model_calls.borrow_mut().push("restore");
             self.failed_at_restore.borrow_mut().push(self.install.root.join("failed").exists());
+            self.look_at_the_folders("restore");
             if self.failing_restore { bail!("the firewall service is not running") } else { Ok(()) }
+        }
+        fn hold_sidecars(&self) -> anyhow::Result<Option<ragon_supervisor::cli::StateLock>> {
+            ragon_supervisor::cli::hold_folders(&self.install.state_dir).map(Some).map_err(anyhow::Error::msg)
         }
         fn models_done(&self) -> anyhow::Result<()> {
             self.model_calls.borrow_mut().push("done");
@@ -1521,6 +1539,7 @@ mod tests {
             advisor_next: RefCell::default(),
             told: RefCell::default(),
             page_calls: RefCell::default(),
+            kept_off: RefCell::default(),
         }
     }
 
@@ -1590,6 +1609,82 @@ mod tests {
         preflight_node(&install, &retry).unwrap();
         assert!(retry.calls.borrow().iter().any(|call| call == "start old"));
         assert!(!install.root.join("failed").exists() && !install.root.join(SWAP_RECORD).exists());
+    }
+
+    #[test]
+    fn nobody_makes_a_sidecar_folder_anew_from_the_restoration_until_the_old_version_has_started() {
+        // An update that was cut off and is recovered.
+        let install = node("held-recovery");
+        let mut updating = host(&install, 0, &[]);
+        updating.interrupt_after_rename = Some(2);
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| swap(&install, &updating, "v0.9.10")));
+        assert_eq!(interrupted.unwrap_err().downcast_ref::<&str>(), Some(&"fixture interrupted the swap"));
+        let recovering = host(&install, 0, &[]);
+        preflight_node(&install, &recovering).unwrap();
+        assert_eq!(*recovering.kept_off.borrow(), ["restore", "start old"]);
+
+        // One that is undone at once: its own preparation and start need the folders free.
+        let install = node("held-rollback");
+        let undoing = host(&install, 0, &[1]);
+        let outcome = swap(&install, &undoing, "v0.9.10").unwrap();
+        assert!(matches!(outcome, Outcome::RolledBack { restarted: true, .. }), "{outcome:?}");
+        assert_eq!(*undoing.kept_off.borrow(), ["restore", "start old"]);
+        ragon_supervisor::cli::hold_folders(&install.state_dir).expect("it is over");
+    }
+
+    #[test]
+    fn a_sidecar_preparation_that_is_still_at_work_is_left_alone_and_the_old_version_is_not_started() {
+        let busy = "another install or update is at work";
+        let install = node("busy-recovery");
+        let mut updating = host(&install, 0, &[]);
+        updating.interrupt_after_rename = Some(2);
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| swap(&install, &updating, "v0.9.10")));
+        assert_eq!(interrupted.unwrap_err().downcast_ref::<&str>(), Some(&"fixture interrupted the swap"));
+        let at_work = ragon_supervisor::cli::hold_folders(&install.state_dir).unwrap();
+        let recovering = host(&install, 0, &[]);
+        for _ in 0..2 {
+            let recovered = preflight_node(&install, &recovering);
+            assert!(!recovering.calls.borrow().iter().any(|call| call.starts_with("start")), "{:?}", recovering.calls.borrow());
+            let error = format!("{:#}", recovered.unwrap_err());
+            assert!(error.contains(busy), "{error}");
+            assert!(!recovering.model_calls.borrow().contains(&"restore"), "its folder was looked at");
+            assert!(install.root.join("failed").exists() && install.root.join(SWAP_RECORD).exists(), "the retry needs both");
+        }
+        drop(at_work);
+        preflight_node(&install, &recovering).unwrap();
+        assert!(recovering.calls.borrow().iter().any(|call| call == "start old"));
+        assert!(!install.root.join("failed").exists() && !install.root.join(SWAP_RECORD).exists());
+
+        let install = node("busy-rollback");
+        std::fs::create_dir_all(install.current().join("bin/sidecars")).unwrap();
+        std::fs::write(install.current().join("bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        let _at_work = ragon_supervisor::cli::hold_folders(&install.state_dir).unwrap();
+        let undoing = host(&install, 0, &[1]);
+        let Ok(Outcome::RolledBack { reason, restarted }) = swap(&install, &undoing, "v0.9.10") else { panic!("not undone") };
+        assert!(!restarted && reason.contains(busy), "{reason}");
+        assert!(!undoing.calls.borrow().iter().any(|call| call == "start old"), "{:?}", undoing.calls.borrow());
+        assert!(install.root.join("failed").exists(), "the retry needs it");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_installed_nodes_own_recovery_stops_before_the_start_while_a_sidecar_preparation_is_at_work() {
+        // The real host, with launchers that log what they are asked.
+        let install = running_node("busy-real-host");
+        let log = install.root.join("calls.log");
+        logging_ragon(&install.ragon(), &log);
+        std::fs::create_dir_all(install.root.join("failed/bin")).unwrap();
+        logging_ragon(&install.root.join("failed/bin/ragon.exe"), &log);
+        std::fs::write(install.root.join(SWAP_RECORD), format!("{}\nfalse\n", "a".repeat(32))).unwrap();
+        let host = CommandHost { install: &install, wait_s: 1 };
+        let at_work = ragon_supervisor::cli::hold_folders(&install.state_dir).unwrap();
+        let recovered = recover_swap(&install, &host);
+        assert!(!log.exists(), "{}", std::fs::read_to_string(&log).unwrap());
+        let error = format!("{:#}", recovered.unwrap_err());
+        assert!(error.contains("another install or update is at work"), "{error}");
+        drop(at_work);
+        let _ = recover_swap(&install, &host);
+        assert!(std::fs::read_to_string(&log).unwrap().starts_with("server start "));
     }
 
     #[test]

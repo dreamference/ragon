@@ -47,6 +47,7 @@ pub const STATUS_FILE: &str = "status.txt";
 pub const STOP_FILE: &str = "stop";
 const SUPERVISOR_LOCK: &str = "supervisor.lock";
 const STOP_LOCK: &str = "supervisor-stop.lock";
+const FOLDERS_LOCK: &str = "sidecar-folders.lock";
 /// The service's exit after a panic in its loop (the service manager restarts it).
 pub const EXIT_PANICKED: i32 = 70;
 pub const ENGINE_LOG: &str = "engine.log";
@@ -1224,7 +1225,8 @@ fn service_installed(opts: &Options) -> bool {
     }
 }
 
-struct StateLock(std::fs::File);
+/// A lock in the state folder, held until this is dropped.
+pub struct StateLock(std::fs::File);
 
 impl Drop for StateLock {
     fn drop(&mut self) {
@@ -1264,6 +1266,24 @@ fn lock_state(dir: &Path, name: &str, write: bool, create: bool) -> std::io::Res
         file.try_lock_shared()?;
     }
     Ok(StateLock(file))
+}
+
+/// Holds the folders of the node's sidecars for one run: making them anew sets each aside for a while,
+/// and who undoes an update would take that for a run that was cut off. A run that undoes one holds them
+/// until the service has started, as from then on nobody makes them anew. Ends with the run that has it.
+///
+/// # Errors
+/// Another run holds them (it is not waited for), or the lock cannot be made.
+pub fn hold_folders(state_dir: &Path) -> Result<StateLock, String> {
+    let held = std::fs::create_dir_all(state_dir).and_then(|()| lock_state(state_dir, FOLDERS_LOCK, true, true));
+    held.map_err(|e| {
+        let lock = state_dir.join(FOLDERS_LOCK);
+        if e.kind() == std::io::ErrorKind::WouldBlock {
+            format!("{}: another install or update is at work on the sidecars' folders. Wait until it has finished, then install or update again", lock.display())
+        } else {
+            format!("{}: {e}", lock.display())
+        }
+    })
 }
 
 fn claim_state_dir(dir: &Path) -> std::io::Result<StateLock> {

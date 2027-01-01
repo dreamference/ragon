@@ -2719,7 +2719,7 @@ mod tests {
             plan(r#"{"schema": 1, "id": "standin", "program": "standin.exe"}"#, "standin"),
         ];
         assert!(!plans[0].enabled, "netbird-server ships off and is still prepared");
-        let state = Path::new("/d/node");
+        let state = &std::env::temp_dir().join(format!("sidecar-prepare-step-{}", std::process::id()));
         let asked = std::cell::RefCell::new(Vec::new());
         let dirs = |_: &Path, p: &[Plan], account: &str, _: Reach| -> Result<Vec<OwnFolder>, String> {
             asked.borrow_mut().push(format!("{} {account}", p[0].id));
@@ -2764,6 +2764,7 @@ mod tests {
         assert!(!err.contains(['\n', '\r']) && err.starts_with("sidecar firewall rules: ") && err.contains("SC-netbird-server-block-inbound") && err.ends_with("Access is denied."), "{err}");
         let err = prepare_step("ragon-node", state, Err("policy.json: no budget".into()), |_| panic!("not asked"), stopped, dirs, no_apply).unwrap_err();
         assert_eq!(err, "sidecar descriptors: policy.json: no budget");
+        let _ = std::fs::remove_dir_all(state);
     }
 
     #[test]

@@ -1830,6 +1830,7 @@ mod tests {
             let base = if cfg!(windows) { folder(name) } else { base };
             let home = base.join("standin");
             std::fs::create_dir_all(home.join("sub")).unwrap();
+            std::fs::create_dir(base.join("node")).unwrap();
             let inherited = |flags: u8| List {
                 protected: false,
                 entries: [
@@ -1976,6 +1977,7 @@ mod tests {
         /// What an update that is undone does before it starts the node; an error, and it does not start.
         fn roll_back(&self) -> Result<Vec<String>, String> {
             let (state, plans, accounts) = self.node(1);
+            let _held = crate::cli::hold_folders(&state)?;
             crate::sidecar_run::folders_back(&state, &plans, |folder| {
                 back_before_start(folder, &accounts, self)
             })
@@ -1999,12 +2001,13 @@ mod tests {
                 let holds = std::fs::read_to_string(&place).unwrap_or_default();
                 (place.clone(), (self.which(&place).unwrap(), kept, holds))
             };
-            // A link that a test put there is not read.
+            // A link that a test put there is not read, and the state folder's lock is none of it.
             let mut found = vec![self.base.clone()];
             let mut next = 0;
             while next < found.len() {
                 if !found[next].is_symlink() && found[next].is_dir() {
-                    found.extend(all_in(&found[next]).unwrap());
+                    let inside = all_in(&found[next]).unwrap();
+                    found.extend(inside.into_iter().filter(|p| *p != self.base.join("node")));
                 }
                 next += 1;
             }
@@ -2167,6 +2170,7 @@ mod tests {
         }
 
         fn remove_empty(&self, folder: &Path) -> Result<(), String> {
+            self.step("remove the empty one")?;
             std::fs::remove_dir(folder).map_err(|e| told(folder, e))?;
             self.kept.borrow_mut().remove(folder);
             Ok(())
@@ -2458,6 +2462,7 @@ mod tests {
                 let node = Drawn::new("rule-cut");
                 let left = node.base.join(format!("standin.{what}-7"));
                 node.make(&left).unwrap();
+                node.make_in(&left.join("source")).unwrap();
                 node.refuses(reach(), &[&left.display().to_string(), "did not finish"]);
                 // The names that this run would take, by somebody who is no administrator.
                 let node = Drawn::new("rule-cut");
@@ -2545,7 +2550,7 @@ mod tests {
         let fails: Step = |node| Err(told(&node.base, "it is in use"));
         for reach in BOTH {
             for how in [power_fails as Step, fails] {
-                for step in ["move the copy", "remove"] {
+                for step in ["move the copy", "remove", "remove the empty one"] {
                     for undone in [false, true] {
                         let whole = Drawn::new("rule-rest");
                         let names: Vec<PathBuf> = whole.all().into_keys().collect();
@@ -2610,22 +2615,50 @@ mod tests {
         assert_eq!(node.all(), before);
     }
 
-    /// Two runs are not kept apart by a lock: one that takes the other for a cut-off run undoes it, and
-    /// the other fails. What the node kept is in its place afterwards, whoever comes first.
+    /// A folder that is set aside by a run at work looks as after one that was cut off: an update that is
+    /// undone meanwhile stops before the start, and the run at work finishes.
     #[test]
-    fn rule_what_looks_like_a_cut_off_run_and_is_still_at_work_fails_and_loses_nothing() {
+    fn rule_a_run_that_is_still_at_work_is_not_taken_for_a_cut_off_run() {
         for reach in BOTH {
             for step in ["set aside", "compare"] {
                 let node = Drawn::new("rule-two");
-                let before = node.all();
-                node.at
-                    .set(Some((step, |node| node.roll_back().map(|_| ()))));
-                assert!(node.prepare(reach()).is_err(), "{step}");
-                let _ = node.roll_back().unwrap();
-                assert_eq!(node.all(), before, "{step}");
-                node.prepare(reach()).unwrap();
+                node.at.set(Some((step, |node| {
+                    let why = node.roll_back().expect_err("the node would start");
+                    assert!(why.contains("another install or update is at work"), "{why}");
+                    Ok(())
+                })));
+                let names: Vec<PathBuf> = node.all().into_keys().collect();
+                let done = node.prepare(reach());
+                assert!(done.is_ok(), "{step}: {done:?}");
+                assert!(node.at.get().is_none(), "{step}: nothing came in between");
+                assert_eq!(node.all().into_keys().collect::<Vec<_>>(), names, "{step}");
+                assert_eq!(std::fs::read_to_string(node.deep()).unwrap(), "kept");
+                assert_eq!(node.roll_back(), Ok(Vec::new()), "{step}: it holds nothing any more");
             }
         }
+    }
+
+    /// From the last look of an update that is undone until the service has started, no other run passes
+    /// its look at the service, which is still stopped, and none sets a folder aside.
+    #[test]
+    fn rule_no_run_begins_while_an_undone_update_starts_the_node_after_a_cut_off_run() {
+        let (node, ..) = cut_off("rule-start");
+        node.roll_back().unwrap();
+        let held = crate::cli::hold_folders(&node.base.join("node")).unwrap();
+        let before = node.all();
+        let asked = Cell::new(false);
+        let state = |_: &str| {
+            asked.set(true);
+            Ok(Some("stopped"))
+        };
+        let why = node.prepare_by(1, state, |_, _| panic!("a rule was made")).expect_err("it began");
+        assert!(why.contains("another install or update is at work"), "{why}");
+        assert!(!asked.get(), "what it saw of the service would be old by now");
+        assert_eq!(node.all(), before);
+        drop(held);
+        let started = node.prepare_by(1, |_| Ok(Some("running")), |_, _| Ok(()));
+        assert!(started.is_err(), "the service is at work");
+        node.prepare(stopped()).unwrap();
     }
 
     /// The clean-up looked, and only then the run at work sets the folder aside: it is not deleted there.
@@ -2656,7 +2689,7 @@ mod tests {
             assert_eq!(node.prepare(reach()).unwrap().len(), 1);
             let kept = (SID_ADMINISTRATORS.to_string(), Drawn::private());
             assert_eq!(node.kept.borrow()[&node.home], kept);
-            assert_eq!(all_in(&node.base).unwrap().len(), 2);
+            assert_eq!(all_in(&node.base).unwrap().len(), 3);
         }
     }
 
