@@ -31,6 +31,8 @@ Two things are added:
 
 ```
 release key (Ed25519, private half: the RELEASE_SIGNING_KEY secret and one offline copy)
+  ├─ SHA256SUMS.digest.sig   ssh-keygen -Y sign -n ragon-release-digest (§3)
+  │    └─ SHA256SUMS.digest  one line, the sha256 of SHA256SUMS: what install.ps1 checks
   └─ SHA256SUMS.sig      ssh-keygen -Y sign -n ragon-release
        └─ SHA256SUMS     sha256 of every release file but the programs, at most 8192 bytes:
             ├─ ragon-<target>.sha256sums ─┬─ ragon-<target>.gz
@@ -73,9 +75,23 @@ feature. That gives one tool, one format and one command on all three systems. T
   `ed25519-dalek` 2.2, which the Codex workspace already locks. A test checks the parser against a
   signature made by the real `ssh-keygen` 9.6, not only against signatures the test made itself.
 
-Namespaces keep two kinds of signature apart. `ragon-release` signs checksum files, and
-`ragon-release-key` signs a key transition (§5). A signature made for one is refused as the
-other, by both verifiers.
+Namespaces keep three kinds of signature apart. `ragon-release` signs checksum files,
+`ragon-release-digest` signs the digest of `SHA256SUMS` (below), and `ragon-release-key` signs a
+key transition (§5). A signature made for one is refused as another, by every verifier.
+
+**Windows checks a digest of the list.** The `ssh-keygen` of Windows never returns for a signed file
+over 8192 bytes. From 0.9.13 on the release job also writes `SHA256SUMS.digest`, the line
+`<sha256 of SHA256SUMS>  SHA256SUMS`, and signs it. `install.ps1` checks that signature with the
+OpenSSH of Windows, then compares the SHA-256 of the `SHA256SUMS` it downloaded with the line, so a
+list of any length can be checked. A release with only one of the two files is refused.
+
+A release without the digest is older: there `install.ps1` checks `SHA256SUMS.sig` as before, but
+refuses a list over 8192 bytes at once. Every call of `ssh-keygen` has 30 seconds; then it is ended
+and the install stops. Taking the digest away from a release therefore gains nothing: the list
+must still carry its own signature.
+
+`SHA256SUMS` itself stays at or below 8192 bytes, because the installers of 0.9.12 and before check
+the whole list and wait without end for a longer one.
 
 ## 4. Where each piece lives
 
@@ -83,10 +99,10 @@ other, by both verifiers.
 |---|---|
 | Private key | `~/.config/dreamference/release-signing/release-ed25519.key` on the maintainer's machine (mode 0600, folder 0700), plus the `release` environment's secret `RELEASE_SIGNING_KEY`. **Keep one copy offline** (a password manager or an encrypted USB key); losing it means a rotation that clients cannot follow (§5) |
 | Public key(s) | `ragon-rs/release-signing.pub`, which `ragon` compiles in (`include_str!`). install.sh repeats the lines in `RELEASE_KEYS`, and a test keeps the two identical |
-| Signing | `.github/workflows/release.yml`, job `release`, step "Write and sign SHA256SUMS". The key is written to a 0600 temporary file only for the `ssh-keygen -Y sign` call. If the secret is missing, the release fails |
+| Signing | `.github/workflows/release.yml`, job `release`, step "Write and sign SHA256SUMS", which signs its digest too. The key is written to a 0600 temporary file only for the `ssh-keygen -Y sign` call. If the secret is missing, the release fails |
 | Self-check | Same step: the job verifies its own signature against `release-signing.pub` (and a transition, if one is present) before publishing. A secret that does not match the published key stops the release, rather than shipping one no client would install |
-| Attestation | Same job, `actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8` (v4.2.2), with `subject-checksums` over every file plus `SHA256SUMS` and its `.sig`. The job has `id-token: write` and `attestations: write`, and no other job does |
-| Verification | `ragon update` (`ragon-rs/src/update.rs`, `release_signature.rs`) `install.sh` and `install.ps1`, which runs Windows 11's own `ssh-keygen.exe` (`-Y verify`) with the same keys, namespaces and branches; its input is the file's handle (`Start-Process -RedirectStandardInput`), since that `ssh-keygen` never sees the end of a pipe |
+| Attestation | Same job, `actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8` (v4.2.2), with `subject-checksums` over every file plus `SHA256SUMS`, its digest and both `.sig` files. The job has `id-token: write` and `attestations: write`, and no other job does |
+| Verification | `ragon update` (`ragon-rs/src/update.rs`, `release_signature.rs`) `install.sh` and `install.ps1`, which runs Windows 11's own `ssh-keygen.exe` (`-Y verify`) with the same keys, namespaces and branches; its input is the file's handle (`Start-Process -RedirectStandardInput`), since that `ssh-keygen` never sees the end of a pipe. It checks the digest of `SHA256SUMS` where the release has one (§3) |
 
 The current key:
 
@@ -192,5 +208,11 @@ is missing, the release job fails before publishing.
   - `update::tests`: signed sums tie the target sums, a swapped target sums file is refused,
     another key is refused, rotation works, and an unsigned latest release is refused whatever its
     tag.
+- `tests/test_install_ps1_signature.py` runs install.ps1's own check in each PowerShell of the computer
+  (`tests/windows/test-signature.tests.ps1`): a list over 8192 bytes with a signed digest passes; a
+  changed list, a digest of another list, a digest signed by another key or for another purpose, and
+  one without its signature are refused; a release without the digest passes up to 8192 bytes and is
+  refused above; an `ssh-keygen` that never answers is ended. On Linux a stand-in hangs as the
+  `ssh-keygen` of Windows does.
 - actionlint was not run: it is not installed here and nothing was installed for this. The
   workflow was checked as YAML and its `run:` blocks with `bash -n`.

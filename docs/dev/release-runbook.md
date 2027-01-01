@@ -37,7 +37,7 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
   repository variable `RELEASE_ASSET_PLAN` is `off`, `shadow` (a warning; also when unset) or `live`.
 - `scripts/release_asset_check.py` passes on the draft: every asset of the previous release has its
   counterpart, every node engine is there and `SHA256SUMS` covers every file, a program
-  through its target's list. `SHA256SUMS` stays at or below 8192 bytes: signed installs on Windows hang above it.
+  through its target's list. `SHA256SUMS` stays at or below 8192 bytes: the Windows installers of 0.9.12 and before hang above it.
 - The Windows pin lists `ragon-advisor-packed.exe` and every DLL it loads beside `ragon-serve.exe`, all from
   one build of the pinned engine commit and staged in the pin's `input_dir`. Without that program no Windows
   node can set the Advisor up, so the job `engine` fails. Only a dry run (a `-dev.` version) that still
