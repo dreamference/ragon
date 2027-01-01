@@ -158,6 +158,7 @@ def test_a_server_that_windows_does_not_end_is_named_and_stays_on_record(tmp_pat
 
 def test_a_node_that_is_not_a_seeded_one_is_stopped_and_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("RAGON_ASK_MODEL_URL", "fixture-model")
     _assert_unseeded_node_refused(arguments(tmp_path, "attic"), tmp_path)
 
 
@@ -176,7 +177,7 @@ def _assert_unseeded_node_refused(argv, tmp_path):
 
 def test_a_login_disconnect_includes_the_fixture_server_log(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("DREAMFERENCE_VLLM_HOST", raising=False)
+    monkeypatch.setenv("RAGON_ASK_MODEL_URL", "fixture-model")
     argv = arguments(tmp_path, "attic", disconnect_at_login=True)
     with pytest.raises(http.client.RemoteDisconnected) as disconnected:
         _assert_unseeded_node_refused(argv, tmp_path)
