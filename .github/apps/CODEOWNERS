@@ -3993,7 +3993,6 @@
 /runs/7218.sh @dreamference/desktop
 /runs/7210.sh @dreamference/quality
 /runs/6541.sh @dreamference/quality
-/runs/5567.sh @dreamference/quality
 /ragon-docs-rs/src/extract/sheets_ods.rs             @dreamference/local-index
 /ragon-docs-rs/src/extract/sheets_xls.rs             @dreamference/local-index
 /runs/5779.sh                                      @dreamference/local-index
