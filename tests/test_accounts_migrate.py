@@ -94,7 +94,6 @@ def _search_container(monkeypatch):
     monkeypatch.setattr(searxng_sidecar, "subprocess", SimpleNamespace(run=inspect))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4726: a missing Docker client fails the port settings")
 def test_primary_self_and_pin():
     assert AccountsMigrate.run_primary(_args(primary_self=True)) == 0
     assert NodeSettings.auth_primary() and NodeSettings.pinned_primary() is None

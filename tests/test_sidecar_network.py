@@ -242,7 +242,6 @@ def test_a_container_docker_cannot_inspect_has_no_other_networks_and_no_publishe
     assert SearxngSidecar.published_address() == ""
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4726: a missing Docker client is not handled")
 def test_a_machine_without_a_docker_client_publishes_no_search(monkeypatch):
     def missing(argv, **_kwargs):
         raise FileNotFoundError(2, "No such file or directory", argv[0])

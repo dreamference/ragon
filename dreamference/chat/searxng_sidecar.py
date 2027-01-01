@@ -239,21 +239,24 @@ class SearxngSidecar:
 
         Returns:
             str: The host address the existing container publishes its port on (`127.0.0.1`,
-            `0.0.0.0`), or "" when there is no container or no published port.
+            `0.0.0.0`), or "" when there is no Docker client, no container or no published port.
         """
-        result = subprocess.run(
-            [
-                "docker",
-                "inspect",
-                SEARXNG_CONTAINER_NAME,
-                "--format",
-                "{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{.HostIp}} {{end}}{{end}}",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                [
+                    "docker",
+                    "inspect",
+                    SEARXNG_CONTAINER_NAME,
+                    "--format",
+                    "{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{.HostIp}} {{end}}{{end}}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except FileNotFoundError:
+            return ""  # no Docker client: this machine has no search container
         if result.returncode != 0:
             return ""
         addresses = result.stdout.split()
