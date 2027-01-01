@@ -187,4 +187,39 @@ mod tests {
         assert_eq!(forced.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         require_unforced(&link, |_| false).unwrap();
     }
+
+    #[test]
+    #[ignore = "bug #5393"]
+    fn a_script_is_refused_when_any_known_browser_has_a_forced_profile_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let contents = root.path().join("wrapper.app/Contents");
+        fs::create_dir_all(contents.join("MacOS")).unwrap();
+        fs::write(
+            contents.join("Info.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>org.example.wrapper</string></dict></plist>\n",
+        )
+        .unwrap();
+        let bundled = contents.join("MacOS/wrapper");
+        let bare = root.path().join("wrapper.sh");
+        for script in [&bundled, &bare] {
+            fs::write(script, "#!/bin/sh\nexec /the/browser \"$@\"\n").unwrap();
+            for forced in [
+                "com.google.Chrome",
+                "com.google.chrome.for.testing",
+                "org.chromium.Chromium",
+                "com.brave.Browser",
+                "com.brave.Browser.beta",
+                "com.brave.Browser.nightly",
+                "com.microsoft.Edge",
+                "com.vivaldi.Vivaldi",
+            ] {
+                let error = require_unforced(script, |domain| domain == forced).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                for part in ["UserDataDir", forced, "RAGON_BROWSER_EXECUTABLE"] {
+                    assert!(error.to_string().contains(part), "{error}");
+                }
+            }
+            require_unforced(script, |_| false).unwrap();
+        }
+    }
 }
