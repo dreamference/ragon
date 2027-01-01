@@ -1,15 +1,23 @@
 # End-to-end tests of the Messengers surface: the bridge crates against the real `ragon web` server
 # and the real accounts service (not a stand-in that always answers). Gated by RAGON_E2E_MESSENGERS=1,
-# so the plain `cargo test` of the release build skips them. Runs on every pull request that touches
-# the bridges or the web server, and is called by the release check (`workflow_call`).
+# so the plain `cargo test` of the release build skips them. Runs on every pull request and every
+# push to main (a landing is a fast-forward) that touches the bridges or what their answers go
+# through, and is called by the release check (`workflow_call`).
 name: Messengers e2e
 
 on:
   pull_request:
     paths:
-      - "ragon-rs/chat/**"
-      - "ragon-rs/signal/**"
-      - "ragon-rs/web/**"
+      - "ragon-rs/**"
+      - "codex-patches/**"
+      - "dreamference/accounts/**"
+      - ".github/workflows/messengers-e2e.yml"
+  # The same list as above, which a test compares.
+  push:
+    branches: [main]
+    paths:
+      - "ragon-rs/**"
+      - "codex-patches/**"
       - "dreamference/accounts/**"
       - ".github/workflows/messengers-e2e.yml"
   workflow_call:
@@ -70,4 +78,14 @@ jobs:
         env:
           RAGON_E2E_MESSENGERS: "1"
           RAGON_REPO_ROOT: ${{ github.workspace }}
-        run: cargo test -p ragon-chat --test real_web --test real_signal --test real_wechat --test real_kakao --test real_telegram_app -- --test-threads 1
+          # A test that would skip fails instead.
+          RAGON_RELEASE_GATE: "1"
+        # Each target with the number of its tests (a test compares them with the sources).
+        run: |
+          set -o pipefail
+          for target in real_web:4 real_signal:2 real_wechat:1 real_kakao:1 real_telegram_app:1; do
+            name="${target%:*}" log="$RUNNER_TEMP/${target%:*}.log"
+            cargo test -p ragon-chat --test "$name" -- --test-threads 1 2>&1 | tee "$log"
+            grep -q "^test result: ok\. ${target#*:} passed; 0 failed; 0 ignored;" "$log" \
+              || { echo "::error::$name did not pass all of its ${target#*:} tests"; exit 1; }
+          done
