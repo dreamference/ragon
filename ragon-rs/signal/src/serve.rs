@@ -466,31 +466,50 @@ impl RoleCheck<'_> {
     }
 
     /// On a secondary the sentence that names the primary, else `None`; an error while it is not known.
-    async fn refusal(&self, config: &Config, credential: &str) -> Result<Option<String>, String> {
+    async fn refusal(&self, config: &Config, credentials: &[String]) -> Result<Option<String>, String> {
         let name = config.instance.as_deref().filter(|name| *name != crate::unit::DEFAULT_INSTANCE);
         let command = format!("ragon signal setup{}", name.map(|name| format!(" --name {name}")).unwrap_or_default());
-        if let Some(refusal) = self.homes.iter().find_map(|home| ragon_node_locator::bridge_refusal(Some(home), None, &command, &|_| None)) {
+        let told = told_role(config.port, credentials).await;
+        // Only `ragon web` looks for the primary's advertised name, also for a role read from a home.
+        let name = |primary: &str| match &told {
+            Ok(agent::NodeRole::Secondary { id, name }) if ragon_node_locator::short_node_id(id) == ragon_node_locator::short_node_id(primary) => name.clone(),
+            _ => None,
+        };
+        if let Some(refusal) = self.homes.iter().find_map(|home| ragon_node_locator::bridge_refusal(Some(home), None, &command, &name)) {
             return Ok(Some(refusal));
         }
-        Ok(match agent::node_role(config.port, credential).await? {
+        Ok(match told? {
             agent::NodeRole::Here => None,
-            agent::NodeRole::Secondary(primary) => {
-                Some(format!("Phone bridges run only on the primary node, {}; run `{command}` there.", ragon_node_locator::short_node_id(&primary)))
+            agent::NodeRole::Secondary { id, name } => {
+                let name = name.as_deref().and_then(ragon_node_locator::clean_display_node_name).unwrap_or_else(|| ragon_node_locator::short_node_id(&id));
+                Some(format!("Phone bridges run only on the primary node, {name}; run `{command}` there."))
             }
         })
     }
 
-    /// Returns once phone bridges run on this node. Until then it stays up, without a connection to
-    /// Signal, and says why in the status: an exit would only have the unit start it again.
-    async fn wait(&self, state_dir: &Path, runtime_dir: Option<&Path>, readiness: Option<&tokio::sync::watch::Sender<crate::sidecar::Phase>>) -> Result<(), Stop> {
+    /// Returns once the node of a running bridge is a secondary. No answer says nothing of the role.
+    async fn paired(&self, state_dir: &Path, config: &Config) {
+        loop {
+            tokio::time::sleep(self.every).await;
+            if let Ok(Some(_)) = self.refusal(config, &role_credentials(state_dir)).await {
+                return;
+            }
+        }
+    }
+
+    /// Returns once phone bridges run on this node, with the port of the `ragon web` that was asked.
+    /// Until then it stays up, without a connection to Signal, and says why in the status: an exit
+    /// would only have the unit start it again.
+    async fn wait(&self, state_dir: &Path, runtime_dir: Option<&Path>, readiness: Option<&tokio::sync::watch::Sender<crate::sidecar::Phase>>) -> Result<u16, Stop> {
         let mut told = String::new();
         loop {
             let config = Config::load(state_dir)?;
-            let credential = state::load_binding(state_dir).map(|binding| binding.credential()).or_else(|| state::load_cookie(state_dir)).unwrap_or_default();
-            let (line, phase, again) = match self.refusal(&config, &credential).await {
-                Ok(None) => return Ok(()),
-                Ok(Some(refusal)) => (refusal, crate::sidecar::Phase::Secondary, self.every),
-                Err(why) => (format!("{why}; the bridge starts once it does"), crate::sidecar::Phase::Starting, ROLE_AGAIN),
+            let credentials = role_credentials(state_dir);
+            let (line, again) = match self.refusal(&config, &credentials).await {
+                Ok(None) => return Ok(config.port),
+                Ok(Some(refusal)) => (refusal, self.every),
+                Err(_) if credentials.is_empty() => return Err(NOT_PAIRED.to_string().into()),
+                Err(why) => (format!("{why}; the bridge starts once it does"), ROLE_AGAIN),
             };
             if line != told {
                 eprintln!("ragon-signal: {line}");
@@ -510,7 +529,7 @@ impl RoleCheck<'_> {
                 let _ = state::write_status(runtime, &status);
             }
             if let Some(readiness) = readiness {
-                readiness.send_replace(phase);
+                readiness.send_replace(crate::sidecar::Phase::Waiting(line.clone()));
             }
             told = line;
             tokio::time::sleep(again).await;
@@ -518,12 +537,30 @@ impl RoleCheck<'_> {
     }
 }
 
+/// What `ragon web` may be asked the role with: the binding key, and the device cookie that
+/// [`Daemon::connect`] falls back to when that key is refused.
+fn role_credentials(state_dir: &Path) -> Vec<String> {
+    state::load_binding(state_dir).map(|binding| binding.credential()).into_iter().chain(state::load_cookie(state_dir)).collect()
+}
+
+/// The role as `ragon web` tells it, asked without a credential too: a secondary needs none.
+async fn told_role(port: u16, credentials: &[String]) -> Result<agent::NodeRole, String> {
+    let first = agent::node_role(port, credentials.first().map_or("", String::as_str)).await;
+    match (&first, credentials.get(1)) {
+        (Err(why), Some(cookie)) if why.contains("401") => agent::node_role(port, cookie).await,
+        _ => first,
+    }
+}
+
 /// Why [`run_bridge`] ended without an error.
 enum Ended {
     Stopped,
-    /// The node was paired with a primary while the bridge ran.
-    Secondary,
+    /// The role is to be asked again: the node was paired with a primary while the bridge ran, or
+    /// another `ragon web` was set than the one that told the role.
+    AskRole,
 }
+
+const NOT_PAIRED: &str = "the bridge is not paired with `ragon web` (run `ragon signal setup`)";
 
 pub(crate) async fn serve_inner(
     state_dir: &Path,
@@ -531,11 +568,11 @@ pub(crate) async fn serve_inner(
     readiness: Option<&tokio::sync::watch::Sender<crate::sidecar::Phase>>,
     role: RoleCheck<'_>,
 ) -> Result<(), Stop> {
-    role.wait(state_dir, runtime_dir, readiness).await?;
-    while let Ended::Secondary = run_bridge(state_dir, runtime_dir, readiness, &role).await? {
+    let mut asked = role.wait(state_dir, runtime_dir, readiness).await?;
+    while let Ended::AskRole = run_bridge(state_dir, runtime_dir, readiness, &role, asked).await? {
         let stopping = stop_request()?;
         tokio::select! {
-            waited = role.wait(state_dir, runtime_dir, readiness) => waited?,
+            waited = role.wait(state_dir, runtime_dir, readiness) => asked = waited?,
             () = stopping => return Ok(()),
         }
     }
@@ -571,8 +608,12 @@ async fn run_bridge(
     runtime_dir: Option<&Path>,
     readiness: Option<&tokio::sync::watch::Sender<crate::sidecar::Phase>>,
     role: &RoleCheck<'_>,
+    asked: u16,
 ) -> Result<Ended, Stop> {
     let (config, port_revision) = Config::load_with_port_revision(state_dir)?;
+    if config.port != asked {
+        return Ok(Ended::AskRole);
+    }
     // The account binding wins (AUTH §14.1); the device cookie stays as the fallback until the
     // migration has seen the binding answer and revoked the old device.
     let (cookie, fallback_cookie, binding_generation) = match state::load_binding_with_revision(state_dir) {
@@ -580,11 +621,12 @@ async fn run_bridge(
             let generation = state::binding_generation(&config, port_revision.as_deref(), &binding, revision.as_deref());
             (binding.credential(), state::load_cookie(state_dir), Some(generation))
         }
-        None => (state::load_cookie(state_dir).ok_or_else(|| "the bridge is not paired with `ragon web` (run `ragon signal setup`)".to_string())?, None, None),
+        None => (state::load_cookie(state_dir).ok_or_else(|| NOT_PAIRED.to_string())?, None, None),
     };
     let conversation = open_conversation(state_dir, config.port, &cookie).await?;
     let conversation_out = conversation_writer(config.port, &cookie);
     let launch = Launch::for_config(&config, state_dir);
+    let role_config = config.clone();
     // Linked: a message of a group the owner has not allowed is discarded in the reader, so a busy
     // account's chatter cannot fill the queue ahead of the owner's own messages. A dedicated
     // bridge keeps counting group messages as ignored (the 0.9.10 path), so it filters none.
@@ -607,8 +649,9 @@ async fn run_bridge(
     let mut airgap = tokio::time::interval(AIRGAP_EVERY);
     let mut node_pairs = tokio::time::interval(Duration::from_secs(30));
     node_pairs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut role_check = tokio::time::interval_at(tokio::time::Instant::now() + role.every, role.every);
-    role_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Beside the other work, so that a `ragon web` that does not answer holds up none of it.
+    let paired = role.paired(state_dir, &role_config);
+    tokio::pin!(paired);
     let stopping = stop_request()?;
     tokio::pin!(stopping);
     if let Some(readiness) = readiness {
@@ -672,12 +715,9 @@ async fn run_bridge(
             }
             _ = airgap.tick() => daemon.poll_airgap().await,
             _ = node_pairs.tick() => daemon.push_node_pairs().await,
-            _ = role_check.tick() => {
-                // No answer says nothing of the role: a running bridge goes on.
-                if let Ok(Some(_)) = role.refusal(&daemon.config, &daemon.cookie).await {
-                    daemon.end().await;
-                    return Ok(Ended::Secondary);
-                }
+            () = &mut paired => {
+                daemon.end().await;
+                return Ok(Ended::AskRole);
             }
             _ = &mut stopping => {
                 daemon.end().await;

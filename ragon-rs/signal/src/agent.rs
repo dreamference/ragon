@@ -568,22 +568,32 @@ pub async fn chat_settings(port: u16, cookie: &str) -> Result<ChatSettings, Stri
 /// This node's place in the installation, as `ragon web` reads it (`/api/node/role`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum NodeRole {
-    /// A single node or the primary: phone bridges run here. Also a `ragon web` that gives no role.
+    /// A single node or the primary: phone bridges run here.
     Here,
-    /// Paired with this primary (its short id).
-    Secondary(String),
+    /// Paired with this primary: its short id, and its advertised name when it was found.
+    Secondary { id: String, name: Option<String> },
 }
 
-/// Asks for [`NodeRole`]; an error when `ragon web` does not answer, which says nothing of the role.
+/// How long `ragon web` may take to tell the role; it looks up to 3 s for the primary's name.
+const ROLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Asks for [`NodeRole`]. Every answer without a role is an error, for it says nothing of the role: a
+/// `ragon web` from before this route sends a paired node's bridge to the primary or refuses it.
 pub async fn node_role(port: u16, cookie: &str) -> Result<NodeRole, String> {
     let auth = credential_line(cookie);
     let request = format!("GET /api/node/role HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n");
-    let (status, _, body) = http_limited(port, request.as_bytes(), 64 * 1024).await?;
-    let value: Value = serde_json::from_slice(&body).unwrap_or_default();
-    if status == 200 && value["role"] == "secondary" {
-        return Ok(NodeRole::Secondary(value["primary_id"].as_str().unwrap_or_default().to_string()));
+    let (status, _, body) = tokio::time::timeout(ROLE_DEADLINE, http_limited(port, request.as_bytes(), 64 * 1024))
+        .await
+        .map_err(|_| format!("ragon web did not report the node's role within {} s", ROLE_DEADLINE.as_secs()))??;
+    let value: Value = if status == 200 { serde_json::from_slice(&body).unwrap_or_default() } else { Value::Null };
+    match value["role"].as_str() {
+        Some("single" | "primary") => Ok(NodeRole::Here),
+        Some("secondary") => Ok(NodeRole::Secondary {
+            id: value["primary_id"].as_str().unwrap_or_default().to_string(),
+            name: value["primary_name"].as_str().map(str::to_string),
+        }),
+        _ => Err(format!("ragon web did not report the node's role (HTTP {status})")),
     }
-    Ok(NodeRole::Here)
 }
 
 /// The user-level air-gap level, as `ragon web` resolves it (`/api/airgapped`): true for `on`.

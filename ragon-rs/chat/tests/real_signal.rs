@@ -126,33 +126,22 @@ async fn a_made_up_binding_key_gets_the_owner_no_turn() {
     let mut fx = fixture("signal-forged", "alice").await;
     let (log, daemon) = start_bridge(&fx, "sk-ragon-not-a-key");
     let status_path = fx.dir.join("signal/run/status.json");
-    let delivered_path = fx.dir.join("signal/delivered-ms");
-    // Wait for signal-cli to deliver the owner's envelope and for the live daemon to report
-    // the binding's socket rejection. This fixture has no device cookie to fall back to.
+    // A refused key is told no role either, so the bridge opens no connection to Signal. This
+    // fixture has no device cookie to fall back to.
     let wait_for_refusal = async {
         loop {
-            if let Ok(delivered) = std::fs::read_to_string(&delivered_path)
-                && let Ok(delivered_ms) = delivered.parse::<u64>()
-                && let Ok(status) = std::fs::read_to_string(&status_path)
+            if let Ok(status) = std::fs::read_to_string(&status_path)
+                && let Ok(status) = serde_json::from_str::<Value>(&status)
+                && status["lastError"].as_str().is_some_and(|error| error.starts_with("ragon web did not report the node's role (HTTP 401)"))
             {
-                let status: Value = serde_json::from_str(&status).unwrap();
-                let refused = status["lastError"]
-                    .as_str()
-                    .is_some_and(|error| error.starts_with("ragon web refused the bridge: HTTP error: 401"));
-                if refused && status["credential"] == "binding"
-                    && status["updatedMs"].as_u64().is_some_and(|updated| updated >= delivered_ms)
-                {
-                    return status;
-                }
+                return status;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    let status = tokio::time::timeout(Duration::from_secs(12), wait_for_refusal)
-        .await
-        .expect("signal-cli must deliver the owner's message and the live daemon must report the binding's socket 401");
-    assert_eq!(status["running"], true);
-    assert_eq!(status["webConnected"], false);
+    let status = tokio::time::timeout(Duration::from_secs(12), wait_for_refusal).await.expect("the live daemon must report the refusal of its key");
+    assert_eq!(status["running"], false);
+    assert!(!fx.dir.join("signal/delivered-ms").exists(), "signal-cli was started");
     let heard = tokio::time::timeout(Duration::from_secs(2), fx.frames.recv()).await;
     assert!(heard.is_err(), "the app-server heard {:?} from a bridge with a made-up key", heard.ok().flatten().map(|(f, _)| f["method"].clone()));
     assert!(!daemon.is_finished(), "the bridge daemon exited after the binding refusal: {:?}", daemon.await);

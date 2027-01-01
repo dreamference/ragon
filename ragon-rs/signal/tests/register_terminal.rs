@@ -417,8 +417,9 @@ fn a_half_setup_that_holds_a_binding_is_kept() {
     assert!(!done.called(&["sudo", "rm"]), "{}", done.output);
 }
 
-/// A `ragon web` that knows only that the air gap is off: a bridge leaves every message unread until
-/// it has that answer. Returns its port.
+/// A `ragon web` that knows only that the air gap is off and that its node is a single one: a bridge
+/// leaves every message unread until it has the first answer, and does not connect before the second.
+/// Returns its port.
 fn ragon_web() -> u16 {
     let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = web.local_addr().unwrap().port();
@@ -426,7 +427,11 @@ fn ragon_web() -> u16 {
         for mut stream in web.incoming().flatten() {
             let mut request = [0u8; 4096];
             let read = stream.read(&mut request).unwrap_or(0);
-            let (status, body) = if request[..read].starts_with(b"GET /api/airgapped") { ("200 OK", AIRGAP_OFF) } else { ("404 Not Found", "{}") };
+            let (status, body) = match &request[..read] {
+                asked if asked.starts_with(b"GET /api/airgapped") => ("200 OK", AIRGAP_OFF),
+                asked if asked.starts_with(b"GET /api/node/role") => ("200 OK", r#"{"role":"single"}"#),
+                _ => ("404 Not Found", "{}"),
+            };
             let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
     });

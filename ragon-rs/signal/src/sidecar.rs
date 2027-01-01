@@ -10,28 +10,29 @@ use tokio::sync::watch;
 
 use crate::serve::{RoleCheck, Stop, serve_inner};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Phase {
     AwaitingSetup,
     Starting,
     Running,
-    /// Paired with a primary: the bridge waits without a connection.
-    Secondary,
+    /// The bridge waits without a connection, for this reason: its node is paired with a primary, or
+    /// its role is not known yet. Healthy, for a restart would change neither.
+    Waiting(String),
 }
 
 async fn health(State(phase): State<watch::Receiver<Phase>>) -> StatusCode {
     match *phase.borrow() {
         Phase::Starting => StatusCode::SERVICE_UNAVAILABLE,
-        Phase::AwaitingSetup | Phase::Running | Phase::Secondary => StatusCode::OK,
+        Phase::AwaitingSetup | Phase::Running | Phase::Waiting(_) => StatusCode::OK,
     }
 }
 
 async fn status(State(phase): State<watch::Receiver<Phase>>) -> Json<Value> {
-    let detail = match *phase.borrow() {
-        Phase::AwaitingSetup => "awaiting setup",
-        Phase::Starting => "starting",
-        Phase::Running => "running",
-        Phase::Secondary => "off (secondary node)",
+    let detail = match &*phase.borrow() {
+        Phase::AwaitingSetup => "awaiting setup".to_string(),
+        Phase::Starting => "starting".to_string(),
+        Phase::Running => "running".to_string(),
+        Phase::Waiting(why) => why.clone(),
     };
     Json(json!({ "detail": detail }))
 }
@@ -173,7 +174,7 @@ mod tests {
             (Phase::AwaitingSetup, StatusCode::OK, "awaiting setup"),
             (Phase::Starting, StatusCode::SERVICE_UNAVAILABLE, "starting"),
             (Phase::Running, StatusCode::OK, "running"),
-            (Phase::Secondary, StatusCode::OK, "off (secondary node)"),
+            (Phase::Waiting("why it waits".to_string()), StatusCode::OK, "why it waits"),
         ] {
             let (_tx, rx) = watch::channel(phase);
             assert_eq!(health(State(rx.clone())).await, code, "{detail}");
