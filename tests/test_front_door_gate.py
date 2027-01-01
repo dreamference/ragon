@@ -1968,6 +1968,66 @@ def test_a_count_retries_an_invalid_response_from_the_sessions_node(messages, re
     assert answered_by(front, session) == home
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5895: the local send misses a hold during connect")
+@pytest.mark.parametrize("placed", [False, True], ids=["fallback", "front-door"])
+def test_a_hold_starting_during_the_own_tokenizer_connection_blocks_the_send(
+    chatting, monkeypatch, placed
+):
+    front, *peers = chatting
+    if placed:
+        listed(front, peers[0])
+    asked = []
+    for peer in peers:
+        tokenizes(peer, 404, b"{}", asked)
+    tokenizes(front, 200, b'{"count":23}')
+    hold_file = front.folder / "maintenance.json"
+    hold_text = json.dumps({"active": True, "message": "Tokenizer maintenance."})
+    gate_command = with_accounts
+
+    def start_with_hold(folder, port):
+        return f"""
+import asyncio
+import sys
+from contextvars import ContextVar
+from pathlib import Path
+sys.path.insert(0, {str(folder)!r})
+from model_gate_adapters import ModelGateAdapters
+
+counting = ContextVar("counting", default=False)
+engine_call = ModelGateAdapters.engine_call
+async def track_count(self, method, path, payload, **kwargs):
+    token = counting.set(path == "/tokenize" and bool(payload))
+    try:
+        return await engine_call(self, method, path, payload, **kwargs)
+    finally:
+        counting.reset(token)
+ModelGateAdapters.engine_call = track_count
+
+open_connection = asyncio.open_connection
+async def open_with_hold(host, port, **kwargs):
+    connection = await open_connection(host, port, **kwargs)
+    target = "ssl" in kwargs if {placed!r} else counting.get()
+    if port == {front.engine.port} and target:
+        Path({str(hold_file)!r}).write_text({hold_text!r})
+    return connection
+asyncio.open_connection = open_with_hold
+""" + gate_command(folder, port)
+
+    monkeypatch.setattr(sys.modules[__name__], "with_accounts", start_with_hold)
+    start_all(*chatting)
+    if not placed:
+        front.until(lambda: both_ready(front))
+    code, response = count(front)
+
+    assert len(asked) == (1 if placed else 2)
+    assert hold_file.exists(), "the hold began while the own engine connection was pending"
+    assert (code, response.get("error")) == (
+        529,
+        {"type": "overloaded_error", "message": "Tokenizer maintenance."},
+    )
+    assert all(json.loads(body) == {} for body in front.engine.bodies)
+
+
 def test_a_primary_that_cannot_count_asks_its_nodes(messages):
     front, *peers = messages
     tokenizes(front, 404, b"{}")
