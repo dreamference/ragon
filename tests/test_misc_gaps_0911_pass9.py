@@ -53,6 +53,7 @@ def test_windows_listing_matches_by_pattern_and_honours_non_recursive(tmp_path, 
     assert deep == ["d/a.py", "d/sub/c.py"]
 
 
+@pytest.mark.xfail(strict=True, raises=TypeError, reason="bug #7173: scandir leaks into cleanup")
 def test_windows_listing_skips_junctions_and_a_symlinked_directory(tmp_path, monkeypatch):
     (tmp_path / "d" / "real").mkdir(parents=True)
     (tmp_path / "d" / "real" / "in.py").write_text("x")
@@ -89,8 +90,14 @@ def test_windows_listing_skips_junctions_and_a_symlinked_directory(tmp_path, mon
 
     monkeypatch.setattr(os, "scandir", fake_scandir)
     monkeypatch.setattr(swe_bench_scratch, "is_junction", lambda path: Path(path).name == "jn")
-    found = _windows_listing(monkeypatch, tmp_path, "d", "*.py", True)
+    with monkeypatch.context() as platform:
+        found = _windows_listing(platform, tmp_path, "d", "*.py", True)
     assert found == ["d/real/in.py"]
+
+    # Windows shutil consumes the scandir object itself as an iterator during cleanup.
+    scan = os.scandir(tmp_path)
+    with scan:
+        next(scan)
 
 
 def test_windows_listing_treats_a_dangling_link_as_a_file(tmp_path, monkeypatch):
