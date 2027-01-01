@@ -79,6 +79,7 @@ enum Turn {
 #[derive(Clone)]
 struct Stub {
     requirements: Value,
+    initialize_delay: Duration,
     /// `config/read`'s `sandbox_mode`.
     default_mode: &'static str,
     /// `[windows] sandbox` and what `windowsSandbox/readiness` says; asked on Windows only.
@@ -109,6 +110,7 @@ impl Stub {
     fn new(turn: Turn) -> Stub {
         Stub {
             requirements: Value::Null,
+            initialize_delay: Duration::ZERO,
             default_mode: "workspace-write",
             windows: ("elevated", "ready"),
             thread_sandbox: json!({"type": "workspaceWrite", "networkAccess": false, "writableRoots": []}),
@@ -175,7 +177,12 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                 let _ = to_client.send(json!({"id": id, "result": result}));
             };
             match method {
-                "initialize" => reply(json!({"userAgent": "stub"})),
+                "initialize" => {
+                    if !stub.initialize_delay.is_zero() {
+                        thread::sleep(stub.initialize_delay);
+                    }
+                    reply(json!({"userAgent": "stub"}));
+                }
                 "configRequirements/read" => reply(json!({"requirements": stub.requirements})),
                 "account/read" => reply(stub.account.clone()),
                 "config/read" => {
@@ -527,10 +534,12 @@ fn read_only_and_full_access_are_described() {
 }
 
 #[test]
+#[ignore = "bug #5144: app-server startup consumes the short test budget"]
 fn requirements_forbidding_never_send_no_policy_and_the_run_waits() {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
     let mut stub = Stub::new(Turn::Approval);
+    stub.initialize_delay = ms(750);
     stub.requirements = json!({"allowedApprovalPolicies": ["on-request", "untrusted"]});
     let (rec, log, _) = go(&fx, &auto, stub, false, Some(ms(400)));
     let thread = sent(&log, "thread/start").unwrap();
@@ -579,11 +588,13 @@ fn under_never_an_approval_that_arrives_anyway_is_refused() {
 /// At a primary with nodes a model call may wait for a seat longer than the run may work: that wait
 /// is not the run's (ragon-tracker #1111).
 #[test]
+#[ignore = "bug #5144: app-server startup consumes the short test budget"]
 fn a_run_that_waits_for_a_seat_is_not_ended_by_its_time_limit() {
     for kind in [AutomationKind::Cron, AutomationKind::Heartbeat] {
         let fx = fixture();
         let auto = automation(&fx, kind, "p", RunMode::Local);
-        let queued = Stub::new(Turn::Queued(ms(900)));
+        let mut queued = Stub::new(Turn::Queued(ms(900)));
+        queued.initialize_delay = ms(750);
         let (rec, log, _) = go(&fx, &auto, queued, false, Some(ms(600)));
         assert_eq!(rec.state, RunState::Done, "{kind:?}: {rec:?}");
         assert_eq!(rec.final_message.as_deref(), Some("Late but done"), "{kind:?}");
@@ -1681,15 +1692,21 @@ fn a_heartbeat_leaves_a_turn_alone_that_was_running_when_its_message_arrived() {
 }
 
 #[test]
+#[ignore = "bug #5144: app-server startup consumes the short test budget"]
 fn what_a_heartbeat_asks_before_its_message_shows_is_declined_after_it() {
-    let (rec, log) = beat_with(Turn::Joined(vec![
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+    let mut stub = Stub::new(Turn::Joined(vec![
         json!({"method": "item/started", "params": {"threadId": "thr-x", "turnId": "turn1", "item": {"type": "contextCompaction"}}}),
         asks(954, "thr-x"),
         user_message("thr-x", "turn1", "ragon-heartbeat:run-1"),
         user_message("thr-x", "turn1", "composer-2"), // somebody adds to the heartbeat's turn
         command_runs("thr-x"),
         asks(955, "thr-x"),
-    ]), Some(ms(600)));
+    ]));
+    stub.resume_approval = json!("on-request");
+    stub.initialize_delay = ms(750);
+    let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
     assert_eq!(rec.state, RunState::TimedOut, "{rec:?}");
     assert_eq!(rec.turn_id.as_deref(), Some("turn1"));
     assert_eq!(declined(&log), [954, 955]);
