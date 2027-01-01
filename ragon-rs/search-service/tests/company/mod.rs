@@ -77,10 +77,7 @@ impl Company {
         let mut names = DistinguishedName::new();
         for (kind, text) in [
             (DnType::CountryName, "US"),
-            (
-                DnType::OrganizationName,
-                "Internet Security Research Group",
-            ),
+            (DnType::OrganizationName, "Internet Security Research Group"),
             (DnType::CommonName, "ISRG Root X2"),
         ] {
             // The name must be the same byte for byte.
@@ -152,17 +149,16 @@ impl Company {
             .unwrap()
             .signed_by(&key, &self.authority)
             .unwrap();
-        let config = ServerConfig::builder_with_provider(
-            rustls::crypto::ring::default_provider().into(),
-        )
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![leaf.der().clone()],
-            PrivateKeyDer::try_from(key.serialize_der()).unwrap(),
-        )
-        .unwrap();
+        let config =
+            ServerConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![leaf.der().clone()],
+                    PrivateKeyDer::try_from(key.serialize_der()).unwrap(),
+                )
+                .unwrap();
         Arc::new(config)
     }
 }
