@@ -2933,11 +2933,15 @@ def test_a_standalone_rustc_works_without_a_rustup_home(tmp_path, monkeypatch):
 def _snapshots_that_tell_codex(workspace: Path) -> list[str]:
     """The TUI's expected screens that still name Codex in the approval's refusal."""
     workspace = Path(CodexBrandedBuilder._long_path(str(workspace)))
-    return [
-        str(snap.relative_to(workspace))
-        for snap in (workspace / "tui").rglob("*.snap")
-        if "tell Codex what to do" in snap.read_text(encoding="utf-8")
-    ]
+    matches = []
+    for directory, _, filenames in os.walk(workspace / "tui"):
+        for filename in filenames:
+            if not filename.endswith(".snap"):
+                continue
+            snapshot = Path(directory) / filename
+            if "tell Codex what to do" in snapshot.read_text(encoding="utf-8"):
+                matches.append(str(snapshot.relative_to(workspace)))
+    return matches
 
 
 @pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
@@ -3173,12 +3177,6 @@ fn main() {
     assert _snapshots_that_tell_codex(export / "codex-rs") == []
 
 
-@pytest.mark.xfail(
-    sys.version_info >= (3, 13) and sys.platform != "win32",
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6824: pathlib glob bypasses the simulated Windows path handling",
-)
 def test_the_snapshot_scan_reads_long_windows_paths(tmp_path, monkeypatch):
     workspace = tmp_path.resolve() / ("export-" + "x" * 170) / "codex-rs"
     old = _long_snapshot(workspace, "No, and tell Codex what to do differently", name="old")

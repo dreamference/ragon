@@ -83,6 +83,7 @@
 /runs/6919.sh @dreamference/quality
 /runs/6701.sh @dreamference/quality
 /runs/6700.sh @dreamference/nodes
+/runs/6824.sh @dreamference/quality
 /runs/5493.sh @dreamference/agent
 /runs/6029.sh                                   @dreamference/release
 /runs/6966.sh @dreamference/release
