@@ -1165,6 +1165,34 @@ def test_a_launch_refuses_while_the_half_still_loads(box):
     assert not launch_during_a_setup(box, refuses)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #5161: admission waits on the setup lock inside turn_off while setup stops services",
+)
+def test_a_launch_refuses_while_the_half_loads_after_a_slow_service_stop(box, monkeypatch):
+    """On a loaded host setup still stops services when admission first rechecks the state."""
+    units = box.units
+
+    def slow_systemctl(*arguments: str) -> subprocess.CompletedProcess:
+        if arguments[0] in ("disable", "stop"):
+            time.sleep(1.5)
+        return units(*arguments)
+
+    monkeypatch.setattr(ForgeService, "systemctl", slow_systemctl)
+    seen: list[threading.Thread] = []
+
+    def refuses(launch: threading.Thread) -> None:
+        seen.append(launch)
+        launch.join(10)
+        assert not launch.is_alive()
+
+    try:
+        assert not launch_during_a_setup(box, refuses)
+    finally:
+        for launch in seen:
+            launch.join(10)
+
+
 def test_a_server_goes_off_the_record_when_its_load_ends(waiting, monkeypatch):
     """Before that it does not answer, and to ask it then would keep it on record for good."""
     waiting.answers = False
