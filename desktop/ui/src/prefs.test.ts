@@ -283,6 +283,38 @@ describe("browser Workspace preferences of accounts (bug #5922)", () => {
     }
   });
 
+  it("does not let an IndexedDB open claim the old entry after timing out", async () => {
+    browser({ followUp: "queue" });
+    const opens: (() => void)[] = [];
+    vi.stubGlobal("indexedDB", fakeIndexedDb((open) => { opens.push(open); }));
+    vi.useFakeTimers();
+    try {
+      const stalled = prefs.claimOldPrefs("first-account");
+      await vi.advanceTimersByTimeAsync(3000);
+      await stalled;
+      opens.shift()!();
+      await vi.advanceTimersByTimeAsync(100);
+
+      const next = prefs.claimOldPrefs("second-account");
+      opens.shift()!();
+      await vi.advanceTimersByTimeAsync(100);
+      await next;
+      expect(["first-account", "second-account"].map((account) => readWebPrefs(account).followUp))
+        .toEqual(["steer", "queue"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("merges another tab's changes from the same account key (#6445)", async () => {
+    const storage = browser({ followUp: "queue" });
+    storage.setItem(`${STORAGE_KEY}.account.first-account`, JSON.stringify({ fontScale: 1.2 }));
+    storage.setItem(`${STORAGE_KEY}.account.second-account`, JSON.stringify({ fontScale: 1.4 }));
+    await savePrefs(DEFAULT_PREFS, { followUp: "queue" }, "first-account");
+    expect(readWebPrefs("first-account")).toMatchObject({ fontScale: 1.2, followUp: "queue" });
+    expect(readWebPrefs("second-account")).toMatchObject({ fontScale: 1.4, followUp: "steer" });
+  });
+
   it("does not hand an account what the browser saved since without one", async () => {
     browser();
     await savePrefs(DEFAULT_PREFS, { followUp: "queue" });

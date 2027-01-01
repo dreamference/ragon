@@ -4210,6 +4210,52 @@ describe("worktrees", { timeout: 1_200_000 }, () => {
       expect(JSON.parse(localStorage.getItem("ragon.prefs.browser")!).followUp).toBe("steer");
     });
 
+    it.each(["loads the migration", "keeps a local edit", "keeps a later account"])(
+      "%s when browser Workspace preferences migrate during an ordinary account refresh (bug #5922)",
+      async (outcome) => {
+        inBrowser = true;
+        let user = "first-account";
+        vi.stubGlobal("fetch", async (url: unknown) => (String(url).endsWith("/users/me")
+          ? new Response(JSON.stringify({ username: user, role: "user" })) : new Response("{}", { status: 404 })));
+        localStorage.setItem("ragon.account.token", "test-token");
+        const firstKey = "ragon.prefs.account.first-account";
+        const original = JSON.stringify({ followUp: "queue" });
+        localStorage.setItem(firstKey, original);
+        localStorage.setItem("ragon.prefs", original);
+        const followUp = await followUpSetting();
+        expect(followUp().value).toBe("queue");
+
+        const opens: (() => void)[] = [];
+        vi.stubGlobal("indexedDB", fakeIndexedDb((open) => { opens.push(open); }));
+        const refreshAs = async (account: string) => {
+          user = account;
+          await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: "unrelated-setting" })); });
+        };
+        await refreshAs("second-account");
+        expect(opens).toHaveLength(1);
+        expect(followUp().value).toBe("steer");
+        if (outcome === "keeps a local edit") {
+          await chooseFollowUp(followUp(), "queue");
+          await chooseFollowUp(followUp(), "steer");
+          expect(JSON.parse(localStorage.getItem("ragon.prefs.account.second-account")!).followUp).toBe("steer");
+          expect(localStorage.getItem(firstKey)).toBe(original);
+        } else if (outcome === "keeps a later account") {
+          await refreshAs("third-account");
+          expect(opens).toHaveLength(2);
+        }
+
+        await act(async () => { opens.shift()!(); });
+        await settle();
+        expect(followUp().value).toBe(outcome === "loads the migration" ? "queue" : "steer");
+        if (outcome === "keeps a later account") {
+          await act(async () => { opens.shift()!(); });
+          await settle();
+          expect(followUp().value).toBe("queue");
+          expect(localStorage.getItem("ragon.prefs.handed-over")).toBe("third-account");
+        }
+      },
+    );
+
     it("hands browser Workspace preferences from before accounts to the first account only (bug #5922)", async () => {
       inBrowser = true;
       vi.stubGlobal("indexedDB", fakeIndexedDb());

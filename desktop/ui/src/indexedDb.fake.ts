@@ -1,5 +1,5 @@
 /** The little of IndexedDB that prefs.ts uses, as one origin's pages share it: read-write transactions take turns. */
-export function fakeIndexedDb() {
+export function fakeIndexedDb(scheduleOpen = (open: () => void) => { setTimeout(open); }) {
   const data = new Map<string, unknown>();
   let turn: Promise<unknown> = Promise.resolve();
   let created = false;
@@ -33,7 +33,7 @@ export function fakeIndexedDb() {
   return {
     open() {
       const request: Request = {};
-      setTimeout(() => {
+      scheduleOpen(() => {
         request.result = database;
         if (!created) request.onupgradeneeded?.();
         request.onsuccess?.();
