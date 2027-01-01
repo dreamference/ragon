@@ -91,8 +91,22 @@ ID_REFERENCES: Final[tuple[str, ...]] = (
 UNSEEN_TAGS: Final[frozenset[str]] = frozenset({"title", "script", "style", "template", "noscript"})
 # Elements that have no content and no end tag.
 VOID_TAGS: Final[frozenset[str]] = frozenset(
-    ("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta")
-    + ("param", "source", "track", "wbr")
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
 )
 UNSEEN_ATTRS: Final[frozenset[str]] = frozenset({"hidden"})
 UNSEEN_STYLE: Final[re.Pattern[str]] = re.compile(r"display:none|visibility:hidden")
