@@ -4,7 +4,7 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { recordFlushes } from "./flush-record.testkit";
 import { gitEnv } from "./git";
 import { dismiss, enabled, interrupted, receive, send } from "./handoff";
@@ -37,14 +37,16 @@ const cleanup: string[] = [];
 const run = (cwd: string, ...args: string[]) => execFileSync("git", fixtureGitArgs(args), { cwd, encoding: "utf8", env: gitEnv() }).trim();
 const write = (dir: string, name: string, data: string | Buffer) => fs.writeFileSync(path.join(dir, name), data);
 
-afterEach(() => {
-  for (const root of cleanup.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+function cleanFixtures(roots: string[]) {
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
 
-function setup() {
+afterEach(() => cleanFixtures(cleanup));
+
+function setup(roots = cleanup) {
   // `native`: Windows may give the temporary folder by its short name (RUNNER~1), and the app names the long one.
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-handoff-test-")));
-  cleanup.push(root);
+  roots.push(root);
   const seed = path.join(root, "origin");
   fs.mkdirSync(seed);
   run(seed, "init", "-q", "-b", "main");
@@ -848,38 +850,45 @@ describe("cross-computer chat handoff", () => {
       "app/index.txt": "a file it changed in the index only",
     };
     const states = ["left", "changed", "deleted"].flatMap((index) => ["left", "changed", "deleted"].map((folder) => ({ index, folder })));
-    // bug #5206: nine real resume attempts share the timeout of one test.
-    it.fails.each([true, false].flatMap((pending) => Object.entries(FILES).map(([name, role]) => ({ pending, name, role }))))(
-      "loses no state of $role (pending changes: $pending)", async ({ pending, name }) => {
-        const { root, a, b, subA, file } = setup();
-        const source = appServer(root, "home-a", subA);
-        write(a, "app/gone.txt", "to be removed\n");
-        write(a, "app/index.txt", "same in the folder\n");
-        run(a, "add", ".");
-        run(a, "commit", "-qm", "Shared commit");
-        run(b, "pull", "-q", a, "main");
-        run(a, "switch", "-qc", "incoming");
-        run(a, "rm", "-q", "app/gone.txt");
-        write(a, "app/code.txt", "committed on the source\n");
-        write(a, "app/added.txt", "added on the source\n");
-        run(a, "add", ".");
-        run(a, "commit", "-qm", "Source commit");
-        if (pending) {
-          write(a, "app/code.txt", "staged on the source\n");
-          write(a, "app/index.txt", "staged on the source\n");
-          run(a, "add", ".");
-          write(a, "app/code.txt", "pending on the source\n");
+    describe.each([true, false].flatMap((pending) => Object.entries(FILES).map(([name, role]) => ({ pending, name, role }))))(
+      "loses no state of $role (pending changes: $pending)", ({ pending, name }) => {
+        const roots: string[] = [];
+        let fixture: ReturnType<typeof setup>;
+        afterAll(() => cleanFixtures(roots));
+        beforeAll(async () => {
+          fixture = setup(roots);
+          const { root, a, b, subA, file } = fixture;
+          const source = appServer(root, "home-a", subA);
+          write(a, "app/gone.txt", "to be removed\n");
           write(a, "app/index.txt", "same in the folder\n");
-          write(a, "app/new.txt", "untracked on the source\n");
-        }
-        await send(source.home, source.request, source.id(), subA, file);
+          run(a, "add", ".");
+          run(a, "commit", "-qm", "Shared commit");
+          run(b, "pull", "-q", a, "main");
+          run(a, "switch", "-qc", "incoming");
+          run(a, "rm", "-q", "app/gone.txt");
+          write(a, "app/code.txt", "committed on the source\n");
+          write(a, "app/added.txt", "added on the source\n");
+          run(a, "add", ".");
+          run(a, "commit", "-qm", "Source commit");
+          if (pending) {
+            write(a, "app/code.txt", "staged on the source\n");
+            write(a, "app/index.txt", "staged on the source\n");
+            run(a, "add", ".");
+            write(a, "app/code.txt", "pending on the source\n");
+            write(a, "app/index.txt", "same in the folder\n");
+            write(a, "app/new.txt", "untracked on the source\n");
+          }
+          await send(source.home, source.request, source.id(), subA, file);
+        }, 60_000);
 
-        let resumeRequests = 0;
-        for (const [number, { index, folder }] of states.entries()) {
-          const checkout = path.join(root, "copy-" + number);
+        // Each checkout has its own Vitest deadline, including the real receive and rollback.
+        it.each(states)("index $index, folder $folder", async ({ index, folder }) => {
+          const { root, b, file } = fixture;
+          const state = `${index}-${folder}`;
+          const checkout = path.join(root, "copy-" + state);
           fs.cpSync(b, checkout, { recursive: true });
           const at = path.join(checkout, name);
-          const destination = appServer(root, "home-" + number, path.join(checkout, "app"));
+          const destination = appServer(root, "home-" + state, path.join(checkout, "app"));
           const look = () => ({
             branch: run(checkout, "branch", "--show-current") + " " + run(checkout, "rev-parse", "HEAD"),
             index: Object.fromEntries(run(checkout, "ls-files", "-s").split("\n").map((line) => line.split("\t").reverse() as [string, string])) as Record<string, string | undefined>,
@@ -912,7 +921,7 @@ describe("cross-computer chat handoff", () => {
             left = look();
           }, failure === "timed out");
           const error = await receive(destination.home, destination.request, path.join(checkout, "app"), file).then(() => "", (reason: Error) => reason.message);
-          resumeRequests += destination.calls.filter((method) => method === "thread/resume").length;
+          expect(destination.calls.filter((method) => method === "thread/resume"), "Each resume attempt needs its own test timeout").toHaveLength(1);
           const after = look();
           const label = `index ${index}, folder ${folder}`;
           expect(imported.branch, label).not.toBe(before.branch);
@@ -928,9 +937,8 @@ describe("cross-computer chat handoff", () => {
               expect(after.folder[each], `${label}: ${each} in the folder`).toBe(left.folder[each] === imported.folder[each] ? before.folder[each] : left.folder[each]);
             }
           }
-        }
-        expect(resumeRequests, "Each resume attempt needs its own test timeout").toBe(1);
-      }, 60_000);
+        }, 60_000);
+      });
   });
 
   it("refuses both operations by default and with an explicit false switch", async () => {

@@ -1972,6 +1972,7 @@
 /desktop/electron/src/preview-preload.test.ts     @dreamference/desktop
 /desktop/electron/src/handoff.ts @dreamference/desktop
 /desktop/electron/src/handoff.test.ts @dreamference/desktop
+/runs/5206.sh @dreamference/desktop
 /runs/2285.sh @dreamference/desktop
 /desktop/electron/src/handoff.appserver.test.ts @dreamference/desktop
 /desktop/electron/src/test-git.ts @dreamference/desktop
