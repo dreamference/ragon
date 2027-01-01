@@ -326,11 +326,11 @@ stop() {
 
 admin() {
     job_env
-    local entry=$1 kind=accounts base rc=0
+    local entry=$1 kind=accounts base home=/tmp/primary rc=0
     case "$entry" in restart | cli | company) ;; local) kind=local ;; *) die "unknown Admin case $entry" ;; esac
     : "${RAGON_GATE_APP:?candidate packaged app}" "${RAGON_GATE_VERSION:?version under test}" "${PLAYWRIGHT_BROWSERS_PATH:?}"
     base=$STATE/admin-$entry
-    rm -rf "$base" && mkdir -p "$base"
+    rm -rf "$base" && mkdir -p "$base/primary"
     printf '127.0.0.1 localhost gatebox gatebox.local\n::1 localhost\n' >"$base/hosts"
     echo gatebox >"$base/hostname"
     cat /etc/ssl/certs/ca-certificates.crt >"$base/ca-bundle.crt"
@@ -339,14 +339,16 @@ admin() {
         --ro-bind /dev/null "$(readlink -f /var/run/docker.sock)" \
         --ro-bind "$base/hosts" "$(readlink -f /etc/hosts)" --ro-bind "$base/hostname" "$(readlink -f /etc/hostname)" \
         --bind "$base/ca-bundle.crt" /etc/ssl/certs/ca-certificates.crt \
-        bash "$SELF" admin-inside "$entry" "$kind" "$base" || rc=$?
+        --bind "$base/primary" "$home" \
+        bash "$SELF" admin-inside "$entry" "$kind" "$base" "$home" || rc=$?
     # the test's own report is the verdict: any other end, whatever its exit code, is a case that did not run
     python3 -I "$VERDICT" "$entry" "$rc" "$base/report.json"
 }
 
-# Inside the namespace: one primary with its own home, then the case. The test's report goes to BASE/report.json.
+# Inside the namespace: the short home keeps the door socket within Linux's path limit.
+# The test's report goes to BASE/report.json.
 admin_inside() {
-    local entry=$1 kind=$2 base=$3 home=$3/primary client=$3/client gate ca web up=0 log=$3/case.log rc=0
+    local entry=$1 kind=$2 base=$3 home=$4 client=$3/client gate ca web up=0 log=$3/case.log rc=0
     local python=$RUNNER_TEMP/venv/bin/python3
     job_env
     mkdir -p "$home/.ragon" "$home/.local/bin" "$client/.pki/nssdb" "$base/bin"

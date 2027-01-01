@@ -891,9 +891,6 @@ class AdminDoorPathTooLongError(AssertionError):
 
 
 @linux_only
-@pytest.mark.xfail(
-    strict=True, raises=AdminDoorPathTooLongError, reason="bug #6946: door path exceeds SUN_LEN"
-)
 def test_admin_primary_home_fits_the_door_socket(tmp_path: Path) -> None:
     from dreamference.node.cluster_door import WEB_SOCKET
 
