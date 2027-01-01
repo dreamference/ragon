@@ -605,7 +605,6 @@ def test_interrupted_rollback_puts_former_data_back_before_start(broken_off, mon
     assert broken_off.start() == [FORMER]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6760: needs room to roll back")
 @pytest.mark.parametrize("fills_at", ["write_secret", "update_state"])
 def test_a_rollback_works_on_a_full_disk(broken_off, monkeypatch, fills_at):
     full = []

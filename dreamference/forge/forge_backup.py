@@ -1214,7 +1214,11 @@ class ForgeBackup:
         data = ForgeSettings.data_dir()
         undone = data.with_name(f"data.undone-{time.time_ns()}")
         with ForgeSettings.state_lock():
-            cls._write_journal({SWAP_UNDO: undone.name, "aside": aside.name if aside else None})
+            try:
+                cls._write_journal({SWAP_UNDO: undone.name, "aside": aside.name if aside else None})
+            except OSError as error:
+                # A full disk still allows the renames: the data of before comes first.
+                print(f"⚠️  The rollback could not be recorded: {error}")
             cls._finish_rollback(data, undone, aside)
 
     @classmethod
