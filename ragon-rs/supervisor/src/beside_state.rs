@@ -28,6 +28,7 @@
 //! | an update while the service is at work, is absent, or in a state that is not known or cannot be read | refused before any folder and any rule of the firewall (`sidecar_run::prepare_step`): what the service has open cannot be made anew beside it |
 //! | what is said | that a folder is closed, and what was taken over or shut for it, only once the last look was through |
 //! | the folder is gone, and one `<folder>.old-<number>` that holds nothing but its `source` lies beside one `<folder>.new-<number>` of the same run | a run was cut off while it compared the two: `source` is put back, and the copy goes (`put_back`) |
+//! | the folder is there, and beside it one `<folder>.old-<number>`, with nothing in it and the `<folder>.new-<number>` of the same run, or with that one in it as `copy` | the clean-up after such a run was cut off: both go |
 //! | any other `<folder>.new-<number>`, `<folder>.old-<number>` | left by a run that was cut off: refused until somebody looked at it, as what the node kept may be in there. One of an account that is no administrator is passed over and never used |
 //!
 //! The node's own folder is made anew too (`renew_root`), with what is in it moved over, and so are the
@@ -503,6 +504,8 @@ fn beside(place: &Path, what: &str) -> Result<PathBuf, String> {
 
 /// The folder in which [`put_in_place`] keeps what it set aside.
 const SOURCE: &str = "source";
+/// Where [`put_back`] moves the copy that is of no use any more, in the same folder.
+const COPY: &str = "copy";
 
 /// What a run that was cut off left of `place` beside it, what it had set aside first: which of the two
 /// it is, the run's number, and where. What an account that `trust` does not know put there under such a
@@ -585,19 +588,29 @@ fn none_was_cut_off(place: &Path, trust: &Trust, on: &impl Computer) -> Result<(
 
 /// Puts the folder `place` back that a run had set aside when it was cut off, and deletes the copy that it
 /// had made. Only where nothing else can have happened: the folder is gone, and beside it lie one folder
-/// that was set aside, closed and with nothing else in it, and one copy, both of the same run. Whatever
-/// else is there stays for [`none_was_cut_off`]. Returns what there is to say.
+/// that was set aside, closed and with nothing else in it, and one copy, both of the same run. Or this was
+/// cut off itself once the folder was back: then only the rest goes. For that the copy is moved to where
+/// the folder had been, and both go at once: what is left never looks like something else. Whatever else
+/// is there stays for [`none_was_cut_off`]. Returns what there is to say.
 fn put_back(place: &Path, trust: &Trust, on: &impl Computer) -> Result<Option<String>, String> {
-    if is_there(place)? {
+    let in_place = is_there(place)?;
+    let left = left_beside(place, trust, on)?;
+    let (old, new) = match left.as_slice() {
+        [(OLD, run, old), (NEW, copied, new)] if run == copied => (old, Some(new)),
+        [(OLD, _, old)] if in_place => (old, None),
+        _ => return Ok(None),
+    };
+    if !is_there(old)? || !old.is_dir() {
         return Ok(None);
     }
-    let left = left_beside(place, trust, on)?;
-    let [(OLD, run, old), (NEW, copied, new)] = left.as_slice() else {
-        return Ok(None);
+    let (source, copy) = (old.join(SOURCE), old.join(COPY));
+    let holds = all_in(old)?;
+    let as_left = match new {
+        Some(_) if in_place => holds.is_empty(),
+        Some(_) => holds == [source.clone()] && is_there(&source)? && source.is_dir(),
+        None => holds == [copy.clone()],
     };
-    let source = old.join(SOURCE);
-    if run != copied || all_in(old)? != [source.clone()] || !is_there(&source)? || !source.is_dir()
-    {
+    if !as_left {
         return Ok(None);
     }
     let list = on.listed(old)?.1;
@@ -609,16 +622,24 @@ fn put_back(place: &Path, trust: &Trust, on: &impl Computer) -> Result<Option<St
     if !list.protected {
         return Ok(None);
     }
-    on.rename(&source, place)?;
-    on.remove_empty(old)?;
-    on.remove(new)?;
-    Ok(Some(format!(
-        "{}: an install or an update that did not finish had set it aside; it was put back",
-        place.display()
-    )))
+    if !in_place {
+        on.rename(&source, place)?;
+    }
+    if let Some(new) = new {
+        on.rename(new, &copy)?;
+    }
+    on.remove(old)?;
+    let what = if in_place {
+        "what an install or an update that did not finish had left beside it was deleted"
+    } else {
+        "an install or an update that did not finish had set it aside; it was put back"
+    };
+    Ok(Some(format!("{}: {what}", place.display())))
 }
 
-/// [`put_back`] when an update is undone, before the service starts.
+/// [`put_back`] when an update is undone, before the service starts. While what the node kept is still set
+/// aside, it is an error that says where, as the service would start without it: the folder is gone, or is
+/// one that was made again since.
 #[cfg(any(windows, test))]
 fn back_before_start(
     folder: &Path,
@@ -631,7 +652,13 @@ fn back_before_start(
         administrator: &|sid| on.administrator(sid),
         readers: &[],
     };
-    put_back(folder, &trust, on)
+    let back = put_back(folder, &trust, on)?;
+    for (what, _, left) in left_beside(folder, &trust, on)? {
+        if what == OLD && is_there(&left.join(SOURCE))? {
+            none_was_cut_off(folder, &trust, on)?;
+        }
+    }
+    Ok(back)
 }
 
 /// The advice for what Windows does not let go.
@@ -2101,6 +2128,9 @@ mod tests {
             if from == self.home {
                 self.step("set aside")?;
             }
+            if to.ends_with(COPY) {
+                self.step("move the copy")?;
+            }
             std::fs::rename(from, to).map_err(|e| told(from, e))?;
             let mut kept = self.kept.borrow_mut();
             let moved: Vec<PathBuf> = kept
@@ -2135,7 +2165,6 @@ mod tests {
         }
 
         fn remove_empty(&self, folder: &Path) -> Result<(), String> {
-            self.step("remove empty")?;
             std::fs::remove_dir(folder).map_err(|e| told(folder, e))?;
             self.kept.borrow_mut().remove(folder);
             Ok(())
@@ -2510,12 +2539,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6611: the rest of a cut-off clean-up stays"]
     fn rule_the_clean_up_after_a_cut_off_run_is_finished_by_the_next_one() {
         let fails: Step = |node| Err(told(&node.base, "it is in use"));
         for reach in BOTH {
             for how in [power_fails as Step, fails] {
-                for step in ["remove", "remove empty"] {
+                for step in ["move the copy", "remove"] {
                     for undone in [false, true] {
                         let whole = Drawn::new("rule-rest");
                         let names: Vec<PathBuf> = whole.all().into_keys().collect();
@@ -2543,7 +2571,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6611: the node starts without the data"]
     fn rule_an_update_undone_after_a_cut_off_run_puts_the_folder_back_or_stops_before_the_start() {
         let (node, ..) = cut_off("rule-undo");
         let said = node.roll_back().unwrap();
@@ -2584,7 +2611,6 @@ mod tests {
     /// Two runs are not kept apart by a lock: one that takes the other for a cut-off run undoes it, and
     /// the other fails. What the node kept is in its place afterwards, whoever comes first.
     #[test]
-    #[ignore = "bug #6611: the rest of a cut-off clean-up stays"]
     fn rule_what_looks_like_a_cut_off_run_and_is_still_at_work_fails_and_loses_nothing() {
         for reach in BOTH {
             for step in ["set aside", "compare"] {

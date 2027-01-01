@@ -19,7 +19,10 @@ CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}" cargo test \
     --manifest-path "$fixture/source/ragon-rs/supervisor/Cargo.toml" --lib a_cut_off_run >"$RUN_EVIDENCE/6611.log" 2>&1 ||
     { tail -n 40 "$RUN_EVIDENCE/6611.log"; exit 1; }
 for name in rule_the_one_folder_that_a_cut_off_run_had_set_aside_is_put_back \
-    rule_whatever_else_a_cut_off_run_left_is_for_a_person_who_is_told_where_the_data_is; do
+    rule_whatever_else_a_cut_off_run_left_is_for_a_person_who_is_told_where_the_data_is \
+    rule_the_clean_up_after_a_cut_off_run_is_finished_by_the_next_one \
+    rule_an_update_undone_after_a_cut_off_run_puts_the_folder_back_or_stops_before_the_start \
+    rule_what_looks_like_a_cut_off_run_and_is_still_at_work_fails_and_loses_nothing; do
     grep -Fxq "test beside_state::tests::$name ... ok" "$RUN_EVIDENCE/6611.log"
 done
 finish_run
