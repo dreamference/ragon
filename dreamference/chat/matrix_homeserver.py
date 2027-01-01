@@ -848,17 +848,18 @@ class MatrixHomeserver:
             return True  # No Tailscale, no offer.
         if answer.returncode != 0:
             return False
-        for handlers in cls.tailscale_matrix_handlers(answer.stdout):
-            # Without a path, `off` ends every path of the port.
-            path = ["--set-path=/"] if len(handlers) > 1 else []
-            off = cls._run([*serve, "--https=443", *path, "off"], timeout=60)
-            if off.returncode != 0:
-                return False
+        for address, handlers in cls.tailscale_web_handlers(answer.stdout):
+            if address.endswith(":443") and handlers.get("/", {}).get("Proxy") == PROXY_URL:
+                # Without a path, `off` ends every path of the port.
+                path = ["--set-path=/"] if len(handlers) > 1 else []
+                off = cls._run([*serve, "--https=443", *path, "off"], timeout=60)
+                if off.returncode != 0:
+                    return False
         return True
 
     @staticmethod
-    def tailscale_matrix_handlers(status: str) -> list[dict[str, Any]]:
-        """Find the HTTPS sites offering the Matrix root, or raise on an invalid reply."""
+    def tailscale_web_handlers(status: str) -> list[tuple[str, dict[str, Any]]]:
+        """Read the web handlers from Tailscale, or raise on an invalid reply."""
         config = json.loads(status)
         if config is None:
             return []
@@ -867,21 +868,19 @@ class MatrixHomeserver:
         web = config.get("Web", {})
         if not isinstance(web, dict):
             raise ValueError("Invalid Tailscale web configuration")
-        matches = []
+        sites = []
         for address, site in web.items():
             if not isinstance(site, dict):
                 raise ValueError("Invalid Tailscale site")
             handlers = site.get("Handlers")
             if handlers is None:
                 continue
-            if not isinstance(handlers, dict):
+            if not isinstance(handlers, dict) or any(
+                not isinstance(handler, dict) for handler in handlers.values()
+            ):
                 raise ValueError("Invalid Tailscale handlers")
-            root = handlers.get("/", {})
-            if not isinstance(root, dict):
-                raise ValueError("Invalid Tailscale root handler")
-            if address.endswith(":443") and root.get("Proxy") == PROXY_URL:
-                matches.append(handlers)
-        return matches
+            sites.append((address, handlers))
+        return sites
 
     @staticmethod
     def _gone(done: subprocess.CompletedProcess) -> bool:
