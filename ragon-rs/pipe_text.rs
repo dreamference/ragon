@@ -353,6 +353,69 @@ mod tests {
         assert_eq!(read(&[&mixed]).concat(), "plain\nZoë\r\nЖук\r\n中文\r\nplain again\n");
     }
 
+    /// A line feed's byte is also half of other characters: 上 is 0A 4E, Ċ is 0A 01, Gurmukhi is xx 0A.
+    #[test]
+    fn a_line_feed_byte_inside_a_character_ends_no_line() {
+        for text in ["Ċabc\r\n", "上海\r\n", "ab Ċ 上\r\n", "中上海\r\n上\r\n", "ਪੰਜਾਬ\r\n"] {
+            let wide = utf16(text);
+            assert_eq!(read(&[&wide]).concat(), text);
+            let after_plain = [b"plain\r\n".as_slice(), &wide, b"plain again\r\n"].concat();
+            assert_eq!(read(&[&after_plain]).concat(), format!("plain\r\n{text}plain again\r\n"));
+        }
+        for text in ["Ċabc\r\n", "上海\r\n", "ab Ċ 上\r\n", "Zoë\r\n上海\r\nĊ\r\n", "Zoë\r\n这上\r\n", "a这上\r\n", "Zoë\r\nਪੰਜਾਬ\r\n"] {
+            let wide = utf16(text);
+            for at in 1..wide.len() {
+                assert_eq!(read(&[&wide[..at], &wide[at..]]).concat(), text, "split at {at}");
+            }
+        }
+    }
+
+    /// Plain lines before and after UTF-16 stay lines of their own, whatever their length.
+    #[test]
+    fn plain_lines_beside_utf16_are_not_drawn_into_it() {
+        for plain in ["\n", "5\n", "ab\n", "\r\n", "a\r\nb\r\n", "one\ntwo\n", "a longer plain line\n"] {
+            let mixed = [plain.as_bytes(), &utf16("Zoë\r\n"), plain.as_bytes(), &utf16("Hi\r\n")].concat();
+            assert_eq!(read(&[&mixed]).concat(), format!("{plain}Zoë\r\n{plain}Hi\r\n"));
+        }
+        // A long plain line after UTF-16 does not wait, and a short one not for more output.
+        let mut decoder = Decoder::new(system_pages());
+        assert_eq!(decoder.push(&utf16("Hi\r\n")), b"Hi\r\n");
+        assert_eq!(decoder.push(b"a longer plain line\nx\n"), b"a longer plain line\nx\n");
+        assert_eq!(decoder.push(&utf16("Hi\r\n")), b"Hi\r\n");
+        assert_eq!([decoder.push(b"\n"), decoder.rest(/*ended*/ false)].concat(), b"\n");
+    }
+
+    /// Two pipes carry no common clock: when both have output ready either may come first, as in Codex's
+    /// own `combine_output_receivers`. Every byte arrives, and each stream keeps its own order.
+    #[tokio::test]
+    async fn each_stream_keeps_its_order_in_any_schedule() {
+        for together in [true, false] {
+            for _ in 0..50 {
+                let (stdout_tx, stdout_rx) = mpsc::channel::<Vec<u8>>(8);
+                let (stderr_tx, stderr_rx) = mpsc::channel::<Vec<u8>>(8);
+                for at in 0..6 {
+                    stdout_tx.send(format!("o{at}\r\n").into_bytes()).await.expect("stdout");
+                    stderr_tx.send(format!("e{at}\r\n").into_bytes()).await.expect("stderr");
+                }
+                drop((stdout_tx, stderr_tx));
+                let (mut one, mut two) = decoded(stdout_rx, stderr_rx, together);
+                let mut seen = (Vec::new(), Vec::new());
+                let (first, second) = tokio::join!(
+                    async { while let Some(part) = one.recv().await { seen.0.extend(part) } seen.0 },
+                    async { while let Some(part) = two.recv().await { seen.1.extend(part) } seen.1 },
+                );
+                let of = |bytes: &[u8], start: char| -> String {
+                    let text = String::from_utf8_lossy(bytes).into_owned();
+                    text.lines().filter(|line| line.starts_with(start)).collect()
+                };
+                let all = [first.clone(), second.clone()].concat();
+                assert_eq!((of(&all, 'o'), of(&all, 'e')), ("o0o1o2o3o4o5".into(), "e0e1e2e3e4e5".into()));
+                assert_eq!(all.len(), 48);
+                assert_eq!(second.is_empty(), together);
+            }
+        }
+    }
+
     #[test]
     fn a_quiet_command_is_not_kept_waiting() {
         // Without a line of UTF-16 before it this could as well be names with a NUL after each.
