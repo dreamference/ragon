@@ -4240,14 +4240,17 @@ describe("worktrees", { timeout: 1_200_000 }, () => {
           const secondKey = "ragon.prefs.account.second-account";
           expect(JSON.parse(localStorage.getItem(secondKey)!).followUp).toBe("steer");
           expect(localStorage.getItem(firstKey)).toBe(original);
-          // A storage reset can leave the pending migration with only the old entry to read.
-          localStorage.removeItem(secondKey);
+          // A later save in another tab must not make this migration replace the page's edit.
+          localStorage.setItem(secondKey, original);
         } else if (outcome === "keeps a later account") {
           await refreshAs("third-account");
           expect(opens).toHaveLength(2);
         }
 
         await act(async () => { opens.shift()!(); });
+        if (outcome !== "keeps a later account") {
+          await until(() => localStorage.getItem("ragon.prefs.handed-over") === "second-account", "migration committed");
+        }
         await settle();
         expect(followUp().value).toBe(outcome === "loads the migration" ? "queue" : "steer");
         if (outcome === "keeps a later account") {
