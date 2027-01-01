@@ -441,11 +441,14 @@ pub struct Scheduler {
     queue_unsaved: bool,
     /// Records that the first tick could not read: (automation, run).
     unread: Vec<(String, String)>,
+    /// When the newest of an automation's records that the first tick could not read was made: a due time up to
+    /// then may be the one it is of.
+    unread_made: HashMap<String, i64>,
 }
 
 impl Scheduler {
     pub fn new(store: AutomationStore, settings: Settings) -> Self {
-        Self { store, settings, booted: false, last_tick_ms: None, armed: HashMap::new(), queue: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new(), queue_unsaved: false, unread: Vec::new() }
+        Self { store, settings, booted: false, last_tick_ms: None, armed: HashMap::new(), queue: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new(), queue_unsaved: false, unread: Vec::new(), unread_made: HashMap::new() }
     }
 
     pub fn store(&self) -> &AutomationStore {
@@ -500,13 +503,18 @@ impl Scheduler {
         }
     }
 
+    /// Whether the run id has a record. One that cannot be read counts: it is written before the run starts.
+    fn recorded(&self, automation_id: &str, run_id: &str) -> bool {
+        self.store.run_record_path(automation_id, run_id).is_file()
+    }
+
     /// The accepted requests whose run id has no record yet. One that has it is consumed here, as
     /// is one of an automation that is gone from the store: the store takes no record for it.
     fn unrecorded_requests(&self) -> Vec<ManualRun> {
         let gone = |dir: PathBuf| matches!(dir.try_exists(), Ok(false));
         let (done, open): (Vec<_>, Vec<_>) = saved_requests(&self.store).into_iter().partition(|run| {
             let id = &run.automation_id;
-            self.store.load_run(id, &run.run_id).is_ok() || (gone(self.store.automation_dir(id)) && gone(self.store.sidecar_dir(id)))
+            self.recorded(id, &run.run_id) || (gone(self.store.automation_dir(id)) && gone(self.store.sidecar_dir(id)))
         });
         self.forget_requests(&done);
         open
@@ -536,6 +544,11 @@ impl Scheduler {
         }
         for run in unread {
             report.errors.push(format!("{}: the record of {} could not be read: {}", run.automation_id, run.run_id, run.error));
+            let made = made_ms(&run.run_id);
+            if made <= now_ms {
+                let newest = self.unread_made.entry(run.automation_id.clone()).or_insert(made);
+                *newest = made.max(*newest);
+            }
             // A damaged one is left as it is; one that could not be read is asked for again.
             if matches!(run.error, AutomationError::Io(_)) {
                 self.unread.push((run.automation_id, run.run_id));
@@ -550,9 +563,16 @@ impl Scheduler {
         // saving the updated queue; so can any run while the queue cannot be written.
         queue.retain(|pending| {
             pending.ending.is_some()
-                || !(pending.run_id.as_deref().is_some_and(|run_id| self.store.load_run(&pending.automation_id, run_id).is_ok())
+                || !(pending.run_id.as_deref().is_some_and(|run_id| self.recorded(&pending.automation_id, run_id))
                     || (pending.project_index.is_none() && ran.contains(&(pending.automation_id.clone(), pending.scheduled_ms))))
         });
+        // An entry of a release that named a due run only when it started: an unread record may be its own.
+        for pending in queue.iter_mut().filter(|pending| pending.run_id.is_none() && pending.ending.is_none()) {
+            if self.unread_made.get(&pending.automation_id).is_some_and(|made| pending.first_ms <= *made) {
+                let missed = RunRecord::missed(make_run_id(now_ms), pending.automation_id.as_str(), pending.scheduled_ms, now_ms, Some(self.settings.machine.clone()));
+                *pending = ended(missed, now_ms);
+            }
+        }
         for pending in queue.iter().filter(|pending| !pending.manual) {
             self.seen.insert((pending.automation_id.clone(), pending.scheduled_ms));
         }
@@ -856,6 +876,10 @@ impl Scheduler {
         report: &mut TickReport,
     ) -> Result<()> {
         let due: Vec<i64> = due.into_iter().filter(|time| !self.seen.contains(&(automation.id.clone(), *time))).collect();
+        // A time never fires twice: one that a record nobody can read may be of is written down instead.
+        let unread_made = self.unread_made.get(&automation.id).copied().unwrap_or(i64::MIN);
+        let (perhaps_run, due): (Vec<i64>, Vec<i64>) = due.into_iter().partition(|time| *time <= unread_made);
+        self.record_missed_times(&automation.id, &perhaps_run, now_ms, report)?;
         let Some((&latest, older)) = due.split_last() else { return Ok(()) };
         let late = now_ms - latest > ON_TIME_GRACE_MS;
 
@@ -1242,10 +1266,7 @@ impl Scheduler {
                 }
                 continue;
             }
-            if pending.project_index.is_some()
-                && let Some(run_id) = &pending.run_id
-                && self.store.load_run(&pending.automation_id, run_id).is_ok()
-            {
+            if pending.run_id.as_deref().is_some_and(|run_id| self.recorded(&pending.automation_id, run_id)) {
                 continue;
             }
             let Some(automation) = by_id.get(pending.automation_id.as_str()).copied() else {
@@ -1430,6 +1451,7 @@ fn ended(record: RunRecord, now_ms: i64) -> Pending {
     Pending { run_id: Some(record.run_id.clone()), ending: Some(Box::new(record)), ..pending }
 }
 
+/// The run gets its id here, so that the queue on disk names the record of every run started from it.
 fn new_pending(id: &str, scheduled_ms: i64, now_ms: i64) -> Pending {
-    Pending { automation_id: id.to_string(), project_index: None, scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: None, manual: false, gate_noted: false, pool_noted: false, in_line: false, unanswered: None, behind: false, ending: None }
+    Pending { automation_id: id.to_string(), project_index: None, scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: Some(make_run_id(now_ms)), manual: false, gate_noted: false, pool_noted: false, in_line: false, unanswered: None, behind: false, ending: None }
 }
