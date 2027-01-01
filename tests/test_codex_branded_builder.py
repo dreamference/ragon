@@ -2538,6 +2538,40 @@ def test_codex_export_includes_ragon_profile(tmp_path):
     assert "ragon/profile" in tomllib.loads(workspace.read_text())["workspace"]["members"]
 
 
+def _a_shell_set_up_for_the_upstream_tests(monkeypatch):
+    for name in ("RAGON_UPSTREAM_TESTS", "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS"):
+        monkeypatch.setenv(name, "true")
+
+
+def _names_left_for_cargo(env):
+    return sorted({"RAGON_UPSTREAM_TESTS", "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS"} & set(env))
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5388: the builds keep the test settings of the shell")
+def test_a_codex_build_leaves_out_the_test_settings_of_the_shell(tmp_path, monkeypatch):
+    _a_shell_set_up_for_the_upstream_tests(monkeypatch)
+    calls, _ = _codex_build(tmp_path, monkeypatch)
+    assert CodexBrandedBuilder._build_locked() is True
+    assert [_names_left_for_cargo(env) for _, env in calls] == [[], [], []]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5388: the builds keep the test settings of the shell")
+def test_a_crate_build_leaves_out_the_test_settings_of_the_shell(tmp_path, monkeypatch):
+    _a_shell_set_up_for_the_upstream_tests(monkeypatch)
+    left = []
+
+    def cargo(command, cwd=None, env=None):
+        left.append(_names_left_for_cargo(env))
+        return 1
+
+    monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path / "install"))
+    monkeypatch.setattr(builder_module, "WEB_BUILD_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(DesktopInstaller, "install_rust", classmethod(lambda cls: True))
+    monkeypatch.setattr(builder_module.subprocess, "call", cargo)
+    assert CodexBrandedBuilder.build_web_tools() is False
+    assert left == [[]]
+
+
 def test_a_codex_build_installs_every_binary_under_its_name_and_stamps_the_key(
     tmp_path, monkeypatch
 ):
