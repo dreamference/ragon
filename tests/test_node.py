@@ -3341,6 +3341,32 @@ def test_a_job_cannot_make_the_node_run_its_git_hooks(job_node, tmp_path):
     assert str(tree_path) not in listed and tree_path.as_posix() not in listed
 
 
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="requires unprivileged Unix permissions"
+)
+@pytest.mark.xfail(strict=True, reason="bug #7084: a failed worktree removal goes unreported")
+def test_a_finished_job_names_its_worktree_when_cleanup_fails(job_node):
+    from dreamference.node import NodeJob
+
+    record = NodeJob.submit(
+        job_request(
+            commit=job_node["commit"],
+            command=["bash", "-c", "mkdir kept && touch kept/file && chmod 555 kept"],
+        ),
+        "/x",
+    )
+    tree = NodeJob.job_dir(record["id"]) / "tree"
+    try:
+        assert NodeJob.execute(record["id"]) == 0
+        assert (tree / "kept" / "file").is_file(), "fixture must prevent deletion"
+        done = NodeJob.read(record["id"])
+        assert done["status"] == "done"
+        assert str(tree) in (done["note"] or "")
+    finally:
+        if (tree / "kept").is_dir():
+            (tree / "kept").chmod(0o755)
+
+
 def test_out_cannot_reach_outside_the_worktree_through_a_link(job_node, tmp_path):
     from dreamference.node import NodeJob
 
