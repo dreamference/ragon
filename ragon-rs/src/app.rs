@@ -243,6 +243,10 @@ const FROM_SESSION: &str = "--from-session";
 /// The exit code when the app is not installed and `/airgapped` keeps it from being fetched.
 const REFUSED: i32 = 3;
 
+/// How long the installer looks for the level before it fetches nothing. A level that is on is refused
+/// as soon as the files and folders that say so have settled.
+const LEVEL_WAIT: Duration = Duration::from_secs(5);
+
 /// Why nothing may be fetched; [`open_on`] ends with [`REFUSED`].
 #[derive(Debug)]
 struct Refused(&'static str);
@@ -298,7 +302,7 @@ impl Origin {
         // A folder that is not here, as a remote session's, has settings that cannot be read.
         let open = self.known
             && folders.iter().all(|folder| folder.is_dir())
-            && ragon_airgapped::Open::now(&ids, &folders).is_some();
+            && ragon_airgapped::Open::now_within(&ids, &folders, LEVEL_WAIT).is_some();
         open.then_some(()).ok_or(Refused(
             "/airgapped is on for this session or folder, or its level cannot be read here; run ragon app in a shell to install the app first",
         ))
@@ -1585,7 +1589,6 @@ mod tests {
     /// this one share, holds the look at the level up for a moment; that is no level that is on.
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6931"]
     fn desktop_installer_waits_while_a_folder_above_the_project_is_busy() {
         crate::airgapped::note_launch_level(crate::airgapped::Level::Off);
         let above = tempfile::tempdir().unwrap();
