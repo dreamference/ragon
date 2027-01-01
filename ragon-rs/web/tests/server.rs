@@ -1996,6 +1996,29 @@ async fn with_nothing_listening_the_server_starts_the_app_server_and_reports_why
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ragon_web_ask_signs_in_like_a_browser_and_runs_one_ask_thread() {
+    let (answer, seen) = run_web_ask_with_completion(&["o", "k"], json!({ "status": "completed" })).await;
+    assert_eq!(answer.unwrap(), "ok");
+    let start = seen.iter().find(|frame| frame["method"] == "thread/start").unwrap();
+    assert!(start["params"]["baseInstructions"].as_str().unwrap().starts_with("COMPOSED:ask:"));
+    assert_eq!(seen.iter().find(|frame| frame["method"] == "turn/start").unwrap()["params"]["input"][0]["text"], "Say ok");
+    assert!(seen.iter().any(|frame| frame["method"] == "initialized"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "bug #7126"]
+async fn ragon_web_ask_reports_a_failed_completion_with_or_without_partial_text() {
+    let mut unexpected = Vec::new();
+    for deltas in [vec![], vec!["Partial answer"]] {
+        let turn = json!({ "status": "failed", "error": { "message": "fixture model stopped responding" } });
+        let (answer, _) = run_web_ask_with_completion(&deltas, turn).await;
+        if !matches!(&answer, Err(why) if why.contains("fixture model stopped responding")) {
+            unexpected.push(format!("deltas={deltas:?}, answer={answer:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
+}
+
+async fn run_web_ask_with_completion(deltas: &[&str], turn: Value) -> (Result<String, String>, Vec<Value>) {
     let scratch = scratch("askcli");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -2007,6 +2030,7 @@ async fn ragon_web_ask_signs_in_like_a_browser_and_runs_one_ask_thread() {
         let _ = stopped.await;
     }));
     // The stand-in answers like the app-server: a thread, then a streamed reply.
+    let deltas: Vec<String> = deltas.iter().map(|delta| delta.to_string()).collect();
     let seen = tokio::spawn(async move {
         let mut seen = Vec::new();
         loop {
@@ -2018,25 +2042,21 @@ async fn ragon_web_ask_signs_in_like_a_browser_and_runs_one_ask_thread() {
                 Some("thread/start") => reply.send(json!({ "id": id, "result": { "thread": { "id": "thr-cli" } } })).unwrap(),
                 Some("turn/start") => {
                     reply.send(json!({ "id": id, "result": {} })).unwrap();
-                    for delta in ["o", "k"] {
+                    for delta in &deltas {
                         reply.send(json!({ "method": "item/agentMessage/delta", "params": { "threadId": "thr-cli", "delta": delta } })).unwrap();
                     }
-                    reply.send(json!({ "method": "turn/completed", "params": { "threadId": "thr-cli", "turn": {} } })).unwrap();
+                    reply.send(json!({ "method": "turn/completed", "params": { "threadId": "thr-cli", "turn": turn } })).unwrap();
                     return seen;
                 }
                 _ => {}
             }
         }
     });
-    let answer = ragon_web_server::ask_client::ask(&server.config.state_dir, port, "Say ok", Duration::from_secs(10)).await.unwrap();
-    assert_eq!(answer, "ok");
+    let answer = ragon_web_server::ask_client::ask(&server.config.state_dir, port, "Say ok", Duration::from_secs(10)).await;
     let seen = seen.await.unwrap();
-    let start = seen.iter().find(|frame| frame["method"] == "thread/start").unwrap();
-    assert!(start["params"]["baseInstructions"].as_str().unwrap().starts_with("COMPOSED:ask:"));
-    assert_eq!(seen.iter().find(|frame| frame["method"] == "turn/start").unwrap()["params"]["input"][0]["text"], "Say ok");
-    assert!(seen.iter().any(|frame| frame["method"] == "initialized"));
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
+    (answer, seen)
 }
 
 #[tokio::test]
