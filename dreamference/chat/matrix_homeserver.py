@@ -53,6 +53,8 @@ MATRIX_NETWORK: Final[str] = "dreamference-matrix"
 MATRIX_SUBNET: Final[str] = "172.31.231.0/24"
 MATRIX_ADDRESS: Final[str] = "172.31.231.10"
 MATRIX_PORT: Final[int] = 6167
+# The shell's code for a command it does not find.
+MISSING_PROGRAM: Final[int] = 127
 # Where the host (the bridge, `tailscale serve`) reaches it: the loopback proxy.
 PROXY_URL: Final[str] = f"http://127.0.0.1:{MATRIX_PORT}"
 PROXY_SOCKET_UNIT: Final[str] = "ragon-matrix-proxy.socket"
@@ -136,7 +138,7 @@ class MatrixHomeserver:
                 env={**os.environ, **env} if env else None,
             )
         except FileNotFoundError as error:
-            return subprocess.CompletedProcess(argv, 127, "", str(error))
+            return subprocess.CompletedProcess(argv, MISSING_PROGRAM, "", str(error))
 
     @classmethod
     def _http(
@@ -807,17 +809,53 @@ class MatrixHomeserver:
         return 0
 
     @classmethod
-    def _take_down_front(cls) -> None:
+    def _take_down_front(cls) -> bool:
         """Stops whatever offers the homeserver outside this machine.
 
         That is the TLS unit on the overlay for an overlay-named homeserver, `tailscale serve` for a
         tailnet-named one.
+
+        Returns:
+            bool: False, after saying so, when Tailscale may still offer it.
         """
         name = cls._load("matrix-admin.json").get("server_name")
         if name and name == cls.overlay_name():
             cls.stop_overlay()
-        else:
-            cls._run(["tailscale", "serve", "--https=443", "off"], timeout=60)
+            return True
+        try:
+            if cls._withdraw_from_tailscale():
+                return True
+        except (subprocess.SubprocessError, AttributeError, TypeError, ValueError):
+            pass
+        _say(
+            "⚠️  Tailscale did not confirm that it no longer offers the homeserver. "
+            "Look at `tailscale serve status`."
+        )
+        return False
+
+    @classmethod
+    def _withdraw_from_tailscale(cls) -> bool:
+        """Ends what `_offer` began; whatever else Tailscale offers on that port stays.
+
+        Returns:
+            bool: Whether it is known to be gone. An answer of another shape raises.
+        """
+        serve = ["tailscale", "serve"]
+        answer = cls._run([*serve, "status", "--json"], timeout=60)
+        if answer.returncode == MISSING_PROGRAM:
+            return True  # No Tailscale, no offer.
+        if answer.returncode != 0:
+            return False
+        web = (json.loads(answer.stdout) or {}).get("Web") or {}
+        for address, site in web.items():
+            handlers = site.get("Handlers") or {}
+            if address.endswith(":443") and handlers.get("/", {}).get("Proxy") == PROXY_URL:
+                # Without a path, `off` ends every path of the port.
+                path = ["--set-path=/"] if len(handlers) > 1 else []
+                off = cls._run([*serve, "--https=443", *path, "off"], timeout=60)
+                if off.returncode != 0:
+                    return False
+        return True
 
     @staticmethod
     def _gone(done: subprocess.CompletedProcess) -> bool:
@@ -832,8 +870,11 @@ class MatrixHomeserver:
         `tailscale serve` no longer offers it, the proxy socket is disabled (so a reboot does not
         listen again) and the container is stopped, and stays stopped after a reboot. The
         accounts and messages stay in the volume.
+
+        Returns:
+            int: 1 when the container was not stopped, or Tailscale may still offer it.
         """
-        cls._take_down_front()
+        withdrawn = cls._take_down_front()
         cls._run(["systemctl", "--user", "disable", "--now", PROXY_SOCKET_UNIT], timeout=60)
         cls._run(["systemctl", "--user", "stop", PROXY_SERVICE_UNIT], timeout=60)
         stopped = cls._run(["docker", "stop", MATRIX_CONTAINER], timeout=660)
@@ -841,7 +882,7 @@ class MatrixHomeserver:
             _say(f"❌ The Matrix homeserver's container was not stopped: {stopped.stderr.strip()}")
             return 1
         _say("✅ The Matrix homeserver is stopped; its accounts and messages are kept.")
-        return 0
+        return 0 if withdrawn else 1
 
     @classmethod
     def status(cls) -> int:
@@ -910,7 +951,7 @@ class MatrixHomeserver:
                 "This deletes the homeserver, every account on it and every message. Run it again with --yes."
             )
             return 1
-        cls._take_down_front()
+        withdrawn = cls._take_down_front()
         cls._run(["systemctl", "--user", "disable", "--now", PROXY_SOCKET_UNIT], timeout=60)
         cls._run(["systemctl", "--user", "stop", PROXY_SERVICE_UNIT], timeout=60)
         for argv, timeout in (
@@ -933,4 +974,4 @@ class MatrixHomeserver:
             with contextlib.suppress(FileNotFoundError):
                 (pathlib.Path(cls.unit_dir()) / name).unlink()
         _say("✅ The Matrix homeserver and its accounts are deleted.")
-        return 0
+        return 0 if withdrawn else 1
