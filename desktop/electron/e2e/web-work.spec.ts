@@ -14,12 +14,12 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => server?.close());
 
-async function openWork(page: Page, { width, height, work = false, prefs = {}, messageCount = 0 }: {
-  width: number; height: number; work?: boolean; prefs?: Record<string, unknown>; messageCount?: number;
+async function openWork(page: Page, { width, height, work = false, prefs = {}, messageCount = 0, airgapped = false }: {
+  width: number; height: number; work?: boolean; prefs?: Record<string, unknown>; messageCount?: number; airgapped?: boolean;
 }) {
   await page.setViewportSize({ width, height });
   await page.route("**/ragon/v1/setup", (route) => route.fulfill({ json: { accounts: false, local: true } }));
-  await page.addInitScript(({ work, prefs, messageCount }) => {
+  await page.addInitScript(({ work, prefs, messageCount, airgapped }) => {
     localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true, ...prefs }));
     const folder = "/work/project";
     const thread = messageCount ? {
@@ -47,7 +47,8 @@ async function openWork(page: Page, { width, height, work = false, prefs = {}, m
       async sendMessageFromView({ type, message }: { type: string; message?: { id?: number; method?: string } }) {
         if (type === "work/start") return { started: true, served_model: "test-model", ask_root: "/work/ask" };
         if (type === "work/target") return { cwd: work ? folder : null, thread: thread?.id ?? null };
-        if (type === "work/airgapped") return { level: "off", source: "fixture" };
+        if (type === "work/airgapped") return { level: airgapped ? "on" : "off", source: "fixture" };
+        if (type === "work/advisor-status" && airgapped) return { state: "off", node: null, level: "auto" };
         if (type === "editors/list") return [];
         if (type !== "work/send" || message?.id === undefined || !message.method) return null;
         const { id, method } = message;
@@ -59,7 +60,7 @@ async function openWork(page: Page, { width, height, work = false, prefs = {}, m
         return undefined;
       },
     } });
-  }, { work, prefs, messageCount });
+  }, { work, prefs, messageCount, airgapped });
   await page.goto(`${origin}/${work ? "#work" : ""}`);
   await expect(page.locator(work ? ".work.view-work" : ".work.view-ask")).toBeVisible();
   await expect(page.locator(".composer")).toBeVisible();
@@ -175,4 +176,21 @@ test("the last chat tick stays visible after shrinking the window (#6566)", asyn
   await expect(lastTick).toHaveAttribute("aria-current", "true");
   expect(await chat.evaluate((element) => element.scrollTop)).toBe(chatTop);
   expect(await page.locator(".work").evaluate((element) => element.scrollTop)).toBe(0);
+});
+
+test("the advisor line leaves room for the sidebar Status button (#5217)", async ({ page }) => {
+  await openWork(page, { width: 1280, height: 800, work: true, airgapped: true });
+  const footer = page.locator(".sidebar-foot");
+  await expect(footer.locator(".airgap-mark")).toHaveText("Air-gapped");
+  await expect(footer.getByRole("status")).toHaveText("Advisor: off (no advisor node)");
+  const button = footer.getByRole("button", { name: "Status" });
+  await expect(button).toBeVisible();
+
+  const bounds = await button.evaluate((element) => {
+    const buttonBox = element.getBoundingClientRect();
+    const footerBox = element.closest(".sidebar-foot")!.getBoundingClientRect();
+    return { buttonRight: buttonBox.right, footerRight: footerBox.right };
+  });
+  test.fail(true, "bug #5217: the advisor label pushes the Status button past the footer edge");
+  expect(bounds.buttonRight).toBeLessThanOrEqual(bounds.footerRight);
 });
