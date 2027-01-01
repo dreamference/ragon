@@ -8,5 +8,8 @@ cd "$RUN_REPO"
 if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, toml, rich, argon2, cryptography, numpy, tzlocal'; then
     prepare_run_python tzlocal
 fi
-run_pytest 1 tests/test_conftest_guards.py::test_windows_bare_bash_mapping_only_applies_to_test_callers
+run_pytest 3 \
+    tests/test_conftest_guards.py::test_windows_bare_bash_mapping_only_applies_to_test_callers \
+    tests/test_conftest_guards.py::test_windows_bare_bash_of_a_repository_script_is_git_bash \
+    tests/test_conftest_guards.py::test_windows_bare_bash_of_a_test_is_git_bash_through_asyncio
 finish_run

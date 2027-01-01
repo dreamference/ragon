@@ -648,8 +648,7 @@ def _refuse_real_docker(monkeypatch, request):
             program = (
                 argv[0] if isinstance(argv, (list, tuple)) and argv else str(argv).split(" ")[0]
             )
-            caller = sys._getframe(1).f_code.co_filename
-            args, kwargs = _windows_call(program, args, kwargs, caller)
+            args, kwargs = _windows_call(program, args, kwargs)
             _check_overlay_docker_daemon(request, program, argv, kwargs.get("env"))
             _check_night_systemd_docker_daemon(request, program, argv, kwargs.get("env"))
             _check_remote_revoke_docker_daemon(request, program, argv, kwargs.get("env"))
@@ -4193,13 +4192,28 @@ def _windows_child_env(env: Mapping[str, str]) -> dict[str, str]:
     return made
 
 
-def _windows_call(program: str, args: tuple, kwargs: dict, caller: str) -> tuple[tuple, dict]:
+def _called_by_product() -> bool:
+    """Whether the nearest caller among the repository's files is the product's own code.
+
+    The standard library's frames are passed over: `subprocess.run` reaches `Popen` from there.
+    """
+    here = Path(__file__)
+    frame = sys._getframe(1)
+    while frame is not None:
+        path = Path(frame.f_code.co_filename)
+        if path != here and path.is_relative_to(here.parents[1]):
+            return path.is_relative_to(here.parents[1] / "dreamference")
+        frame = frame.f_back
+    return False
+
+
+def _windows_call(program: str, args: tuple, kwargs: dict) -> tuple[tuple, dict]:
     """Give Windows test subprocesses the program paths and environment they need."""
     if sys.platform != "win32":
         return args, kwargs
     if kwargs.get("env") is not None:
         kwargs = {**kwargs, "env": _windows_child_env(kwargs["env"])}
-    if program == "bash" and not Path(caller).is_relative_to(Path(__file__).parent):
+    if program == "bash" and _called_by_product():
         # Let product callers see the same bare command lookup as outside pytest.
         return args, kwargs
     argv = args[0] if args else kwargs.get("args")
