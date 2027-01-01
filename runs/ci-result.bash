@@ -9,7 +9,9 @@
 # step) says nothing, and the next older one is read. A run that is still going, or whose workflow lost
 # a gate, is waited for: an older pass must not close an issue ahead of it.
 # Exit 75 without a receipt means the hosted evidence is unavailable or incomplete.
-# These jobs come from release-build.yml in both top-level workflows.
+# These jobs come from release-build.yml in both top-level workflows. The candidate runs on the release
+# branch; its commit must still be on the line. A candidate that did not end green is never a PASS, but a
+# required step that failed in it is a FAIL, and one still running is waited for, like any other run.
 check_release_build_ci() {
     CHECK_CI_RELEASE_CANDIDATE=1 check_ci release-dry-run.yml "$@"
 }
@@ -50,6 +52,8 @@ repo = "dreamference/ragon"
 exact_head = os.environ.get("CHECK_CI_HEAD")
 branch = os.environ.get("CHECK_CI_BRANCH", "next/0.9.12") if exact_head else "next/0.9.12"
 require_green = exact_head and os.environ.get("CHECK_CI_GREEN") == "1"
+# The candidate is dispatched on the release branch, every other workflow on the line's own.
+branches = {candidate: "release/0.9.12"}
 dispatch_only = exact_head and os.environ.get("CHECK_CI_DISPATCH") == "1"
 api = f"https://api.github.com/repos/{repo}/actions"
 # Each run read costs one of the 60 anonymous API requests an address has in an hour.
@@ -103,18 +107,18 @@ def check_run():
     candidates = []
     for filename, specs in workflows.items():
         evidence_name = "workflow-runs.json" if filename == workflow else f"{filename}-runs.json"
-        query = {"branch": branch, "per_page": 30}
+        listed_branch = branches.get(filename, branch)
+        query = {"branch": listed_branch, "per_page": 30}
         if exact_head:
             query["head_sha"] = exact_head
         runs = get(f"/workflows/{filename}/runs?{urlencode(query)}", evidence_name)
         candidates.extend(
-            (run, specs) for run in runs["workflow_runs"]
-            if run["head_branch"] == branch
+            (run, specs, filename == candidate) for run in runs["workflow_runs"]
+            if run["head_branch"] == listed_branch
             and (run["head_repository"] or {}).get("full_name") == repo
             and run["event"] in ("push", "workflow_dispatch")
             and (not dispatch_only or run["event"] == "workflow_dispatch")
-            and (filename != candidate
-                 or (run["event"] == "workflow_dispatch" and run["conclusion"] == "success"))
+            and (filename != candidate or run["event"] == "workflow_dispatch")
             and (run["head_sha"] == exact_head if exact_head else sha.fullmatch(run["head_sha"]))
         )
     if len(workflows) > 1:
@@ -140,16 +144,18 @@ def check_run():
     for spec in red_checks:
         check_red(spec, release)
     qualifying = []
-    for run, specs in candidates:
+    for run, specs, is_candidate in candidates:
         head = run["head_sha"]
         if git("cat-file", "-e", f"{head}^{{commit}}", check=False).returncode == 0:
             if ancestor(head, release) and ancestor(fix, head):
-                qualifying.append((run, specs))
+                qualifying.append((run, specs, is_candidate))
     if not qualifying:
         pending("no listed release-branch run contains the named fix")
     reasons = []
-    for run, specs in qualifying[:MAX_RUNS]:
+    for run, specs, is_candidate in qualifying[:MAX_RUNS]:
         reason = judge(run, specs)
+        if reason is None and is_candidate and run["conclusion"] != "success":
+            reason = f"the release candidate ended {run['conclusion']}"
         if reason is None:
             (Path(evidence) / "checked-run.json").write_text(json.dumps(run), encoding="utf-8")
             return
