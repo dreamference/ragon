@@ -636,3 +636,47 @@ def test_server_start_says_a_config_line_for_scheduler_steps_is_ignored(monkeypa
     config = MagicMock(file_data={"num_scheduler_steps": 3})
     C._refuse_scheduler_steps(MagicMock(num_scheduler_steps=None), config)
     assert "num_scheduler_steps is ignored" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the units are systemd's")
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6980: the bridges are not looked at"
+)
+def test_a_started_secondary_keeps_no_phone_bridge(monkeypatch, tmp_path, capsys):
+    """BRIDGES_ON_PRIMARY 7.2: the user's units are stopped for good, Signal's is named."""
+    from dreamference.node.node_browser import NodeBrowser
+
+    home = tmp_path / "home"
+    role = home / ".config/dreamference/node-advertise.json"
+    role.parent.mkdir(parents=True)
+    role.write_text('{"primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}')
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, **kwargs: []))
+    monkeypatch.setattr(C, "_ensure_node_sidecars", classmethod(lambda cls, *args: None))
+    run = subprocess.run
+    asked = []
+
+    def stand_in(argv, *args, **kwargs):
+        if argv[0] not in {"systemctl", "docker", "tailscale"}:
+            return run(argv, *args, **kwargs)
+        asked.append(argv)
+        if "list-units" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, "ragon-signal.service loaded active running", ""
+            )
+        if "is-enabled" in argv:
+            return subprocess.CompletedProcess(argv, 0, "enabled", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", stand_in)
+    _start(monkeypatch, _Monitor(ready=True))
+
+    said = capsys.readouterr().out
+    if "Canary Passed" not in said:
+        pytest.fail("the server did not start")
+    for unit in ("ragon-chat.service", "ragon-matrix-proxy.socket"):
+        assert ["systemctl", "--user", "disable", "--now", unit] in asked
+    assert ["docker", "stop", "dreamference-matrix"] in asked
+    assert "ragon signal stop" in said
+    notice = home / ".local/share/dreamference/bridges-moved.txt"
+    assert "ragon signal stop" in notice.read_text()
