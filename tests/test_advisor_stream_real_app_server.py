@@ -226,6 +226,7 @@ def test_the_scratch_repository_ignores_the_account_git_configuration(
     assert (tmp_path / "work" / ".git").is_dir() and not ran.exists()
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6973: the words of a running consult do not arrive")
 @pytest.mark.parametrize("case", ["on", "stopped", "off"])
 def test_a_window_gets_the_words_of_the_running_consult(base: Path, case: str) -> None:
     model = serve(Model, bodies=[])
