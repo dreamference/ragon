@@ -6551,6 +6551,17 @@ mod tests {
             })
         }
         fn ls_remote(askpass: &Path, listener: std::net::TcpListener) -> bool {
+            // A script just written can fail to start (ETXTBSY) while another test thread forks
+            // with its file still open: run it until it starts, so git's own call is never that one.
+            #[cfg(unix)]
+            for _ in 0..250 {
+                match std::process::Command::new(askpass).arg("probe").output() {
+                    Err(err) if err.raw_os_error() == Some(26) => {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    _ => break,
+                }
+            }
             let addr = listener.local_addr().unwrap();
             let seen = serve(listener);
             let _ = std::process::Command::new("git")
