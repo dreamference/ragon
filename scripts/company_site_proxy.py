@@ -3,7 +3,7 @@
 
 The proxy takes CONNECT only. For an allowed name it ends the TLS connection itself, with a
 certificate that the company's own authority signed, and opens a second one to the web server, whose
-certificate it checks. Any other name gets 403. Each request is one JSON line in its log: the name,
+certificate it checks as strictly as Python 3.13 does by default. Any other name gets 403. Each request is one JSON line in its log: the name,
 whether it was allowed, and the first line of the request it read inside.
 """
 
@@ -34,6 +34,18 @@ def write_authority(folder: Path, name: str, title: str) -> None:
         ec.generate_private_key(ec.SECP256R1()),
     )
     issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, title)])
+    signer = x509.AuthorityKeyIdentifier.from_issuer_public_key(authority_key.public_key())
+    may_sign = x509.KeyUsage(
+        key_cert_sign=True,
+        crl_sign=True,
+        digital_signature=False,
+        content_commitment=False,
+        key_encipherment=False,
+        data_encipherment=False,
+        key_agreement=False,
+        encipher_only=False,
+        decipher_only=False,
+    )
 
     def sign(subject: x509.Name, public_key: ec.EllipticCurvePublicKey, authority: bool) -> bytes:
         certificate = (
@@ -45,10 +57,14 @@ def write_authority(folder: Path, name: str, title: str) -> None:
             .not_valid_before(now - datetime.timedelta(hours=1))
             .not_valid_after(now + datetime.timedelta(days=7))
             .add_extension(x509.BasicConstraints(ca=authority, path_length=None), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False)
+            .add_extension(signer, critical=False)
         )
-        if not authority:
+        if authority:
+            certificate = certificate.add_extension(may_sign, critical=True)
+        else:
             names = x509.SubjectAlternativeName([x509.DNSName(site) for site in WEB_SITES])
-            certificate = certificate.add_extension(names, critical=False)
+            certificate = certificate.add_extension(names, critical=True)
         signed = certificate.sign(authority_key, hashes.SHA256())
         return signed.public_bytes(serialization.Encoding.PEM)
 
@@ -82,6 +98,7 @@ async def serve_proxy(folder: Path, outside: str) -> None:
     """Run the proxy; every allowed name is at the one address outside."""
     company = server_side(folder, "company")
     trust = ssl.create_default_context(cafile=folder / "outside-ca.pem")
+    trust.verify_flags |= ssl.VERIFY_X509_STRICT
     log = (folder / "proxy.jsonl").open("a", buffering=1)
 
     def note(host: str, request: str | None) -> None:

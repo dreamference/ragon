@@ -93,9 +93,6 @@ def test_multicast_does_not_pass_between_two_computers_of_one_subnet() -> None:
     } in seen["drops"]
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #5515: strict verification refuses both certificates of the site"
-)
 def test_only_the_inspecting_proxy_goes_out_and_only_to_allowed_names() -> None:
     seen = probe("proxy")
     at = seen["address"]
@@ -116,9 +113,6 @@ def test_only_the_inspecting_proxy_goes_out_and_only_to_allowed_names() -> None:
         assert drop("forward", at[source], at["outside"], port) in seen["drops"]
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #5515: the certificates lack what strict verification asks for"
-)
 def test_both_authorities_write_certificates_that_strict_verification_asks_for(
     tmp_path: Path,
 ) -> None:
