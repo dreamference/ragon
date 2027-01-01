@@ -4540,6 +4540,36 @@ mod tests {
         }
     }
 
+    /// Tracker #4977: only a start that was cut off is started under its own ID. A job with a row, or one
+    /// whose record cannot be read, keeps its files.
+    #[test]
+    fn jobs_4977_a_start_never_takes_the_place_of_a_job_that_ran() {
+        let node = "11111111-1111-4111-8111-111111111111";
+        let (job, key) = ("0123456789abcdef", "ab".repeat(32));
+        let start = json!({ "op": "job.start", "node": node, "action": "diag.bundle", "inputs": { "node": node },
+            "requestKey": key, "admin": { "id": "u1", "username": "sample" } });
+        let row = json!({ "id": job, "node": node, "action": "diag.bundle", "admin": { "id": "u1", "username": "sample" },
+            "started": "2026-12-01T00:00:00Z", "ended": null, "state": "running" });
+        for rows in [json!([row]), json!([])] {
+            let home = temp_home("keeps-its-files");
+            let bound = json!({ &key: { "node": node, "action": "diag.bundle", "job": job } });
+            atomic_write_json(&receipts_path(&home), &bound).unwrap();
+            atomic_write_json(&index_path(&home), &rows).unwrap();
+            let files = ["json", "pid"].map(|kind| jobs_dir(&home).join(format!("{job}.{kind}")));
+            for file in &files {
+                std::fs::write(file, "{").unwrap();
+            }
+            let answer = run_one(&home, &start);
+            for file in &files {
+                assert_eq!(std::fs::read_to_string(file).unwrap(), "{", "bug #4977: {} was written over: {answer}", file.display());
+            }
+            assert_ne!(answer["job"], job, "{answer}");
+            let kept: Vec<Value> = load_index(&home).into_iter().filter(|entry| entry["id"] == job).collect();
+            assert_eq!(json!(kept), rows);
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
     /// Tracker #4977: a job looked up in an index that cannot be read is not answered as one that does not exist.
     #[test]
     fn jobs_4977_a_status_from_an_unreadable_index_is_refused() {
