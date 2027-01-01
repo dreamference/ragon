@@ -901,7 +901,6 @@ fn staged_run(run: &str, on_disk: &str) -> (Rig, TempDir, std::path::PathBuf, st
 
 #[cfg(any(unix, windows))]
 #[test]
-#[ignore = "bug #5975"]
 fn discard_retries_after_worktree_removal_fails() {
     let (rig, _work, repo, wt) = staged_run("run-retry", "edited before discard\n");
     let blocked = wt.join("blocked");

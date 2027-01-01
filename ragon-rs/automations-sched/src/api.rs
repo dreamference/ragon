@@ -1337,19 +1337,21 @@ impl Api {
                     Ok(sha) => sha,
                     Err(err) => return error(500, format!("not discarded: could not write snapshot commit ({err})")),
                 };
-                if let Err(err) = git_trimmed(wt, &["update-ref", &snapshot_ref_name, &commit]) {
-                    return error(500, format!("not discarded: could not update snapshot ref ({err})"));
+                match keep_discard_snapshot(wt, &snapshot_ref_name, &commit) {
+                    Ok(kept) => snapshot_sha = Some(kept),
+                    Err(err) => return error(500, format!("not discarded: could not update snapshot ref ({err})")),
                 }
-                snapshot_sha = Some(commit);
             } else if record.branch.is_some()
                 || repo_root
                     .as_deref()
                     .is_some_and(|root| !git_ok(root, &["merge-base", "--is-ancestor", &wt_head, "HEAD"]))
             {
-                if let Err(err) = git_trimmed(wt, &["update-ref", &snapshot_ref_name, &wt_head]) {
-                    return error(500, format!("not discarded: could not update snapshot ref ({err})"));
+                match keep_discard_snapshot(wt, &snapshot_ref_name, &wt_head) {
+                    Ok(kept) => snapshot_sha = Some(kept),
+                    Err(err) => return error(500, format!("not discarded: could not update snapshot ref ({err})")),
                 }
-                snapshot_sha = Some(wt_head);
+            } else {
+                snapshot_sha = git_trimmed(wt, &["rev-parse", "--verify", "--quiet", &snapshot_ref_name]).ok();
             }
             // The snapshot above holds the files on disk. A staged version that differs from them
             // exists only in the worktree's index, which the removal below deletes.
@@ -1357,15 +1359,17 @@ impl Api {
                 Ok(tree) => tree,
                 Err(msg) => return error(409, format!("not discarded: could not snapshot staged changes ({msg})")),
             };
+            let staged_name = format!("{snapshot_ref_name}-staged");
             if staged_tree != head_tree && staged_tree != tree {
                 let msg = format!("Ragon snapshot of staged changes in {}", record.run_id);
-                let name = format!("{snapshot_ref_name}-staged");
                 if let Err(err) = git_commit_tree(wt, &staged_tree, &wt_head_for_branch, &msg)
-                    .and_then(|commit| git_trimmed(wt, &["update-ref", &name, &commit]))
+                    .and_then(|commit| keep_discard_snapshot(wt, &staged_name, &commit))
                 {
                     return error(500, format!("not discarded: could not snapshot staged changes ({err})"));
                 }
-                staged_ref = Some(name);
+                staged_ref = Some(staged_name);
+            } else if git_ok(wt, &["rev-parse", "--verify", "--quiet", &staged_name]) {
+                staged_ref = Some(staged_name);
             }
             let Some(root) = repo_root.as_deref() else {
                 return error(500, "not discarded: could not locate main repository to remove worktree");
@@ -1375,23 +1379,14 @@ impl Api {
                 && tip != wt_head_for_branch
             {
                 let tip_ref = format!("{snapshot_ref_name}-branch");
-                if let Err(err) = git_trimmed(root, &["update-ref", &tip_ref, &tip]) {
+                if let Err(err) = keep_discard_snapshot(root, &tip_ref, &tip) {
                     return error(500, format!("not discarded: could not snapshot branch ({err})"));
                 }
                 if snapshot_sha.is_none() {
                     snapshot_sha = Some(tip);
                 }
             }
-            let wt_str = wt.to_string_lossy();
-            let removed = git_long(root, &["-c", "core.hooksPath=/dev/null", "worktree", "remove", "--force", &wt_str])
-                .ok()
-                .filter(|o| o.status.success())
-                .or_else(|| {
-                    git_long(root, &["-c", "core.hooksPath=/dev/null", "worktree", "remove", "--force", "--force", &wt_str])
-                        .ok()
-                        .filter(|o| o.status.success())
-                });
-            if removed.is_none() && wt.exists() {
+            if remove_worktree_folder(wt).is_err() {
                 return error(500, "could not remove the run's worktree");
             }
         } else if let (Some(root), Some(branch)) = (repo_root.as_deref(), record.branch.as_deref()) {
@@ -1404,17 +1399,15 @@ impl Api {
             }
         }
 
+        // Git can unregister the worktree even when it fails to remove its folder. Only ask it
+        // to remove this entry once the folder is gone, including for a detached checkout.
+        if let (Some(root), Some(wt)) = (repo_root.as_deref(), wt_path.as_deref().filter(|wt| !wt.exists()))
+            && !remove_worktree_entry(root, wt)
+        {
+            return error(500, "could not remove the run's worktree registration");
+        }
+
         if let (Some(root), Some(branch)) = (repo_root.as_deref(), record.branch.as_deref()) {
-            // The entry of this run only, when its folder is gone. `git worktree prune` would drop the git data
-            // of every worktree whose folder is elsewhere. Git finds a missing folder by its real path only.
-            if let Some(wt) = wt_path.as_deref().filter(|wt| !wt.exists()) {
-                let gone = crate::host::canonicalize_existing_prefix(wt);
-                let gone = crate::host::git_path(&gone);
-                // Twice `--force` for a locked entry, as for a folder that is still there.
-                if !git_long(root, &["worktree", "remove", "--force", &gone]).is_ok_and(|o| o.status.success()) {
-                    let _ = git_long(root, &["worktree", "remove", "--force", "--force", &gone]);
-                }
-            }
             let deleted = git_long(root, &["branch", "-D", "--", branch]).is_ok_and(|o| o.status.success());
             if !deleted && git_ok(root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
                 // The run keeps its worktree path: the next discard needs it to remove the entry that
@@ -1992,6 +1985,52 @@ fn git_worktrees(wt: &Path) -> Option<Vec<PathBuf>> {
 
 fn main_worktree_of(wt: &Path) -> Option<PathBuf> {
     git_worktrees(wt)?.into_iter().next()
+}
+
+fn remove_worktree_folder(wt: &Path) -> std::io::Result<()> {
+    let path = std::fs::canonicalize(wt)?;
+    let link = wt.join(".git");
+    let metadata = std::fs::symlink_metadata(&link)?;
+    if !metadata.is_file() || metadata.len() > 64 * 1024 {
+        return Err(std::io::Error::other("invalid linked worktree Git file"));
+    }
+    let contents = std::fs::read(&link)?;
+    if let Err(err) = std::fs::remove_dir_all(wt) {
+        // A recursive delete can remove the Git file before hitting an occupied file. Restore
+        // the backlink for the next identity check, without replacing an existing entry.
+        if std::fs::canonicalize(wt).ok().as_ref() == Some(&path) {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&link) {
+                Ok(mut file) => file.write_all(&contents)?,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err),
+            }
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn remove_worktree_entry(root: &Path, wt: &Path) -> bool {
+    // Git finds a missing folder by its real path only. Twice --force for a locked entry.
+    let path = crate::host::canonicalize_existing_prefix(wt);
+    let gone = crate::host::git_path(&path);
+    git_long(root, &["worktree", "remove", "--force", &gone]).is_ok_and(|o| o.status.success())
+        || git_long(root, &["worktree", "remove", "--force", "--force", &gone]).is_ok_and(|o| o.status.success())
+        || git_worktrees(root).is_some_and(|paths| paths.iter().skip(1).all(|p| crate::host::canonicalize_existing_prefix(p) != path))
+}
+
+/// A failed delete may leave a partly removed checkout. Keep its original snapshot and retain
+/// any distinct state captured by a later attempt under a separate ref.
+fn keep_discard_snapshot(root: &Path, reference: &str, commit: &str) -> Result<String, String> {
+    if let Ok(earlier) = git_trimmed(root, &["rev-parse", "--verify", "--quiet", reference]) {
+        if earlier != commit {
+            let retry = format!("{reference}-retry-{commit}");
+            git_trimmed(root, &["update-ref", &retry, commit])?;
+        }
+        return Ok(earlier);
+    }
+    git_trimmed(root, &["update-ref", reference, commit, ""])?;
+    Ok(commit.to_owned())
 }
 
 /// Keeps the tip of the branch of a run whose folder is gone, without moving a snapshot an earlier
