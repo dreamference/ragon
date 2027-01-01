@@ -45,6 +45,7 @@ NO_NETWORK = "has no network"
 NOT_A_CONTAINER = "npm or lego, not a container"
 NOTHING_TO_SWITCH_OFF = {
     "chat/desktop_runner.py:build": NOT_A_CONTAINER,
+    "chat/desktop_runner.py:install_packages": NOT_A_CONTAINER,
     "chat/desktop_runner.py:run": NOT_A_CONTAINER,
     "chat/google_service.py:run_command": OWN_CODE,
     "chat/image_search_sidecar.py:run_command": OWN_CODE,
