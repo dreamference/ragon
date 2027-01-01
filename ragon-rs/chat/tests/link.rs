@@ -1245,6 +1245,161 @@ async fn a_refused_chat_is_answered_once_its_account_signs_in() {
     serving.await.unwrap().unwrap();
 }
 
+/// A chat of user 7 whose link a real `ragon web` refused, as user `served` or nobody was served. The test
+/// hands the hub its messages and the link's events itself, so it says which the hub sees first.
+struct RefusedChat {
+    hub: Hub,
+    app_server: Frames,
+    link_events: mpsc::UnboundedReceiver<Value>,
+    out: mpsc::UnboundedReceiver<Outbound>,
+    lookups: Lookups,
+    served: PathBuf,
+    _stop: tokio::sync::oneshot::Sender<()>,
+    _scratch: Scratch,
+}
+
+const REFUSED_CHAT: &str = "matrix:!room:example";
+
+fn refused_chat_text() -> Inbound {
+    Inbound::Text { chat: REFUSED_CHAT.into(), text: "Make the report".into() }
+}
+
+impl RefusedChat {
+    async fn start(tag: &str, served: Option<Value>) -> RefusedChat {
+        let scratch = scratch(tag);
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let codex_home = scratch.dir.join("home");
+        let state_dir = auth::state_dir(&codex_home);
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let served_file = state_dir.join("served-account.json");
+        if let Some(served) = served {
+            std::fs::write(&served_file, served.to_string()).unwrap();
+        }
+        let (accounts, lookups) = accounts_stand_in().await;
+        let config = Config {
+            launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
+            accounts_addr: accounts,
+            ..Config::for_test(&scratch.dir, codex_home.clone(), port)
+        };
+        let app_server = fake_app_server(&config.socket).await;
+        let server = Server::new(config).unwrap();
+        std::fs::write(state_dir.join("server.json"), json!({ "port": port }).to_string()).unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(server::serve(server, vec![listener], async move {
+            let _ = stopped.await;
+        }));
+        let chat_dir = scratch.dir.join("chat");
+        std::fs::create_dir_all(&chat_dir).unwrap();
+        let mut bindings = ragon_chat::bindings::Bindings::default();
+        bindings.bind("matrix", "@owner:example", ragon_chat::bindings::Binding { username: "owner-user".into(), key: OWNER_KEY.into(), chat: REFUSED_CHAT.into() });
+        bindings.save(&chat_dir).unwrap();
+        let (events_tx, link_events) = mpsc::unbounded_channel::<Value>();
+        let (owner_agent, _) = AgentHandle::channel();
+        let mut hub = Hub::new(HubConfig::new(chat_dir), owner_agent, Box::new(|| false))
+            .with_owner_account(Box::new(move || ragon_web_server::telegram_app::home_account(&codex_home)))
+            .with_user_links(Box::new(move |key| {
+                let (handle, commands) = AgentHandle::channel();
+                let target = WebTarget { state: state_dir.clone(), ragon: None, key: Some(key.to_string()) };
+                tokio::spawn(ragon_chat::agent::run_link(target, commands, events_tx.clone()));
+                handle
+            }));
+        let (out_tx, out) = mpsc::unbounded_channel();
+        hub.add_adapter("matrix", out_tx);
+        let mut chat = RefusedChat { hub, app_server, link_events, out, lookups, served: served_file, _stop: stop, _scratch: scratch };
+        assert!(!chat.reaches_the_agent(refused_chat_text()).await, "the chat's account is not served yet");
+        assert_eq!(next_out(&mut chat.out).await, Outbound::Notice { chat: REFUSED_CHAT.into(), text: ragon_chat::hub::OTHER_ACCOUNT.into() });
+        chat
+    }
+
+    fn serve(&self, account: &Value) {
+        std::fs::write(&self.served, account.to_string()).unwrap();
+    }
+
+    /// The link's word of the refusal reaches the hub.
+    async fn hub_hears_of_the_refusal(&mut self) {
+        let event = tokio::time::timeout(Duration::from_secs(10), self.link_events.recv()).await.expect("the link said nothing").unwrap();
+        assert_eq!(event["method"], ragon_chat::agent::FORBIDDEN_EVENT);
+        self.hub.on_event(event).await;
+    }
+
+    /// Whether `message` starts a thread at the app-server; the hub is done with it otherwise.
+    async fn reaches_the_agent(&mut self, message: Inbound) -> bool {
+        let taken = self.hub.on_inbound(message);
+        tokio::pin!(taken);
+        loop {
+            tokio::select! {
+                () = &mut taken => return false,
+                frame = next_frame(&mut self.app_server) => {
+                    let (frame, reply) = frame;
+                    match frame["method"].as_str() {
+                        Some("initialize") => reply.send(json!({ "id": frame["id"], "result": {} })).unwrap(),
+                        Some("thread/start") => return true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// How often `ragon web` was asked with the chat's key.
+    fn asked(&self) -> usize {
+        self.lookups.lock().unwrap().get(OWNER_KEY).copied().unwrap_or(0)
+    }
+}
+
+/// Bug #6912: the account signs in after `ragon web` refused the chat and before the hub takes note of that.
+/// The refusal is still one of the time before the sign-in, for a text and for a message with a file.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "bug #6912"]
+async fn a_sign_in_before_the_hub_hears_of_the_refusal_still_serves_the_chat() {
+    let file = ragon_chat::attachments::Media { name: "notes.txt".into(), mime: "text/plain".into(), bytes: b"notes".to_vec() };
+    let media = Inbound::Media { chat: REFUSED_CHAT.into(), text: "Make the report".into(), attachments: vec![file], dropped: vec![] };
+    for (tag, message) in [("late-word-text", refused_chat_text()), ("late-word-media", media)] {
+        let mut chat = RefusedChat::start(tag, None).await;
+        chat.serve(&json!({ "user_id": "7", "username": "owner-user" }));
+        chat.hub_hears_of_the_refusal().await;
+        assert!(chat.reaches_the_agent(message).await, "{tag}: the message after the sign-in was dropped");
+    }
+}
+
+/// Bug #6912: the message after the sign-in overtakes the link's word of the refusal. The link that waits
+/// out the refusal asks again for it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "bug #6912"]
+async fn a_message_ahead_of_the_word_of_the_refusal_is_served_after_the_sign_in() {
+    let mut chat = RefusedChat::start("overtaken-word", None).await;
+    chat.serve(&json!({ "user_id": "7", "username": "owner-user" }));
+    assert!(chat.reaches_the_agent(refused_chat_text()).await, "the message after the sign-in was dropped");
+}
+
+/// Bug #6912: `ragon web` goes by the user id it serves, and its record may hold nothing else.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "bug #6912"]
+async fn a_served_account_known_by_its_id_alone_serves_the_refused_chat() {
+    for (tag, before) in [("id-after-nobody", None), ("id-after-another", Some(json!({ "user_id": "8" })))] {
+        let mut chat = RefusedChat::start(tag, before).await;
+        chat.hub_hears_of_the_refusal().await;
+        chat.serve(&json!({ "user_id": "7" }));
+        assert!(chat.reaches_the_agent(refused_chat_text()).await, "{tag}: the message after the sign-in was dropped");
+    }
+}
+
+/// Bug #6912: a sign-in that cannot be read for a moment is no other account, so `ragon web` is not asked
+/// again for it; the sign-in that follows is.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "bug #6912"]
+async fn a_sign_in_that_cannot_be_read_is_no_reason_to_ask_again() {
+    let mut chat = RefusedChat::start("unreadable", Some(json!({ "user_id": "8", "username": "other-user" }))).await;
+    chat.hub_hears_of_the_refusal().await;
+    let asked = chat.asked();
+    std::fs::write(&chat.served, "{").unwrap();
+    assert!(!chat.reaches_the_agent(refused_chat_text()).await);
+    assert_eq!(chat.asked(), asked, "ragon web was asked again with no other account signed in");
+    chat.serve(&json!({ "user_id": "7", "username": "owner-user" }));
+    assert!(chat.reaches_the_agent(refused_chat_text()).await, "the message after the sign-in was dropped");
+}
+
 /// Accounts on: another account's binding key at the socket is refused with 403 (the link reports it
 /// once, fails its requests and its chat is told), which is not the 401 of an unknown key (the link then
 /// only retries). The bridge's HTTP routes tell the two apart in the same way.
