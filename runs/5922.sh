@@ -11,5 +11,5 @@ install_js >"$RUN_EVIDENCE/npm.log" 2>&1
 selection="browser Workspace preferences|merges another tab.s changes from the same account key"
 npm test -- src/appWorktrees.test.tsx src/prefs.test.ts --maxWorkers=4 -t "$selection" \
     --reporter=default --reporter=json --outputFile.json="$RUN_EVIDENCE/tests.json"
-expect_vitest_passes "$RUN_EVIDENCE/tests.json" 19 "$selection"
+expect_vitest_passes "$RUN_EVIDENCE/tests.json" 20 "$selection"
 finish_run

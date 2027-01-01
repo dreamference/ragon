@@ -4245,6 +4245,29 @@ describe("worktrees", { timeout: 1_200_000 }, () => {
       expect(JSON.parse(localStorage.getItem(key)!).followUp).toBe("steer");
     });
 
+    it("drops browser Workspace preferences when a refresh with another credential fails (bug #5922)", async () => {
+      inBrowser = true;
+      let unavailable = false;
+      vi.stubGlobal("fetch", async (url: unknown) => {
+        if (unavailable) return new Response("{}", { status: 503 });
+        if (String(url).endsWith("/users/me")) {
+          return new Response(JSON.stringify({ username: "test-account", role: "user" }));
+        }
+        return new Response("{}", { status: 404 });
+      });
+      localStorage.setItem("ragon.account.token", "test-token");
+      localStorage.setItem("ragon.prefs.account.test-account", JSON.stringify({ followUp: "queue" }));
+      const followUp = await followUpSetting();
+      expect(followUp().value).toBe("queue");
+
+      unavailable = true;
+      // Changed without a storage event, as a write by this tab is.
+      localStorage.setItem("ragon.account.token", "other-token");
+      await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: "unrelated-setting" })); });
+      await settle();
+      expect(followUp().value).toBe("steer");
+    });
+
     it.each(["loads the migration", "keeps a local edit", "keeps a later account"])(
       "%s when browser Workspace preferences migrate during an ordinary account refresh (bug #5922)",
       async (outcome) => {
