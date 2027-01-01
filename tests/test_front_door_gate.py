@@ -27,6 +27,7 @@ from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.door_request import DoorRequest
 from dreamference.node.group_endpoint.placement_request import INTERACTIVE
+from dreamference.node.group_endpoint.pool_state import PoolState
 from dreamference.node.group_endpoint.session_key import session_key
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_pairing import NodePairing
@@ -295,10 +296,17 @@ def listed(front, *others):
     (front.folder / NODES_FILE).write_text(text, encoding="utf-8")
 
 
+def both_ready(front):
+    """Whether the gate has both nodes in its pool; the first turn needs only one of them."""
+    rows = (PoolState(front.folder).fresh() or {"nodes": {}})["nodes"]
+    return all(rows.get(node, {}).get("state") == "ready" for node in (NODE, OTHER))
+
+
 def test_the_gate_of_a_primary_uses_its_nodes(machines):
     front, a, b = machines
     home = front.turn("s1")
     assert home in "ab"
+    front.until(lambda: both_ready(front))
     first, second = (a, b) if home == "a" else (b, a)
     body = {"model": "m", "input": "hi", "stream": True, "user": "marie"}
     first.engine.free.clear()
@@ -361,7 +369,6 @@ def silent_at_first(port):
         server.shutdown()
 
 
-@pytest.mark.xfail(strict=True, raises=TimeoutError, reason="bug #5109: it waits for one node")
 def test_the_gate_of_a_primary_uses_a_node_that_answers_late(
     nodes,  # noqa: F811 - the fixture above
     tmp_path,
