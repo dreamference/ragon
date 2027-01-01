@@ -6,7 +6,8 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6908 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 src="$fixture/src"
 mkdir -p "$src"
-git -C "$RUN_REPO" archive "$RUN_HEAD" desktop ragon-rs/update-rollback | tar -xf - -C "$src"
+git -C "$RUN_REPO" archive "$RUN_HEAD" desktop ragon-rs/update-rollback \
+    ragon-rs/watchdog/src/mac_acl.rs | tar -xf - -C "$src"
 cargo build --locked -j "${CARGO_BUILD_JOBS:-4}" \
     --manifest-path "$src/ragon-rs/update-rollback/Cargo.toml" --target-dir "$fixture/target" --example rescue_fixture
 suffix=

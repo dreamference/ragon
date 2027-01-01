@@ -173,7 +173,7 @@ it.skipIf(process.platform === "win32")("saves the default in the ragon program'
     program = join(folder, "ragon");
     writeFileSync(program, `#!/bin/sh
 case "$1 $2" in
-  "airgapped default") echo "$3" > '${saved}'; echo "Airgapped: $3 for new sessions" ;;
+  "airgapped default") [ "$3" != on ] || sleep 2; echo "$3" > '${saved}'; echo "Airgapped: $3 for new sessions" ;;
   "airgapped --json") printf '{"level":"%s","source":"the stand-in file"}' "$(cat '${saved}')" ;;
   *) exit 2 ;;
 esac
