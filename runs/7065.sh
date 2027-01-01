@@ -7,5 +7,7 @@ cd "$RUN_REPO"
 if ! "$RUN_PYTHON" -c 'import pytest, yaml, dreamference.cli'; then
     prepare_run_python
 fi
-run_pytest 1 'tests/test_service_port_conflicts.py::test_late_gate_bind_failure_leaves_existing_shared_units_enabled[late-bind]'
+run_pytest 2 \
+    'tests/test_service_port_conflicts.py::test_late_gate_fixture_rejects_an_occupied_engine_port' \
+    'tests/test_service_port_conflicts.py::test_late_gate_bind_failure_leaves_existing_shared_units_enabled[late-bind]'
 finish_run

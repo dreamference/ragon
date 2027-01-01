@@ -667,10 +667,16 @@ def _late_gate_port_candidate():
 
 
 def _late_gate_test_port():
-    return _late_gate_port_candidate()
+    from dreamference.config.port_claim import PortClaim
+    from dreamference.vllm_server.model_gate import ENGINE_BIND_ADDRESS, ModelGate
+
+    for _ in range(32):
+        port = _late_gate_port_candidate()
+        if not PortClaim.taken(ENGINE_BIND_ADDRESS, ModelGate.engine_port(port)):
+            return port
+    raise OSError(errno.EADDRINUSE, "no free gate and engine test port pair")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #7065: occupied engine port")
 def test_late_gate_fixture_rejects_an_occupied_engine_port(claim, monkeypatch):
     from dreamference.vllm_server.model_gate import ENGINE_BIND_ADDRESS, ModelGate
 
