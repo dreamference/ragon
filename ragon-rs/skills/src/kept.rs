@@ -36,6 +36,19 @@ impl Kept {
         }
     }
 
+    /// The lock every writer of the file takes: a file of its own beside the target, since a write
+    /// replaces the target. Closing it, or the process ending, lets it go.
+    pub fn lock(&self) -> io::Result<std::fs::File> {
+        let name = self.target.file_name().unwrap_or_default().to_string_lossy();
+        let file = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.target.with_file_name(format!(".{name}.lock")))?;
+        file.lock()?;
+        Ok(file)
+    }
+
     /// Replaces the file whole, so a session starting meanwhile reads the old text or the new one.
     /// Through a link the new file also takes the old one's access list, owner and attributes.
     pub fn write(&self, contents: &[u8]) -> io::Result<()> {
@@ -68,12 +81,22 @@ fn replace_keeping_access(target: &Path, staging: &Path, mut new: std::fs::File,
     })
 }
 
-/// The new file and the name the old one gets while it is replaced.
+/// The new file and the name the old one gets while it is replaced. Nobody else makes that name
+/// while the new file is there; one left from an interrupted write is the user's text, so it is
+/// passed over.
 #[cfg(any(windows, test))]
 fn reserve(target: &Path) -> io::Result<(PathBuf, PathBuf, std::fs::File)> {
-    let (staging, file) = crate::open_staging(target, 0o600)?;
-    let backup = staging.with_extension("old");
-    Ok((staging, backup, file))
+    loop {
+        let (staging, file) = crate::open_staging(target, 0o600)?;
+        let backup = staging.with_extension("old");
+        let taken = match std::fs::symlink_metadata(&backup) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((staging, backup, file)),
+            taken => taken,
+        };
+        drop(file);
+        let _ = std::fs::remove_file(&staging);
+        taken?;
+    }
 }
 
 /// Writes the new file, then `replace` (target, staging, backup) puts it in the old one's place.
@@ -88,23 +111,44 @@ fn replace_with_backup(
 ) -> io::Result<()> {
     let written = new.write_all(contents);
     drop(new);
-    written
-        .and_then(|()| replace(target, staging, backup))
-        .map_err(|error| after_failure(target, staging, backup, error, put_back))?;
+    written.inspect_err(|_| {
+        let _ = std::fs::remove_file(staging);
+    })?;
+    replace(target, staging, backup).map_err(|error| after_failure(target, staging, backup, error, put_back))?;
     let _ = std::fs::remove_file(backup);
     Ok(())
 }
 
-#[cfg(any(windows, test))]
+/// Gives the old file its name again, and fails when another file has it by now: a plain rename
+/// would replace that file.
+#[cfg(windows)]
 fn put_back(backup: &Path, target: &Path) -> io::Result<()> {
-    std::fs::rename(backup, target)
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    let (from, to) = (wide(backup), wide(target));
+    // SAFETY: both names end in a zero and live through the call. No flag: it does not replace.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// The same for the tests of the recovery on Unix, where a second name never replaces a file.
+#[cfg(all(test, not(windows)))]
+fn put_back(backup: &Path, target: &Path) -> io::Result<()> {
+    std::fs::hard_link(backup, target)?;
+    std::fs::remove_file(backup)
+}
+
+#[cfg(windows)]
+fn wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain([0]).collect()
 }
 
 /// `ReplaceFileW` gives the new file the replaced one's access list and attributes.
 /// Without a backup name it can fail with the old file already gone.
 #[cfg(windows)]
 fn replace_file(target: &Path, staging: &Path, backup: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     // Declared here: one call does not warrant another dependency.
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -117,7 +161,6 @@ fn replace_file(target: &Path, staging: &Path, backup: &Path) -> io::Result<()> 
             reserved: *const std::ffi::c_void,
         ) -> i32;
     }
-    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
     let (replaced, replacement, backup) = (wide(target), wide(staging), wide(backup));
     // SAFETY: the names end in a zero and live through the call; the other pointers may be null.
     let done = unsafe {
@@ -136,10 +179,9 @@ fn after_failure(
     error: io::Error,
     put_back: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Error {
-    if backup.exists() && !target.exists() {
-        let _ = put_back(backup, target);
-    }
-    if target.exists() && !backup.exists() {
+    // Not asked first whether the name is free: another program could take it after the answer.
+    let old_in_place = if backup.exists() { put_back(backup, target).is_ok() } else { target.exists() };
+    if old_in_place {
         let _ = std::fs::remove_file(staging);
         return error;
     }

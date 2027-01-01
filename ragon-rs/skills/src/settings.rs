@@ -113,30 +113,36 @@ impl Settings {
         toml::to_string(&table).unwrap_or_default()
     }
 
-    /// Makes one change to the file: reads it, lets `edit` change it, writes it. Nothing is written
-    /// when `edit` fails.
+    /// Makes one change to the file, under its lock, so two commands at once lose neither's change.
+    /// The file is found once: what `edit` changes was read from the file that is then written, also
+    /// when a link is moved meanwhile. It is replaced whole, and a link stays a link. Nothing is
+    /// written when `edit` fails or changes nothing.
+    ///
+    /// A file that cannot be read, or is not TOML, reads as the defaults elsewhere; here it is an
+    /// error, as is a link that leads nowhere, and it is left for the user to fix.
     pub fn change<T>(codex_home: &Path, edit: impl FnOnce(&mut Settings) -> Result<T, String>) -> Result<T, String> {
-        let mut settings = Self::load(codex_home);
+        let failed = |error: io::Error| error.to_string();
+        std::fs::create_dir_all(codex_home).map_err(failed)?;
+        let kept = crate::kept::Kept::find(&Self::path(codex_home)).map_err(failed)?;
+        let _lock = kept.lock().map_err(failed)?;
+        let text = kept.read_for_update().map_err(failed)?;
+        text.parse::<toml::Table>().map_err(|error| format!("it is not TOML, so it is left as it is: {error}"))?;
+        let mut settings = Self::from_toml(&text);
         let before = settings.clone();
         let done = edit(&mut settings)?;
         if settings != before {
-            settings.save(codex_home).map_err(|error| error.to_string())?;
+            kept.write(settings.to_toml().as_bytes()).map_err(failed)?;
         }
         Ok(done)
     }
 
-    /// Replaces the file whole (write, then rename), like every other file the launcher keeps.
-    /// Through a link the file it leads to is written; a link that leads nowhere is an error.
-    /// A file that is not TOML read as the defaults, so it is left for the user to fix.
-    pub fn save(&self, codex_home: &Path) -> io::Result<()> {
-        let kept = crate::kept::Kept::find(&Self::path(codex_home))?;
-        if let Ok(text) = kept.read()
-            && let Err(error) = text.parse::<toml::Table>()
-        {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("it is not TOML, so it is left as it is: {error}")));
-        }
-        std::fs::create_dir_all(codex_home)?;
-        kept.write(self.to_toml().as_bytes())
+    /// Puts these settings in the file, whatever it held.
+    #[cfg(test)]
+    pub fn save(&self, codex_home: &Path) -> Result<(), String> {
+        Self::change(codex_home, |settings| {
+            *settings = self.clone();
+            Ok(())
+        })
     }
 
     /// Whether `name`, or any of `paths`, is in `set`.
@@ -271,7 +277,8 @@ mod tests {
             Settings::change(&home, |settings| {
                 scope.spawn(move || {
                     disable("second").unwrap();
-                    done.send(()).unwrap();
+                    // Nobody listens any more when this had to wait.
+                    let _ = done.send(());
                 });
                 // Without a lock the second change is through by now; with one it is still waiting.
                 let _ = second_done.recv_timeout(std::time::Duration::from_secs(2));
