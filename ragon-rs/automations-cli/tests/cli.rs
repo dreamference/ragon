@@ -83,6 +83,8 @@ fn an_editor_named_without_a_folder_does_not_come_from_the_project() {
     if let Some(root) = std::env::var_os(CASE) {
         let mut h = Harness::new();
         h.env.editor = vec![TOOL.to_string()];
+        // Windows saves an automation only while a scheduler runs.
+        let _scheduler = ragon_automations_sched::host::acquire_instance_lock(&h.store().sidecars_root().join(".scheduler.lock")).expect("no other scheduler");
         let added = h.run(&["add", "--id", "check", "--name", "Check", "--rrule", "FREQ=DAILY;BYHOUR=8;BYMINUTE=30", "--cwd", ".", "--paused", "--prompt", "look"]);
         assert_eq!(added.exit_code, 0, "{}", added.stderr);
         let edited = h.run(&["edit", "check"]);
