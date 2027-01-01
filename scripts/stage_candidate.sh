@@ -27,7 +27,10 @@ fi
   sha256sum ragon-glm53-pair-aarch64-unknown-linux-gnu.gz >> ragon-aarch64-unknown-linux-gnu.sha256sums
   for sums in *.sha256sums; do sha256sum --strict --quiet -c "$sums"; done
 )
-previous=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+# The newest stable release below this version. Latest may be a newer one.
+releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select((.draft or .prerelease) | not) | .tag_name | select(test("^v[0-9]+([.][0-9]+){2,3}$"))')
+previous=$(printf '%s\n' "$releases" "v$RELEASE_VERSION" | sort -V | awk -v own="v$RELEASE_VERSION" '$0 == own { seen = 1 } !seen { last = $0 } END { print last }')
+[[ -n $previous ]]
 gh release view "$previous" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(. != "SHA256SUMS" and . != "SHA256SUMS.sig")' > previous-assets
 # 0.9.12 has no desktop app for Windows on Arm; its other Windows on Arm files are still needed.
 if [[ $RELEASE_VERSION == 0.9.12 ]]; then

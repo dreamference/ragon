@@ -85,6 +85,10 @@ The steps below are written for 0.9.12, the default of both workflows. For anoth
 it in the `version` input of both. The engine pins of the commit must name that version. Its
 proven values go into `RELEASE_PROVEN_HEAD` and `RELEASE_PROVEN_SUMS`.
 
+Promotions take turns, whatever their versions. GitHub keeps one waiting run: a third dispatch
+cancels the one that waits, so dispatch that one again. Promotion makes a version Latest only when
+no newer version holds that place. A candidate is compared with the newest stable release below it.
+
 Dispatch **Build a release candidate** at the commit intended for release. Its applications
 show `0.9.12+g<short commit>`. Package names and update channels keep the release number.
 The Mac engine, Spark advisor program and Windows engine zip come from their engine lane's
