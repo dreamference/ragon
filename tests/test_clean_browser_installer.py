@@ -273,7 +273,9 @@ def test_macos_too_old_for_the_newest_browser_gets_the_newest_one_it_can_run(
 
     def install_on(version: str) -> str:
         monkeypatch.setattr(installer_mod.platform, "mac_ver", lambda: (version, ("", "", ""), ""))
-        assert CleanBrowserInstaller.install(codex_home=codex_home, system="darwin", machine="arm64")
+        assert CleanBrowserInstaller.install(
+            codex_home=codex_home, system="darwin", machine="arm64"
+        )
         assert CleanBrowserInstaller.is_installed(codex_home, "darwin", "arm64")
         return downloads[-1].split("/")[-3]
 
