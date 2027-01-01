@@ -1317,6 +1317,8 @@ def linux_release(target=TARGET, deb="ragon_9.9.9_arm64.deb", listed=None):
     ["target", "unrelated", "closed"],
 )
 def test_desktop_install_defers_while_app_is_running(tmp_path, release_server, mac, running):
+    if sys.platform == "darwin" and not mac and running == "target":
+        pytest.skip("detecting the running Linux app requires /proc/<pid>/exe")
     install = tmp_path / ".local/share/dreamference/ragon"
     app = tmp_path / "Applications/Ragon.app" if mac else install / "app"
     rollback_name = ".Ragon.app.old" if mac else ".app.old"
@@ -1337,6 +1339,12 @@ def test_desktop_install_defers_while_app_is_running(tmp_path, release_server, m
         active.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(shutil.which("sleep") or "/bin/sleep", active)
         active.chmod(0o755)
+        if sys.platform == "darwin":
+            subprocess.run(
+                ["/usr/bin/codesign", "--force", "--sign", "-", str(active)],
+                check=True,
+                capture_output=True,
+            )
         child = subprocess.Popen([str(active), "90"])
     try:
         assets = mac_release() if mac else linux_release()

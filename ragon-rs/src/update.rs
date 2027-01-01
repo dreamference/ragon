@@ -1831,9 +1831,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         let asset = desktop_app_asset(assets.keys().copied(), std::env::consts::OS, std::env::consts::ARCH);
         match asset {
             None => println!("ℹ️  release {tag} carries no desktop app for this machine; keeping the installed one"),
-            Some(_) if (source.app_running)() => println!(
-                "⚠️  The desktop app is running or could not be looked for, so it was not updated: quit Ragon, then run `ragon update` again"
-            ),
+            Some(_) if (source.app_running)() => println!("{APP_UPDATE_DEFERRED}"),
             Some(asset) => {
                 let expected = parse_sums(&String::from_utf8_lossy(&all_sums))
                     .remove(&asset)
@@ -1965,7 +1963,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             }
         }
         let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
-        finish_app(staged_app, &work, tag)?;
+        finish_app(staged_app, &work, tag, source.app_running)?;
         return node_result.map(|()| Some(latest.into()));
     }
     // A staged copy is not the install: it gets no links and names no release in `VERSION`.
@@ -1987,7 +1985,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         println!("✅ Ragon {latest} installed in {}", install_dir.display());
     }
     let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
-    finish_app(staged_app, &work, tag)?;
+    finish_app(staged_app, &work, tag, source.app_running)?;
     node_result.map(|()| Some(latest.into()))
 }
 
@@ -2098,9 +2096,17 @@ fn place_plugin_mirror(staged: Option<StagedPluginMirror>) {
     }
 }
 
+const APP_UPDATE_DEFERRED: &str =
+    "⚠️  The desktop app is running or could not be looked for, so it was not updated: quit Ragon, then run `ragon update` again";
+
 /// Installs the staged desktop app, if any, records its release, and removes the work folder.
-fn finish_app(staged: Option<(PathBuf, PathBuf, AppRecord)>, work: &Path, tag: &str) -> anyhow::Result<()> {
-    finish_app_with(staged, work, tag, root(), app_is_running)
+fn finish_app(
+    staged: Option<(PathBuf, PathBuf, AppRecord)>,
+    work: &Path,
+    tag: &str,
+    app_running: fn() -> bool,
+) -> anyhow::Result<()> {
+    finish_app_with(staged, work, tag, root(), app_running)
 }
 
 /// [`finish_app`] with root's user id when the update has root's rights.
@@ -2109,7 +2115,7 @@ fn finish_app_with(
     work: &Path,
     tag: &str,
     root: Option<u32>,
-    _app_running: fn() -> bool,
+    app_running: fn() -> bool,
 ) -> anyhow::Result<()> {
     let Some((staged, record_file, record)) = staged else {
         let _ = std::fs::remove_dir_all(work);
@@ -2127,6 +2133,12 @@ fn finish_app_with(
             )));
         }
     };
+    // Silent Setup can close Desktop, including a session opened during the download.
+    if staged.extension() == Some(OsStr::new("exe")) && app_running() {
+        println!("{APP_UPDATE_DEFERRED}");
+        let _ = std::fs::remove_dir_all(work);
+        return Ok(());
+    }
     println!("📦 Updating the desktop app at {}", record.path.display());
     let installed = if staged.extension() == Some(OsStr::new("dmg")) {
         install_app_from_dmg(&staged, work, &record.path, &run_tool)
@@ -3501,7 +3513,6 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #5744: Windows Setup can run after Desktop opens during the download"]
     fn a_late_open_desktop_defers_windows_setup() {
         use std::os::unix::fs::PermissionsExt;
 
