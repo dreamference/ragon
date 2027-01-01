@@ -4099,3 +4099,4 @@
 /tests/messenger_wall.py                         @dreamference/quality
 /tests/test_messenger_asia_round_trip.py         @dreamference/quality
 /runs/6861.sh                                    @dreamference/messengers
+/tests/test_release_build_messenger_set_up_gate.py  @dreamference/quality
