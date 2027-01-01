@@ -2356,6 +2356,28 @@ mod tests {
         in_a_home_of_its_own("user_policy_probe", "");
     }
 
+    /// Runs `during` while another program's folder comes and goes in `folder`, as in the temporary folder
+    /// of a busy machine.
+    fn beside_a_busy_program<T>(folder: &Path, during: impl FnOnce() -> T) -> T {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let (other, started, done) = (folder.join("of-another-program"), AtomicBool::new(false), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Relaxed) {
+                    std::fs::create_dir(&other).unwrap();
+                    std::fs::remove_dir(&other).unwrap();
+                    started.store(true, Relaxed);
+                }
+            });
+            while !started.load(Relaxed) {
+                std::thread::yield_now();
+            }
+            let result = during();
+            done.store(true, Relaxed);
+            result
+        })
+    }
+
     /// Runs the test `probe` in a child process with a new home folder; `case` is for the probe to read.
     fn in_a_home_of_its_own(probe: &str, case: &str) {
         let name = format!("ragon-open-user-{}-{case}", std::process::id());
@@ -2670,9 +2692,14 @@ mod tests {
                 for round in 0..200 {
                     write(folder.join("note"), format!("{round}")).unwrap();
                     write(home.join("work").join("note"), "").unwrap();
-                    let from = std::time::Instant::now();
-                    let open = Open::now(&[id], &[&home.join("work")]);
-                    took.push(from.elapsed());
+                    let mut look = || {
+                        let from = std::time::Instant::now();
+                        let open = Open::now(&[id], &[&home.join("work")]);
+                        took.push(from.elapsed());
+                        open
+                    };
+                    // #5092: the first look is made while the folder above is busy.
+                    let open = if round == 0 { beside_a_busy_program(&home, &mut look) } else { look() };
                     assert!(open.expect("nothing is air-gapped").still());
                 }
                 took.sort();
