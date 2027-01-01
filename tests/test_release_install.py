@@ -479,6 +479,37 @@ def stand_in_terminal(typed):
         os.close(controller)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX pseudo-terminal")
+@pytest.mark.xfail(strict=True, reason="bug #5110: teardown can miss terminal output")
+def test_stand_in_terminal_drains_output_after_the_last_select_timeout(monkeypatch):
+    polled_empty = threading.Event()
+    teardown_started = threading.Event()
+    real_select = select.select
+    real_join = threading.Thread.join
+
+    def select_with_teardown(readable, writable, exceptional, timeout):
+        if polled_empty.is_set():
+            return real_select(readable, writable, exceptional, timeout)
+        ready = real_select(readable, writable, exceptional, 0)
+        if not ready[0]:
+            polled_empty.set()
+            teardown_started.wait(timeout=5)
+        return ready
+
+    def join_after_finished(thread, *args, **kwargs):
+        # The helper sets its finished event just before joining the reader.
+        teardown_started.set()
+        return real_join(thread, *args, **kwargs)
+
+    monkeypatch.setattr(select, "select", select_with_teardown)
+    monkeypatch.setattr(threading.Thread, "join", join_after_finished)
+    with stand_in_terminal("") as (terminal, printed):
+        assert polled_empty.wait(timeout=5)
+        os.write(terminal, b"last terminal output")
+
+    assert printed == b"last terminal output"
+
+
 # Makes standard input the terminal of this session, so that /dev/tty opens it, then runs the command.
 TAKE_TERMINAL = """
 import fcntl, os, sys, termios
