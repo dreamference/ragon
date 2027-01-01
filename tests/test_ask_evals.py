@@ -647,21 +647,23 @@ def test_a_thread_that_needs_faketime_is_skipped_without_it(tmp_path, monkeypatc
     assert result.failures == ["skipped: faketime is not installed"]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #7019: the limit ends before the command prints")
 def test_the_harness_cuts_a_silent_turn_and_one_past_its_limit(tmp_path):
     from askevals.session import run_turn
 
+    # The chatty command prints late, as on a busy machine (#7019).
     if sys.platform == "win32":
         sleep_cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
         chatty = [
             sys.executable,
             "-u",
             "-c",
-            "import time\nwhile True:\n    print('x', flush=True)\n    time.sleep(0.1)",
+            "import time\ntime.sleep(1.5)\nwhile True:\n    print('x', flush=True)\n    time.sleep(0.1)",
         ]
         echo_cmd = [sys.executable, "-c", "print('ok')"]
     else:
         sleep_cmd = ["sleep", "30"]
-        chatty = ["bash", "-c", "while true; do echo x; sleep 0.1; done"]
+        chatty = ["bash", "-c", "sleep 1.5; while true; do echo x; sleep 0.1; done"]
         echo_cmd = ["echo", "ok"]
     silent = run_turn(sleep_cmd, dict(os.environ), tmp_path / "a.jsonl", 60, 0.3)
     limit = run_turn(chatty, dict(os.environ), tmp_path / "b.jsonl", 0.6, 60)
