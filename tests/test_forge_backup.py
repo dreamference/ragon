@@ -885,7 +885,6 @@ def test_backup_keeps_the_previous_set_when_a_repository_is_added_after_the_ref_
 
 
 @pytest.mark.parametrize("with_snapshot", [False, True])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #4463: a migration blocks it")
 def test_a_repository_still_being_migrated_blocks_neither_backup_nor_restore(
     tmp_path, monkeypatch, with_snapshot
 ):

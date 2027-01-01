@@ -982,14 +982,18 @@ class ForgeBackup:
 
     @staticmethod
     def _require_database_repositories(database: Path, repositories: set[str]) -> None:
-        """Refuse a database that names repositories missing from its backup."""
+        """Refuse a database that names repositories missing from its backup.
+
+        Forgejo keeps the row of a queued, running or failed migration at status 1
+        (`RepositoryBeingMigrated`), with or without Git data: such a row is not checked.
+        """
         # The snapshot is closed and self-contained. Reading it must not create WAL sidecars.
         uri = f"{database.absolute().as_uri()}?mode=ro&immutable=1"
         try:
             with closing(sqlite3.connect(uri, uri=True)) as db:
                 rows = db.execute(
                     "SELECT u.lower_name, r.lower_name FROM repository AS r "
-                    'LEFT JOIN "user" AS u ON u.id = r.owner_id'
+                    'LEFT JOIN "user" AS u ON u.id = r.owner_id WHERE r.status != 1'
                 )
                 missing = sorted(
                     f"{owner}/{repo}"
