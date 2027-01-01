@@ -279,13 +279,17 @@ def test_a_pre_release_may_go_out_without_the_program_that_the_release_before_ha
     fake = tmp_path / "bin"
     fake.mkdir()
     (fake / "gh").write_text(
-        f'#!/bin/sh\ncase "$2" in list) echo v0.9.98;; view) cat "{listing}";; esac\n'
+        f'#!/bin/sh\ncase "$2" in list|--paginate) echo v0.9.98;; view) cat "{listing}";; esac\n'
     )
     (fake / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("GITHUB_REPOSITORY", "x/y")
     pre = plan.run_check(ROOT, beta, {**INPUTS, "prerelease": True}, False, names - {ASSET})
     assert pre.returncode == 0, pre.stdout + pre.stderr
+    assert "No previous published release" not in pre.stdout
+    full_names = plan.planned_assets(ROOT, VERSION, INPUTS, False)
+    full = plan.run_check(ROOT, VERSION, INPUTS, False, full_names - {ASSET})
+    assert full.returncode != 0 and ASSET in full.stdout
 
 
 # -- how the program is built ------------------------------------------------------------------

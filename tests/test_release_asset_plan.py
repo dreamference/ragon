@@ -97,7 +97,9 @@ def previous(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     folder = tmp_path / "bin"
     folder.mkdir()
     gh = folder / "gh"
-    gh.write_text(f'#!/bin/sh\ncase "$2" in list) echo v0.9.98;; view) cat "{listing}";; esac\n')
+    gh.write_text(
+        f'#!/bin/sh\ncase "$2" in list|--paginate) echo v0.9.98;; view) cat "{listing}";; esac\n'
+    )
     gh.chmod(0o755)
     if sys.platform == "win32":
         # The release job's Ubuntu step says `python3`; on Windows that name is a Store alias.

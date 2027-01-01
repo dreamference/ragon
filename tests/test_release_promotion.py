@@ -964,3 +964,54 @@ def test_ordinary_inventory_uses_the_closest_lower_stable_version(tmp_path):
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "compared").read_text().strip() == "v0.9.10"
+
+
+@linux_only
+def test_prerelease_and_draft_keep_their_publish_and_predecessor_rules(tmp_path):
+    (tmp_path / "source").symlink_to(ROOT, target_is_directory=True)
+    (tmp_path / "artifacts").mkdir()
+    program(
+        tmp_path,
+        "gh",
+        'case "$1 $2" in\n'
+        '  "release create") echo "$*" >> created;;\n'
+        '  "api --paginate") printf "%s\\n" v0.9.13 v0.9.12 v0.9.9 v0.9.10;;\n'
+        '  "release view") echo "$3" > compared;;\n'
+        "  *) exit 99;;\nesac\n",
+    )
+    program(tmp_path, "python3", "exit 0\n")
+    publish_step = step_text("release.yml", "release", "Publish GitHub release")
+    for prerelease, draft, version, expected in (
+        ("true", "false", "0.9.13-beta.1", ["--prerelease", "--latest=false"]),
+        ("false", "true", "0.9.13", ["--draft"]),
+    ):
+        source = publish_step.replace("${{ inputs.prerelease }}", prerelease).replace(
+            "${{ inputs.draft }}", draft
+        )
+        done = bash(
+            ["-e", "-c", source],
+            tmp_path,
+            version,
+            VERSION=version,
+            TAG=f"v{version}",
+            GITHUB_REPOSITORY="example/product",
+            SKIP_RELEASE_NOTES="true",
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+        words = (tmp_path / "created").read_text().splitlines()[-1].split()
+        assert [
+            w for w in words if w in ("--prerelease", "--draft") or w.startswith("--latest")
+        ] == expected
+    check_step = step_text(
+        "release.yml", "release", "Check the assets against the previous release"
+    ).replace("${{ inputs.allow_fewer_assets }}", "false")
+    done = bash(
+        ["-e", "-c", check_step],
+        tmp_path,
+        "0.9.12-beta.1",
+        VERSION="0.9.12-beta.1",
+        PRERELEASE="true",
+        GITHUB_REPOSITORY="example/product",
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "compared").read_text().strip() == "v0.9.10"
