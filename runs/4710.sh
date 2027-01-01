@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=15 needs=none platform=linux,spark,windows scope=shared kit=none
+# est_minutes=15 needs=none platform=linux,spark,windows scope=platform kit=none
 # Use the launcher export and build environment for this checkout, as the Windows workflow does.
 set -euo pipefail
 

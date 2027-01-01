@@ -1272,6 +1272,17 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // The same on Windows, where it is the fault of #4710: let the local Users group read the
+        // folder, as an inherited workspace list does. The private writer refuses such a folder.
+        #[cfg(windows)]
+        {
+            let granted = std::process::Command::new("icacls")
+                .arg(&dir)
+                .args(["/grant", "*S-1-5-32-545:(OI)(CI)R"])
+                .status()
+                .unwrap();
+            assert!(granted.success(), "icacls: {granted}");
+        }
         // This fixture contains only a hold marker. The private collector writer is not part
         // of the launcher command's read path.
         std::fs::write(dir.join(ragon_telemetry_export::settings::NOT_CONFIRMED_FILE), "why").unwrap();
