@@ -7,6 +7,10 @@ on:
         description: Release version; the engine pins of the commit must name the same one
         type: string
         default: 0.9.12
+      trial:
+        description: Run the release checks and seal the files without creating a draft
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -72,19 +76,23 @@ jobs:
     concurrency:
       group: stage-candidate-${{ inputs.version }}-${{ github.sha }}
       cancel-in-progress: false
+    if: ${{ !inputs.trial }}
     permissions:
       contents: write
       actions: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - &candidate_checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - &candidate_artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: builds
           pattern: '!{release-note-row-*,plugins-mirror-egress,windows-sidecars-part-*,desk-windows-runtime-part}'
-      - name: Collect and verify the proven engine packages
+      - &candidate_engines
+        name: Collect and verify the proven engine packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -98,7 +106,8 @@ jobs:
           digest=$(jq -er .proven_zip_sha256 ../../.github/release-engine-windows.json)
           printf '%s  %s\n' "$digest" "$name" > ragon-engine-windows-gfx1151.sha256sums
           sha256sum --strict -c ragon-engine-windows-gfx1151.sha256sums
-      - name: Seal the release files
+      - &candidate_seal
+        name: Seal the release files
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/stage_candidate.sh
@@ -111,3 +120,27 @@ jobs:
           export PROVEN_SUMS=$(sha256sum SHA256SUMS | cut -d' ' -f1)
           bash scripts/verify_promotion.sh draft downloaded
           printf 'Candidate head %s, SHA256SUMS %s\n' "$GITHUB_SHA" "$PROVEN_SUMS" >> "$GITHUB_STEP_SUMMARY"
+
+  stage-trial:
+    needs: [build, suites]
+    if: inputs.trial
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    env:
+      CANDIDATE_TRIAL: "true"
+    steps:
+      - *candidate_checkout
+      - *candidate_artifacts
+      - *candidate_engines
+      - *candidate_seal
+      - name: Save sealed trial files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sealed-release-trial
+          if-no-files-found: error
+          path: |
+            payload/
+            SHA256SUMS
+            notes.md
