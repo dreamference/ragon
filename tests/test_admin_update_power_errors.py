@@ -476,7 +476,6 @@ def _restart_bridges(home: Path, *units: str) -> tuple[dict[str, Any], list[str]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the bridges are systemd units")
-@pytest.mark.xfail(strict=True, reason="bug #6966: the restart names ragon-chat.service only")
 @pytest.mark.parametrize("units", [(), (SIGNAL,), (CHAT, SIGNAL)], ids=["none", "signal", "both"])
 def test_restarting_the_bridges_follows_what_the_node_has(
     units: tuple[str, ...], home: Path

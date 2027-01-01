@@ -116,6 +116,7 @@ PRIVATE_FILE_MODE: Final[int] = 0o600
 EXEC_FILE_MODE: Final[int] = 0o755
 
 SERVER_RESTART_GROUP: Final[str] = "server"
+BRIDGES_RESTART_GROUP: Final[str] = "bridges"
 MODEL_SERVER_SERVICE: Final[str] = "model-server"
 
 SERVICE_UNITS: Final[dict[str, str | None]] = {
@@ -127,9 +128,15 @@ SERVICE_UNITS: Final[dict[str, str | None]] = {
 }
 RESTART_GROUP_UNITS: Final[dict[str, tuple[str, ...]]] = {
     "web": ("ragon-web.service",),
-    "bridges": ("ragon-chat.service",),
+    BRIDGES_RESTART_GROUP: ("ragon-chat.service",),
 }
-RESTART_GROUPS: Final[tuple[str, ...]] = (SERVER_RESTART_GROUP, "web", "bridges")
+RESTART_GROUPS: Final[tuple[str, ...]] = (SERVER_RESTART_GROUP, "web", BRIDGES_RESTART_GROUP)
+NO_CHAT_SERVICE: Final[str] = "No Matrix, Telegram or Discord service is set up on this node."
+# Signal's service is the system's and runs a copy of its own, which only root can replace.
+SIGNAL_REFRESH: Final[str] = (
+    "Signal runs a copy of its own: after an update, `ragon signal setup --refresh` on this node"
+    " renews it (it asks for sudo)."
+)
 # The units that run an installed program: one that started before an undo runs the newer release.
 PROGRAM_UNITS: Final[tuple[str, ...]] = (
     "ragon-web.service",
@@ -850,6 +857,11 @@ class AdminUpdatePowerActions:
         units = RESTART_GROUP_UNITS.get(which)
         if units is None:
             return cls._refused("Field 'which' must be one of server, web or bridges.")
+        bridges = which == BRIDGES_RESTART_GROUP and shutil.which("systemctl") is not None
+        if bridges:
+            from dreamference.node.move_primary import MovePrimary
+
+            units = tuple(unit for unit in units if MovePrimary.unit_path(unit).is_file())
         restarted: list[str] = []
         for unit in units:
             ok, detail = cls._restart_unit(unit)
@@ -860,7 +872,12 @@ class AdminUpdatePowerActions:
                     "fields": {"which": which, "restarted": restarted, "changed": bool(restarted)},
                 }
             restarted.append(unit)
-        summary = f"Restarted {which} ({', '.join(restarted)})."
+        summary = f"Restarted {which} ({', '.join(restarted)})." if restarted else NO_CHAT_SERVICE
+        if bridges:
+            from dreamference.admin.runner import AdminRunner
+
+            if AdminRunner._read_bridges()["signal"]:
+                summary = f"{summary} {SIGNAL_REFRESH}"
         if units == RESTART_GROUP_UNITS["web"]:
             # From 0.9.11 only the primary serves the web UI: say where it is now (one line).
             elsewhere = NodeSettings.web_elsewhere_line()
@@ -869,7 +886,7 @@ class AdminUpdatePowerActions:
         return {
             "ok": True,
             "summary": summary,
-            "fields": {"which": which, "units": restarted, "changed": True},
+            "fields": {"which": which, "units": restarted, "changed": bool(restarted)},
         }
 
     @classmethod
