@@ -565,6 +565,27 @@ pub async fn chat_settings(port: u16, cookie: &str) -> Result<ChatSettings, Stri
     Ok(ChatSettings::from_json(&value))
 }
 
+/// This node's place in the installation, as `ragon web` reads it (`/api/node/role`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum NodeRole {
+    /// A single node or the primary: phone bridges run here. Also a `ragon web` that gives no role.
+    Here,
+    /// Paired with this primary (its short id).
+    Secondary(String),
+}
+
+/// Asks for [`NodeRole`]; an error when `ragon web` does not answer, which says nothing of the role.
+pub async fn node_role(port: u16, cookie: &str) -> Result<NodeRole, String> {
+    let auth = credential_line(cookie);
+    let request = format!("GET /api/node/role HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n");
+    let (status, _, body) = http_limited(port, request.as_bytes(), 64 * 1024).await?;
+    let value: Value = serde_json::from_slice(&body).unwrap_or_default();
+    if status == 200 && value["role"] == "secondary" {
+        return Ok(NodeRole::Secondary(value["primary_id"].as_str().unwrap_or_default().to_string()));
+    }
+    Ok(NodeRole::Here)
+}
+
 /// The user-level air-gap level, as `ragon web` resolves it (`/api/airgapped`): true for `on`.
 pub async fn airgap_level(port: u16, cookie: &str) -> Result<bool, String> {
     level_of(&airgapped(port, cookie, "/api/airgapped").await?)

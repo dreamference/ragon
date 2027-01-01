@@ -1,6 +1,6 @@
 //! Supervisor entry point. The only listener exposes health on loopback.
 use std::net::Ipv4Addr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
@@ -8,19 +8,21 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use crate::serve::{Stop, serve_inner};
+use crate::serve::{RoleCheck, Stop, serve_inner};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Phase {
     AwaitingSetup,
     Starting,
     Running,
+    /// Paired with a primary: the bridge waits without a connection.
+    Secondary,
 }
 
 async fn health(State(phase): State<watch::Receiver<Phase>>) -> StatusCode {
     match *phase.borrow() {
         Phase::Starting => StatusCode::SERVICE_UNAVAILABLE,
-        Phase::AwaitingSetup | Phase::Running => StatusCode::OK,
+        Phase::AwaitingSetup | Phase::Running | Phase::Secondary => StatusCode::OK,
     }
 }
 
@@ -29,18 +31,19 @@ async fn status(State(phase): State<watch::Receiver<Phase>>) -> Json<Value> {
         Phase::AwaitingSetup => "awaiting setup",
         Phase::Starting => "starting",
         Phase::Running => "running",
+        Phase::Secondary => "off (secondary node)",
     };
     Json(json!({ "detail": detail }))
 }
 
-pub(crate) async fn run(state: &Path, port: u16) -> Result<(), Stop> {
+pub(crate) async fn run(state: &Path, port: u16, homes: &[PathBuf]) -> Result<(), Stop> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|err| Stop::Failed(format!("cannot bind Signal health port {port}: {err}. If the port is in use, stop the program that holds it or choose another with --port.")))?;
-    run_on(state, listener).await
+    run_on(state, listener, homes).await
 }
 
-async fn run_on(state: &Path, listener: TcpListener) -> Result<(), Stop> {
+async fn run_on(state: &Path, listener: TcpListener, homes: &[PathBuf]) -> Result<(), Stop> {
     let config = state.join("bridge.json");
     let configured = || {
         config
@@ -64,7 +67,7 @@ async fn run_on(state: &Path, listener: TcpListener) -> Result<(), Stop> {
         tx.send_replace(Phase::Starting);
         #[cfg(windows)]
         crate::native_link::private_directory(state).map_err(Stop::Failed)?;
-        serve_inner(state, None, Some(&tx)).await
+        serve_inner(state, None, Some(&tx), RoleCheck::of(homes)).await
     };
     tokio::select! {
         result = daemon => result,
@@ -87,7 +90,7 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let dir = state.clone();
-        let server = tokio::spawn(async move { run_on(&dir, listener).await });
+        let server = tokio::spawn(async move { run_on(&dir, listener, &[]).await });
         for (path, expected) in [
             ("/healthz", ""),
             ("/status", r#"{"detail":"awaiting setup"}"#),
@@ -124,6 +127,7 @@ mod tests {
             (Phase::AwaitingSetup, StatusCode::OK, "awaiting setup"),
             (Phase::Starting, StatusCode::SERVICE_UNAVAILABLE, "starting"),
             (Phase::Running, StatusCode::OK, "running"),
+            (Phase::Secondary, StatusCode::OK, "off (secondary node)"),
         ] {
             let (_tx, rx) = watch::channel(phase);
             assert_eq!(health(State(rx.clone())).await, code, "{detail}");

@@ -66,6 +66,10 @@ const BACKOFF_S: [u64; 5] = [1, 2, 5, 10, 30];
 const DISAPPEARING_S: u64 = 7 * 24 * 3600;
 /// How often the air-gap level is asked for.
 const AIRGAP_EVERY: Duration = Duration::from_secs(5);
+/// How often the node's role is read (BRIDGES_ON_PRIMARY §2.2).
+const ROLE_EVERY: Duration = Duration::from_secs(60);
+/// How often it is asked for again while `ragon web` does not answer and the bridge has not started.
+const ROLE_AGAIN: Duration = Duration::from_secs(2);
 /// Edits of one status line, the answer's included: Signal's clients keep at most ten versions of
 /// a message (§19.8).
 const STATUS_EDITS: u32 = 8;
@@ -446,14 +450,128 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
 /// Runs until signal-cli exits or the process is stopped. An error makes systemd restart it,
 /// except [`Stop::Unlinked`].
 pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), Stop> {
-    serve_inner(state_dir, runtime_dir, None).await
+    serve_inner(state_dir, runtime_dir, None, RoleCheck::of(&[])).await
+}
+
+/// How the daemon learns whether phone bridges run on this node.
+pub(crate) struct RoleCheck<'a> {
+    /// The homes that may hold the role, when this account can read them. `ragon web` is asked besides.
+    homes: &'a [PathBuf],
+    every: Duration,
+}
+
+impl RoleCheck<'_> {
+    pub(crate) fn of(homes: &[PathBuf]) -> RoleCheck<'_> {
+        RoleCheck { homes, every: ROLE_EVERY }
+    }
+
+    /// On a secondary the sentence that names the primary, else `None`; an error while it is not known.
+    async fn refusal(&self, config: &Config, credential: &str) -> Result<Option<String>, String> {
+        let name = config.instance.as_deref().filter(|name| *name != crate::unit::DEFAULT_INSTANCE);
+        let command = format!("ragon signal setup{}", name.map(|name| format!(" --name {name}")).unwrap_or_default());
+        if let Some(refusal) = self.homes.iter().find_map(|home| ragon_node_locator::bridge_refusal(Some(home), None, &command, &|_| None)) {
+            return Ok(Some(refusal));
+        }
+        Ok(match agent::node_role(config.port, credential).await? {
+            agent::NodeRole::Here => None,
+            agent::NodeRole::Secondary(primary) => {
+                Some(format!("Phone bridges run only on the primary node, {}; run `{command}` there.", ragon_node_locator::short_node_id(&primary)))
+            }
+        })
+    }
+
+    /// Returns once phone bridges run on this node. Until then it stays up, without a connection to
+    /// Signal, and says why in the status: an exit would only have the unit start it again.
+    async fn wait(&self, state_dir: &Path, runtime_dir: Option<&Path>, readiness: Option<&tokio::sync::watch::Sender<crate::sidecar::Phase>>) -> Result<(), Stop> {
+        let mut told = String::new();
+        loop {
+            let config = Config::load(state_dir)?;
+            let credential = state::load_binding(state_dir).map(|binding| binding.credential()).or_else(|| state::load_cookie(state_dir)).unwrap_or_default();
+            let (line, phase, again) = match self.refusal(&config, &credential).await {
+                Ok(None) => return Ok(()),
+                Ok(Some(refusal)) => (refusal, crate::sidecar::Phase::Secondary, self.every),
+                Err(why) => (format!("{why}; the bridge starts once it does"), crate::sidecar::Phase::Starting, ROLE_AGAIN),
+            };
+            if line != told {
+                eprintln!("ragon-signal: {line}");
+            }
+            if let Some(runtime) = runtime_dir {
+                let status = json!({
+                    "running": false,
+                    "instance": config.instance.as_deref().unwrap_or(crate::unit::DEFAULT_INSTANCE),
+                    "user": config.user,
+                    "mode": match config.mode { Mode::Dedicated => "dedicated", Mode::Linked { .. } => "linked" },
+                    "ownerPaired": config.owner.is_some(),
+                    "lastError": line,
+                    "bridgeVersion": env!("CARGO_PKG_VERSION"),
+                    "signalCliVersion": config.signal_cli_version,
+                    "updatedMs": now_ms(),
+                });
+                let _ = state::write_status(runtime, &status);
+            }
+            if let Some(readiness) = readiness {
+                readiness.send_replace(phase);
+            }
+            told = line;
+            tokio::time::sleep(again).await;
+        }
+    }
+}
+
+/// Why [`run_bridge`] ended without an error.
+enum Ended {
+    Stopped,
+    /// The node was paired with a primary while the bridge ran.
+    Secondary,
 }
 
 pub(crate) async fn serve_inner(
     state_dir: &Path,
     runtime_dir: Option<&Path>,
     readiness: Option<&tokio::sync::watch::Sender<crate::sidecar::Phase>>,
+    role: RoleCheck<'_>,
 ) -> Result<(), Stop> {
+    role.wait(state_dir, runtime_dir, readiness).await?;
+    while let Ended::Secondary = run_bridge(state_dir, runtime_dir, readiness, &role).await? {
+        let stopping = stop_request()?;
+        tokio::select! {
+            waited = role.wait(state_dir, runtime_dir, readiness) => waited?,
+            () = stopping => return Ok(()),
+        }
+    }
+    Ok(())
+}
+
+/// Ends when the service is told to stop.
+fn stop_request() -> Result<impl Future<Output = ()>, Stop> {
+    #[cfg(unix)]
+    let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|err| Stop::Failed(err.to_string()))?;
+    #[cfg(windows)]
+    let mut stop = match tokio::signal::windows::ctrl_break() {
+        Ok(signal) => Some(signal),
+        // A service may have no console. Its supervisor then stops the process tree.
+        Err(err) if err.raw_os_error() == Some(6) => None,
+        Err(err) => return Err(Stop::Failed(err.to_string())),
+    };
+    Ok(async move {
+        #[cfg(unix)]
+        stop.recv().await;
+        #[cfg(windows)]
+        match stop.as_mut() {
+            Some(signal) => {
+                signal.recv().await;
+            }
+            None => std::future::pending().await,
+        };
+    })
+}
+
+async fn run_bridge(
+    state_dir: &Path,
+    runtime_dir: Option<&Path>,
+    readiness: Option<&tokio::sync::watch::Sender<crate::sidecar::Phase>>,
+    role: &RoleCheck<'_>,
+) -> Result<Ended, Stop> {
     let (config, port_revision) = Config::load_with_port_revision(state_dir)?;
     // The account binding wins (AUTH §14.1); the device cookie stays as the fallback until the
     // migration has seen the binding answer and revoked the old device.
@@ -489,24 +607,9 @@ pub(crate) async fn serve_inner(
     let mut airgap = tokio::time::interval(AIRGAP_EVERY);
     let mut node_pairs = tokio::time::interval(Duration::from_secs(30));
     node_pairs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    #[cfg(unix)]
-    let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|err| Stop::Failed(err.to_string()))?;
-    #[cfg(windows)]
-    let mut stop = match tokio::signal::windows::ctrl_break() {
-        Ok(signal) => Some(signal),
-        // A service may have no console. Its supervisor then stops the process tree.
-        Err(err) if err.raw_os_error() == Some(6) => None,
-        Err(err) => return Err(Stop::Failed(err.to_string())),
-    };
-    #[cfg(unix)]
-    let stopping = stop.recv();
-    #[cfg(windows)]
-    let stopping = async {
-        match stop.as_mut() {
-            Some(signal) => signal.recv().await,
-            None => std::future::pending().await,
-        }
-    };
+    let mut role_check = tokio::time::interval_at(tokio::time::Instant::now() + role.every, role.every);
+    role_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let stopping = stop_request()?;
     tokio::pin!(stopping);
     if let Some(readiness) = readiness {
         readiness.send_replace(crate::sidecar::Phase::Running);
@@ -569,18 +672,30 @@ pub(crate) async fn serve_inner(
             }
             _ = airgap.tick() => daemon.poll_airgap().await,
             _ = node_pairs.tick() => daemon.push_node_pairs().await,
+            _ = role_check.tick() => {
+                // No answer says nothing of the role: a running bridge goes on.
+                if let Ok(Some(_)) = role.refusal(&daemon.config, &daemon.cookie).await {
+                    daemon.end().await;
+                    return Ok(Ended::Secondary);
+                }
+            }
             _ = &mut stopping => {
-                daemon.save_conversation();
-                daemon.flush_conversation().await;
-                daemon.write_status(false);
-                daemon.signal.kill().await;
-                return Ok(());
+                daemon.end().await;
+                return Ok(Ended::Stopped);
             }
         }
     }
 }
 
 impl Daemon {
+    /// Ends the connection to Signal; what is kept of the conversation is written first.
+    async fn end(&mut self) {
+        self.save_conversation();
+        self.flush_conversation().await;
+        self.write_status(false);
+        self.signal.kill().await;
+    }
+
     fn linked(&self) -> bool {
         matches!(self.config.mode, Mode::Linked { .. })
     }
@@ -2787,6 +2902,99 @@ done
         daemon.write_status(true);
         let status = std::fs::read_to_string(dir.join("run/status.json")).unwrap();
         assert!(status.contains("which this log leaves out") && !status.contains("divorce"), "{status}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `ragon web` that answers `/api/node/role` with `role` and nothing else.
+    async fn web_with_role(role: std::sync::Arc<std::sync::Mutex<&'static str>>) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let role = *role.lock().unwrap();
+                tokio::spawn(async move {
+                    let mut request = vec![0u8; 4096];
+                    let read = stream.read(&mut request).await.unwrap_or(0);
+                    let (status, body) = if request[..read].starts_with(b"GET /api/node/role ") { (200, role) } else { (404, "{}") };
+                    let _ = stream.write_all(format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    /// The daemon of `dir` on `port`, reading the role from `homes` and `ragon web` twice a second.
+    fn serve_with_role(dir: &std::path::Path, port: u16, homes: Vec<PathBuf>) -> tokio::task::JoinHandle<Result<(), Stop>> {
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let config = json!({
+            "mode": "dedicated", "account": "+15550000", "ownUuid": "bridge", "port": port, "node": "test-node", "instance": "work",
+            "signalCli": crate::test_support::python(), "signalCliArgs": crate::test_support::fixture(None, &[], true), "signalCliVersion": "0.14.9",
+        });
+        Config::from_json(&config).unwrap().save(&state).unwrap();
+        state::save_cookie(&state, "ragon_device=test").unwrap();
+        let runtime = dir.join("run");
+        tokio::spawn(async move {
+            serve_inner(&state, Some(&runtime), None, RoleCheck { homes: &homes, every: Duration::from_millis(500) }).await
+        })
+    }
+
+    async fn until_status(dir: &std::path::Path, wanted: impl Fn(&Value) -> bool) {
+        let mut status = Value::Null;
+        for _ in 0..300 {
+            if let Ok(text) = std::fs::read_to_string(dir.join("run/status.json")) {
+                status = serde_json::from_str(&text).unwrap();
+                if wanted(&status) {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the status stays {status}");
+    }
+
+    const ELSEWHERE: &str = "Phone bridges run only on the primary node, node-7c1e0c7a; run `ragon signal setup --name work` there.";
+
+    fn refused(status: &Value) -> bool {
+        status["running"] == false && status["lastError"] == ELSEWHERE
+    }
+
+    /// BRIDGES_ON_PRIMARY §2.2 and T6: the role is read again while the bridge waits and while it runs.
+    #[tokio::test]
+    async fn the_bridge_starts_once_its_node_is_no_secondary_and_ends_once_it_is() {
+        const SECONDARY: &str = r#"{"role":"secondary","primary_id":"node-7c1e0c7a"}"#;
+        let dir = exclusive_dir();
+        let role = std::sync::Arc::new(std::sync::Mutex::new(SECONDARY));
+        let daemon = serve_with_role(&dir, web_with_role(role.clone()).await, vec![]);
+        until_status(&dir, refused).await;
+        *role.lock().unwrap() = r#"{"role":"primary"}"#;
+        until_status(&dir, |status| status["running"] == true).await;
+        *role.lock().unwrap() = SECONDARY;
+        until_status(&dir, refused).await;
+        assert!(!daemon.is_finished());
+        daemon.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_home_that_names_a_primary_is_enough_and_no_answer_is_waited_for() {
+        let dir = exclusive_dir();
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+        std::fs::write(home.join(".config/dreamference/node-advertise.json"), r#"{"primary":"7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}"#).unwrap();
+        let single = std::sync::Arc::new(std::sync::Mutex::new(r#"{"role":"single"}"#));
+        let daemon = serve_with_role(&dir, web_with_role(single).await, vec![home]);
+        until_status(&dir, refused).await;
+        daemon.abort();
+        let _ = std::fs::remove_dir_all(dir.join("run"));
+
+        // `ragon web` is not up yet: that is no secondary, and no reason to connect either.
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        let daemon = serve_with_role(&dir, closed, vec![]);
+        until_status(&dir, |status| status["running"] == false && status["lastError"].as_str().is_some_and(|why| why.contains("ragon web is not answering"))).await;
+        assert!(!daemon.is_finished());
+        daemon.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

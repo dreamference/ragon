@@ -92,6 +92,11 @@ impl Invocation {
     pub fn new(bridge: Option<PathBuf>, bridge_commands: bool) -> Invocation {
         Invocation { bridge, bridge_commands, host: Host::system(), home: ragon_node_locator::home_dir(), service_home: ragon_node_locator::this_service_home() }
     }
+
+    /// Where the running bridge reads the role itself: the bridge's system account has no copy of it.
+    fn homes(&self) -> Vec<PathBuf> {
+        self.home.iter().chain(&self.service_home).cloned().collect()
+    }
 }
 
 /// What the commands read of the node to find its instances (§18): the state folders under
@@ -276,9 +281,9 @@ pub fn run(args: &[String], invocation: &Invocation) -> i32 {
                 eprintln!("sidecar needs --state DIR and --port PORT");
                 return 2;
             };
-            serve_exit(runtime().block_on(crate::sidecar::run(Path::new(&state), port)))
+            serve_exit(runtime().block_on(crate::sidecar::run(Path::new(&state), port, &invocation.homes())))
         }
-        Some("serve") => run_serve(&args[1..]),
+        Some("serve") => run_serve(&args[1..], &invocation.homes()),
         Some("init") => run_init(&args[1..]),
         Some("retool") => run_retool(&args[1..]),
         Some("bind") => run_bind(&args[1..]),
@@ -377,10 +382,10 @@ pub(crate) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime")
 }
 
-fn run_serve(args: &[String]) -> i32 {
+fn run_serve(args: &[String], homes: &[PathBuf]) -> i32 {
     let state = PathBuf::from(flag(args, "--state").unwrap_or_else(|| unit::STATE_DIR.to_string()));
     let runtime_dir = flag(args, "--runtime").map(PathBuf::from);
-    serve_exit(runtime().block_on(serve::serve(&state, runtime_dir.as_deref())))
+    serve_exit(runtime().block_on(serve::serve_inner(&state, runtime_dir.as_deref(), None, serve::RoleCheck::of(homes))))
 }
 
 fn serve_exit(result: Result<(), serve::Stop>) -> i32 {

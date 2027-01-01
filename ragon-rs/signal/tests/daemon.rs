@@ -311,7 +311,6 @@ async fn fake_ragon_web_keeping(
 /// BRIDGES_ON_PRIMARY §2.2: on a node paired with a primary the daemon stays up, opens no connection
 /// to Signal and says in its status file where phone bridges run.
 #[tokio::test]
-#[ignore = "bug #6932"]
 async fn a_bridge_left_on_a_secondary_node_does_not_connect_to_signal() {
     let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-secondary-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&dir.0);
@@ -343,7 +342,6 @@ async fn a_bridge_left_on_a_secondary_node_does_not_connect_to_signal() {
 /// BRIDGES_ON_PRIMARY §2.2: the program itself, as its unit starts it, goes by a home it can read that
 /// names a primary, whatever `ragon web` tells.
 #[tokio::test]
-#[ignore = "bug #6968"]
 async fn the_program_on_a_node_whose_home_names_a_primary_does_not_connect_to_signal() {
     let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-secondary-home-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&dir.0);
