@@ -5,6 +5,7 @@
 set -euo pipefail
 export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 export RUN_PLATFORM="${RUN_PLATFORM:-$(uname -s)}"
+export RUN_ISSUE=6675
 export RUN_HEAD="${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}"
 export RUN_EVIDENCE="${RUN_EVIDENCE:-$(mktemp -d)}"
 source "$RUN_REPO/runs/common.bash" || exit 1

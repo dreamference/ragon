@@ -898,6 +898,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_exit_is_confirmed_by_its_handle() {
+        let root = scratch("confirmed-exit");
+        let server = AppServer::new(root.join("s.sock"), launch("/bin/true", root.join("log")));
+        assert!(!server.child_has_exited());
+        let mut running = server.spawn().await.unwrap();
+        running.child.wait().await.unwrap();
+        *server.child.lock().await = Some(running);
+        assert!(server.child_has_exited());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[tokio::test]
     async fn stop_child_without_a_child_is_harmless() {
         let root = scratch("stop");
