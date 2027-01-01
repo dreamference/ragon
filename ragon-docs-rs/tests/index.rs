@@ -5260,7 +5260,7 @@ fn a_kept_searcher_notes_a_collection_interrupted_since_it_was_opened() {
     std::fs::write(home.join("Downloads/list.md"), "The ladder is green.\n").unwrap();
     docs.ensure_defaults(&home);
     let env = env(&host, &home, exe());
-    for (name, outcome) in index::run(&env, &docs, None, false).unwrap() {
+    for (name, outcome) in run_index(&env, &docs, None, false).unwrap() {
         assert_eq!(outcome, Outcome::Ok, "{name}");
     }
     let db = ragon_docs::config::db_path("downloads");
@@ -5306,7 +5306,7 @@ fn a_collection_interrupted_after_the_look_is_named_and_the_others_are_searched(
     std::fs::write(home.join("Downloads/list.md"), "The kettle is green.\n").unwrap();
     docs.ensure_defaults(&home);
     let env = env(&host, &home, exe());
-    for (name, outcome) in index::run(&env, &docs, None, false).unwrap() {
+    for (name, outcome) in run_index(&env, &docs, None, false).unwrap() {
         assert_eq!(outcome, Outcome::Ok, "{name}");
     }
     let collections = docs.enabled().cloned().collect::<Vec<_>>();
