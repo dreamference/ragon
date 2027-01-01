@@ -534,16 +534,23 @@ def test_interrupted_swap_finishes_move(broken_off, at, prepared):
 
 
 @pytest.mark.parametrize(
-    ("at", "fail_recovery"),
-    [("before the role", False), ("before enabling", False), ("before enabling", True)],
+    ("at", "former_role", "fail_recovery"),
+    [
+        ("before the role", None, False),
+        ("before the role", "mirror", False),
+        ("before enabling", None, False),
+        ("before enabling", None, True),
+    ],
 )
-def test_interrupted_restore_finishes_role_and_config(broken_off, monkeypatch, at, fail_recovery):
+def test_interrupted_restore_finishes_role_and_config(
+    broken_off, monkeypatch, at, former_role, fail_recovery
+):
     monkeypatch.delenv("DREAMFERENCE_FORGE", raising=False)
-    ForgeSettings.state_path().unlink()
+    ForgeSettings.update_state(role=former_role)
     ForgeSettings.set_enabled(False)
     broken_off.cut(at)
     assert (broken_off.data / "git" / "repositories" / "owner" / "demo.git").is_dir()
-    assert ForgeSettings.role() == (None if at == "before the role" else "record")
+    assert ForgeSettings.role() == (former_role if at == "before the role" else "record")
     assert not ForgeSettings.enabled() and ForgeBackup.swap_pending()
 
     if fail_recovery:
