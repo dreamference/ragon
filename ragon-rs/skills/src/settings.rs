@@ -170,4 +170,21 @@ mod tests {
         assert!(settings.save(&home).is_err());
         assert_eq!(std::fs::read_to_string(Settings::path(&home)).unwrap(), typo);
     }
+
+    /// #6204: a dotfiles folder keeps its link, and the shared file gets the change.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6204"]
+    fn a_linked_file_stays_a_link_and_its_target_is_written() {
+        let dir = crate::testing::scratch("settings-linked");
+        let (home, shared) = (dir.join("home"), dir.join("shared.toml"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(&shared, "disabled = [\"pdf\"]\n").unwrap();
+        std::os::unix::fs::symlink(&shared, Settings::path(&home)).unwrap();
+        let mut settings = Settings::load(&home);
+        settings.disabled.insert("deploy".to_string());
+        settings.save(&home).unwrap();
+        assert!(Settings::path(&home).is_symlink(), "the link was replaced");
+        assert_eq!(Settings::from_toml(&std::fs::read_to_string(&shared).unwrap()), settings);
+    }
 }
