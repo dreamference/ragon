@@ -205,8 +205,9 @@ mod tests {
     fn a_bare_repository_with_mixed_case_store_names_is_found() {
         let root = std::env::temp_dir().join(format!("ragon-safegit-store-case-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let wt = root.join("wt");
-        repository(&wt);
+        let (repo, wt) = (root.join("repo"), root.join("wt"));
+        repository(&repo);
+        git(&repo, &["worktree", "add", "-q", "--detach", &wt.to_string_lossy(), "HEAD"]).unwrap();
         let held = wt.join("build/mirror.git");
         std::fs::create_dir_all(held.parent().unwrap()).unwrap();
         git(&root, &["clone", "-q", "--mirror", &wt.to_string_lossy(), &held.to_string_lossy()]).unwrap();
