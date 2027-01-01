@@ -565,6 +565,26 @@ def test_windows_uses_its_own_process_list(installer, monkeypatch):
     assert run.call_args.args[0][0] == "powershell"
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6351: the Windows process check finds itself")
+def test_windows_does_not_take_its_own_process_check_for_an_installer(
+    installer, bundle, monkeypatch
+):
+    """Windows lists the check itself too, as a child of this run with its whole command line."""
+    _, _, _, plugins = bundle
+    marker = old_marker(plugins)
+    monkeypatch.setattr(installer, "WINDOWS", os.name)
+
+    def run(command, **kwargs):
+        check = subprocess.list2cmdline(command)
+        return process_list(
+            f"{os.getpid()} 1 {INSTALLER_COMMAND}", f"{os.getpid() + 1} {os.getpid()} {check}"
+        )
+
+    installer.subprocess.run.side_effect = run
+    installer.remove_old_marker(marker)
+    assert not marker.exists()
+
+
 @pytest.mark.parametrize("step", ["touch", "rmdir"])
 def test_a_kill_while_the_marker_changes_leaves_none_of_the_old_kind(
     installer, bundle, monkeypatch, step
