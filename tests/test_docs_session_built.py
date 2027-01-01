@@ -73,11 +73,13 @@ class Index:
             check=False,
         )
 
-    def add(self) -> None:
-        """Save the file as the desktop does, and wait until it is indexed."""
+    def add(self, files: dict[str, str] | None = None) -> None:
+        """Save the files where the desktop does, and wait until they are indexed."""
         folder = self.home / "codex/projects/alpha/knowledge"
         folder.mkdir(parents=True)
-        (folder / "review.md").write_text(f"# Review\n\n{PASSAGE}\n", encoding="utf-8")
+        files = files or {"review.md": PASSAGE}
+        for name, text in files.items():
+            (folder / name).write_text(f"# {Path(name).stem.title()}\n\n{text}\n", encoding="utf-8")
         added = self.run("docs", "add", str(folder), "--name", COLLECTION)
         assert added.returncode == 0, added.stdout + added.stderr
         deadline = time.monotonic() + 90
@@ -85,7 +87,7 @@ class Index:
             ran = self.run("docs", "index", "--collection", COLLECTION)
             status = json.loads(self.run("docs", "status", "--json").stdout)
             [found] = [one for one in status["collections"] if one["name"] == COLLECTION]
-            if found["counts"]["indexed"] == 1 and found["last_status"] == "ok":
+            if found["counts"]["indexed"] == len(files) and found["last_status"] == "ok":
                 return
             if (
                 time.monotonic() > deadline
@@ -306,3 +308,65 @@ def test_an_index_that_fails_to_describe_itself_is_named(index):
     lines = [line for text in (ran.stderr, *logs) for line in text.splitlines()]
     if not any("ragon-docs" in line and "prompt-block" in line for line in lines):
         raise MissingDocsDiagnosticError("The chat succeeded, but the helper error was lost.")
+
+
+# Short passages of a shop: one answers the question, another has more of its words.
+SHOP = {
+    "refunds.md": "Customers unhappy with a purchase are reimbursed; the sum is back on the card in a week.",
+    "van.md": "The money van parks at the back gate every morning; get the keys from the porter.",
+    "opening.md": "The shop opens at nine and closes at six, on Saturdays at four.",
+    "delivery.md": "Parcels leave the warehouse on weekdays and arrive two days later.",
+    "staff.md": "New colleagues receive a badge and a locker on their first day.",
+    "garden.md": "Water the tomatoes in the evening and the roses at dawn.",
+}
+QUESTION = "How do I get my money back?"
+KEYWORD_ONLY = "Note: search by meaning is unavailable"
+
+
+def _searched(index, query: str) -> str:
+    """What a fresh `ragon-docs mcp` answers the model to one `docs_search`."""
+    asked = [
+        ("initialize", {}),
+        ("tools/call", {"name": "docs_search", "arguments": {"query": query}}),
+    ]
+    lines = [
+        json.dumps({"jsonrpc": "2.0", "id": number, "method": method, "params": params})
+        for number, (method, params) in enumerate(asked)
+    ]
+    ran = subprocess.run(
+        [index.docs, "mcp"],
+        env={**environment(index.home), **index.settings},
+        cwd=index.home,
+        input="\n".join(lines) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    [answer] = [one for one in map(json.loads, ran.stdout.splitlines()) if one.get("id") == 1]
+    return answer["result"]["content"][0]["text"]
+
+
+def _found(answer: str, files: dict[str, str]) -> list[str]:
+    """The files whose passage is in the answer, best first."""
+    return sorted((f for f in files if files[f] in answer), key=lambda f: answer.index(files[f]))
+
+
+def test_a_question_finds_the_passage_that_answers_it_in_other_words(index):
+    """D06: the pinned model ranks the answer first; the words alone name another passage."""
+    index.add(SHOP)
+    answer = _searched(index, QUESTION)
+    assert "Note:" not in answer
+    assert _found(answer, SHOP)[0] == "refunds.md"
+
+    index.settings["RAGON_DOCS_MODEL_DIR"] = str(index.home / "no-model")
+    assert _found(_searched(index, QUESTION), SHOP)[0] == "van.md"
+
+
+def test_without_its_model_the_index_finds_words_and_says_so(index):
+    """D06: a literal query has its passage, and the model is told what the search could not do."""
+    index.add(SHOP)
+    index.settings["RAGON_DOCS_MODEL_DIR"] = str(index.home / "no-model")
+    answer = _searched(index, "tomatoes")
+    assert _found(answer, SHOP) == ["garden.md"]
+    assert KEYWORD_ONLY in answer and "keyword search only" in answer
