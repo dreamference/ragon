@@ -70,7 +70,8 @@ class Journal:
 
 def answer(url, model, body):
     """Retain timing evidence, excluding stream events that contain no output."""
-    start = time.monotonic()
+    # Power samples use the same clock, including on systems with a coarse monotonic clock.
+    start = time.perf_counter()
     utc = time.time()
     first = None
     stamps = []
@@ -79,7 +80,7 @@ def answer(url, model, body):
         if stream.headers.get_content_type() != "text/event-stream":
             raise ValueError("expected an event stream")
         for line in stream:
-            if time.monotonic() - start > 180:
+            if time.perf_counter() - start > 180:
                 raise TimeoutError("turn exceeds deadline")
             if not line.startswith(b"data:"):
                 continue
@@ -88,7 +89,7 @@ def answer(url, model, body):
                 break
             event = json.loads(data)
             kind = event["type"]
-            now = time.monotonic()
+            now = time.perf_counter()
             if kind in {"error", "response.failed"} or terminal:
                 raise ValueError("failed or duplicate stream terminal")
             item = event.get("item", {})

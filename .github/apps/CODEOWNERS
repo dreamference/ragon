@@ -3863,3 +3863,4 @@
 /runs/5566.sh                                   @dreamference/quality
 /scripts/verify_test_native_addons.cjs           @dreamference/quality
 /runs/7138.sh @dreamference/quality
+/runs/7176.sh @dreamference/benchmarks
