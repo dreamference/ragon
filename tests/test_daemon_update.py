@@ -21,6 +21,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
+import published_release
 import pytest
 from remote_conform import MockModel, Rpc, binary, environment, write_config
 
@@ -31,6 +32,7 @@ from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 pytestmark = pytest.mark.installed_binary
 WINDOWS = sys.platform == "win32"
 SCRIPT = f"/ragon/v1/install.{'ps1' if WINDOWS else 'sh'}"
+SHIPPED_SCRIPT = model_gate_service.INSTALL_SCRIPT
 UNSUPPORTED = "This command requires a daemon package selected from its managed releases directory."
 
 
@@ -524,3 +526,51 @@ def test_an_admin_lets_the_updates_of_the_primary_through(node):
     assert node.accounts.updates(False) == 200
     node.called.unlink()
     assert node.daemon("update").returncode == 1 and not node.called.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the signed release of the test is for Linux")
+def test_the_script_of_the_primary_really_installs_the_offered_release(node, monkeypatch, tmp_path):
+    """The gate's own script, its last command included: `ragon update` changes the programs (#6909)."""
+    beside = Path(binary("ragon")).resolve()
+    missing = [name for name in published_release.PROGRAMS if not beside.with_name(name).is_file()]
+    if missing and os.environ.get("RAGON_RELEASE_GATE") != "1":
+        pytest.skip(f"the built programs are not beside ragon: {missing}")
+    monkeypatch.setenv("RAGON_CANDIDATE_BIN", str(beside))
+    monkeypatch.setattr(model_gate_service, "INSTALL_SCRIPT", SHIPPED_SCRIPT)
+    offered = published_release.Candidate(tmp_path / "release")
+    # The installed one differs from the offered one in the key that it trusts.
+    node.ragon.unlink()
+    published_release.place(
+        node.ragon, published_release.trusting(beside.read_bytes(), offered.public)
+    )
+    node.switch(True)
+    package = select(node, "legacy")
+    node.primary()
+    reply(node.daemon("start"))
+    before, old = record(node, "app-server.pid"), published_release.sha256(node.ragon)
+
+    with published_release.release_host(offered) as (env, asked):
+        node.env.update(env)
+        refused = node.daemon("update")
+        assert refused.returncode == 1 and "hands out no updates" in refused.stderr
+        assert not asked and published_release.sha256(node.ragon) == old
+        assert record(node, "app-server.pid") == before and package.exists()
+
+        assert node.accounts.updates(True) == 200
+        answer = reply(node.daemon("update"))
+
+    assert answer["status"] == "updated", answer
+    assert published_release.sha256(node.ragon) == offered.installed()["ragon"] != old
+    running = reply(node.daemon("version"))
+    assert running["status"] == "running" and Path(running["managedCodexPath"]) == node.ragon
+    assert record(node) != before
+
+    async def asks():
+        rpc = await Rpc.attach_unix(node.home / "app-server-control/app-server-control.sock")
+        try:
+            await rpc.initialize()
+            return await rpc.call("thread/start", {"cwd": str(node.home.parent)})
+        finally:
+            await rpc.close()
+
+    assert asyncio.run(asks())["result"]["thread"]["id"]
