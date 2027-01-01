@@ -462,6 +462,105 @@ def test_undone_update_reports_a_service_that_did_not_restart(
     assert "systemctl --user restart ragon-web.service" in answer["summary"]
 
 
+NOT_SETTLED = pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #7000: a restarted unit is looked at only once"
+)
+
+
+class RestartedUnits:
+    """A systemd whose units are real processes: `runs` is the first unit's program after the restart.
+
+    `settle` stands in for the wait and lets happen what `then` names to the first unit's process.
+    """
+
+    UNITS = ("ragon-web.service", "ragon-chat.service")
+
+    def __init__(self, folder: Path, runs: str, then: str) -> None:
+        self.folder, self.runs, self.then = folder, runs, then
+        self.processes: dict[str, subprocess.Popen[bytes]] = {}
+        self.every: list[subprocess.Popen[bytes]] = []
+        self.waits: list[float] = []
+        self.sleep = time.sleep
+        shell = Path("/bin/sh").read_bytes()
+        for count, name in enumerate(("ragon", "sh", "other")):
+            (folder / name).write_bytes(shell + b"\0" * count)
+            (folder / name).chmod(0o755)
+
+    def start(self, unit: str, name: str) -> None:
+        script = 'read _; exec "$0" -c "read _"' if name == "sh" else "read _"
+        self.processes[unit] = subprocess.Popen(
+            [self.folder / name, "-c", script, self.folder / "ragon"], stdin=subprocess.PIPE
+        )
+        self.every.append(self.processes[unit])
+
+    def systemctl(self, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        unit = argv[-1]
+        if "try-restart" in argv:
+            self.start(unit, self.runs if unit == self.UNITS[0] else "ragon")
+            return subprocess.CompletedProcess(argv, 0, "")
+        process = self.processes.get(unit)
+        state, pid = "active", 1
+        if process is not None:
+            state, pid = ("active", process.pid) if process.poll() is None else ("failed", 0)
+        said = f"LoadState=loaded\nActiveState={state}\nMainPID={pid}\n"
+        return subprocess.CompletedProcess(argv, 0, said)
+
+    def settle(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        process = self.processes[self.UNITS[0]]
+        if self.then == "execs":
+            assert process.stdin is not None
+            process.stdin.write(b"\n")
+            process.stdin.flush()
+            end = time.monotonic() + SECONDS
+            while Path(f"/proc/{process.pid}/exe").resolve() != self.folder / "ragon":
+                if time.monotonic() > end:
+                    pytest.fail("The stand-in did not execute the program")
+                self.sleep(0.01)
+        elif self.then:
+            process.kill()
+            process.wait()
+            if self.then == "starts-again":
+                self.start(self.UNITS[0], "ragon")
+
+    def stop(self) -> None:
+        for process in self.every:
+            process.kill()
+            process.communicate()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
+@pytest.mark.parametrize(
+    ("runs", "then", "named"),
+    [
+        pytest.param("ragon", "", False, id="healthy"),
+        pytest.param("other", "", True, id="another-program"),
+        pytest.param("ragon", "dies", True, id="dies-later", marks=NOT_SETTLED),
+        pytest.param("ragon", "starts-again", True, id="another-process-later", marks=NOT_SETTLED),
+        pytest.param("sh", "execs", False, id="not-yet-executed", marks=NOT_SETTLED),
+    ],
+)
+def test_a_restarted_service_counts_only_when_the_same_process_stays_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs: str, then: str, named: bool
+) -> None:
+    """#7000: systemd calls a simple service started at its fork, so one that ends at once is too."""
+    systemd = RestartedUnits(tmp_path, runs, then)
+    monkeypatch.setattr(AdminUpdatePowerActions, "SERVICE_RESTART", None)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "run", systemd.systemctl)
+            patch.setattr(time, "sleep", systemd.settle)
+            outstanding = AdminUpdatePowerActions._restart_program_units(
+                systemd.UNITS, tmp_path / "ragon"
+            )
+    finally:
+        systemd.stop()
+
+    assert outstanding == (["ragon-web.service"] if named else [])
+    if then:
+        assert systemd.waits == [3.0], "one wait for all units"
+
+
 def test_failed_update_with_unavailable_copy_leaves_recovery_pending(
     node: Path, programs: Path, restarted: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
