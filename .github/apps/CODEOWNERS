@@ -59,6 +59,7 @@
 /specs/                                         @dreamference/docs
 /specs/DREAMFERENCE_PACKAGING.md                 @dreamference/docs
 /specs/DREAMFERENCE_ENTERPRISE_AUTH.md          @dreamference/docs
+/specs/DREAMFERENCE_CERTIFICATES.md            @dreamference/docs
 /specs/DREAMFERENCE_OBSERVABILITY.md @dreamference/docs
 /specs/DREAMFERENCE_SUPPORT_DESK.md @dreamference/docs
 /specs/DREAMFERENCE_NODE_HEALTH.md @dreamference/docs
