@@ -48,7 +48,8 @@ jobs:
           mkdir -p proof/assets proof/keys
           if [[ -n "$RELEASE" && -z "$BUILD_RUN" ]]; then
             [[ "$RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::not a release tag"; exit 1; }
-            gh release download "$RELEASE" -D proof/assets -p SHA256SUMS -p SHA256SUMS.sig -p fit.ps1 \
+            gh release download "$RELEASE" -D proof/assets -p SHA256SUMS -p SHA256SUMS.sig \
+              -p 'SHA256SUMS.digest*' -p fit.ps1 \
               -p "*-$target.gz" -p "ragon-$target.sha256sums" -p 'ragon-engine-*-windows-gfx1151.zip'
             printf 'ragon-release %s\n' "$(grep -v '^#' ragon-rs/release-signing.pub | head -1)" > proof/keys/allowed
             ssh-keygen -Y verify -f proof/keys/allowed -I ragon-release -n ragon-release \
