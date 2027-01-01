@@ -61,7 +61,11 @@ class NodeLeave:
             ServiceKey.path(),
             NodeSettings.path().with_name(COMPLETION_FILE),
             *(
-                [AccountsSecondary.machine_ca_path(primary), AccountsSecondary.ca_path(primary)]
+                [
+                    AccountsSecondary.machine_ca_path(primary),
+                    AccountsSecondary.name_path(primary),
+                    AccountsSecondary.ca_path(primary),
+                ]
                 if primary
                 else []
             ),

@@ -126,7 +126,8 @@ class ClusterJoin(SecondaryPairing):
                 code = super()._finish(call, record, quiet=quiet)
         except (ClusterArchiveError, OSError) as error:
             return cls._say((f"❌ {error}", 1))
-        if code == 0 and kept is not None:
+        # A member whose last step failed, too: the next run archives nothing.
+        if kept is not None and (code == 0 or NodeSettings.pinned_primary() == record.primary_id):
             cls._say(
                 (
                     f"Its own accounts and their folders are archived in {kept}.\n"

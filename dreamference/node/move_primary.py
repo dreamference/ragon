@@ -1219,6 +1219,7 @@ class MovePrimary:
         if not NODE_ID.fullmatch(node):
             raise ValueError(node)
         AccountsSecondary.machine_ca_path(node).unlink(missing_ok=True)
+        AccountsSecondary.name_path(node).unlink(missing_ok=True)
         AccountsSecondary.ca_path(node).unlink(missing_ok=True)
 
     @classmethod
@@ -1242,6 +1243,7 @@ class MovePrimary:
             return TEXT["no_ca"].format(primary=primary)
         path.parent.mkdir(parents=True, exist_ok=True)
         AccountsSecondary.machine_ca_path(primary).unlink(missing_ok=True)
+        AccountsSecondary.name_path(primary).unlink(missing_ok=True)
         ModelGateTls.write_private(path, ca)
         return ""
 

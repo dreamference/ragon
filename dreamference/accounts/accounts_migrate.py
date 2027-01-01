@@ -287,6 +287,7 @@ class AccountsMigrate:
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.is_file():  # What a pin now gone had proven counts for nothing.
                 AccountsSecondary.machine_ca_path(node_id).unlink(missing_ok=True)
+                AccountsSecondary.name_path(node_id).unlink(missing_ok=True)
                 ModelGateTls.write_private(path, pem)
             pending: list[str] = []
             try:

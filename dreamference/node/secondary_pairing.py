@@ -51,7 +51,7 @@ from dreamference.node.node_settings import (
 )
 from dreamference.node.pairing_completion import TERMINAL_REFUSALS, PairingCompletion
 from dreamference.node.pairing_requests import PENDING_TTL_S
-from dreamference.node.primary_link import PrimaryLink, Wire
+from dreamference.node.primary_link import PrimaryLink, VerifiedCall, Wire
 from dreamference.node.primary_trust import PrimaryTrust
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
 from dreamference.node.service_key import ServiceKey
@@ -355,7 +355,8 @@ class SecondaryPairing:
         # Load the same single certificate whose fingerprint is checked below.
         der = ssl.PEM_cert_to_DER_cert(pem.decode("ascii").strip())
         context = PrimaryTrust(der, port == DOOR_PORT, expected_id)
-        fingerprint = ModelGateTls.fingerprint(ssl.DER_cert_to_PEM_cert(der).encode("ascii"))
+        authority = ssl.DER_cert_to_PEM_cert(der).encode("ascii")
+        fingerprint = ModelGateTls.fingerprint(authority)
         if expected_ca is not None and fingerprint != expected_ca:
             raise OSError("primary CA changed since the request")
         try:
@@ -385,7 +386,7 @@ class SecondaryPairing:
             result, data = cls._send(address, port, context, method, path, fields or None)
             return result, cls._object(data)
 
-        return PrimaryLink(node, fingerprint, call)
+        return PrimaryLink(node, fingerprint, VerifiedCall(call, authority))
 
     @classmethod
     def _shown_ca(cls, address: str, port: int) -> bytes:
@@ -521,6 +522,10 @@ class SecondaryPairing:
             except (OSError, ValueError) as error:
                 return cls._say((cls._not_finished(error), 1))
             if not left:
+                try:
+                    cls._keep_name(call, record)
+                except OSError as error:
+                    return cls._say((cls._name_not_kept(error), 1))
                 SecondaryPairingRecord.clear()
                 return cls._say((cls._joined(record), 0))
         # Refused now, which also takes back a key that an earlier attempt staged here.
@@ -582,8 +587,10 @@ class SecondaryPairing:
             if joined:
                 with suppress(OSError):  # The membership stands without the name.
                     cls._remember_cluster(call, record.primary_id)
-                with suppress(OSError, ValueError, http.client.HTTPException):
-                    cls._keep_name(record)
+                try:
+                    cls._keep_name(call, record)
+                except OSError as error:
+                    result = cls._name_not_kept(error), 1
         except KeyboardInterrupt:
             result = ("\nStopped. The approval stands: " + cls._again(), 130)
         except (OSError, ValueError, http.client.HTTPException) as error:
@@ -598,11 +605,19 @@ class SecondaryPairing:
 
     @classmethod
     def _not_finished(cls, error: Exception) -> str:
-        reason = "".join(char for char in str(error) if char.isprintable())
+        return f"The pairing is not finished ({cls._printable(error)}). Please " + cls._again()
+
+    @classmethod
+    def _name_not_kept(cls, error: OSError) -> str:
         return (
-            f"The pairing is not finished ({reason or type(error).__name__}). Please "
-            + cls._again()
+            "This machine is now a member, but the name of its primary could not be saved "
+            f"({cls._printable(error)}). Please " + cls._again()
         )
+
+    @staticmethod
+    def _printable(error: Exception) -> str:
+        reason = "".join(char for char in str(error) if char.isprintable())
+        return reason or type(error).__name__
 
     @classmethod
     def _unfinished(
@@ -646,35 +661,49 @@ class SecondaryPairing:
         return f"The primary could not finish the pairing (status {status}). Please " + cls._again()
 
     @classmethod
-    def _keep_name(cls, record: SecondaryPairingRecord) -> None:
+    def _keep_name(cls, call: Wire, record: SecondaryPairingRecord) -> None:
         """Keeps the DNS name the primary was asked at, for a network without announcements.
 
         An IP address may change, and a name of the home network is announced there anyway. The
-        authority is pinned with the name, and only the one that was approved with the request.
+        authority is pinned with the name, and only the one that was approved with the request: the
+        one `call` was checked by. Another one that is pinned here stays, without the name.
+
+        Raises:
+            OSError: The name could not be saved.
         """
         name = record.address.rstrip(".").lower()
         if not DNS_NAME.fullmatch(name) or not BEYOND_HOME.fullmatch(name):
             return
-        pin = AccountsSecondary.ca_path(record.primary_id)
-        kept = pin.is_file()
-        pem = pin.read_bytes() if kept else cls._shown_ca(name, record.port)
-        der = ssl.PEM_cert_to_DER_cert(pem.decode("ascii").strip())
-        authority = ssl.DER_cert_to_PEM_cert(der).encode("ascii")
-        if ModelGateTls.fingerprint(authority) != record.ca_fingerprint:
+        authority = call.authority if isinstance(call, VerifiedCall) else b""
+        if not cls._approved(authority, record):
             return
+        pin = AccountsSecondary.ca_path(record.primary_id)
+        name_file = AccountsSecondary.name_path(record.primary_id)
         # The model port: a connection goes on to the door by itself while that one is closed.
         port = DEFAULT_MODEL_PORT if record.port == DOOR_PORT else record.port
         with NodeAdminRuntime.pin_lock():
-            if NodeSettings.pinned_primary() != record.primary_id or pin.is_file() != kept:
+            if NodeSettings.pinned_primary() != record.primary_id:
                 return
-            pin.parent.mkdir(parents=True, exist_ok=True)
-            if not kept:
+            if not pin.is_file():
+                pin.parent.mkdir(parents=True, exist_ok=True)
                 AccountsSecondary.machine_ca_path(record.primary_id).unlink(missing_ok=True)
+                name_file.unlink(missing_ok=True)
                 ModelGateTls.write_private(pin, authority)
+            elif not cls._approved(pin.read_bytes(), record):
+                return
             ModelGateTls.write_private(
-                AccountsSecondary.name_path(record.primary_id),
-                AccountsSecondary.gate_url(name, port).encode("ascii"),
+                name_file, AccountsSecondary.gate_url(name, port).encode("ascii")
             )
+
+    @staticmethod
+    def _approved(pem: bytes, record: SecondaryPairingRecord) -> bool:
+        """Whether this is the authority that was approved with the request."""
+        try:
+            der = ssl.PEM_cert_to_DER_cert(pem.decode("ascii").strip())
+        except ValueError:
+            return False
+        authority = ssl.DER_cert_to_PEM_cert(der).encode("ascii")
+        return ModelGateTls.fingerprint(authority) == record.ca_fingerprint
 
     @staticmethod
     def _remember_cluster(call: Wire, primary_id: str) -> None:
