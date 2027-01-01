@@ -52,6 +52,14 @@ const steps = {
     await page.press("#password", "Enter");
     return (await landed).status();
   },
+  async replacePassword({ page, user, temporary, password }) {
+    await page.fill("#username", user);
+    await page.fill("#password", temporary);
+    await page.press("#password", "Enter");
+    await page.fill("#new-password", password);
+    await page.press("#new-password", "Enter");
+    await page.locator("#done").waitFor();
+  },
   async fill({ page, at, text }) {
     await page.fill(at, text);
   },

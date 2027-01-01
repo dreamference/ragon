@@ -533,13 +533,33 @@ def relay() -> Iterator[int]:
         yield listener.getsockname()[1]
 
 
+def test_a_reset_account_can_open_its_session_from_a_phone(
+    stack: dict[str, Any],  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    session(home, tmp_path / "project", monkeypatch)
+    switch(home, "on")
+    store = stack["store"]
+    temporary_password = store.reset_password("alice")
+    new_password = "replacement-password-long-enough"
+    with browser(stack["base"]) as opened:
+        opened("open")
+        assert opened("go", to="/phone") == 401
+        opened("go", to="/signin")
+        opened("replacePassword", user="alice", temporary=temporary_password, password=new_password)
+        assert not store.user_by_name("alice")["must_change"]
+        opened.attach()
+
+
 @pytest.fixture
 def outside(
     claim,
     stack: dict[str, Any],  # noqa: F811
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[tuple[Browser, Path]]:
+) -> Iterator[tuple[Browser, Path, Callable[[], None]]]:
     """A phone on the internet, signed in at a second node's public front, and that node's home.
 
     The node's phone page is switched on for the internet.
@@ -555,15 +575,33 @@ def outside(
     key = publish(home)
     port = stack["accounts"].rsplit(":", 1)[1]
     log = tmp_path / "public.log"
-    with log.open("w") as out:
-        web = subprocess.Popen(
-            [RAGON, "web", "serve", "--port", str(claim()), "--accounts-port", port],
-            env={**os.environ, "HOME": str(home), "RAGON_ACCOUNTS_URL": stack["accounts"]},
-            stdout=out,
-            stderr=out,
-        )
-    try:
+    web_port = claim()
+
+    def start_web() -> subprocess.Popen[bytes]:
+        with log.open("w") as out:
+            return subprocess.Popen(
+                [RAGON, "web", "serve", "--port", str(web_port), "--accounts-port", port],
+                env={**os.environ, "HOME": str(home), "RAGON_ACCOUNTS_URL": stack["accounts"]},
+                stdout=out,
+                stderr=out,
+            )
+
+    def ready() -> None:
         until(f"the public page: {log}", lambda: f"Public page for {NAME}" in log.read_text())
+
+    def stop_web() -> None:
+        web.terminate()
+        web.wait(20)
+
+    def restart() -> None:
+        nonlocal web
+        stop_web()
+        web = start_web()
+        ready()
+
+    web = start_web()
+    try:
+        ready()
         with relay() as at:
             rules = f"MAP {NAME} 127.0.0.1:{at}"
             with browser(f"https://{NAME}", FRONT_RULES=rules, FRONT_KEY=key) as opened:
@@ -573,33 +611,70 @@ def outside(
                 assert opened("signIn", user="alice", password=PASSWORD) == 200
                 assert opened("go", to="/phone") == 200
                 opened("see", at="#route", text="")
-                yield opened, home
+                yield opened, home, restart
     finally:
-        web.terminate()
-        web.wait(20)
+        stop_web()
 
 
 def test_the_public_front_serves_the_phone_page_with_its_risk(
-    outside: tuple[Browser, Path],
+    outside: tuple[Browser, Path, Callable[[], None]],
 ) -> None:
     assert "internet route" in outside[0]("see", at="#risk", text="internet route")
 
 
 def test_the_phone_page_lists_the_sessions_on_the_public_front(
-    outside: tuple[Browser, Path],
+    outside: tuple[Browser, Path, Callable[[], None]],
 ) -> None:
     # The first of the two to appear: the session, or the page's own word that it has no connection.
     shown = outside[0]("see", at="#sessions button, #route:has-text('Disconnected')", text="")
     assert "hi" in shown
 
 
+def test_a_public_phone_can_approve_a_turn_and_read_the_answer(
+    outside: tuple[Browser, Path, Callable[[], None]],
+    tmp_path: Path,
+) -> None:
+    opened, _, _ = outside
+    ran = tmp_path / "public-action.txt"
+    opened.attach()
+    opened.say(f"run public: echo public >> {ran}")
+    opened("see", at="#approvals .card", text="echo public")
+    assert lines(ran) == []
+    opened("click", at="#approvals button", text="Approve")
+    assert opened("see", at="#log", text="ended public").strip().endswith("ended public")
+    assert opened("count", at="#approvals .card") == 0
+    assert lines(ran) == ["public"]
+
+
+def test_a_public_phone_reloads_after_a_web_restart_without_a_stale_approval(
+    outside: tuple[Browser, Path, Callable[[], None]],
+    tmp_path: Path,
+) -> None:
+    opened, _, restart = outside
+    ran = tmp_path / "restart-action.txt"
+    opened("open", "stale", deaf=True)
+    opened.attach("stale")
+    opened.attach()
+    opened.say(f"run restart: echo stale >> {ran}")
+    opened("see", "stale", at="#approvals .card", text="echo stale")
+    opened("see", at="#approvals .card", text="echo stale")
+    opened("click", at="#approvals button", text="Decline")
+    opened("see", at="#log", text="ended restart")
+    assert opened("count", "stale", at="#approvals .card") == 1
+    restart()
+    opened("see", "stale", at="#route", text="Disconnected")
+    opened.attach("stale")
+    assert opened("count", "stale", at="#approvals .card") == 0
+    assert lines(ran) == []
+
+
 def test_the_cloud_form_starts_a_task_on_the_public_front(
-    outside: tuple[Browser, Path],
+    outside: tuple[Browser, Path, Callable[[], None]],
     stack: dict[str, Any],  # noqa: F811
     model: ThreadingHTTPServer,
     tmp_path: Path,
 ) -> None:
-    opened, home = outside
+    opened, home, _ = outside
     state = tmp_path / "gate"
     with primary(stack["accounts"], state, model, home) as (port, environment):
         switch(home, "on", "--primary", f"127.0.0.1:{port}")
