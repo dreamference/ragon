@@ -17,6 +17,7 @@ import threading
 from pathlib import Path
 
 from dreamference.accounts import AccountsService, AccountsStore
+from dreamference.config.port_taken_error import PortTakenError
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.vllm_server.model_gate import GATE_DIR, ModelGate
@@ -24,6 +25,7 @@ from dreamference.vllm_server.model_gate_service import NODE_FILE, ModelGateServ
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 HOST = "127.0.0.1"
+GATE_START_ATTEMPTS = 3
 
 
 def add_accounts(store: AccountsStore, creds: Path) -> None:
@@ -46,10 +48,6 @@ async def serve(upstream_port: int, creds: Path | None = None) -> None:
     store = AccountsStore(primary_name=socket.gethostname().split(".", 1)[0])
     if creds:
         add_accounts(store, creds)
-    with socket.socket() as probe:
-        probe.bind((HOST, 0))
-        port = probe.getsockname()[1]
-    issuer = f"https://{HOST}:{port}"
 
     class HttpsAccounts(AccountsService):
         """The normal accounts service, naming this gate's address as its issuer."""
@@ -59,23 +57,40 @@ async def serve(upstream_port: int, creds: Path | None = None) -> None:
             return issuer
 
     tls_dir = str(ModelGateTls.ensure(names=["localhost"]))
-    accounts = HttpsAccounts.server(HttpsAccounts.build(store), 0)
-    threading.Thread(target=accounts.serve_forever, daemon=True).start()
     GATE_DIR.mkdir(parents=True, exist_ok=True)
-    ModelGate.write_node_info()
-    (GATE_DIR / NODE_FILE).write_text(json.dumps({**ModelGate.node_info(), "issuer": issuer}))
-    ModelGate.write_auth_settings()
-    gate = ModelGateService(
-        (HOST, port),
-        (HOST, upstream_port),
-        str(GATE_DIR),
-        accounts=(HOST, accounts.server_address[1]),
-        tls_dir=tls_dir,
-    )
-    port = await gate.start()
-    sys.stdout.write(f"GATE https://{HOST}:{port}\n")
-    sys.stdout.flush()
-    await asyncio.Event().wait()
+    last_error: PortTakenError
+    for _ in range(GATE_START_ATTEMPTS):
+        with socket.socket() as probe:
+            probe.bind((HOST, 0))
+            port = probe.getsockname()[1]
+        issuer = f"https://{HOST}:{port}"
+        with HttpsAccounts.server(HttpsAccounts.build(store), 0) as accounts:
+            ModelGate.write_node_info()
+            (GATE_DIR / NODE_FILE).write_text(
+                json.dumps({**ModelGate.node_info(), "issuer": issuer})
+            )
+            ModelGate.write_auth_settings()
+            gate = ModelGateService(
+                (HOST, port),
+                (HOST, upstream_port),
+                str(GATE_DIR),
+                accounts=(HOST, accounts.server_address[1]),
+                tls_dir=tls_dir,
+            )
+            try:
+                port = await gate.start()
+            except PortTakenError as error:
+                last_error = error
+                continue
+            threading.Thread(target=accounts.serve_forever, daemon=True).start()
+            try:
+                sys.stdout.write(f"GATE https://{HOST}:{port}\n")
+                sys.stdout.flush()
+                await asyncio.Event().wait()
+            finally:
+                accounts.shutdown()
+            return
+    raise last_error
 
 
 if __name__ == "__main__":
