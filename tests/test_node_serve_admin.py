@@ -779,7 +779,7 @@ def test_windows_authorize_writes_a_restricted_command_for_a_native_path(monkeyp
     )
     NodeSettings.set_pinned_primary("primary")
     monkeypatch.setattr(NodeIdentity, "ensure", classmethod(lambda cls: NODE))
-    executable = r"C:\Program Files\Ragón\Scripts\ragon-admin.exe"
+    executable = r"C:\Ragon\Scripts\ragon-admin.exe"
     monkeypatch.setattr(Serve, "admin_executable", classmethod(lambda cls: executable))
     monkeypatch.setattr("sys.platform", "win32")
     assert Serve.authorize(key)
@@ -787,7 +787,7 @@ def test_windows_authorize_writes_a_restricted_command_for_a_native_path(monkeyp
     assert NodeAdminRuntime.read_pin(pin) == ("primary", expected_pin)
     tag = Serve.key_tag(key)
     assert Serve.authorized_keys().read_text(encoding="utf-8").splitlines() == [
-        rf'command="\"{executable}\" node serve-job --key {tag}",{KEY_RESTRICTIONS} '
+        f'command="{executable} node serve-job --key {tag}",{KEY_RESTRICTIONS} '
         f"ssh-ed25519 synthetic primary=primary {KEY_COMMENT}"
     ]
     assert Serve.unauthorize(tag)
@@ -797,6 +797,9 @@ def test_windows_authorize_writes_a_restricted_command_for_a_native_path(monkeyp
     ("executable", "suffix"),
     [
         (r"Scripts\ragon-admin.exe", ""),
+        (r"C:\Program Files\Ragon\ragon-admin.exe", ""),
+        (r"C:\Ragón\ragon-admin.exe", ""),
+        (r"C:\Ragon:Other\ragon-admin.exe", ""),
         (r"C:\%SYSTEMROOT%\ragon-admin.exe", ""),
         (r"C:\!DATA!\ragon-admin.exe", ""),
         ('C:/Ragon"/ragon-admin.exe', ""),
@@ -813,7 +816,6 @@ def test_windows_forced_command_rejects_unsafe_paths_and_arguments(executable, s
         )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5387: PowerShell rejects the Windows forced command")
 def test_windows_forced_command_avoids_a_bare_quoted_executable():
     executable = r"C:\Ragon\ragon-admin.exe"
     arguments = "node serve-job --key 0123456789abcdef"

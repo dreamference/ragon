@@ -260,16 +260,16 @@ class NodePairing:
                 not executable.is_absolute()
                 or not re.fullmatch(r"[a-zA-Z]:", executable.drive)
                 or executable.suffix.lower() != WINDOWS_EXECUTABLE_SUFFIX
-                or not path.isprintable()
-                or any(char in path[len(executable.drive) :] for char in '":%!^&|<>?*')
                 or not re.fullmatch(
                     rf"node serve-job --key (?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}",
                     serve_command,
                 )
             ):
                 raise ValueError("the forced command cannot be quoted")
-            # OpenSSH decodes escaped quotes in command= and keeps native path separators.
-            serve_command = rf"\"{path}\" {serve_command}"
+            # cmd and PowerShell can both invoke an unquoted executable with this alphabet.
+            if not re.fullmatch(r"[a-zA-Z0-9\\/._-]+", path[len(executable.drive) :]):
+                raise ValueError("the forced command path contains spaces or special characters")
+            serve_command = f"{path} {serve_command}"
         comment = f"{KEY_PRIMARY}{primary} {KEY_COMMENT}" if primary else KEY_COMMENT
         return f'command="{serve_command}",{KEY_RESTRICTIONS} {fields[0]} {fields[1]} {comment}'
 
