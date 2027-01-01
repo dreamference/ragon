@@ -13,4 +13,5 @@ export_codex
 cd "$fixture/src/codex-rs"
 cargo test --release -p ragon-launcher --test auth_commands 2>&1 | tee "$RUN_EVIDENCE/auth_commands.log"
 grep -Fxq 'test pair_signal_remove_reads_bindings_in_pages ... ok' "$RUN_EVIDENCE/auth_commands.log"
+grep -Fxq 'test pair_signal_remove_refuses_a_page_over_the_size_limit ... ok' "$RUN_EVIDENCE/auth_commands.log"
 finish_run

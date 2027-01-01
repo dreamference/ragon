@@ -145,6 +145,10 @@ fn stub_of(id: &'static str, taken: &'static [&'static str], mut first_open: boo
                 ("GET", "/ragon/v1/bindings?limit=1000&after=100_2") => (200, json!({"bindings": [
                     {"id": "b-signal", "chat_kind": "signal", "chat_identity": "+15551234567"},
                 ]})),
+                ("GET", "/ragon/v1/bindings?limit=1000") if taken.contains(&"huge-bindings") => (200, json!({
+                    "bindings": [{"id": "b-signal", "chat_kind": "signal", "chat_identity": "+15551234567"}],
+                    "pad": "x".repeat(16 * 1024 * 1024),
+                })),
                 ("GET", "/ragon/v1/bindings?limit=1000") |
                 ("GET", "/ragon/v1/bindings") => (200, json!({"bindings": [
                     {"id": "b-telegram", "chat_kind": "telegram", "chat_identity": "+15551234567"},
@@ -1801,6 +1805,17 @@ async fn pair_signal_remove_reads_bindings_in_pages() {
         "GET /ragon/v1/bindings?limit=1000&after=100_2",
         "DELETE /ragon/v1/bindings/b-signal",
     ]);
+}
+
+#[test]
+async fn pair_signal_remove_refuses_a_page_over_the_size_limit() {
+    let (stub, home) = (stub(&["huge-bindings"]), tempdir("unbind-huge"));
+    let (login, out) = run("login", &["--username", "account", "--password-stdin"], &stub, &home, "right\n").await;
+    assert_eq!(login.code, 0, "{out}");
+    let args = ["signal", "--identity", "+15551234567", "--remove"];
+    let (code, out) = pair_in(&args, &stub, &home, &home, "").await;
+    assert_eq!(code, 1, "{out}");
+    assert!(!stub.seen.lock().unwrap().iter().any(|request| request.starts_with("DELETE ")), "{out}");
 }
 
 #[test]
