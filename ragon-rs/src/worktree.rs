@@ -514,7 +514,7 @@ fn create(codex_home: &Path, dir: &Path) -> Result<(Session, PathBuf, bool), Str
 }
 
 /// Removes the worktrees of finished sessions that hold nothing: no change since their base (or
-/// since what was applied), no other repository and no commits of their own. Of
+/// since what was applied), no other repository, nothing that only the index has and no commits of their own. Of
 /// `dir`'s repository, answers how many are kept with changes, and what to say of the others kept.
 fn clean_up(codex_home: &Path, dir: &Path) -> (usize, Vec<String>) {
     let _lock = match lock_cleanup(&codex_home.join(DIR)) {
@@ -533,7 +533,7 @@ fn clean_up(codex_home: &Path, dir: &Path) -> (usize, Vec<String>) {
             changed += usize::from(ours);
             continue;
         }
-        match held_by(&session).or_else(|| left_with_commits(&session)) {
+        match held_by(&session).or_else(|| left_staged(&session)).or_else(|| left_with_commits(&session)) {
             // Also of another repository: without its record the session is not named again.
             None => held.extend(remove(&session).map(|stays| format!("Removed worktree session {}. {stays}", session.id))),
             Some(held_by) if ours => {
@@ -596,6 +596,46 @@ fn held_by(session: &Session) -> Option<HeldBy> {
     }
     steps.push(last);
     Some(HeldBy { reason, steps })
+}
+
+/// Why a session is kept whose index alone has a version of a file: the work tree does not show it.
+fn left_staged(session: &Session) -> Option<HeldBy> {
+    if !session.checkout.is_dir() {
+        return None;
+    }
+    let reason = current_tree(&session.checkout).and_then(|tree| check_staged_versions(session, &tree)).err()?;
+    Some(HeldBy { reason: format!("{reason}."), steps: vec![format!("Then: ragon worktree discard {}", session.id)] })
+}
+
+/// Refuses when a path's index entry is in neither the checkout's commit nor `tree`, its work tree: a
+/// snapshot would not have it. The desktop app's `checkStagedVersions` is the same rule.
+fn check_staged_versions(session: &Session, tree: &str) -> Result<(), String> {
+    let changed = |against: &str| {
+        let args = ["--no-optional-locks", "diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", against, "--"];
+        let output = git(&session.checkout, &args, None)
+            .filter(|output| output.status.success())
+            .ok_or_else(|| format!("could not read the staged changes in {}", session.checkout.display()))?;
+        // As bytes: a name need not be UTF-8.
+        Ok::<_, String>(output.stdout.split(|byte| *byte == 0).filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect::<Vec<_>>())
+    };
+    // A branch without a commit has no HEAD to compare with.
+    let head = git_text(&session.checkout, &["rev-parse", "--verify", "--quiet", "HEAD"]);
+    let staged = changed(head.as_deref().unwrap_or(&session.base))?;
+    if staged.is_empty() {
+        return Ok(());
+    }
+    let missing: std::collections::HashSet<_> = changed(tree)?.into_iter().collect();
+    let lost: Vec<_> = staged.iter().filter(|name| missing.contains(*name)).collect();
+    if lost.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<_> = lost.iter().take(3).map(|name| format!("{:?}", String::from_utf8_lossy(name))).collect();
+    Err(format!(
+        "Only the index has the staged version of {}{}. In {}, commit the staged changes to keep them, or run git reset to drop them",
+        names.join(", "),
+        if lost.len() > 3 { " and more files" } else { "" },
+        session.checkout.display()
+    ))
 }
 
 /// Why the next start keeps a session that shows no change: commits that were not applied and would go
@@ -957,7 +997,7 @@ fn list(codex_home: &Path, cwd: &Path) -> Vec<String> {
         };
         lines.push(format!("{}  {}  {state}, {pending}", session.id, session.branch));
         lines.push(format!("    {}", session.checkout.display()));
-        if let Some(held_by) = held_by(&session) {
+        if let Some(held_by) = held_by(&session).or_else(|| left_staged(&session)) {
             any_held = true;
             lines.push(format!("    cannot be discarded: {}", held_by.reason));
         } else if (!session.checkout.is_dir() || !has_changes(&session))
@@ -1063,7 +1103,7 @@ pub fn apply_between(into: &Path, from: &str, to: &str, branch: &str) -> Result<
 /// folder is there, under `refs/ragon/snapshots/<id>`.
 /// From inside the running session the worktree goes back to its base (the session's folder must
 /// stay); otherwise the worktree, its branch and its folder are removed, unless another git
-/// repository is in it.
+/// repository is in it. Either way refused while only the index has a staged version.
 fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
     if !in_session && session.in_use_elsewhere() {
         return (vec![format!("Session {} is still running (pid {}): discard it from that session, with /worktree discard.", session.id, session.pid)], 1);
@@ -1117,6 +1157,7 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
 
 fn snapshot(session: &Session) -> Result<Option<String>, String> {
     let tree = current_tree(&session.checkout)?;
+    check_staged_versions(session, &tree)?;
     let base_tree = git_text(&session.checkout, &["rev-parse", &format!("{}^{{tree}}", session.base)]);
     if base_tree.as_deref() == Some(tree.as_str()) {
         return Ok(None);
@@ -2452,7 +2493,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5949"]
     fn discard_is_refused_while_only_the_index_has_a_staged_version() {
         for (name, work) in [("staged-only", None), ("staged-then-edited", Some("edited\n"))] {
             let fixture = Fixture::new(name);
@@ -2466,7 +2506,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5949"]
     fn discard_from_inside_is_refused_while_only_the_index_has_a_staged_version() {
         for (name, work) in [("inside-staged-only", None), ("inside-staged-then-edited", Some("edited\n"))] {
             let fixture = Fixture::new(name);
@@ -2478,7 +2517,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5949"]
     fn the_next_start_keeps_a_session_while_only_the_index_has_a_staged_version() {
         let fixture = Fixture::new("start-staged-only");
         let (home, repo) = (fixture.home(), fixture.repo());

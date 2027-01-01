@@ -67,7 +67,7 @@ The name follows Codex (`--worktree`, `/worktree`, the app's Local/Worktree) and
 
 ### 3.5 `discard`
 
-A snapshot commit of the session's last state is kept under `refs/ragon/snapshots/<id>`, the namespace the desktop app uses for its own. From inside the running session, the worktree is reset to its base (its folder is the session's working folder and must stay) and the start after the session removes it; from a shell, `ragon worktree discard <id>` removes the worktree, its branch and its folder, and refuses while the session that owns it still runs. When the session's folder is gone, its own commits are kept under that name instead (`<id>-2` and so on when an earlier snapshot has it), before the branch goes; when that fails, nothing is removed.
+A snapshot commit of the session's last state is kept under `refs/ragon/snapshots/<id>`, the namespace the desktop app uses for its own. From inside the running session, the worktree is reset to its base (its folder is the session's working folder and must stay) and the start after the session removes it; from a shell, `ragon worktree discard <id>` removes the worktree, its branch and its folder, and refuses while the session that owns it still runs. When the session's folder is gone, its own commits are kept under that name instead (`<id>-2` and so on when an earlier snapshot has it), before the branch goes; when that fails, nothing is removed. While only the index has the staged version of a file (neither the worktree's commit nor its files have it), both forms refuse and name the file, and the clean-up at a start keeps the session, as the desktop app does: commit the staged changes, or `git reset` them.
 
 ### 3.6 Where edits land, always visible
 
