@@ -483,18 +483,27 @@ fn canary_address(status: &str) -> Option<(&str, u16)> {
     Some((host, port.parse().ok()?))
 }
 
+/// What a command that failed wrote to stderr, or how it ended when it wrote nothing.
+fn failure(output: &std::process::Output) -> String {
+    let said = String::from_utf8_lossy(&output.stderr);
+    match said.trim() {
+        "" => format!("it ended with {} and said nothing", output.status),
+        said => said.to_string(),
+    }
+}
+
 impl MacHost for CommandHost<'_> {
     fn jobs_in_flight(&self) -> anyhow::Result<usize> {
         let output = self.server(&["job", "list"])?;
         if !output.status.success() {
-            bail!("ragon server job list failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+            bail!("ragon server job list failed: {}", failure(&output));
         }
         crate::node_update::count_in_flight(&String::from_utf8_lossy(&output.stdout))
     }
 
     fn stop(&self) -> anyhow::Result<()> {
         let output = self.server(&["stop"])?;
-        if output.status.success() { Ok(()) } else { bail!("ragon server stop: {}", String::from_utf8_lossy(&output.stderr).trim()) }
+        if output.status.success() { Ok(()) } else { bail!("ragon server stop: {}", failure(&output)) }
     }
 
     fn start_healthy(&self) -> anyhow::Result<()> {
@@ -1120,7 +1129,6 @@ pub(crate) mod tests {
 
     /// A `ragon` that ends in silence leaves only its exit to tell; what one says is told as before.
     #[test]
-    #[ignore = "bug #7039"]
     fn a_job_list_or_a_stop_that_fails_in_silence_is_reported_with_its_exit() {
         let (_dir, node) = node("mac-silent");
         let host = CommandHost { node: &node, wait_s: 1 };
