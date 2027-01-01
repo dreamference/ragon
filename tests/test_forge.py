@@ -1011,16 +1011,21 @@ def test_the_latest_set_is_the_newest_received_or_own():
     assert ForgeBackup.latest() == own, "a set that broke off, so without its manifest, is no set"
 
 
-def make_set(folder: Path, repositories: Path) -> dict:
+FORGE_SQL = (
+    b"CREATE TABLE user (id INTEGER PRIMARY KEY, name TEXT, lower_name TEXT);\n"
+    b"INSERT INTO user VALUES (1, unistr('own\\0065r'), 'owner');\n"
+    b"CREATE TABLE repository "
+    b"(owner_id INTEGER, lower_name TEXT, status INTEGER NOT NULL DEFAULT 0);\n"
+    b"INSERT INTO repository (owner_id, lower_name) VALUES (1, 'demo');\n"
+)
+
+
+def make_set(folder: Path, repositories: Path, sql: bytes = FORGE_SQL) -> dict:
     """A backup set as `take` writes it, around a real bare repository."""
     folder.mkdir(parents=True)
     dump = io.BytesIO()
     with tarfile.open(fileobj=dump, mode="w:gz") as archive:
         archive.add(repositories, arcname="repos")
-        sql = (
-            b"CREATE TABLE `user` (`id` INTEGER PRIMARY KEY, `name` TEXT);\n"
-            b"INSERT INTO `user` VALUES (1, unistr('own\\0065r'));\n"
-        )
         info = tarfile.TarInfo("forgejo-db.sql")
         info.size = len(sql)
         archive.addfile(info, io.BytesIO(sql))

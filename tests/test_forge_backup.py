@@ -9,6 +9,7 @@ import gzip
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -21,7 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import THROWAWAY_FORGE_ID
-from test_forge import make_set, repositories  # noqa: F401  (a fixture)
+from test_forge import FORGE_SQL, make_set, repositories  # noqa: F401  (a fixture)
 
 from dreamference.admin.runner import AdminRunner
 from dreamference.forge import (
@@ -254,8 +255,7 @@ def _live_database() -> Path:
     source.parent.mkdir(parents=True, exist_ok=True)
     live = sqlite3.connect(source)
     live.execute("PRAGMA journal_mode = WAL")
-    live.execute("CREATE TABLE user (id INTEGER PRIMARY KEY, name TEXT)")
-    live.execute("INSERT INTO user VALUES (1, 'live')")
+    live.executescript(FORGE_SQL.decode().replace("unistr('own\\0065r')", "'live'"))
     live.commit()
     live.close()
     return source
@@ -310,6 +310,34 @@ def test_a_set_with_a_sound_forgejo_db_restores_it_and_leaves_the_set_alone(
     restored.close()
 
 
+@pytest.mark.parametrize("with_snapshot", [False, True])
+def test_restore_refuses_database_repositories_missing_from_the_dump(
+    tmp_path,
+    repositories,  # noqa: F811
+    with_snapshot,
+    capsys,
+):
+    folder = tmp_path / "sets" / NAME
+    new_repo = "INSERT INTO repository (owner_id, lower_name) VALUES (1, 'new');"
+    if with_snapshot:
+        make_set(folder, repositories)
+        source = _live_database()
+        with sqlite3.connect(source) as live:
+            live.execute(new_repo)
+        live.close()
+        assert ForgeBackup.snapshot_database(source, folder / "forgejo.db")
+    else:
+        make_set(folder, repositories, sql=FORGE_SQL + new_repo.encode())
+    data = ForgeSettings.data_dir()
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "keep").touch()
+
+    assert ForgeBackup.check(folder) == 1
+    assert "owner/new" in capsys.readouterr().out
+    assert ForgeBackup.install_data(folder) == (None, None)
+    assert (data / "keep").is_file()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows cannot flush a file opened for reading")
 def test_a_set_is_on_the_disk_before_its_manifest_makes_it_whole(
     repositories,  # noqa: F811
@@ -319,8 +347,8 @@ def test_a_set_is_on_the_disk_before_its_manifest_makes_it_whole(
     _live_database()
     shutil.copytree(repositories, ForgeSettings.data_dir() / "git" / "repositories")
     folder = ForgeBackup.local_dir() / NAME
-    produced = ForgeSettings.data_dir() / "dump.tar.gz"
-    produced.write_bytes(b"dump")
+    produced = ForgeSettings.data_dir() / "dumps" / "dump.tar.gz"
+    _fake_dump(repositories, True).__func__(ForgeContainer, [str(produced)])
     flushed: set[int] = set()
     missing: list[set[str]] = []
     fsync, replace = os.fsync, Path.replace
@@ -813,7 +841,23 @@ def _build_repositories(tmp_path: Path) -> tuple[Path, str]:
     return root, sha
 
 
-def _fake_dump(repos_root: Path, include_repos: bool):
+def _commit_to(repository: Path, ref: str, tree: str = "refs/heads/main^{tree}") -> None:
+    """Point a ref of a bare repository at a new commit of `tree` (`--empty`: of no files)."""
+    git = ["git", "-C", str(repository), "-c", "user.name=d", "-c", "user.email=d@example.com"]
+    if tree == "--empty":
+        made = subprocess.check_output([*git, "mktree"], stdin=subprocess.DEVNULL, text=True)
+        tree = made.strip()
+    made = subprocess.check_output([*git, "commit-tree", tree, "-m", "two"], text=True)
+    subprocess.run([*git, "update-ref", ref, made.strip()], check=True)
+
+
+def _add_member(archive: tarfile.TarFile, name: str, data: bytes) -> None:
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    archive.addfile(info, io.BytesIO(data))
+
+
+def _fake_dump(repos_root: Path, include_repos: bool, sql: bytes = FORGE_SQL):
     """A stand-in for `forgejo dump`, writing the members as `make_set` does."""
 
     def dump(cls, arguments, timeout=0):
@@ -823,10 +867,6 @@ def _fake_dump(repos_root: Path, include_repos: bool):
         with tarfile.open(fileobj=dump_stream, mode="w:gz") as archive:
             if include_repos:
                 archive.add(repos_root, arcname="repos")
-            sql = (
-                b"CREATE TABLE `user` (`id` INTEGER PRIMARY KEY, `name` TEXT);\n"
-                b"INSERT INTO `user` VALUES (1, unistr('own\\0065r'));\n"
-            )
             info = tarfile.TarInfo("forgejo-db.sql")
             info.size = len(sql)
             archive.addfile(info, io.BytesIO(sql))
@@ -838,6 +878,68 @@ def _fake_dump(repos_root: Path, include_repos: bool):
         return subprocess.CompletedProcess(arguments, 0, "", "")
 
     return classmethod(dump)
+
+
+@pytest.mark.parametrize("with_snapshot", [True, False])
+def test_backup_keeps_the_previous_set_when_a_repository_is_added_after_the_ref_scan(
+    tmp_path, monkeypatch, capsys, with_snapshot
+):
+    """Without a snapshot a restore rebuilds the database from the dump's SQL, which names it too."""
+    repos_root, _ = _build_repositories(tmp_path)
+    NodeIdentity.ensure()
+    previous = ForgeBackup.local_dir() / "forge-20151027-063000"
+    make_set(previous, repos_root)
+    source = _live_database()
+    snapshot = ForgeBackup.snapshot_database
+
+    def snapshot_after_create(source_path, target):
+        with sqlite3.connect(source) as live:
+            live.execute("INSERT INTO repository (owner_id, lower_name) VALUES (1, 'new')")
+        live.close()
+        return with_snapshot and snapshot(source_path, target)
+
+    created = b"INSERT INTO repository (owner_id, lower_name) VALUES (1, 'new');\n"
+    sql = FORGE_SQL if with_snapshot else FORGE_SQL + created
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True, sql))
+    monkeypatch.setattr(ForgeBackup, "snapshot_database", staticmethod(snapshot_after_create))
+    ForgeSettings.update_state(role=ROLE_RECORD)
+
+    assert ForgeBackup.run() == 1
+    assert ForgeBackup.latest() == previous
+    assert "owner/new" in capsys.readouterr().out
+    assert ForgeBackup.check(previous) == 0
+
+
+@pytest.mark.parametrize("with_snapshot", [False, True])
+def test_a_repository_still_being_migrated_blocks_neither_backup_nor_restore(
+    tmp_path, monkeypatch, with_snapshot
+):
+    # Forgejo keeps the row of a queued, running or failed migration at status 1, without Git data.
+    migrating = "INSERT INTO repository (owner_id, lower_name, status) VALUES (1, 'moving', 1);"
+    repos_root, _ = _build_repositories(tmp_path)
+    NodeIdentity.ensure()
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
+    ForgeSettings.update_state(role=ROLE_RECORD)
+    if with_snapshot:
+        with sqlite3.connect(_live_database()) as live:
+            live.execute(migrating)
+        live.close()
+        external = tmp_path / "external"
+        external.mkdir()
+        ForgeBackup.configure(folder=external)
+        assert ForgeBackup.run() == 0
+        folder = ForgeBackup.latest()
+        assert (folder / "forgejo.db").is_file()
+    else:  # A set from before the snapshot: the database is rebuilt from the dump's SQL.
+        folder = tmp_path / "sets" / NAME
+        make_set(folder, repos_root, sql=FORGE_SQL + migrating.encode())
+
+    assert ForgeBackup.check(folder) == 0
+    manifest, _ = ForgeBackup.install_data(folder)
+    assert manifest and set(manifest["refs"]) == {"owner/demo"}
+    with sqlite3.connect(ForgeSettings.data_dir() / DATABASE_RELATIVE) as restored:
+        assert restored.execute("SELECT count(*) FROM repository").fetchone() == (2,)
+    restored.close()
 
 
 @pytest.mark.parametrize("phase", ["staged", "publishing"])
@@ -923,16 +1025,338 @@ def test_a_backup_round_trips_a_repository_with_a_commit(tmp_path, monkeypatch):
         assert head.strip() == sha
 
 
-def test_a_backup_that_skips_the_repository_data_fails_the_round_trip(tmp_path, monkeypatch):
-    repos_root, _ = _build_repositories(tmp_path)
-    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, False))
-    monkeypatch.setattr(ForgeBackup, "node_id", classmethod(lambda cls: "node"))
+def test_backup_and_restore_take_readable_history_with_format_errors(tmp_path, monkeypatch):
+    repos, parent = _build_repositories(tmp_path)
+    repository = repos / "owner" / "demo.git"
+    git = ["git", "-C", str(repository)]
+    tree = subprocess.check_output([*git, "rev-parse", "HEAD^{tree}"], text=True).strip()
+    commit = (
+        f"tree {tree}\nparent {parent}\n"
+        "author d <d@example.com> 1250000000 +051800\n"
+        "committer d <d@example.com> 1250000000 +0000\n\nImported commit\n"
+    )
+    sha = subprocess.check_output(
+        [*git, "hash-object", "-t", "commit", "-w", "--literally", "--stdin"],
+        input=commit,
+        text=True,
+    ).strip()
+    subprocess.run([*git, "update-ref", "refs/heads/main", sha], check=True)
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos, True))
+    NodeIdentity.ensure()
+    ForgeSettings.update_state(role=ROLE_RECORD)
+    destination = tmp_path / "backup"
+    destination.mkdir()
+    ForgeBackup.configure(folder=destination)
+
+    assert ForgeBackup.run() == 0
+    folder = ForgeBackup.latest()
+    assert folder is not None
+    assert ForgeBackup.check(destination / folder.name) == 0
+    manifest, _ = ForgeBackup.install_data(folder)
+    assert manifest is not None
+    assert subprocess.check_output([*git, "cat-file", "-p", sha], text=True) == commit
+
+
+def test_a_backup_takes_a_shallow_repository(tmp_path, monkeypatch):
+    repos, parent = _build_repositories(tmp_path)
+    repository = repos / "owner" / "demo.git"
+    source = tmp_path / "source.git"
+    repository.rename(source)
+    git = ["git", "-C", str(source), "-c", "user.name=d", "-c", "user.email=d@example.com"]
+    commit = subprocess.check_output(
+        [*git, "commit-tree", "HEAD^{tree}", "-p", parent, "-m", "two"], text=True
+    ).strip()
+    subprocess.run([*git, "update-ref", "refs/heads/main", commit], check=True)
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", "--depth=1", source.as_uri(), str(repository)],
+        check=True,
+    )
+    assert (repository / "shallow").read_text().strip() == commit
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos, True))
+    NodeIdentity.ensure()
+
     folder = ForgeBackup.take()
     assert folder is not None
-    manifest = ForgeBackup.unpack(folder, tmp_path / "elsewhere")
-    assert ForgeBackup.compare(manifest, tmp_path / "elsewhere" / "git" / "repositories"), (
-        "a set without its repositories passed the restore check"
+    assert ForgeBackup.check(folder) == 0
+    manifest, _ = ForgeBackup.install_data(folder)
+    assert manifest is not None
+    assert (repository / "shallow").read_text().strip() == commit
+
+
+def _damage_repository_objects(repo: Path, sha: str, fault: str, source: Path) -> None:
+    if fault == "borrowed":
+        repo.rename(source)
+        subprocess.run(
+            ["git", "clone", "-q", "--bare", "--shared", str(source), str(repo)], check=True
+        )
+        return
+    if fault == "pack":
+        subprocess.run(["git", "-C", str(repo), "repack", "-a", "-d", "-q"], check=True)
+        object_file = next((repo / "objects" / "pack").glob("*.pack"))
+    else:
+        object_file = repo / "objects" / sha[:2] / sha[2:]
+    object_file.unlink()
+    if fault != "missing":
+        object_file.touch()
+
+
+@pytest.mark.parametrize("fault", ["missing", "loose", "pack", "borrowed"])
+@pytest.mark.parametrize("operation", ["check", "install"])
+def test_restore_refuses_unreadable_repository_objects(tmp_path, capsys, fault, operation):
+    repos, sha = _build_repositories(tmp_path)
+    _damage_repository_objects(repos / "owner" / "demo.git", sha, fault, tmp_path / "source.git")
+    folder = tmp_path / "sets" / NAME
+    make_set(folder, repos)
+    keep = ForgeSettings.data_dir() / "keep"
+    keep.touch()
+
+    if operation == "check":
+        assert ForgeBackup.check(folder) == 1
+    else:
+        assert ForgeBackup.install_data(folder) == (None, None)
+    output = capsys.readouterr().out
+    assert "owner/demo" in output
+    if fault == "missing":
+        assert re.search(rf"unreadable Git objects in owner/demo: error: [^\n]+{sha}", output)
+    assert keep.is_file()
+
+
+@pytest.mark.parametrize("fault", ["loose", "pack", "borrowed"])
+@pytest.mark.parametrize("with_snapshot", [True, False])
+def test_backup_keeps_the_previous_set_when_objects_are_unreadable(
+    tmp_path, monkeypatch, capsys, fault, with_snapshot
+):
+    repos, sha = _build_repositories(tmp_path)
+    previous = ForgeBackup.local_dir() / "forge-20151027-063000"
+    make_set(previous, repos)
+    NodeIdentity.ensure()
+    if with_snapshot:
+        _live_database()
+    archived = tmp_path / "archived"
+    shutil.copytree(repos, archived)
+    _damage_repository_objects(archived / "owner" / "demo.git", sha, fault, tmp_path / "source.git")
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(archived, True))
+    ForgeSettings.update_state(role=ROLE_RECORD)
+
+    assert ForgeBackup.run() == 1
+    assert ForgeBackup.latest() == previous
+    assert list(ForgeBackup.local_dir().iterdir()) == [previous]
+    assert list((ForgeSettings.data_dir() / "dumps").iterdir()) == []
+    assert "owner/demo" in capsys.readouterr().out
+    assert ForgeBackup.check(previous) == 0
+
+
+@pytest.mark.parametrize("with_snapshot", [True, False])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "no repositories",
+        "no database",
+        "cut short",
+        "no app.ini",
+        "another commit",
+        "a ref more",
+        "no objects",
+        "no refs folder",
+        "an empty object folder",
+        "a pack without its data",
+    ],
+)
+def test_backup_keeps_the_previous_set_when_the_dump_would_not_restore(
+    tmp_path, monkeypatch, capsys, fault, with_snapshot
+):
+    """The refs come from the live repositories: only the archive shows what a restore finds."""
+    repos_root, _ = _build_repositories(tmp_path)
+    NodeIdentity.ensure()
+    previous = ForgeBackup.local_dir() / "forge-20151027-063000"
+    make_set(previous, repos_root)
+    if with_snapshot:
+        _live_database()
+    whole = _fake_dump(repos_root, fault != "no repositories").__func__
+
+    def dump(cls, arguments, timeout=0):
+        done = whole(cls, arguments, timeout)
+        target = ForgeSettings.data_dir() / "dumps" / Path(arguments[-1]).name
+        if fault == "cut short":
+            target.write_bytes(target.read_bytes()[: target.stat().st_size // 2])
+        elif fault == "no database":
+            with tarfile.open(target, "w:gz") as archive:
+                archive.add(repos_root, arcname="repos")
+        elif fault == "no app.ini":
+            with tarfile.open(target, "w:gz") as archive:
+                archive.add(repos_root, arcname="repos")
+                _add_member(archive, "forgejo-db.sql", FORGE_SQL)
+        elif fault in left_out:
+            with tarfile.open(target, "w:gz") as archive:
+                archive.add(
+                    repos_root,
+                    arcname="repos",
+                    filter=lambda member: (
+                        None if re.search(left_out[fault], member.name) else member
+                    ),
+                )
+                _add_member(archive, "forgejo-db.sql", FORGE_SQL)
+                _add_member(archive, "custom/conf/app.ini", b"[security]\nSECRET_KEY = kept\n")
+        return done
+
+    # The refs are packed for these, so git still lists every one of them.
+    left_out = {
+        "no objects": r"demo\.git/objects(/|$)",
+        "no refs folder": r"demo\.git/refs(/|$)",
+        "an empty object folder": r"demo\.git/objects/.",
+        "a pack without its data": r"demo\.git/objects/pack/.*\.pack$",
+    }
+    if fault in left_out:
+        demo = ["git", "-C", str(repos_root / "owner" / "demo.git")]
+        subprocess.run([*demo, "pack-refs", "--all"], check=True)
+        subprocess.run([*demo, "repack", "-a", "-d", "-q"], check=True)
+    if fault in {"another commit", "a ref more"}:
+        # The live refs agree before and after the dump, and the dump still holds others.
+        stale = tmp_path / "stale"
+        shutil.copytree(repos_root, stale)
+        ref = "refs/heads/main" if fault == "another commit" else "refs/heads/gone"
+        _commit_to(stale / "owner" / "demo.git", ref)
+        whole = _fake_dump(stale, True).__func__
+    monkeypatch.setattr(ForgeContainer, "forgejo", classmethod(dump))
+    ForgeSettings.update_state(role=ROLE_RECORD)
+
+    assert ForgeBackup.run() == 1
+    assert ForgeBackup.latest() == previous
+    assert [item.name for item in ForgeBackup.local_dir().iterdir()] == [previous.name]
+    assert list((ForgeSettings.data_dir() / "dumps").iterdir()) == []
+    said = {
+        "no repositories": "missing Git data for owner/demo",
+        "no database": "the dump holds no database",
+        "cut short": "the dump is truncated or corrupt",
+        "no app.ini": "the dump holds no app.ini",
+        "another commit": "owner/demo: refs/heads/main",
+        "a ref more": "owner/demo: refs/heads/gone (extra)",
+        "no objects": "the dump holds no objects folder for owner/demo",
+        "no refs folder": "the dump holds no refs folder for owner/demo",
+        "an empty object folder": "unreadable Git objects in owner/demo",
+        "a pack without its data": "unreadable Git objects in owner/demo",
+    }
+    assert said[fault] in capsys.readouterr().out
+    assert ForgeBackup.check(previous) == 0
+
+
+@pytest.mark.parametrize("ini", ["custom/conf/app.ini", "app.ini"])
+def test_a_backup_takes_every_dump_a_restore_takes(tmp_path, monkeypatch, ini):
+    """Loose and packed refs, a repository without a commit, and one with SHA-256 objects."""
+    repos_root, _ = _build_repositories(tmp_path)
+    _commit_to(repos_root / "owner" / "demo.git", "refs/heads/loose")
+    for name, kind in (("empty", "sha1"), ("long", "sha256")):
+        folder = repos_root / "owner" / f"{name}.git"
+        subprocess.run(
+            ["git", "init", "-q", "--bare", f"--object-format={kind}", str(folder)], check=True
+        )
+    _commit_to(repos_root / "owner" / "long.git", "refs/heads/main", tree="--empty")
+    NodeIdentity.ensure()
+    whole = _fake_dump(repos_root, True).__func__
+
+    def dump(cls, arguments, timeout=0):
+        done = whole(cls, arguments, timeout)
+        target = ForgeSettings.data_dir() / "dumps" / Path(arguments[-1]).name
+        with tarfile.open(target, "w:gz") as archive:
+            archive.add(repos_root, arcname="repos")
+            _add_member(archive, "forgejo-db.sql", FORGE_SQL)
+            _add_member(archive, ini, b"[security]\nSECRET_KEY = kept\n")
+        return done
+
+    monkeypatch.setattr(ForgeContainer, "forgejo", classmethod(dump))
+
+    folder = ForgeBackup.take()
+
+    assert folder is not None
+    refs = json.loads((folder / "manifest.json").read_text())["refs"]
+    assert {name: len(found) for name, found in refs.items()} == {
+        "owner/demo": 2,
+        "owner/empty": 0,
+        "owner/long": 1,
+    }
+    assert ForgeBackup.check(folder) == 0
+
+
+def test_a_backup_recovers_packed_objects_without_the_alternate_source(tmp_path, monkeypatch):
+    """Both pack formats and a complete repository carrying an alternates file."""
+    repos_root, sha = _build_repositories(tmp_path)
+    owner = repos_root / "owner"
+    subprocess.run(
+        ["git", "init", "-q", "--bare", "--object-format=sha256", str(owner / "long.git")],
+        check=True,
     )
+    _commit_to(owner / "long.git", "refs/heads/main", tree="--empty")
+    for name in ("demo", "long"):
+        folder = owner / f"{name}.git"
+        subprocess.run(["git", "-C", str(folder), "repack", "-a", "-d", "-q"], check=True)
+        assert list((folder / "objects" / "pack").glob("*.pack"))
+        # A later commit stays a file of its own beside the pack.
+        _commit_to(folder, "refs/heads/loose")
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", "--shared", str(owner / "demo.git"), str(owner / "b.git")],
+        check=True,
+    )
+    borrower = owner / "b.git"
+    subprocess.run(["git", "-C", str(borrower), "repack", "-a", "-q"], check=True)
+    assert (borrower / "objects" / "info" / "alternates").is_file()
+    NodeIdentity.ensure()
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
+
+    folder = ForgeBackup.take()
+
+    assert folder is not None
+    refs = json.loads((folder / "manifest.json").read_text())["refs"]
+    assert {name: len(found) for name, found in refs.items()} == {
+        "owner/b": 2,
+        "owner/demo": 2,
+        "owner/long": 2,
+    }
+    repos_root.rename(tmp_path / "offline-source")
+    assert ForgeBackup.check(folder) == 0
+    manifest, _ = ForgeBackup.install_data(folder)
+    assert manifest is not None
+    restored = repos_root / "owner" / "b.git"
+    assert not (restored / "objects" / "info" / "alternates").exists()
+    commit = subprocess.check_output(["git", "-C", str(restored), "cat-file", "-p", sha], text=True)
+    assert commit.endswith("\n\none\n")
+
+
+def test_a_refused_backup_in_the_second_of_the_last_one_leaves_that_one(tmp_path, monkeypatch):
+    repos_root, _ = _build_repositories(tmp_path)
+    NodeIdentity.ensure()
+    real = time.gmtime
+    start = time.time()
+    asked = []
+
+    def gmtime(*when):
+        if when:
+            return real(*when)
+        asked.append(None)
+        # Two backups and one more look at the clock fall into one second.
+        return real(start + max(0, len(asked) - 3))
+
+    monkeypatch.setattr(time, "gmtime", gmtime)
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
+    kept = ForgeBackup.take()
+    assert kept is not None
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, False))
+
+    with pytest.raises(RuntimeError, match="missing Git data"):
+        ForgeBackup.take()
+
+    assert [item.name for item in ForgeBackup.local_dir().iterdir()] == [kept.name]
+    assert ForgeBackup.check(kept) == 0
+
+
+def test_a_set_without_its_repository_data_fails_the_restore_check(tmp_path):
+    repos_root, _ = _build_repositories(tmp_path)
+    folder = tmp_path / "sets" / NAME
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    manifest = make_set(folder, empty)
+    manifest["refs"] = ForgeBackup.repository_refs(repos_root)
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert ForgeBackup.check(folder) == 1, "a set without its repositories passed the restore check"
 
 
 # -- real Forgejo container backup and restore round trip -----------------------------------------
@@ -1062,24 +1486,6 @@ def test_throwaway_forge_backup_fails_when_dump_skips_repositories(
         return real_forgejo(arguments, timeout=timeout)
 
     monkeypatch.setattr(ForgeContainer, "forgejo", classmethod(dump_without_repositories))
-    folder = ForgeBackup.take()
-    assert folder is not None
-    restored = tmp_path / "restored"
-    manifest = ForgeBackup.unpack(folder, restored)
-    assert ForgeBackup.compare(manifest, restored / "git" / "repositories") == [
-        f"{OWNER}/demo: refs/heads/main"
-    ]
-    assert ForgeBackup.check(folder) == 1
-    clone = subprocess.run(
-        [
-            "git",
-            "clone",
-            "-q",
-            str(restored / "git" / "repositories" / OWNER / "demo.git"),
-            str(tmp_path / "clone"),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert clone.returncode != 0
+    with pytest.raises(RuntimeError, match=f"missing Git data for {OWNER}/demo"):
+        ForgeBackup.take()
+    assert ForgeBackup.latest() is None

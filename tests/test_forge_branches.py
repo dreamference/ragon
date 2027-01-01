@@ -10,6 +10,7 @@ import json
 import stat
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -228,26 +229,61 @@ def test_a_forge_without_a_role_or_not_running_is_never_rebound(monkeypatch, rol
 
 
 def stub_dump(monkeypatch, refs):
-    """`forgejo dump` writes its archive; the repositories' refs read as given, one per call."""
+    """`forgejo dump` writes its archive; the repositories' refs read as given, one per call.
+
+    A set reads them before the dump, after it, and then from the archive.
+    """
     from dreamference.forge.forge_container import ForgeContainer
     from dreamference.forge.forge_settings import ForgeSettings
 
     dumps = ForgeSettings.data_dir() / "dumps"
+    names = sorted({name for one in refs if one for name in one})
+    sql = (
+        "CREATE TABLE user (id INTEGER PRIMARY KEY, lower_name TEXT);\n"
+        "INSERT INTO user VALUES (1, 'o');\n"
+        "CREATE TABLE repository (owner_id INTEGER, lower_name TEXT, status INTEGER);\n"
+        + "".join(
+            f"INSERT INTO repository VALUES (1, '{name.split('/')[1]}', 0);\n" for name in names
+        )
+    ).encode()
+    members = {
+        "forgejo-db.sql": sql,
+        "app.ini": b"APP_NAME = forge\n",
+        **{f"repos/{name}.git/HEAD": b"ref: refs/heads/main\n" for name in names},
+        # Each ref is a file, and so is its object, as in a repository that was never packed.
+        **{
+            f"repos/{name}.git/{path}": b"x"
+            for one in refs
+            if one
+            for name, found in one.items()
+            for path in (
+                "objects/info/packs",
+                "refs/heads/.keep",
+                *(f"objects/{sha[:2]}/{sha[2:]}" for sha in found.values()),
+            )
+        },
+    }
 
     def dump(cls, arguments, timeout=0):
-        (dumps / Path(arguments[-1]).name).write_bytes(b"dump")
+        with tarfile.open(dumps / Path(arguments[-1]).name, "w:gz") as archive:
+            for name, content in members.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                archive.addfile(info, io.BytesIO(content))
+        written.append((dumps / Path(arguments[-1]).name).read_bytes())
         return subprocess.CompletedProcess(arguments, 0, "", "")
 
+    written: list[bytes] = []
     seen = iter(refs)
     monkeypatch.setattr(ForgeContainer, "forgejo", classmethod(dump))
     monkeypatch.setattr(ForgeBackup, "repository_refs", classmethod(lambda cls, root: next(seen)))
-    return dumps
+    return dumps, written
 
 
 @pytest.mark.parametrize("unreadable", ["before", "after"])
 def test_a_dump_whose_refs_git_cannot_read_makes_no_set(monkeypatch, unreadable, capsys):
     refs = {"o/r": {"refs/heads/main": "a" * 40}}
-    dumps = stub_dump(monkeypatch, [None, refs] if unreadable == "before" else [refs, None])
+    dumps, _ = stub_dump(monkeypatch, [None, refs] if unreadable == "before" else [refs, None])
     assert ForgeBackup.take() is None
     assert "git could not read a repository" in capsys.readouterr().out
     assert list(dumps.iterdir()) == []
@@ -264,16 +300,11 @@ def test_a_set_keeps_its_refs_and_private_secrets_bundles_small_repositories_and
 
     head = {"refs/heads/main": "a" * 40}
     refs = {"o/small": head, "o/big": head, "o/empty": {}}
-    stub_dump(monkeypatch, [refs, refs])
+    _, written = stub_dump(monkeypatch, [refs, refs, refs])
     local = ForgeBackup.local_dir()
     older, other = local / "forge-20151001-000000", local / "notes"
     older.mkdir(parents=True)
     other.mkdir()
-    monkeypatch.setattr(
-        ForgeBackup,
-        "snapshot_database",
-        classmethod(lambda cls, source, target: target.write_bytes(b"db") or True),
-    )
     monkeypatch.setattr(ForgeBackup, "node_id", classmethod(lambda cls: "node-1"))
     monkeypatch.setattr(ForgeSettings, "read_secret", classmethod(lambda cls, key: f"secret-{key}"))
     monkeypatch.setattr(ForgeAnonymity, "read_denylist", classmethod(lambda cls: ""))
@@ -292,7 +323,7 @@ def test_a_set_keeps_its_refs_and_private_secrets_bundles_small_repositories_and
     assert folder is not None and folder.parent == local
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["refs"] == refs and manifest["node"] == "node-1"
-    assert (folder / "dump.tar.gz").read_bytes() == b"dump"
+    assert (folder / "dump.tar.gz").read_bytes() == written[0]
     secrets = folder / "secrets.json"
     import os
 

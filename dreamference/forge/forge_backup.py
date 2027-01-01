@@ -28,8 +28,8 @@ import time
 import uuid
 import zlib
 from collections.abc import Iterator
-from contextlib import AbstractContextManager, contextmanager, suppress
-from pathlib import Path
+from contextlib import AbstractContextManager, closing, contextmanager, suppress
+from pathlib import Path, PurePosixPath
 from platform import system
 from typing import IO, Any, Final
 
@@ -97,8 +97,30 @@ ONLY_ADVISORS: Final[str] = (
 )
 DUMP_FAILED: Final[str] = "the dump failed"
 MANIFEST: Final[str] = "manifest.json"
-# The database in Forgejo's dump.
+# In the dump: the database, and `repos/<owner>/<name>.git`, three names deep.
 DUMP_SQL: Final[str] = "forgejo-db.sql"
+REPOSITORY_DEPTH: Final[int] = 3
+# Repository metadata needed to list refs and verify objects.
+REF_STORES: Final[frozenset[tuple[str, ...]]] = frozenset(
+    {("HEAD",), ("config",), ("packed-refs",), ("refs",), ("reftable",), ("shallow",)}
+)
+# Readable legacy object formats that git fsck rejects by default.
+FSCK_FORMAT_ERRORS: Final = (
+    "badDate",
+    "badDateOverflow",
+    "badEmail",
+    "badName",
+    "badTimezone",
+    "duplicateEntries",
+    "missingEmail",
+    "missingNameBeforeEmail",
+    "missingSpaceBeforeDate",
+    "missingSpaceBeforeEmail",
+    "treeNotSorted",
+    "zeroPaddedDate",
+)
+# Where a repository names the folders it borrows objects from.
+ALTERNATES: Final = "objects/info/alternates"
 # What can break a backup off: a full disk, a busy database, a command that hangs, no node id.
 TAKE_FAULTS: Final = (
     OSError,
@@ -198,7 +220,7 @@ class ForgeBackup:
 
     @classmethod
     def _take_locked(cls) -> Path | None:
-        name = time.strftime("forge-%Y%m%d-%H%M%S", time.gmtime())
+        name = cls._unused_name()
         data = ForgeSettings.data_dir()
         (data / "dumps").mkdir(parents=True, exist_ok=True)
         cls._sweep_scratch(ForgeSettings.share_dir(), *LOCAL_SCRATCH)
@@ -247,6 +269,15 @@ class ForgeBackup:
         return folder
 
     @classmethod
+    def _unused_name(cls) -> str:
+        """Name a new set after the time, waiting out the second of a set that is already there."""
+        while True:
+            name = time.strftime("forge-%Y%m%d-%H%M%S", time.gmtime())
+            if not (cls.local_dir() / name).exists():
+                return name
+            time.sleep(0.05)
+
+    @classmethod
     def _fill_set(cls, folder: Path, produced: Path, refs: dict[str, dict[str, str]]) -> None:
         """Make a set of a finished dump, its manifest last.
 
@@ -260,7 +291,9 @@ class ForgeBackup:
         (folder / "bundles").mkdir(parents=True, exist_ok=True)
         Path(cls.local_dir()).chmod(0o700)
         shutil.move(str(produced), folder / "dump.tar.gz")
-        cls.snapshot_database(data / DATABASE_RELATIVE, folder / "forgejo.db")
+        database = folder / "forgejo.db"
+        cls.snapshot_database(data / DATABASE_RELATIVE, database)
+        cls._require_restorable(folder, refs)
         manifest = {"set": name, "node": cls.node_id(), "taken": int(time.time()), "refs": refs}
         secrets = {key: ForgeSettings.read_secret(key) for key in SECRET_FILES}
         # The push hook's denylist goes with the role, so a moved forge checks what this one did.
@@ -1023,7 +1056,7 @@ class ForgeBackup:
             dict[str, Any]: The set's manifest.
 
         Raises:
-            RuntimeError: The set is incomplete, its database is damaged or could not be rebuilt.
+            RuntimeError: The set is incomplete or its database or Git objects could not be read.
         """
         manifest = cls._read_manifest(folder)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1053,15 +1086,170 @@ class ForgeBackup:
             shutil.copy2(ini, target / APP_INI_RELATIVE)
             database = target / DATABASE_RELATIVE
             database.parent.mkdir(parents=True, exist_ok=True)
-            if (folder / "forgejo.db").is_file():
-                shutil.copy2(folder / "forgejo.db", database)
-                if not cls._sound_database(database):
-                    raise RuntimeError("the set's forgejo.db is damaged")
-            else:
-                cls.rebuild_database(sql, database)
+            cls._restore_database(folder, sql, database)
+            root = target / "git" / "repositories"
+            repositories = {
+                f"{repo.parent.name}/{repo.stem}" for repo in root.glob("*/*.git") if repo.is_dir()
+            }
+            cls._require_database_repositories(database, manifest["refs"].keys() & repositories)
+            cls._require_repository_objects(root)
         finally:
             shutil.rmtree(extract, ignore_errors=True)
         return manifest
+
+    @classmethod
+    def _require_restorable(cls, folder: Path, refs: dict[str, dict[str, str]]) -> None:
+        """Refuse a new set whose restore would be refused, before any older set goes.
+
+        The dump, the refs and the snapshot are read one after the other while the forge runs, so
+        the archive itself says which repositories, refs and objects a restore finds. Unpack
+        only the database SQL, settings and Git data needed to check the set in isolation.
+
+        Args:
+            folder: The new set, with its dump and the snapshot, if one was made.
+            refs: Every repository's refs, as they go into the manifest.
+
+        Raises:
+            RuntimeError: The dump or its database is damaged, its settings or Git data are missing,
+                its refs are not the manifest's, or the object of a ref is not in it.
+        """
+        scratch = Path(tempfile.mkdtemp(prefix="forge-check-", dir=ForgeSettings.share_dir()))
+        try:
+            try:
+                with tarfile.open(folder / "dump.tar.gz", "r:gz") as archive:
+                    repositories = cls._read_dump(archive, scratch)
+            except (EOFError, zlib.error, tarfile.TarError) as error:
+                raise RuntimeError(f"the dump is truncated or corrupt: {error}") from error
+            if not (scratch / DUMP_SQL).is_file():
+                raise RuntimeError("the dump holds no database")
+            if not any((scratch / ini).is_file() for ini in (APP_INI_RELATIVE, "app.ini")):
+                raise RuntimeError("the dump holds no app.ini")
+            database = scratch / "forgejo.db"
+            cls._restore_database(folder, scratch / DUMP_SQL, database)
+            cls._require_database_repositories(database, refs.keys() & repositories.keys())
+            cls._require_git_data(scratch / "repos", repositories, refs)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    @classmethod
+    def _require_git_data(
+        cls, root: Path, repositories: dict[str, set[str]], refs: dict[str, dict[str, str]]
+    ) -> None:
+        """Refuse a dump whose repositories git would not read, or that lack a ref or its object.
+
+        Args:
+            root: The repositories folder `_read_dump` filled.
+            repositories: What the dump holds of each repository, as `_read_dump` found it.
+            refs: Every repository's refs, as they go into the manifest.
+
+        Raises:
+            RuntimeError: The dump's Git data is not whole.
+        """
+        for name, held in repositories.items():
+            # Without both folders git does not take it for a repository, here or restored.
+            for needed in ("objects", "refs"):
+                if needed not in held:
+                    raise RuntimeError(f"the dump holds no {needed} folder for {name}")
+                (root / f"{name}.git" / needed).mkdir(parents=True, exist_ok=True)
+        cls._require_repository_objects(root)
+        differences = cls.compare({"refs": refs}, root)
+        if differences:
+            raise RuntimeError(f"the dump's refs are not the forge's: {differences[0]}")
+
+    @staticmethod
+    def _read_dump(archive: tarfile.TarFile, target: Path) -> dict[str, set[str]]:
+        """Extract database SQL, settings and the Git data a restore checks.
+
+        Args:
+            archive: The open dump.
+            target: The scratch directory for validation.
+
+        Returns:
+            dict[str, set[str]]: Each repository and its top-level directories in the dump.
+        """
+        repositories: dict[str, set[str]] = {}
+        for member in archive:
+            parts = PurePosixPath(member.name).parts
+            in_repository = parts[REPOSITORY_DEPTH:] if parts[:1] == ("repos",) else ()
+            if (
+                parts in {(DUMP_SQL,), ("app.ini",), PurePosixPath(APP_INI_RELATIVE).parts}
+                or in_repository[:1] in REF_STORES
+                or in_repository[:1] == ("objects",)
+            ):
+                archive.extract(member, target, filter="data")
+            # An archive need not list directories separately from their contents.
+            if parts[:1] != ("repos",) or len(parts) < REPOSITORY_DEPTH:
+                continue
+            owner, repo = parts[1:REPOSITORY_DEPTH]
+            if not repo.endswith(".git") or (not in_repository and not member.isdir()):
+                continue
+            held = repositories.setdefault(f"{owner}/{repo.removesuffix('.git')}", set())
+            if in_repository and (member.isdir() or len(in_repository) > 1):
+                held.add(in_repository[0])
+        return repositories
+
+    @staticmethod
+    def _require_repository_objects(root: Path) -> None:
+        """Check that the repositories unpacked under root can read their own objects."""
+        env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        env["GIT_NO_LAZY_FETCH"] = "1"
+        env["LC_ALL"] = "C"
+        format_options = [
+            arg for error in FSCK_FORMAT_ERRORS for arg in ("-c", f"fsck.{error}=warn")
+        ]
+        for repository in sorted(root.glob("*/*.git")):
+            # Paths on the source forge cannot supply objects on the recovery node.
+            (repository / ALTERNATES).unlink(missing_ok=True)
+            result = subprocess.run(
+                [
+                    "git",
+                    "--git-dir",
+                    str(repository),
+                    *format_options,
+                    "fsck",
+                    "--full",
+                    "--no-reflogs",
+                    "--no-dangling",
+                ],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if result.returncode:
+                first_error = next(
+                    (
+                        line
+                        for line in result.stdout.splitlines()
+                        if line and not line.startswith(("warning:", "notice:", "hint:"))
+                    ),
+                    "",
+                )
+                detail = f": {first_error}" if first_error else ""
+                raise RuntimeError(
+                    f"unreadable Git objects in {repository.parent.name}/{repository.stem}{detail}"
+                )
+
+    @classmethod
+    def _restore_database(cls, folder: Path, sql: Path, database: Path) -> None:
+        """Put the database a restore of a set uses in place: its snapshot, else the dump's SQL.
+
+        Args:
+            folder: The set.
+            sql: The dump's `forgejo-db.sql`.
+            database: The SQLite file to create.
+
+        Raises:
+            RuntimeError: The snapshot is damaged, or the SQL did not run.
+        """
+        if (folder / "forgejo.db").is_file():
+            shutil.copy2(folder / "forgejo.db", database)
+            if not cls._sound_database(database):
+                raise RuntimeError("the set's forgejo.db is damaged")
+        else:
+            cls.rebuild_database(sql, database)
 
     @classmethod
     def unistr(cls, text: str | None) -> str | None:
@@ -1146,6 +1334,33 @@ class ForgeBackup:
         finally:
             connection.close()
 
+    @staticmethod
+    def _require_database_repositories(database: Path, repositories: set[str]) -> None:
+        """Refuse a database that names repositories missing from its backup.
+
+        Forgejo keeps the row of a queued, running or failed migration at status 1
+        (`RepositoryBeingMigrated`), with or without Git data: such a row is not checked.
+        """
+        # The snapshot is closed and self-contained. Reading it must not create WAL sidecars.
+        uri = f"{database.absolute().as_uri()}?mode=ro&immutable=1"
+        try:
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                rows = db.execute(
+                    "SELECT u.lower_name, r.lower_name FROM repository AS r "
+                    'LEFT JOIN "user" AS u ON u.id = r.owner_id WHERE r.status != 1'
+                )
+                missing = sorted(
+                    f"{owner}/{repo}"
+                    for owner, repo in rows
+                    if f"{owner}/{repo}" not in repositories
+                )
+        except sqlite3.Error as error:
+            raise RuntimeError(
+                f"the database repository list could not be read: {error}"
+            ) from error
+        if missing:
+            raise RuntimeError(f"the backup is missing Git data for {', '.join(missing)}")
+
     @classmethod
     def snapshot_database(cls, source: Path, target: Path) -> bool:
         """Copy the live database consistently.
@@ -1197,8 +1412,8 @@ class ForgeBackup:
     def check(cls, folder: Path | None = None) -> int:
         """Check that a set restores (`forge restore --check`), touching nothing running.
 
-        The set is restored into a scratch folder, its database rebuilt, and every ref compared
-        with the manifest.
+        The set is restored into a scratch folder, its database rebuilt, its Git objects checked,
+        and every ref compared with the manifest.
 
         Args:
             folder: The set; the newest this node holds when None.

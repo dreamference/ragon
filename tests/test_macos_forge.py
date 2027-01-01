@@ -431,7 +431,8 @@ def backup_stand_in(tmp_path: Path, dump_exit: int = 0) -> tuple[Path, Path, Pat
     data = tmp_path / "data"
     (data / "data").mkdir(parents=True)
     with sqlite3.connect(data / "data" / "forgejo.db") as db:
-        db.execute("create table user (id integer)")
+        db.execute("create table user (id integer, lower_name text)")
+        db.execute("create table repository (owner_id integer, lower_name text, status integer)")
         db.execute("create table repo (name text)")
         db.execute("insert into repo values ('one')")
     return binary, data, tmp_path / "backups"
@@ -467,6 +468,9 @@ def test_macos_nightly_forge_set_restores_every_ref(tmp_path, monkeypatch, capsy
     from dreamference.forge.forge_backup import ForgeBackup
 
     binary, data, dest = backup_stand_in(tmp_path)
+    with sqlite3.connect(data / "data" / "forgejo.db") as db:
+        db.execute("insert into user values (1, 'owner')")
+        db.execute("insert into repository values (1, 'demo', 0)")
     monkeypatch.setattr(forge_settings.ForgeSettings, "data_dir", classmethod(lambda cls: data))
     monkeypatch.setattr(ForgeBackup, "local_dir", classmethod(lambda cls: dest))
     repos, commit = _build_repositories(tmp_path)

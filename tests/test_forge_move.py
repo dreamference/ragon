@@ -9,6 +9,7 @@ import json
 import subprocess
 import tarfile
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -101,6 +102,19 @@ def test_a_hand_over_whose_set_is_not_taken_unfreezes(monkeypatch):
     assert not ForgeMove.frozen_flag().exists()
 
 
+@pytest.mark.parametrize(
+    "fault", [RuntimeError("the backup is missing Git data for owner/new"), OSError("disk full")]
+)
+def test_a_hand_over_whose_set_is_refused_ships_nothing_and_unfreezes(monkeypatch, capsys, fault):
+    ForgeSettings.update_state(role=ROLE_RECORD)
+    monkeypatch.setattr(ForgeBackup, "take", Mock(side_effect=fault))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("streamed a set"))
+    assert ForgeMove.serve_hand_over() == 1
+    assert not ForgeMove.frozen_flag().exists()
+    said = capsys.readouterr()
+    assert str(fault) in said.err and said.out == "", "standard output is the set's own stream"
+
+
 def test_a_hand_over_whose_stream_fails_unfreezes(monkeypatch, tmp_path):
     ForgeSettings.update_state(role=ROLE_RECORD)
     monkeypatch.setattr(ForgeBackup, "take", classmethod(lambda cls: tmp_path / NAME))
@@ -152,6 +166,17 @@ def test_a_move_whose_set_is_not_taken_unfreezes(record_moving, monkeypatch):
     monkeypatch.setattr(ForgeBackup, "take", classmethod(lambda cls: None))
     assert ForgeMove.move("node-b") == 1
     assert not ForgeMove.frozen_flag().exists() and ForgeSettings.role() == ROLE_RECORD
+
+
+def test_a_move_whose_set_is_refused_sends_nothing_and_unfreezes(
+    record_moving, monkeypatch, capsys
+):
+    fault = RuntimeError("the backup is missing Git data for owner/new")
+    monkeypatch.setattr(ForgeBackup, "take", Mock(side_effect=fault))
+    monkeypatch.setattr(ForgeBackup, "send", lambda *a: pytest.fail("sent a set"))
+    assert ForgeMove.move("node-b") == 1
+    assert not ForgeMove.frozen_flag().exists() and ForgeSettings.role() == ROLE_RECORD
+    assert str(fault) in capsys.readouterr().err
 
 
 def test_a_move_whose_set_does_not_reach_the_target_unfreezes(record_moving, monkeypatch, capsys):
