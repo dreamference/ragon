@@ -277,14 +277,24 @@ fn changed_outside(plan: &Plan, settings: &mut Settings) -> usize {
 /// `ragon skill enable <name>`: offer a skill whatever the preflight, its manual-only mark or a
 /// collision says. Returns what to print.
 pub fn enable(machine: &Machine, wanted: &str) -> Result<Vec<String>, String> {
+    // Nothing to change needs neither the lock nor a file that can be written. Anything else is
+    // planned again under the lock.
+    let plan = catalog::plan(machine, &Settings::load(&machine.codex_home));
+    if let Some(said) = plan.find(wanted).and_then(already_offered) {
+        return Ok(said);
+    }
     Settings::change(&machine.codex_home, |settings| enable_in(settings, machine, wanted))
+}
+
+fn already_offered(found: &catalog::Entry) -> Option<Vec<String>> {
+    (found.status == Status::Offered).then(|| vec![format!("{} is already offered.", found.skill.name)])
 }
 
 fn enable_in(settings: &mut Settings, machine: &Machine, wanted: &str) -> Result<Vec<String>, String> {
     let plan = catalog::plan(machine, settings);
     let found = plan.find(wanted).ok_or_else(|| format!("{wanted}: no such skill (ragon skill list --all)"))?;
-    if found.status == Status::Offered {
-        return Ok(vec![format!("{} is already offered.", found.skill.name)]);
+    if let Some(said) = already_offered(found) {
+        return Ok(said);
     }
     // First undo a `disable`; what then still keeps it from being offered is what `enable` overrides.
     let key = key_for(&plan, found);
