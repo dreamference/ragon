@@ -463,8 +463,11 @@ def test_release_artifact_proof_harness_self_checks_pass(tmp_path: Path) -> None
 
 
 def test_windows_node_install_reads_the_user_pairing_switch_and_undo_bypasses_download() -> None:
-    reader = r'Test-NodeSshConsentEnabled (Join-Path $env:USERPROFILE ".config\dreamference\config.toml")'
-    assert reader in INSTALL
+    # Asked of the ragon.exe this run placed, and also after "Add to my cluster" (tracker #385).
+    reader = '$PairingV2 = Test-NodeSshConsentEnabled (Join-Path $InstallDir "ragon.exe")\n'
+    assert reader in INSTALL.replace("\r\n", "\n")
+    reader = reader.rstrip()
+    assert "Enabled = { param($Program) Test-NodeSshConsentEnabled $Program }" in INSTALL
     call = INSTALL.index("$Healthy = Install-RagonNode $NodePaths", INSTALL.index(reader))
     assert INSTALL[call : INSTALL.index("\n", call)].endswith("$NodeWeb $PairingV2")
     fetch = INSTALL.index("$Release = Invoke-RestMethod")
@@ -528,7 +531,7 @@ def test_the_question_comes_after_the_checks_and_the_request_after_the_install()
         '"the node cannot be installed: "',
         "$NodeKind = Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile (",
         '$Required = @("ragon", "codex-code-mode-host")',
-        '$PairingV2 = $NodeKind -eq "join" -or (Test-NodeSshConsentEnabled',
+        "$PairingV2 = Test-NodeSshConsentEnabled",
         "$Healthy = Install-RagonNode ",
         "$NodeKind = Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword",
         "try { Save-NodeInstallKind $NodeKindFile $NodeKind }",

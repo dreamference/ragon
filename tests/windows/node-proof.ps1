@@ -797,6 +797,12 @@ function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir
             if ($ParseErrors.Count -gt 0) { throw "install.ps1 parse error: $($ParseErrors[0].Message)" }
 
             $Replacements = @{
+                # The fixture's ragon.exe does not run. The only setting this proof writes is the opt-out.
+                "Test-NodeSshConsentEnabled" = @'
+{
+    return -not (Test-Path -LiteralPath (Join-Path $env:USERPROFILE ".config\dreamference\config.toml"))
+}
+'@
                 "Test-ZipEntriesSafe" = @'
 {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -1088,7 +1094,7 @@ exit 0
 
                 $NodeHooks = @{
                     # Nobody to ask: no question, no SSH change, no pairing.
-                    SshControl = @{ CanAsk = { $false }; Tell = { param($Text) Write-Host $Text }; Paired = { $false } }
+                    SshControl = @{ CanAsk = { $false }; Tell = { param($Text) Write-Host $Text }; Paired = { $false }; Enabled = { $false } }
                     Acl = {
                         param($P)
                         @{

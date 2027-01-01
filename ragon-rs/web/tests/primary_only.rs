@@ -1465,9 +1465,9 @@ async fn an_own_interface_tab_stays_open_after_node_add() {
 }
 
 /// The files every reader of the switch gives the same answer for (tests/test_node_pairing_switch.py).
-#[cfg(unix)]
 #[test]
 fn the_pairing_switch_is_read_as_every_other_reader_reads_it() {
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
     let cases: Vec<serde_json::Value> =
         serde_json::from_str(include_str!("fixtures/node-pairing-switch.json")).unwrap();
@@ -1478,16 +1478,23 @@ fn the_pairing_switch_is_read_as_every_other_reader_reads_it() {
         let folder = root.path().join(number.to_string());
         let file = folder.join("config.toml");
         let place = case["place"].as_str().unwrap_or("file");
+        // Links and closed folders are made with Unix's own calls.
+        if cfg!(windows) && (place.starts_with("dangling") || place.starts_with("unreadable")) {
+            continue;
+        }
         match place {
             "no folder" => {}
+            #[cfg(unix)]
             "dangling parent" => symlink(root.path().join("nothing"), &folder).unwrap(),
             "file as parent" => std::fs::write(&folder, "").unwrap(),
             _ => std::fs::create_dir(&folder).unwrap(),
         }
         match place {
             "folder" => std::fs::create_dir(&file).unwrap(),
+            #[cfg(unix)]
             "dangling link" => symlink(root.path().join("nothing"), &file).unwrap(),
             "file" => std::fs::write(&file, case["text"].as_str().unwrap()).unwrap(),
+            #[cfg(unix)]
             "unreadable parent" | "unreadable file" => {
                 std::fs::write(&file, "[features]\nnode_pairing_v2 = false\n").unwrap();
                 let locked = if place == "unreadable file" { &file } else { &folder };
@@ -1496,6 +1503,7 @@ fn the_pairing_switch_is_read_as_every_other_reader_reads_it() {
             _ => {}
         }
         let on = primary_only::node_pairing_v2(&file);
+        #[cfg(unix)]
         if place == "unreadable parent" {
             std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o700)).unwrap();
         }

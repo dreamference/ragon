@@ -472,7 +472,6 @@ function Test-SshConsent {
     $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-ssh-consent-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $Temp | Out-Null
     try {
-        $Feature = Join-Path $Temp "config.toml"
         $Sshd = Join-Path $Temp "sshd.fixture"
         $Config = Join-Path $Temp "sshd_config"
         $Record = Join-Path $Temp "node-ssh-consent"
@@ -480,12 +479,13 @@ function Test-SshConsent {
         Set-Content -LiteralPath $Sshd -Value "recorded executable"
         [IO.File]::WriteAllText($Config, $Original)
         $Events = New-Object Collections.Generic.List[string]
-        $State = @{ Status = "Stopped"; Startup = "Disabled"; CanAsk = $true; Answer = "no"; FailStart = $false; Account = $false }
+        $State = @{ Status = "Stopped"; Startup = "Disabled"; CanAsk = $true; Answer = "no"; FailStart = $false; Account = $false; Enabled = $true }
         $Control = @{
             Read = { $Events.Add("read"); @{ Status = $State.Status; Startup = $State.Startup } }.GetNewClosure()
             Tell = { param($Line) $Events.Add("tell $Line") }.GetNewClosure()
             Ask = { param($Line) $Events.Add("ask $Line"); $State.Answer }.GetNewClosure()
             CanAsk = { $State.CanAsk }.GetNewClosure()
+            Enabled = { param($Program) $State.Asked = $Program; $State.Enabled }.GetNewClosure()
             RequireConsole = { $Events.Add("console") }.GetNewClosure()
             Startup = { param($Mode) $Events.Add("startup $Mode"); $State.Startup = $Mode }.GetNewClosure()
             Start = {
@@ -499,6 +499,24 @@ function Test-SshConsent {
             EnableAccount = { param($Name) $Events.Add("enable $Name"); $State.Account = $true }.GetNewClosure()
             DisableAccount = { param($Name) $Events.Add("disable $Name"); $State.Account = $false }.GetNewClosure()
         }
+        # The switch is what the installed ragon says of it; its own reader is checked in
+        # ragon-rs/web/tests/primary_only.rs. Nothing but a clear yes is on.
+        $OnWindows = $env:OS -eq "Windows_NT"
+        $Number = 0
+        foreach ($Case in @(
+                @("yes", $true, '{"node_pairing_v2": true}', 0), @("no", $false, '{"node_pairing_v2": false}', 0),
+                @("yes, then an error", $false, '{"node_pairing_v2": true}', 1),
+                @("the usage of an older release", $false, 'Usage: ragon node', 2))) {
+            $Number++
+            $Ragon = Join-Path $Temp "ragon-$Number$(if ($OnWindows) { '.cmd' })"
+            $Body = if ($OnWindows) { "@if not `"%1 %2`"==`"node features`" exit /b 9`r`n@echo $($Case[2])`r`n@exit /b $($Case[3])`r`n" }
+                    else { "#!/bin/sh`n[ `"`$1 `$2`" = 'node features' ] || exit 9`necho '$($Case[2])'`nexit $($Case[3])`n" }
+            [IO.File]::WriteAllText($Ragon, $Body)
+            if (-not $OnWindows) { & chmod 755 $Ragon }
+            Check "the switch, where ragon says $($Case[0])" (Test-NodeSshConsentEnabled $Ragon) $Case[1]
+        }
+        Check "the switch, where ragon does not start" (Test-NodeSshConsentEnabled (Join-Path $Temp "absent.exe")) $false
+
         $Validation = @{}
         function Invoke-NodeNative($Tool, $Arguments) {
             if ($Tool -ne $Sshd -or $Arguments.Count -ne 3 -or ($Arguments[0..1] -join " ") -ne "-t -f") {
@@ -511,60 +529,17 @@ function Test-SshConsent {
             return 0
         }
 
-        Check "missing switch defaults on" (Test-NodeSshConsentEnabled $Feature) $true
-        foreach ($Unnamed in @("model = 'x'`n", "[features]`nother = true`n", "# node_pairing_v2 = false`n")) {
-            [IO.File]::WriteAllText($Feature, $Unnamed)
-            Check "a file that never sets the switch is on: $Unnamed" (Test-NodeSshConsentEnabled $Feature) $true
-        }
-        foreach ($Refusal in @("[features]`n`"node_pairing_v2`" = false`n", "[`"features`"]`nnode_pairing_v2 = false`n",
-                "features.node_pairing_v2 = false`n", "features = { node_pairing_v2 = false }`n")) {
-            [IO.File]::WriteAllText($Feature, $Refusal)
-            Check "every spelling of the opt-out is off: $Refusal" (Test-NodeSshConsentEnabled $Feature) $false
-        }
-        [IO.File]::WriteAllText($Feature, "[features]`nnode_pairing_v2 = false`n")
-        $Enabled = Test-NodeSshConsentEnabled $Feature
-        Check "explicit false switches off" $Enabled $false
+        $Enabled = $false
         Get-NodeSshConsent $Enabled $Config $Sshd $Control | Out-Null
         Check "off never touches the consent adapter" $Events.Count 0
-        [IO.File]::WriteAllText($Feature, "[features]`nnode_pairing_v2 = 'true'`n")
-        Check "a string does not turn the switch on" (Test-NodeSshConsentEnabled $Feature) $false
-        [IO.File]::WriteAllText($Feature, "prompt = '''`n[features]`nnode_pairing_v2 = false`n'''`n")
-        Check "a multiline string does not turn the switch off" (Test-NodeSshConsentEnabled $Feature) $true
-        # The files every reader of the switch gives the same answer for (tests/test_node_pairing_switch.py).
-        $Switches = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "../../ragon-rs/web/tests/fixtures/node-pairing-switch.json")) | ConvertFrom-Json
-        $Number = 0
-        foreach ($Case in $Switches) {
-            $Number++
-            $Parent = Join-Path $Temp "switch-$Number"
-            $File = Join-Path $Parent "config.toml"
-            $Nothing = Join-Path $Temp "nothing"
-            $Kind = if ($Case.PSObject.Properties["place"]) { $Case.place } else { "file" }
-            $Locked = $null
-            if ($Kind -eq "file as parent") { [IO.File]::WriteAllText($Parent, "") }
-            elseif ($Kind -notin @("no folder", "dangling parent")) { New-Item -ItemType Directory -Path $Parent | Out-Null }
-            if ($Kind -eq "folder") { New-Item -ItemType Directory -Path $File | Out-Null }
-            elseif ($Kind -like "dangling*") {
-                # Windows lets only an administrator or a developer machine make a symbolic link.
-                $Link = if ($Kind -eq "dangling link") { $File } else { $Parent }
-                try { New-Item -ItemType SymbolicLink -Path $Link -Value $Nothing -ErrorAction Stop | Out-Null }
-                catch { Write-Host "skip $($Case.name): no symbolic link can be made here"; continue }
-            } elseif ($Kind -like "unreadable*") {
-                [IO.File]::WriteAllText($File, "[features]`nnode_pairing_v2 = false`n")
-                $Locked = if ($Kind -eq "unreadable file") { $File } else { $Parent }
-                if ($env:OS -eq "Windows_NT") { & icacls.exe $Locked /deny "*S-1-1-0:(F)" | Out-Null } else { & chmod 000 $Locked }
-            } elseif ($Kind -eq "file") {
-                [IO.File]::WriteAllText($File, $Case.text, (New-Object Text.UTF8Encoding($false)))
-            }
-            try { Check "the switch, $($Case.name)" (Test-NodeSshConsentEnabled $File) $Case.on }
-            finally {
-                if ($Locked) {
-                    if ($env:OS -eq "Windows_NT") { & icacls.exe $Locked /remove:d "*S-1-1-0" | Out-Null } else { & chmod 700 $Locked }
-                }
-            }
-        }
-        [IO.File]::WriteAllText($Feature, "[features]`nnode_pairing_v2 = true # opt in`n")
-        $Enabled = Test-NodeSshConsentEnabled $Feature
-        Check "boolean true switches on" $Enabled $true
+        $Enabled = $true
+
+        # Turned off while the question stood there: the yes changes nothing (tracker #385).
+        $State.Answer = "yes"; $State.Enabled = $false
+        Check "switched off during the question: a yes is no consent" ($null -eq (Get-NodeSshConsent $true $Config $Sshd $Control "client ragon")) $true
+        Check "switched off during the question: it was asked, and the ragon given says so" "$(@($Events | Where-Object { $_ -like 'ask *' }).Count) $($State.Asked)" "1 client ragon"
+        $State.Answer = "no"; $State.Enabled = $true
+        $Events.Clear()
 
         $State.CanAsk = $false
         Check "noninteractive is declined" ($null -eq (Get-NodeSshConsent $Enabled $Config $Sshd $Control)) $true
@@ -802,7 +777,7 @@ function Test-PairingRequest {
     $Record = [IO.Path]::GetTempFileName()
     try {
         $Events = New-Object Collections.Generic.List[string]
-        $State = @{ CanAsk = $true; Answer = "yes"; Fail = $false }
+        $State = @{ CanAsk = $true; Answer = "yes"; Fail = $false; Enabled = $true }
         $Control = @{
             CanAsk = { $State.CanAsk }.GetNewClosure()
             Tell = { param($Line) $Events.Add("tell $Line") }.GetNewClosure()
@@ -813,12 +788,17 @@ function Test-PairingRequest {
                 $Events.Add("run $Name $Password $Program $Words")
             }.GetNewClosure()
             Paired = { [bool]$State.Paired }.GetNewClosure()
+            Enabled = { param($Program) $State.Enabled }.GetNewClosure()
         }
         $ByHand = "tell To ask a primary to pair with this PC: runas /user:RagonJob `"cmd /k ragon node request --switched-on`""
         $Run = "run RagonJob fixture-word C:\r\ragon.exe node request --switched-on"
 
         Invoke-NodePairingRequest $false $Record "C:\r\ragon.exe" "fixture-word" $Control
         Check "switched off: no pairing offer" ($Events -join "|") ""
+        $State.Enabled = $false
+        Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
+        Check "switched off while the install ran: no pairing offer" ($Events -join "|") ""
+        $State.Enabled = $true
         Invoke-NodePairingRequest $true "$Record.absent" "C:\r\ragon.exe" "fixture-word" $Control
         Check "without consent for SSH: no pairing offer" ($Events -join "|") ""
         $State.CanAsk = $false
@@ -854,7 +834,7 @@ function Test-PairingRequest {
 function Test-InstallKind {
     $Said = New-Object Collections.Generic.List[string]
     $Answers = New-Object Collections.Generic.Queue[string]
-    $State = @{ CanAsk = $true; Look = 0; Code = 1; Fail = $false; Paired = $false; Typed = "typed-word" }
+    $State = @{ CanAsk = $true; Look = 0; Code = 1; Fail = $false; Paired = $false; Typed = "typed-word"; Enabled = $true }
     $Control = @{
         CanAsk = { $State.CanAsk }.GetNewClosure()
         Tell = { param($Text) $Said.Add($Text) }.GetNewClosure()
@@ -871,6 +851,7 @@ function Test-InstallKind {
         }.GetNewClosure()
         AskSecret = { param($Text) $Said.Add("secret $Text"); $State.Typed }.GetNewClosure()
         Paired = { $State.Paired }.GetNewClosure()
+        Enabled = { param($Program) $Program -eq "C:\r\ragon.exe" -and $State.Enabled }.GetNewClosure()
     }
     $Reply = { param([string[]]$Lines) $Said.Clear(); $Answers.Clear(); foreach ($Line in $Lines) { $Answers.Enqueue($Line) } }.GetNewClosure()
     $Contract = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "..\..\contracts\install-question.json")) | ConvertFrom-Json
@@ -937,6 +918,19 @@ function Test-InstallKind {
         Check "a look that does not start does not end the install" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
         Check "and the request offers it instead" ($Said -join "|").Contains("recorded start failure|$Run") $true
         $State.Look = 0
+
+        # Switched off, an answer of this run or of an earlier one starts nothing (tracker #385).
+        $State.Enabled = $false
+        foreach ($Secret in @("fixture-word", "")) {
+            & $Reply @()
+            Check "switched off: still a join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" $Secret $Control $Joining) "join"
+            Check "switched off: no look, no password and no request" ($Said.Count -eq 1 -and $Said[0] -match "^Not paired yet: node pairing is off in .*then run this install again at this PC\.$") $true
+            Check "switched off: the answer stays" (Test-Path -LiteralPath $Joining) $true
+        }
+        & $Reply @()
+        Invoke-NodeJoin "$Record.absent" "C:\r\ragon.exe" "fixture-word" $Control $Joining | Out-Null
+        Check "switched off without SSH: names the way back" ($Said.Count -eq 1 -and $Said[0] -match "remove the node with install.ps1 -Role node -Uninstall") $true
+        $State.Enabled = $true
 
         & $Reply @(); $State.Code = 1
         Check "not approved: still a join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
@@ -1078,7 +1072,7 @@ function Test-LateSshModelRollback {
             UserExists = { $true }
             JobService = { $null }
             SshControl = @{
-                CanAsk = { $true }; Ask = { "yes" }; Tell = { }
+                CanAsk = { $true }; Ask = { "yes" }; Tell = { }; Enabled = { $true }
                 Read = { @{ Status = $Reads.Dequeue(); Startup = "Manual" } }.GetNewClosure()
             }
         }
@@ -1641,6 +1635,8 @@ try {
             }
         }
         function Say([string]$Text) { }
+        # The programs of this fixture do not run.
+        function Test-NodeSshConsentEnabled([string]$Ragon) { return $true }
         $Role = "node"; $Port = 9123; $Tag = "v0.9.10"; $EngineArgs = @(); $NodeKind = "primary"
         $InstallDir = Split-Path -Parent $Binaries[0]
         $Ready = @($Binaries | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
@@ -1670,6 +1666,8 @@ try {
             }
         }
         function Say([string]$Text) { }
+        # The programs of this fixture do not run.
+        function Test-NodeSshConsentEnabled([string]$Ragon) { return $true }
         $Tag = "v0.9.10"; $NodeKind = "primary"
         $InstallDir = Split-Path -Parent $Binaries[0]
         $Ready = @($Binaries | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
@@ -2180,6 +2178,7 @@ try {
         RequireConsole = { }
         Read = { @{ Status = $Ssh.Status; Startup = $Ssh.Startup } }.GetNewClosure()
         Ask = { param($Line) "yes" }
+        Enabled = { param($Program) $true }
         Tell = { param($Line) }
         Start = { $SshEvents.Add("start"); $Ssh.Status = "Running" }.GetNewClosure()
         Stop = { $SshEvents.Add("stop"); $Ssh.Status = "Stopped" }.GetNewClosure()

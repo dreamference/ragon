@@ -1,15 +1,15 @@
 """Every reader of `[features] node_pairing_v2` gives one answer for one file (tracker #385).
 
 ragon-rs/web/tests/fixtures/node-pairing-switch.json is the table of files (there, as the build's export
-holds no other folder of tests). Here Ragon's own reader and both readers of install.sh take it; the Windows
-installer does in tests/windows/install-node.tests.ps1, and the reader of the launcher and the web server in
-ragon-rs/web/tests/primary_only.rs. What cannot be read or parsed may hold the opt-out, so it is off.
+holds no other folder of tests). Ragon has two readers: the Python one is checked here, the one of the launcher
+and the web server in ragon-rs/web/tests/primary_only.rs. The installers for the Mac and Windows have none: they
+ask the ragon they installed (`ragon node features`). What cannot be read or parsed may hold the opt-out, so it
+is off.
 """
 
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -64,23 +64,26 @@ def read_by_ragon(home: Path, tmp_path: Path) -> bool:
     )
 
 
-def read_by_install_sh(home: Path, tmp_path: Path, *, tomllib: bool) -> bool:
-    """`mac_pairing_enabled` with a python3 that has tomllib, or with one as old as Apple's."""
-    tools = tmp_path / "bin"
-    tools.mkdir()
-    hidden = "" if tomllib else "import sys; sys.modules['tomllib'] = None\n"
-    fake = tools / "python3"
-    fake.write_text(
-        f"#!{sys.executable}\nimport os, sys\n"
-        "code = sys.stdin.read()\n"
-        "sys.argv = sys.argv[2:]\n"  # python3 -I - FILE
-        f"exec({hidden!r} + code, {{'__name__': '__main__'}})\n",
-        encoding="utf-8",
-    )
-    fake.chmod(0o755)
+# Stands in for the launcher's `ragon node features`: Ragon's own reader, on the home it is started in.
+FEATURES = f"""if [ "$1 $2" = "node features" ]; then
+    exec {sys.executable} -c 'import json, sys
+sys.path.insert(0, "{ROOT}")
+from dreamference.node.node_settings import NodeSettings
+print(json.dumps(NodeSettings.features()))'
+fi
+"""
+
+
+def read_by_install_sh(home: Path, tmp_path: Path, launcher: str | None = FEATURES) -> bool:
+    """`mac_pairing_enabled` with this launcher installed, and no python3 on the PATH."""
+    (tmp_path / "mac/bin").mkdir(parents=True)
+    if launcher is not None:
+        ragon = tmp_path / "mac/bin/ragon"
+        ragon.write_text("#!/bin/bash\n" + launcher, encoding="utf-8")
+        ragon.chmod(0o755)
     done = subprocess.run(
-        ["bash", "-c", installer_function() + "mac_pairing_enabled"],
-        env={"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin"},
+        ["/bin/bash", "-c", "set -euo pipefail\n" + installer_function() + "mac_pairing_enabled"],
+        env={"HOME": str(home), "PATH": "/nonexistent", "MAC_PREFIX": str(tmp_path / "mac")},
         capture_output=True,
         text=True,
         timeout=60,
@@ -89,11 +92,7 @@ def read_by_install_sh(home: Path, tmp_path: Path, *, tomllib: bool) -> bool:
     return done.returncode == 0
 
 
-READERS = {
-    "ragon": read_by_ragon,
-    "install.sh": lambda home, tmp: read_by_install_sh(home, tmp, tomllib=True),
-    "install.sh without tomllib": lambda home, tmp: read_by_install_sh(home, tmp, tomllib=False),
-}
+READERS = {"ragon": read_by_ragon, "install.sh": read_by_install_sh}
 
 
 @pytest.mark.parametrize("reader", READERS)
@@ -109,18 +108,24 @@ def test_every_reader_gives_the_same_answer(tmp_path, case, reader):
             folder.chmod(0o700)
 
 
-def test_no_file_is_on_where_there_is_no_python(tmp_path):
-    """A clean Mac without the command line tools has no python3 that runs."""
-    (tmp_path / "bin").mkdir()
-    for tool in ("bash", "dirname"):
-        (tmp_path / "bin" / tool).symlink_to(shutil.which(tool))
-    done = subprocess.run(
-        ["bash", "-c", installer_function() + "mac_pairing_enabled"],
-        env={"HOME": str(tmp_path / "home"), "PATH": str(tmp_path / "bin")},
-        capture_output=True,
-        timeout=60,
-    )
-    assert done.returncode == 0, done.stderr
+ON = """echo '{"node_pairing_v2": true}'"""
+
+
+@pytest.mark.parametrize(
+    ("launcher", "on"),
+    [
+        pytest.param(ON, True, id="on"),
+        pytest.param("""echo '{"node_pairing_v2": false}'""", False, id="off"),
+        pytest.param(f"{ON}; exit 1", False, id="failed"),
+        pytest.param("echo 'Usage: ragon node [list [--json]]'; exit 2", False, id="older release"),
+        pytest.param("exit 0", False, id="says nothing"),
+        pytest.param(None, False, id="not there"),
+    ],
+)
+def test_install_sh_takes_only_a_clear_yes_from_the_ragon_it_installed(tmp_path, launcher, on):
+    home = tmp_path / "home"
+    place(home, {"text": "[features]\nnode_pairing_v2 = true\n"})
+    assert read_by_install_sh(home, tmp_path, launcher) is on
 
 
 def test_the_run_script_of_5933_names_a_test_that_exists():
@@ -129,16 +134,3 @@ def test_the_run_script_of_5933_names_a_test_that_exists():
     assert named
     for file, test in named:
         assert f"\ndef {test}(" in (ROOT / file).read_text(encoding="utf-8")
-
-
-def test_the_checks_of_run_4875_hold_for_a_python_without_tomllib(tmp_path):
-    """The run is for a Mac; its own expectations are checked here with the reader it is about."""
-    script = (ROOT / "runs" / "4875.sh").read_text(encoding="utf-8").replace("\\\n", " ")
-    checks = re.findall(r"^check '([^']*)' (on|off) +'([^']*)'", script, re.MULTILINE)
-    assert len(checks) == int(re.search(r"checked == (\d+)", script)[1])
-    for number, (name, expected, text) in enumerate(checks):
-        folder = tmp_path / str(number)
-        folder.mkdir()
-        place(folder / "home", {"text": text.replace("\\n", "\n")})
-        found = read_by_install_sh(folder / "home", folder, tomllib=False)
-        assert found is (expected == "on"), name

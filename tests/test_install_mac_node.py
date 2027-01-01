@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from tests import test_release_install as base
+from tests.test_node_pairing_switch import FEATURES
 from tests.test_release_install import (
     INSTALL_SH,
     binaries,
@@ -213,9 +214,19 @@ def engine_tarball(members=None):
     return buffer.getvalue()
 
 
+def reads_the_switch(launcher):
+    """This launcher, which reads the pairing switch as the real one does: the installer asks it."""
+    shebang, _, body = launcher.partition(b"\n")
+    return shebang + b"\n" + FEATURES.encode() + body
+
+
+RAGON = reads_the_switch(b"#!/bin/sh\necho ragon from the release\n")
+
+
 def mac_release(engine=True, listed=True, tarball=None, corrupt=False, launcher=None, also=()):
     """A signed release for the Mac: binaries, a fit check that says client only, the engine."""
     names = ("ragon", "codex-code-mode-host", "ragon-search", "ragon-fetch", *also)
+    launcher = RAGON if launcher is None else reads_the_switch(launcher)
     assets = binaries(names=names, signed=False, target=MAC_TARGET, launcher=launcher)
     assets["fit.sh"] = (
         b"""echo '{"schema":1,"tier":"client","chip":"Fixture","memory_gb":48,"disk_short_gb":0}'\n"""
@@ -941,7 +952,8 @@ def test_root_installs_the_releases_programs_whatever_the_users_folder_holds(
     record = (prefix / "ragon-install-record").read_text(encoding="utf-8").splitlines()
     for name in ("ragon", "ragon-telemetry-export"):
         placed = (prefix / "bin" / name).read_bytes()
-        assert placed == f"#!/bin/sh\necho {name} from the release\n".encode(), name
+        plain = f"#!/bin/sh\necho {name} from the release\n".encode()
+        assert placed == (RAGON if name == "ragon" else plain), name
         assert f"file\t{sha(placed)}\t{prefix / 'bin' / name}" in record
 
 
@@ -1939,39 +1951,27 @@ def test_undo_waits_for_no_one_and_keeps_its_receipt_until_off_is_confirmed(
         pytest.param('[features]\nnode_pairing_v2 = "true"\n', False, id="string"),
         pytest.param("# [features]\n# node_pairing_v2 = true\n", True, id="commented-out"),
         pytest.param('x = """\n[features]\nnode_pairing_v2 = false\n"""\n', True, id="in-a-string"),
-        pytest.param("[other]\nnode_pairing_v2 = true\n", False, id="other-table"),
+        pytest.param("[other]\nnode_pairing_v2 = false\n", True, id="other-table"),
         pytest.param(
             'note = """ends with a quote""""\n[features]\nnode_pairing_v2 = true\n[other]\nlabel = "other"\n',
             True,
             id="four-closing-quotes",
         ),
-        # As install.ps1 reads it: every other spelling is off, and so is a file that is broken anywhere.
-        pytest.param("features.node_pairing_v2 = true\n", False, id="dotted-key"),
-        pytest.param("features = { node_pairing_v2 = true }\n", False, id="inline-table"),
+        # As Ragon reads it: every spelling counts, and a file that is broken anywhere is off.
+        pytest.param("features.node_pairing_v2 = true\n", True, id="dotted-key"),
+        pytest.param("features = { node_pairing_v2 = true }\n", True, id="inline-table"),
+        pytest.param("features = { other = true }\n", True, id="another-switch-inline"),
+        pytest.param("n = 0b2\n", False, id="binary-number-with-a-wrong-digit"),
+        pytest.param("n = { a = 1, a = 2 }\n", False, id="name-twice-in-an-inline-table"),
         pytest.param('["features"]\n"node_pairing_v2" = false\n', False, id="quoted-opt-out"),
         pytest.param("features.node_pairing_v2 = false\n", False, id="dotted-opt-out"),
         pytest.param("features = { node_pairing_v2 = false }\n", False, id="inline-opt-out"),
         pytest.param("[features]\nnode_pairing_v2 = true\n[broken\n", False, id="broken-elsewhere"),
     ],
 )
-def test_the_offer_reads_the_switch_with_a_python_that_has_no_tomllib(
-    tmp_path, release_server, remote_login, monkeypatch, config, offered
+def test_the_offer_follows_the_switch_as_ragon_reads_it(
+    tmp_path, release_server, remote_login, config, offered
 ):
-    """Apple's python3, the only one on a Mac node's PATH, is older than tomllib."""
-    python = shlex.quote(sys.executable)
-    monkeypatch.setitem(
-        base.FAKE_TOOLS,
-        "python3",
-        f'''case " $* " in
-    *" - "*) {{ printf "import sys\\nsys.modules['tomllib'] = None\\n"; cat; }} | {python} "$@"; exit ;;
-esac
-exec {python} "$@"''',
-    )
-    offer_after_install(tmp_path, release_server, remote_login, config, offered)
-
-
-def offer_after_install(tmp_path, release_server, remote_login, config, offered):
-    """Install with this config.toml and a yes on the terminal; check what was offered."""
     state, _ = remote_login
     path = tmp_path / ".config" / "dreamference" / "config.toml"
     path.parent.mkdir(parents=True)
@@ -1981,26 +1981,6 @@ def offer_after_install(tmp_path, release_server, remote_login, config, offered)
     assert result.returncode == 0, result.stdout + result.stderr
     assert ("Enable Remote Login (SSH)?" in result.stdout) == offered
     assert state.read_text() == ("on\n" if offered else "off\n")
-
-
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="this Python has no tomllib")
-@pytest.mark.parametrize(
-    ("config", "offered"),
-    [
-        pytest.param(
-            'note = """ends with a quote""""\n[features]\nnode_pairing_v2 = true\n[other]\nlabel = "other"\n',
-            True,
-            id="four-closing-quotes",
-        ),
-        pytest.param("[features]\nnode_pairing_v2 = true\n[broken\n", False, id="malformed"),
-    ],
-)
-def test_the_offer_reads_the_switch_with_tomllib(
-    tmp_path, release_server, remote_login, monkeypatch, config, offered
-):
-    """A python3 that has tomllib reads the file as Ragon does: a malformed one is off."""
-    monkeypatch.setitem(base.FAKE_TOOLS, "python3", f'exec {shlex.quote(sys.executable)} "$@"')
-    offer_after_install(tmp_path, release_server, remote_login, config, offered)
 
 
 @pytest.mark.parametrize("variable", ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SUDO_USER"])
@@ -2362,6 +2342,51 @@ def test_a_mac_added_to_a_cluster_asks_a_primary(
     assert saved(tmp_path, "config.toml") is None
     logs = [path for path in tmp_path.rglob("*.log") if path.is_file()]
     assert logs and not any("Comparison code" in path.read_text(errors="replace") for path in logs)
+
+
+@pytest.mark.parametrize("resumed", [False, True], ids=["fresh", "resumed"])
+@pytest.mark.parametrize(
+    "config",
+    [
+        "[features]\nnode_pairing_v2 = false\n",
+        "n = 0b2\n",
+        pytest.param(None, marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads it")),
+    ],
+    ids=["opted out", "broken", "unreadable"],
+)
+def test_a_mac_with_pairing_off_joins_nothing_until_it_is_on(
+    tmp_path, release_server, remote_login, config, resumed
+):
+    """Tracker #385: "Add to my cluster" does not stand for the switch, also when it was answered before."""
+    state, changes = remote_login
+    calls = []
+    if resumed:
+        stopped = join(tmp_path, release_server, "n\n", FAKE_REQUEST_EXIT="1")
+        assert stopped.returncode == 0, stopped.stdout + stopped.stderr
+        calls = [REQUEST]
+        assert pairing_calls(tmp_path) == calls
+    write_pairing_switch(tmp_path, "true")
+    file = tmp_path / ".config/dreamference/config.toml"
+    if config is None:
+        file.chmod(0)
+    else:
+        file.write_text(config)
+    result = join(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Enable Remote Login (SSH)?" not in result.stdout
+    assert state.read_text() == "off\n" and not changes.exists()
+    assert pairing_calls(tmp_path) == calls
+    assert "not paired yet: node pairing is off in" in result.stdout
+    assert "--switched-on" not in result.stdout
+    assert saved(tmp_path, "joins-cluster") is not None
+    # Turned on again, the next run goes on with the answer.
+    file.chmod(0o600)
+    write_pairing_switch(tmp_path, "true")
+    again = join(tmp_path, release_server, "y\n")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "Going on with" in again.stdout and state.read_text() == "on\n"
+    assert pairing_calls(tmp_path) == [*calls, REQUEST]
+    assert saved(tmp_path, "joins-cluster") is None
 
 
 def test_a_mac_without_remote_login_goes_on_with_the_join_once_it_is_on(
