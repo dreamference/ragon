@@ -603,3 +603,29 @@ def test_interrupted_rollback_puts_former_data_back_before_start(broken_off, mon
     assert broken_off.start() == [FORMER]
     assert not aside.exists()
     assert broken_off.start() == [FORMER]
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6760: needs room to roll back")
+@pytest.mark.parametrize("fills_at", ["write_secret", "update_state"])
+def test_a_rollback_works_on_a_full_disk(broken_off, monkeypatch, fills_at):
+    full = []
+    write_text = Path.write_text
+
+    def fills(cls, *_, **__):
+        full.append(fills_at)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def write(path, *args, **kwargs):
+        if full:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write_text(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        # The set's data is in place by then; a full disk still allows renames.
+        patch.setattr(ForgeSettings, fills_at, classmethod(fills))
+        patch.setattr(Path, "write_text", write)
+        result = ForgeMove.restore_here(ForgeBackup.received_dir() / NAME, None)
+    assert full and not result["ok"] and "as it was" in result["error"]
+    assert (broken_off.data / "old").is_file(), "the data of before is back"
+    assert broken_off.start() == [FORMER], "the next start does not finish the failed restore"
+    assert beside(broken_off.data, "before") == beside(broken_off.data, "undone") == []
