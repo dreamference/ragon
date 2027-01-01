@@ -31,6 +31,8 @@ export class Keeping {
   now = FIRST;
   /** Whether it is known who is signed in. While it is not, nothing kept is `here`. */
   sure = true;
+  /** Whether it was ever known who is signed in, or that nobody is: before that, nobody can say whose another window's message is. */
+  heard = false;
   /** The last account known, and its tenure. */
   private name: string | null = null;
   private own = FIRST;
@@ -59,6 +61,7 @@ export class Keeping {
   /** What the account was read as: its key (account.ts `accountKey`), "" when nobody is signed in, null when that cannot be told. */
   read(key: string | null): void {
     this.unread = key === null;
+    if (key !== null) this.heard = true;
     if (key) {
       if (this.name === null && this.first) this.name = key;
       else if (key !== this.name) {
@@ -72,6 +75,18 @@ export class Keeping {
     this.sure = key !== null;
     this.change?.end();
     this.change = null;
+  }
+
+  /** The account a tenure is of, for another window, which counts its own: its key, "" for nobody signed in, null while none was known. */
+  accountOf(tenure: number): string | null {
+    return tenure === this.own ? this.name : "";
+  }
+
+  /** The tenure here of what another window wrote for `account`; one that is `gone` when it is not the account of this window. */
+  tenureOf(account: string | null): number {
+    // Written before its window knew one: the first account has it, as in that window.
+    if (account === this.name || account === null) return this.own;
+    return account === "" && this.now !== this.own ? this.now : 0;
   }
 
   /** The incognito question `threadId` was left: it is deleted, and what was kept for it goes with it. */

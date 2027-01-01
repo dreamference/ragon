@@ -1,0 +1,329 @@
+// What was sent to a chat and is not answered yet, for all windows of the app (tracker #6311): one lane per chat, here in the main
+// process. A window hands a message over at Enter, prepares it when its turn comes, and says how it ended; the next one of that chat,
+// from whichever window, has its turn only then. What was not sent comes back together and in order: to the window that has the chat's
+// composer by now. `WindowHub` (windows.ts) owns this and tells it of every window, request, answer and server exit. No Electron here.
+
+/** A file as it is kept for another window: where it is on disk, a long paste's text, or its bytes (base64, `send-queue/files`). */
+export interface QueuedFile {
+  name: string;
+  kind: "image" | "file";
+  mime: string;
+  path: string | null;
+  text?: string;
+  data?: string;
+}
+
+export interface QueuedMessage {
+  /** The window's random id for it, which the server keeps with the message (`clientUserMessageId`). */
+  id: string;
+  /** Null until a new chat is there. */
+  chat: string | null;
+  /** Whose it is (the page's `accountKey`): "" for nobody signed in, null when no account was known yet. */
+  account: string | null;
+  /** It ends with its question, and its question with its window. */
+  incognito: boolean;
+  /** Whether it reaches the server as a message with `id`; otherwise (a command, a cloud task) nobody can look it up. */
+  message: boolean;
+  words: string;
+  files: QueuedFile[];
+  /** What the page needs to list it when it has no chat; not read here. */
+  about: unknown;
+}
+
+/** A message that was not sent, and why; `error` is null when that has been said already. */
+export interface ReturnedMessage extends QueuedMessage {
+  error: string | null;
+}
+
+export type SendQueueMessage =
+  | { type: "send-queue/put"; message: QueuedMessage }
+  | { type: "send-queue/files"; id: string; files: QueuedFile[] }
+  | { type: "send-queue/join"; id: string; chat: string }
+  /** `error`: absent when it was sent, null when the user was told already. */
+  | { type: "send-queue/settle"; id: string; error?: string | null }
+  | { type: "send-queue/take" };
+
+/** The answer to `put`, when the message's turn has come: the turn that the chat's last message started, when it has not ended. */
+export interface SendTurn { turn: string | null }
+/** The answer to `settle`: what comes back to this window now, and whether it is not known yet if the server has this one. */
+export interface Settled { back: ReturnedMessage[]; unsure: boolean }
+
+/** Whether the server has the message `id` in `chat`; null when it does not say. */
+export type LookUp = (chat: string, id: string) => Promise<boolean | null>;
+
+export const WINDOW_CLOSED = "Its window was closed before this message was sent.";
+export const MAYBE_DONE = "Its window was closed while this was carried out. Look whether it was done before you send it again.";
+export const MAYBE_SENT = "The agent ended before it answered, and it cannot be told whether it has this message. Look in the chat before you send it again.";
+const NOT_RECEIVED = "The agent ended before it had this message.";
+
+interface Entry {
+  /** Its number, in the order of Enter. */
+  at: number;
+  message: QueuedMessage;
+  window: string;
+  /** `asked`: on its way to the server; `accepted`: the server has it; `unsure`: the server ended without an answer. */
+  state: "waits" | "turn" | "asked" | "accepted" | "unsure";
+  /** The id under which it went to the server. */
+  request: unknown;
+  starts: boolean;
+  go: (turn: SendTurn) => void;
+}
+interface Back { at: number; message: QueuedMessage; window: string; error: string | null; unsure: boolean }
+interface Lane { entries: Entry[]; back: Back[] }
+
+/** What is known of the windows: whether one is open, whose composer a chat is, and the full window in front. */
+export interface Windows {
+  open: (window: string) => boolean;
+  owner: (chat: string) => string | null;
+  front: () => string | null;
+}
+
+/** The requests that carry a message. */
+const CARRY: ReadonlySet<string> = new Set(["turn/start", "turn/steer", "thread/queue/add"]);
+
+export class SendQueues {
+  private readonly lanes = new Map<string, Lane>();
+  private readonly entries = new Map<string, Entry>();
+  /** Not sent, and not taken by a window yet, oldest first. */
+  private returned: Back[] = [];
+  /** The turn each chat's last message started, until it ends; and the last one that ended, as its answer may come after that. */
+  private readonly turns = new Map<string, string>();
+  private readonly ended = new Map<string, string>();
+  private serverUp = true;
+  private count = 0;
+  /** Whether everything since the queue was empty last was sent. */
+  private allSent = true;
+  /** Called when nothing is on its way any more: whether all of it was sent. */
+  private idle: ((sent: boolean) => void)[] = [];
+  /** Told when a window may have something to take (`waitsFor`). */
+  changed: () => void = () => {};
+
+  constructor(private readonly windows: Windows) {}
+
+  /** Whether something sent to this chat is not settled yet, from any window. */
+  has(chat: string): boolean {
+    return this.lanes.has(chat);
+  }
+
+  /** Whether anything at all is not settled, or has not come back to a window yet. */
+  get busy(): boolean {
+    return this.entries.size > 0 || this.returned.length > 0;
+  }
+
+  /** Waits until everything was sent, at most `ms`; false when something was not. */
+  sent(ms: number): Promise<boolean> {
+    if (!this.entries.size) return Promise.resolve(!this.returned.length);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), ms);
+      this.idle.push((sent) => { clearTimeout(timer); resolve(sent); });
+    });
+  }
+
+  async handle(window: string, message: SendQueueMessage, lookUp: LookUp): Promise<unknown> {
+    switch (message.type) {
+      case "send-queue/put": return this.put(window, message.message);
+      case "send-queue/files": {
+        const entry = this.entries.get(message.id);
+        if (entry?.window === window) entry.message.files = message.files;
+        return null;
+      }
+      case "send-queue/join": return this.join(window, message.id, message.chat);
+      case "send-queue/settle": return this.settle(window, message.id, message.error);
+      case "send-queue/take": return this.take(window, lookUp);
+    }
+  }
+
+  /** Takes a message in at once; resolves when its turn has come. */
+  private put(window: string, message: QueuedMessage): Promise<SendTurn> {
+    const { chat } = message;
+    if (!message.id || this.entries.has(message.id)) throw new Error("a message is sent once");
+    const owner = chat === null ? null : this.windows.owner(chat);
+    if (owner !== null && owner !== window) throw new Error("the composer of this thread is in another window: it is sent from there");
+    return new Promise((go) => {
+      const entry: Entry = { at: this.count++, message: { ...message }, window, state: "waits", request: null, starts: false, go };
+      const lane = (chat !== null && this.lanes.get(chat)) || { entries: [], back: [] };
+      if (chat !== null) this.lanes.set(chat, lane);
+      lane.entries.push(entry);
+      this.entries.set(message.id, entry);
+      this.advance(lane);
+    });
+  }
+
+  /** The new chat of a message is there: what is sent to that chat waits for it too. */
+  private join(window: string, id: string, chat: string): null {
+    const entry = this.entries.get(id);
+    if (entry?.window !== window || entry.message.chat !== null) return null;
+    entry.message.chat = chat;
+    if (!this.lanes.has(chat)) this.lanes.set(chat, this.laneOf(entry));
+    return null;
+  }
+
+  private settle(window: string, id: string, error?: string | null): Settled {
+    const entry = this.entries.get(id);
+    if (entry?.window !== window) return { back: [], unsure: false };
+    // Without the server's answer a failure does not say that the server has not got it.
+    const unsure = error !== undefined && (entry.state === "unsure" || entry.state === "asked");
+    if (error === undefined || entry.state === "accepted") this.end(entry);
+    else this.end(entry, error, unsure);
+    const back = this.ready(window, false).map(({ message, error: why }) => ({ ...message, error: why }));
+    this.tell();
+    return { back, unsure };
+  }
+
+  /** Gives a window what came back for it; what the server may have is looked up first. */
+  private async take(window: string, lookUp: LookUp): Promise<ReturnedMessage[]> {
+    const taken = this.ready(window, this.serverUp);
+    const found = await Promise.all(taken.map(async ({ message, unsure }) =>
+      (unsure && message.chat !== null && message.message ? lookUp(message.chat, message.id).catch(() => null) : unsure ? null : false)));
+    const left = taken.flatMap((back, index) => (found[index] === true ? []
+      : [{ ...back, unsure: false, error: !back.unsure ? back.error : found[index] === null ? MAYBE_SENT : NOT_RECEIVED }]));
+    if (!this.windows.open(window)) {
+      this.returned.unshift(...left);
+      this.tell();
+      return [];
+    }
+    return left.map(({ message, error }) => ({ ...message, error }));
+  }
+
+  /** Whether something came back that this window is the one to take. */
+  waitsFor(window: string): boolean {
+    return this.returned.some((back) => this.goesTo(back) === window && (!back.unsure || this.serverUp));
+  }
+
+  /** Takes out of `returned` what goes to `window`. */
+  private ready(window: string, unsure: boolean): Back[] {
+    const taken = this.returned.filter((back) => this.goesTo(back) === window && (unsure || !back.unsure));
+    this.returned = this.returned.filter((back) => !taken.includes(back));
+    return taken;
+  }
+
+  /** The window that gets a message back: the one with its chat's composer, else its own, else for a new chat the one in front. */
+  private goesTo({ message: { chat }, window }: Back): string | null {
+    return (chat !== null ? this.windows.owner(chat) : null)
+      ?? (this.windows.open(window) ? window : chat === null ? this.windows.front() : null);
+  }
+
+  private laneOf(entry: Entry): Lane {
+    for (const lane of this.lanes.values()) if (lane.entries.includes(entry)) return lane;
+    // A new chat's first message is alone.
+    return { entries: [entry], back: [] };
+  }
+
+  /** The first one of a lane has its turn. */
+  private advance(lane: Lane): void {
+    const [first] = lane.entries;
+    if (first?.state !== "waits") return;
+    first.state = "turn";
+    first.go({ turn: (first.message.chat !== null && this.turns.get(first.message.chat)) || null });
+  }
+
+  /** A message is settled: sent, or not sent because of `error`. */
+  private end(entry: Entry, error?: string | null, unsure = false): void {
+    const lane = this.laneOf(entry);
+    lane.entries.splice(lane.entries.indexOf(entry), 1);
+    this.entries.delete(entry.message.id);
+    if (error !== undefined) this.allSent = false;
+    if (!this.entries.size) {
+      const sent = this.allSent;
+      this.allSent = true;
+      for (const tell of this.idle.splice(0)) tell(sent);
+    }
+    if (error !== undefined) lane.back.push({ at: entry.at, message: entry.message, window: entry.window, error, unsure });
+    if (lane.entries.length) return this.advance(lane);
+    for (const [chat, held] of this.lanes) if (held === lane) this.lanes.delete(chat);
+    this.returned.push(...lane.back.sort((one, other) => one.at - other.at));
+  }
+
+  private tell(): void {
+    if (this.returned.length) this.changed();
+  }
+
+  /**
+   * The message whose request this is, or null when the request carries none of the queue's. Such a message goes to its own chat, from the
+   * window that wrote it, in its turn, once: also when another window has taken the composer since.
+   */
+  carried(window: string, message: Record<string, unknown>): Entry | null {
+    const params = (typeof message.params === "object" && message.params !== null ? message.params : {}) as Record<string, unknown>;
+    const entry = typeof params.clientUserMessageId === "string" ? this.entries.get(params.clientUserMessageId) : undefined;
+    if (!entry) return null;
+    if (entry.window !== window || entry.state !== "turn" || !entry.message.message || entry.message.chat === null
+      || entry.message.chat !== params.threadId || typeof message.method !== "string" || !CARRY.has(message.method) || !("id" in message)) {
+      throw new Error("it is not this message's turn");
+    }
+    return entry;
+  }
+
+  /** Its request goes to the server now, under this id. */
+  asks(entry: Entry, method: unknown, request: unknown): void {
+    entry.state = "asked";
+    entry.request = request;
+    entry.starts = method === "turn/start";
+  }
+
+  /** That request did not go out after all. */
+  notAsked(request: unknown): void {
+    for (const entry of this.entries.values()) {
+      if (entry.state !== "asked" || entry.request !== request) continue;
+      entry.state = "turn";
+      if (!this.windows.open(entry.window)) this.end(entry, WINDOW_CLOSED);
+      return this.tell();
+    }
+  }
+
+  /** A message of the server, seen before the windows see it. */
+  hears(message: Record<string, unknown>): void {
+    if (message.method === "turn/completed") {
+      const { threadId, turn } = (message.params ?? {}) as { threadId?: unknown; turn?: { id?: unknown } };
+      if (typeof threadId !== "string" || typeof turn?.id !== "string") return;
+      this.ended.set(threadId, turn.id);
+      if (this.turns.get(threadId) === turn.id) this.turns.delete(threadId);
+      return;
+    }
+    if (typeof message.method === "string" || !("id" in message)) return;
+    const entry = [...this.entries.values()].find(({ state, request }) => state === "asked" && request === message.id);
+    if (!entry) return;
+    const chat = entry.message.chat!;
+    const refused = message.error as { message?: unknown } | null | undefined;
+    entry.state = refused ? "turn" : "accepted";
+    const turn = (message.result as { turn?: { id?: unknown; status?: unknown } } | null | undefined)?.turn;
+    if (!refused && entry.starts && typeof turn?.id === "string" && turn.status === "inProgress" && this.ended.get(chat) !== turn.id) this.turns.set(chat, turn.id);
+    // Its window is there to say how it ended, unless it was closed since.
+    if (this.windows.open(entry.window)) return;
+    if (refused) this.end(entry, typeof refused.message === "string" ? refused.message : "the server refused the request");
+    else this.end(entry);
+    this.tell();
+  }
+
+  /** A window is gone: what it had not sent comes back to another one, and what is on its way waits for the server's answer. */
+  closed(window: string): void {
+    // The last ones first: none of them gets a turn that its window cannot use.
+    for (const entry of [...this.entries.values()].reverse()) {
+      if (entry.window !== window || entry.state === "asked") continue;
+      if (entry.state === "accepted" || entry.message.incognito) this.end(entry);
+      else if (entry.state === "unsure") this.end(entry, MAYBE_SENT, true);
+      else this.end(entry, entry.state === "turn" && !entry.message.message ? MAYBE_DONE : WINDOW_CLOSED);
+    }
+    this.returned = this.returned.filter((back) => back.window !== window || !back.message.incognito);
+    this.tell();
+  }
+
+  /** The server went away: whether it had what it did not answer is asked of the next one. */
+  serverGone(): void {
+    this.serverUp = false;
+    this.turns.clear();
+    this.ended.clear();
+    for (const entry of [...this.entries.values()]) {
+      if (entry.state !== "asked") continue;
+      entry.state = "unsure";
+      if (!this.windows.open(entry.window)) this.end(entry, MAYBE_SENT, true);
+    }
+    this.tell();
+  }
+
+  /** The server answers again. */
+  serverBack(): void {
+    if (this.serverUp) return;
+    this.serverUp = true;
+    this.tell();
+  }
+}

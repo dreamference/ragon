@@ -9,6 +9,8 @@ export interface WindowsState {
   self: string;
   owners: Record<string, string>;
   fallback: string | null;
+  /** Messages that were not sent wait for this window to take them (send-queue.ts). */
+  returned?: true;
 }
 
 /**

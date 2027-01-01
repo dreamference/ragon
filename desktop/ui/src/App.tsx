@@ -183,8 +183,8 @@ import { elicitationAnswer, shownElicitation } from "./elicitation";
 import { ACROSS_REPOS_KEY, carry, defaultCheckout, projectFolder, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
 import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice } from "./selection";
 import { SelectionBar } from "./SelectionBar";
-import { SendQueue, type Refused } from "./sendQueue";
-import { commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen, type SendOptions } from "./turns";
+import { AppSendQueue, SendQueue, type Refused, type Sends, type Turn as SendTurn } from "./sendQueue";
+import { clientMessageId, commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen, type SendOptions } from "./turns";
 
 /** When a thread that came back from a pause is read again: the router answers once its held input is delivered. */
 const REREAD_DELAYS_MS = [1000, 3000, 8000, 20000];
@@ -289,6 +289,10 @@ interface Outgoing {
   to: Thread | null;
   /** Whether the composer is still for the new chat it was written for. */
   waits: () => boolean;
+  /** Not a message to the agent but something else that waits its turn: a command, a cloud task. */
+  other?: boolean;
+  /** Its id at the server, and the turn that runs in its chat, once its turn has come (sendQueue.ts). */
+  sent?: Pick<SendTurn, "id" | "running">;
 }
 /** Why a message was not sent, when that has been said already. */
 const SAID = Symbol("said");
@@ -2470,11 +2474,50 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   const giveBackRef = useRef(giveBack);
   giveBackRef.current = giveBack;
-  const [sends] = useState(() => new SendQueue<Outgoing>((refused) => giveBackRef.current(refused)));
+  const [appSends] = useState(() => (HOST === "electron" ? new AppSendQueue<Outgoing>(bridge.sendQueue, {
+    id: clientMessageId,
+    pack: ({ message, other }) => ({
+      account: keeping.accountOf(message.tenure), incognito: message.incognito, message: !other, words: message.words,
+      files: message.files.map(({ name, kind, file, path, text }) => ({ name, kind, mime: file.type, path, ...(text === undefined ? {} : { text }) })),
+      about: { view: message.view, place: message.place, choice: message.choice, projectName: message.projectName },
+    }),
+    packed: ({ message }) => Promise.all(message.files.map(async ({ name, kind, file, path, text }) => ({
+      name, kind, mime: file.type, path, ...(text === undefined ? {} : { text }), ...(path === null && text === undefined ? { data: await bridge.base64(file) } : {}),
+    }))),
+    unpack: ({ chat, account, incognito, words, files, about }) => {
+      const lost = files.filter((file) => file.path === null && file.text === undefined && file.data === undefined);
+      if (lost.length) notice(`Attach again: ${lost.map(({ name }) => name).join(", ")}.`);
+      return {
+        to: chat === null ? null : { id: chat } as Thread,
+        waits: () => false,
+        message: {
+          ...(about as Pick<Composed, "view" | "place" | "choice" | "projectName">), id: nextPendingId++, tenure: keeping.tenureOf(account), incognito, gone: null, again: true, words,
+          files: files.filter((file) => !lost.includes(file)).map(({ name, kind, mime, path, text, data }) => {
+            const file = new File([text ?? (data === undefined ? "" : Uint8Array.from(atob(data), (char) => char.charCodeAt(0)))], name, { type: mime });
+            return { id: nextPendingId++, file, name, kind, path, preview: kind === "image" && data !== undefined ? URL.createObjectURL(file) : null, ...(text === undefined ? {} : { text }) };
+          }),
+        },
+      };
+    },
+    reason: (error) => (error === SAID ? null : reason(error)),
+    error: (why) => why ?? SAID,
+    giveBack: (refused) => giveBackRef.current(refused),
+    unsure: () => notice("The agent ended before it answered. Your message comes back here if the agent does not have it."),
+  }) : null));
+  const [sends] = useState<Sends<Outgoing>>(() => appSends ?? new SendQueue<Outgoing>((refused) => giveBackRef.current(refused)));
+  // What another window could not send, or this one before the agent ended, comes to the window that has the chat's composer now.
+  // Not before it is known who is signed in here: it is somebody's.
+  const takeReturned = () => {
+    if (windowsRef.current?.returned && keeping.sure && keeping.heard) void appSends?.take().catch(notice);
+  };
+  const takeReturnedRef = useRef(takeReturned);
+  takeReturnedRef.current = takeReturned;
+  useEffect(() => takeReturnedRef.current(), [windowsState, known]);
 
   /** Puts a message of Work into its chat's queue. When its turn comes, its checkout is reserved for as long as `deliver` runs. */
   const sendInTurn = (entry: Outgoing, folder: string | null, front: Front, deliver: (claim: Claim) => Promise<void>) =>
-    sends.send(entry.to?.id ?? null, entry, async (joins) => {
+    sends.send(entry.to?.id ?? null, entry, async ({ joins, ...sent }) => {
+      entry.sent = sent;
       const { release, targetKnown } = await reserveUse(entry.to?.id ?? null, folder);
       try {
         // An open chat's message goes to that chat, whatever is in front by now; a new chat is started only where the user still is.
@@ -2490,9 +2533,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     });
 
   /** Sends `typed` to `thread` as its turn stands now that the message's own turn has come, not as it stood at Enter. */
-  const sendTurn = async (thread: Thread, of: number, typed: UserInput[], mode: "default" | "steer" | "queue", options: Partial<SendOptions>, starting: boolean | null) => {
+  const sendTurn = async (thread: Thread, { message: { tenure: of }, sent }: Outgoing, typed: UserInput[], mode: "default" | "steer" | "queue", options: Partial<SendOptions>, starting: boolean | null) => {
     const { input, stamp } = starting === null ? { input: typed, stamp: null } : await withProjectContext(thread, typed, starting);
     await stillTheirs(of, thread);
+    // The turn that another window's message started is known to the queue before this window hears of it.
+    if (sent?.running && newestTurn.current.get(thread.id)?.id !== sent.running) newestTurn.current.set(thread.id, { id: sent.running, spoken: false });
     const newest = newestTurn.current.get(thread.id);
     const activeTurnId = stateRef.current.threads[thread.id]?.activeTurnId ?? (newest && !newest.spoken ? newest.id : null);
     // Nothing steers a compaction.
@@ -2507,6 +2552,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       model: modelFor(thread),
       collaborationMode: planFor(thread.id),
       ...options,
+      messageId: sent?.id,
       onStarted: ({ id, status }) => {
         if (status === "inProgress" && newestTurn.current.get(thread.id)?.id !== id) newestTurn.current.set(thread.id, { id, spoken: false });
       },
@@ -2597,7 +2643,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const folder = await client.request("fs/readDirectory", { path: target.cwd }).catch(() => null);
       if (folder) setDeskStart({ id: target.id, cwd: target.cwd, entries: folder.entries });
     }
-    await sendTurn(target, composed.tenure, typed, mode, { permissions: profile, cwd }, starting);
+    await sendTurn(target, entry, typed, mode, { permissions: profile, cwd }, starting);
     if (fromEditor?.revision != null) void bridge.editorContextUsed(fromEditor.revision).catch(() => undefined);
     recallLater(message, composed.tenure);
     forgetPreviews(files);
@@ -2615,7 +2661,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const attached: Attached[] = await Promise.all(
       files.map(async (item) => ({ kind: item.kind, name: item.name, path: (await bridge.upload(thread.id, item.file, item.kind, item.name)).path })),
     );
-    await sendTurn(thread, of, [...turnInput(message, attached), ...pluginMentions(message, plugins)], mode, {}, starting);
+    await sendTurn(thread, entry, [...turnInput(message, attached), ...pluginMentions(message, plugins)], mode, {}, starting);
     recallLater(message, of, thread);
     forgetPreviews(files);
   };
@@ -2651,7 +2697,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     claim.targetKnown(target);
     const cwd = turnCwd(prefsRef.current.worktreeThreads[target.id]);
     const present = await client.request("fs/readFile", { path: agentsPath(cwd ?? target.cwd) }).then(() => true, () => false);
-    await sendTurn(target, composed.tenure, turnInput(initPrompt(present ? "present" : "none", words), []), "default", { permissions: profile, cwd }, null);
+    await sendTurn(target, entry, turnInput(initPrompt(present ? "present" : "none", words), []), "default", { permissions: profile, cwd }, null);
     recallLater(composed.words, composed.tenure);
   };
 
@@ -2753,11 +2799,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const front = to ? destination.watch() : destination.asks();
       const entry: Outgoing = { message: composed, to, waits: sameSince(front) };
       setSending(true);
-      await sends.send(threadId, entry, (joins) => sendAsk(entry, mode, front, joins));
+      await sends.send(threadId, entry, ({ joins, ...sent }) => {
+        entry.sent = sent;
+        return sendAsk(entry, mode, front, joins);
+      });
       return setSending(false);
     }
     const front = destination.watch();
-    const entry: Outgoing = { message: composed, to, waits: sameSince(front) };
+    const entry: Outgoing = { message: composed, to, waits: sameSince(front), other: Boolean(shell) || cloudTask };
     const asked = shell || !to ? null : askEditor(message, composed.files, null);
     if (!to) startingThread.current = front;
     if (cloudTask) startingCloudTask.current = true;
@@ -3390,6 +3439,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const before = keeping.now;
     keeping.read(key);
     showKept(keeping.sure);
+    takeReturnedRef.current();
     if (keeping.now === before) return;
     setTenure(keeping.now);
     if (dropGone()) notice(ACCOUNT_CHANGED);
@@ -3424,19 +3474,33 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       sideStarting.current = false;
     }
   };
+  /** The side chat's own queue: it belongs to its pane, in one window, and ends with it. The last one is told first, as each puts its words before the others'. */
+  const [sideSends] = useState(() => new SendQueue<(sent: boolean) => void>((refused) => refused.reverse().forEach(({ message: tell }) => tell(false))));
   /** Says whether the message was sent: the pane puts one that was not back into its box. */
-  const sendSide = async (text: string): Promise<boolean> => {
-    const open = sideRef.current;
-    if (!open) return false;
-    const words = open.asked ? text : firstMessage(text, open.title, open.recap);
+  const sendSide = (text: string): Promise<boolean> => new Promise((tell) => {
+    const id = sideRef.current?.id;
+    if (!id) return tell(false);
     const of = keeping.now;
+    void sideSends.send(id, tell, async () => {
+      if (!await sendSideNow(id, of, text)) throw SAID;
+      tell(true);
+    });
+  });
+  const sendSideNow = async (id: string, of: number, text: string): Promise<boolean> => {
+    const open = sideRef.current;
+    if (open?.id !== id) return false;
+    const words = open.asked ? text : firstMessage(text, open.title, open.recap);
     setSide({ ...open, asked: true });
+    sideRef.current = { ...open, asked: true };
     try {
       await stillTheirs(of);
-      await sendMessage(client, { threadId: open.id, activeTurnId: stateRef.current.threads[open.id]?.activeTurnId ?? null, input: turnInput(words, []), followUp: prefs.followUp });
+      const newest = newestTurn.current.get(id);
+      await sendMessage(client, { threadId: open.id, activeTurnId: stateRef.current.threads[id]?.activeTurnId ?? (newest && !newest.spoken ? newest.id : null), input: turnInput(words, []), followUp: prefs.followUp,
+        onStarted: (turn) => { if (turn.status === "inProgress" && newestTurn.current.get(id)?.id !== turn.id) newestTurn.current.set(id, { id: turn.id, spoken: false }); } });
       return true;
     } catch (error) {
       // Not sent: the next try is the first message again, with the title and recap.
+      if (sideRef.current?.id === id) sideRef.current = { ...sideRef.current, asked: open.asked };
       setSide((now) => (now && now.id === open.id ? { ...now, asked: open.asked } : now));
       notice(error);
       return false;
@@ -4423,7 +4487,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (!selected) setOpened(null);
     }
     if (!tells) return perform(null, null);
-    const entry: Outgoing = { message: asComposed(view, typed), to: selected?.thread ?? null, waits: sameSince(front) };
+    const entry: Outgoing = { message: asComposed(view, typed), to: selected?.thread ?? null, waits: sameSince(front), other: command.name !== "init" };
     if (starts) startingThread.current = front;
     await sendInTurn(entry, workFolder, front, async (claim) => {
       // Only /init is a message; the others show something in front, and come back when the user has gone elsewhere.

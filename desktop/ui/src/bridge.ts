@@ -4,6 +4,7 @@
 // browser against another transport. Nothing else in the UI touches Electron.
 
 import { checkAttachmentSize } from "../../shared/attachment-limits";
+import type { QueuedFile, QueuedMessage, ReturnedMessage, SendTurn, Settled } from "../../electron/src/send-queue";
 import type { RemoteSessionEvent } from "../../shared/remote-sessions";
 import type { SshConnection } from "../../shared/ssh-connection";
 import type { PrimaryAnswer, PrimaryChoice, PrimaryLook } from "./primary";
@@ -676,6 +677,15 @@ export const windows = {
   showing: (view: "ask" | "work", thread: string | null) => send<WindowsState>({ type: "window/showing", view, thread }),
   take: (thread: string) => send<WindowsState>({ type: "window/take", thread }),
   showThread: (thread: string) => send<void>({ type: "window/show-thread", thread }),
+};
+
+/** What was sent to a chat and is not answered yet, of all windows (desktop/electron/src/send-queue.ts): the app only. */
+export const sendQueue = {
+  put: (message: QueuedMessage) => send<SendTurn | null>({ type: "send-queue/put", message }),
+  files: (id: string, files: QueuedFile[]) => send<void>({ type: "send-queue/files", id, files }),
+  join: (id: string, chat: string) => send<void>({ type: "send-queue/join", id, chat }),
+  settle: (id: string, outcome: { error?: string | null }) => send<Settled | null>({ type: "send-queue/settle", id, ...outcome }),
+  take: () => send<ReturnedMessage[] | null>({ type: "send-queue/take" }),
 };
 
 /** The terminal tabs every window sees (desktop/electron/src/terminal-mirror.ts): the app only. */
