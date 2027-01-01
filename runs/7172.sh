@@ -7,4 +7,5 @@ copy_source desktop ragon-rs/web
 cd "$fixture/source/desktop/ui"
 install_js > "$RUN_EVIDENCE/npm.log" 2>&1
 npm test -- --maxWorkers=2 src/ProjectPage.test.tsx > "$RUN_EVIDENCE/tests.log" 2>&1
+npm test -- --maxWorkers=2 src/AppChatCommands.test.tsx -t '#7172' >> "$RUN_EVIDENCE/tests.log" 2>&1
 finish_run
