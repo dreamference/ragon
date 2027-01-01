@@ -1240,6 +1240,7 @@
 /ragon-rs/node-monitor/tests/child_probe.rs       @dreamference/nodes
 /ragon-rs/node-monitor/tests/notices_cli.rs      @dreamference/nodes
 /ragon-rs/node-monitor/tests/notice_add.rs        @dreamference/nodes
+/ragon-rs/node-monitor/tests/store_open.rs @dreamference/nodes
 /ragon-rs/node-monitor/tests/disk_probe.rs @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
 /runs/3709.ps1                                   @dreamference/nodes

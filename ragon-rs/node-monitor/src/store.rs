@@ -905,6 +905,39 @@ mod tests {
 
     use crate::fleet_alerts::{Class, Clock, Config, GROUP_SECS, Obs, Recipient, Timing};
 
+    #[test]
+    #[ignore = "bug #6952: startup fails when SQLite returns BUSY during the journal switch"]
+    fn startup_waits_for_a_reader_before_switching_to_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let reader = Connection::open(&db).unwrap();
+        reader
+            .execute_batch(
+                "PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture(id INTEGER);
+                 BEGIN; SELECT id FROM fixture;",
+            )
+            .unwrap();
+        let conn = Connection::open(&db).unwrap();
+        // Exercise the immediate BUSY return, regardless of SQLite's default busy handler.
+        conn.busy_timeout(Duration::ZERO).unwrap();
+
+        let (result, opened) = std::sync::mpsc::channel();
+        let opener = std::thread::spawn(move || {
+            let mode = Store::init(conn).map(|store| {
+                store
+                    .conn()
+                    .pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
+                    .unwrap()
+            });
+            result.send(mode).unwrap();
+        });
+        let early = opened.recv_timeout(Duration::from_millis(350));
+        drop(reader);
+        opener.join().unwrap();
+        let mode = early.unwrap_or_else(|_| opened.recv().unwrap());
+        assert_eq!(mode.expect("opening the database after the reader exits"), "wal");
+    }
+
     struct TestClock(u64);
 
     impl Clock for TestClock {
