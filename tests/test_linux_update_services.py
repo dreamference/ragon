@@ -85,7 +85,6 @@ class _Machine:
         return log.read_text(encoding="utf-8").split() if log.is_file() else []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6911: the running services stay on the old program")
 @pytest.mark.parametrize("role", ROLES)
 def test_the_installer_restarts_the_running_services_in_order(tmp_path: Path, role: str) -> None:
     machine = _Machine(tmp_path, web=OLD_PID, chat=OLD_PID, sync=OLD_PID)
@@ -98,7 +97,6 @@ def test_the_installer_restarts_the_running_services_in_order(tmp_path: Path, ro
     assert f"✅ services: started again on the new programs: {WEB} {CHAT} {SYNC}" in summary
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6911: the running services stay on the old program")
 def test_the_installer_leaves_a_stopped_service_stopped(tmp_path: Path) -> None:
     machine = _Machine(tmp_path, web=OLD_PID, chat=0)
     result = machine.install()
@@ -106,7 +104,6 @@ def test_the_installer_leaves_a_stopped_service_stopped(tmp_path: Path) -> None:
     assert machine.restarted() == [WEB], result.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6911: the running services stay on the old program")
 @pytest.mark.parametrize("role", ROLES)
 def test_a_service_that_does_not_come_back_fails_the_install(tmp_path: Path, role: str) -> None:
     machine = _Machine(tmp_path, web=OLD_PID, chat=OLD_PID)
@@ -119,7 +116,6 @@ def test_a_service_that_does_not_come_back_fails_the_install(tmp_path: Path, rol
     assert f"✅ services: started again on the new programs: {WEB}\n" in result.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6911: the running services stay on the old program")
 def test_without_the_users_systemd_the_installer_names_the_command(tmp_path: Path) -> None:
     machine = _Machine(tmp_path, web=OLD_PID, sync=OLD_PID)
     (machine.state / "no-bus").touch()
@@ -129,7 +125,6 @@ def test_without_the_users_systemd_the_installer_names_the_command(tmp_path: Pat
     assert f"systemctl --user try-restart {WEB} {SYNC}" in result.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6911: the running services stay on the old program")
 def test_the_installer_names_the_commands_of_the_system_services(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
