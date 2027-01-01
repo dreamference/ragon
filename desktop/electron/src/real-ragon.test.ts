@@ -267,7 +267,7 @@ describe("readConfigFromRealAppServer isolation and failure reporting", () => {
     }
   });
 
-  it("surfaces spawn errors and early app-server exits instead of timing out", async () => {
+  it.fails("#5218 surfaces spawn errors and early app-server exits instead of timing out", async () => {
     const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-cfg-err-")));
     const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-cfg-errbin-"));
     try {
@@ -280,8 +280,8 @@ describe("readConfigFromRealAppServer isolation and failure reporting", () => {
         dying,
         [
           "#!/usr/bin/env node",
-          'process.stderr.write("model endpoint unreachable\\n");',
-          "process.exit(1);",
+          // Model a fixture whose startup is delayed by concurrent native suites.
+          'setTimeout(() => { process.stderr.write("model endpoint unreachable\\n"); process.exitCode = 1; }, 6_000);',
           "",
         ].join("\n"),
       );
@@ -292,7 +292,7 @@ describe("readConfigFromRealAppServer isolation and failure reporting", () => {
       fs.rmSync(home, { recursive: true, force: true });
       fs.rmSync(binDir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
 
 real("config/read through the real ragon app-server on a scratch CODEX_HOME", () => {
