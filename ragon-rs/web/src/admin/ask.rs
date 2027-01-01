@@ -5585,6 +5585,29 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "bug #4429: Ask responds to the log request with a clarification"]
+    async fn advisor_shows_the_available_log_without_asking_which_log() {
+        let mut q = question("dashboard", "Show me the log.");
+        q.facts.extend(status_facts(
+            "node-1",
+            "backup.status",
+            &Read::Answer(json!({ "fields": {
+                "last": { "ok": false, "message": "backup log: the destination did not answer" }
+            }})),
+            "2026-12-16T09:00:00Z",
+        ));
+        let model = Canned(Ok(json!({
+            "answer": "The last backup failed; its log is shown on the Backups page.",
+            "ask": "Do you want the model server logs or the backup log?"
+        }).to_string()));
+        let advisor = check::Settings { acting: false, ..check::Settings::default() };
+        let (reply, _) = answer_in_mode(&model, reference(), &catalogue(), &q, &[], advisor).await;
+        assert_eq!(reply.status, 200);
+        assert!(reply.body.get("clarify").is_none(), "expected an answer, got {}", reply.body);
+        assert!(reply.body["summary"].as_str().unwrap().to_lowercase().contains("log"), "{}", reply.body);
+    }
+
+    #[tokio::test]
     async fn advisor_explicit_invite_replay() {
         let cases = [
             ("35", "Create a user invite for one hour.", false),
