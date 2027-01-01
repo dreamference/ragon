@@ -2006,6 +2006,7 @@ fn an_arabic_line_detected_in_pieces_is_read_from_the_right() {
 /// Two new tmpfs mounts number their files alike; `bwrap` gives the copy of this test its own two.
 #[test]
 #[cfg(target_os = "linux")]
+#[ignore = "bug #6623: bubblewrap masks an integration binary built under its tmpfs mounts"]
 fn a_lock_on_another_file_system_is_not_held() {
     use std::os::unix::fs::MetadataExt;
     if std::env::var_os("RAGON_DOCS_LOCK_CHILD").is_some() {
