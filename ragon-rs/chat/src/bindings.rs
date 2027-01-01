@@ -11,8 +11,10 @@
 //!
 //! - `bindings.json`: `{"bindings": {"<kind>:<identity>": {"username", "key", "chat"}}}`;
 //! - `bindings.v2`: the marker that the 0.9.8 pairings were dropped (see [`drop_old_pairings`]);
-//! - `primary.json`: `{"gate", "node"}`, written by `ragon chat pair`: where the primary is;
-//! - `primary-ca.pem`: the primary's CA, imported by the pairing step;
+//! - `primary.json`: `{"gate", "node", "node_id", "ca_pem"}`, written by `ragon chat pair`: where the
+//!   primary is, and its CA when it has its own;
+//! - `primary-ca.pem`: that CA again, for a bridge of an earlier release; read only where
+//!   `primary.json` has none;
 //! - `pairing-hints.json`: when each chat was last told how to pair (once a day).
 
 use std::collections::BTreeMap;
@@ -435,6 +437,12 @@ pub(crate) struct BridgePrimary {
     gate: String,
     node: String,
     node_id: Option<String>,
+    ca_pem: Option<Vec<u8>>,
+}
+
+/// The CA that `primary.json` itself holds.
+fn own_ca(setup: &Value) -> Option<Vec<u8>> {
+    setup.get("ca_pem").and_then(Value::as_str).map(|pem| pem.as_bytes().to_vec())
 }
 
 impl BridgePrimary {
@@ -451,6 +459,7 @@ impl BridgePrimary {
             gate: gate.trim_end_matches('/').to_string(),
             node: value.get("node").and_then(Value::as_str).unwrap_or("this node").to_string(),
             node_id: value.get("node_id").and_then(Value::as_str).map(str::to_string),
+            ca_pem: own_ca(&value),
         }))
     }
 }
@@ -508,6 +517,13 @@ pub fn write_primary(dir: &Path, gate: &str, node: &str, authority: Option<Autho
     if let Some(id) = id {
         primary["node_id"] = id.into();
     }
+    if let Some(Authority { pem, .. }) = authority {
+        let pem = String::from_utf8_lossy(pem);
+        // First, so that a failure leaves the former primary as it is. The address and its authority
+        // change together, by the one rename of `primary.json`.
+        write_private(&dir.join("primary-ca.pem"), &pem)?;
+        primary["ca_pem"] = pem.into();
+    }
     let same = match (node_id(dir), id) {
         (Some(former), Some(id)) => former == id,
         // One of the two setups does not say whose it is: only the address can tell.
@@ -519,11 +535,7 @@ pub fn write_primary(dir: &Path, gate: &str, node: &str, authority: Option<Autho
             _ => {}
         }
     }
-    write_private(&dir.join("primary.json"), &primary.to_string())?;
-    if let Some(Authority { pem, .. }) = authority {
-        write_private(&dir.join("primary-ca.pem"), &String::from_utf8_lossy(pem))?;
-    }
-    Ok(())
+    write_private(&dir.join("primary.json"), &primary.to_string())
 }
 
 /// The node's service key: `RAGON_API_KEY`, else `~/.config/dreamference/service-key`.
@@ -584,8 +596,8 @@ impl Primary {
         if set_up_elsewhere(dir) {
             return None;
         }
-        let BridgePrimary { gate, node, node_id } = BridgePrimary::read(dir).ok()??;
-        Some(Primary { gate, node, service_key, ca_pem: std::fs::read(dir.join("primary-ca.pem")).ok(), node_id })
+        let BridgePrimary { gate, node, node_id, ca_pem } = BridgePrimary::read(dir).ok()??;
+        Some(Primary { gate, node, service_key, ca_pem: ca_pem.or_else(|| std::fs::read(dir.join("primary-ca.pem")).ok()), node_id })
     }
 
     /// The Kakao request path bounds every input before constructing a primary client.
@@ -598,10 +610,13 @@ impl Primary {
             let bytes = crate::hooks::read_file(&home.join(".config/dreamference/service-key"), 4096, false)?;
             String::from_utf8(bytes).ok()
         })?;
-        let ca_pem = match crate::hooks::read_regular(&dir.join("primary-ca.pem"), 256 * 1024, false) {
-            Ok(bytes) => Some(bytes),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return None,
+        let ca_pem = match own_ca(&config) {
+            Some(pem) => Some(pem),
+            None => match crate::hooks::read_regular(&dir.join("primary-ca.pem"), 256 * 1024, false) {
+                Ok(bytes) => Some(bytes),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => return None,
+            },
         };
         let key = key.trim();
         if key.is_empty() || key.len() > 4096 { return None; }
