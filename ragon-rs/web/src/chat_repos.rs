@@ -6071,14 +6071,21 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
         server.chat_repos.remove_turn_watch(Some(turn), thread);
         return Some(());
     }
-    // Without the resume no notification comes: the next sweep asks again.
-    resumed.get("result")?;
     follower.running_turns.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.to_string(), turn.to_string());
     if let Some(items) = live.and_then(|live| live.get("items")).and_then(Value::as_array) {
         server.chat_repos.reconcile_turn_items(turn, items);
     }
 
     let (send, mut queued) = tokio::sync::mpsc::unbounded_channel();
+    if resumed.get("result").is_none() {
+        // Without the resume no notification comes: hold the turn to its bounds now, and the next sweep asks again.
+        crate::relay::check_repo_watches(server, follower, &send);
+        while let Ok(message) = queued.try_recv() {
+            upstream.send(message).await.ok()?;
+        }
+        let _ = upstream.close(None).await;
+        return None;
+    }
     for value in &missed {
         apply_notification(server, follower, value, &send);
     }
