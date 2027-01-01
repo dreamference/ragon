@@ -21,7 +21,20 @@ SimpleQA Verified (Google DeepMind and Google Research, arXiv 2509.07968): the c
 
 Published scores of other systems are WITHOUT web search unless their source says otherwise, so the web column is never compared with them as like for like; only the airgapped column is.
 
-Gemini 2.5 Pro 55.6 / 55.9; GPT-5 52.3 / 53.8; o3 51.9 / 52.0; GPT-4.1 39.9 / 40.1; GPT-4o 34.9 / 35.5; DeepSeek R1 (0528) 33.3 / 33.9; Claude Opus 4 28.3 / 54.1; Gemini 2.5 Flash 28.2 / 28.7; Claude Sonnet 4 18.7 / 36.9. Newer models appear on the Kaggle leaderboard.
+| System | F1 | Accuracy given attempted | Benchmark | Source |
+|---|---|---|---|---|
+| Gemini 2.5 Pro | 55.6 | 55.9 | SimpleQA Verified, 1,000 questions | [arXiv 2509.07968](https://arxiv.org/abs/2509.07968), read 2027-01-01 |
+| GPT-5 | 52.3 | 53.8 | SimpleQA Verified, 1,000 questions | [arXiv 2509.07968](https://arxiv.org/abs/2509.07968), read 2027-01-01 |
+| o3 | 51.9 | 52.0 | SimpleQA Verified, 1,000 questions | [arXiv 2509.07968](https://arxiv.org/abs/2509.07968), read 2027-01-01 |
+| GPT-4.1 | 39.9 | 40.1 | SimpleQA Verified, 1,000 questions | [arXiv 2509.07968](https://arxiv.org/abs/2509.07968), read 2027-01-01 |
+| GPT-4o | 34.9 | 35.5 | SimpleQA Verified, 1,000 questions | [arXiv 2509.07968](https://arxiv.org/abs/2509.07968), read 2027-01-01 |
+| DeepSeek R1 (0528) | 33.3 | 33.9 | SimpleQA Verified, 1,000 questions | [arXiv 2509.07968](https://arxiv.org/abs/2509.07968), read 2027-01-01 |
+| Claude Opus 4 | 28.3 | 54.1 | SimpleQA Verified, 1,000 questions | [arXiv 2509.07968](https://arxiv.org/abs/2509.07968), read 2027-01-01 |
+| Gemini 2.5 Flash | 28.2 | 28.7 | SimpleQA Verified, 1,000 questions | [arXiv 2509.07968](https://arxiv.org/abs/2509.07968), read 2027-01-01 |
+| Claude Sonnet 4 | 18.7 | 36.9 | SimpleQA Verified, 1,000 questions | [arXiv 2509.07968](https://arxiv.org/abs/2509.07968), read 2027-01-01 |
+| Ragon, airgapped (our measurement, graded by the served model) | 17.8 | 19.0 | SimpleQA Verified, 1,000 questions | [First baseline](#first-baseline-the-production-model-served-model-grader) |
+
+The hosted-model figures come from their publishers. We did not measure them. Newer models appear on the Kaggle leaderboard.
 
 ## The local store and the grading cache
 
@@ -50,7 +63,7 @@ Run the two columns one after the other and stop the first column's `ragon web` 
 | web (search on), answered questions only | 991 | 90.0 | 8.9 | 1.1 | 91.0 | 90.5 |
 | web (search on), all 1000, timeouts counted as not attempted | 1000 | 89.2 | 8.8 | 2.0 | 91.0 | 90.1 |
 
-The grader agreement with a second (worker) model on a fixed 100-answer sample is 92 of 100. The web column is **complete**: all 1,000 questions were asked, with a retry of the unanswered ones, and 991 have an answer. 9 still timed out at the 600 s limit (the model searched and read pages for more than ten minutes). Timeouts are empty answers; the answered-only row leaves them out, the all-1000 row counts them as not attempted. The sampling spread at this size is about two points. The airgapped F1 of 17.8 (no web search) sits near the paper's Claude Sonnet 4 (18.7) and below Claude Opus 4 (28.3) and GPT-4.1 (39.9), with the caveat that the grader differs from the official one. The published scores are without web search; the web row is not like for like with them.
+The grader agreement with a second (worker) model on a fixed 100-answer sample is 92 of 100. The web column is **complete**: all 1,000 questions were asked, with a retry of the unanswered ones, and 991 have an answer. 9 still timed out at the 600 s limit (the model searched and read pages for more than ten minutes). Timeouts are empty answers; the answered-only row leaves them out, the all-1000 row counts them as not attempted. The sampling spread at this size is about two points. The airgapped F1 of 17.8 (no web search) stands beside the published scores in the table above, with the caveat that the grader differs from the official one. The published scores are without web search; the web row is not like for like with them.
 
 What search adds: accuracy given attempted rises from 19 to 91 points and F1 from 18 to 90, in line with the paper's finding that the benchmark is nearly solved with tools. 638 of the 991 web answers cite a golden-answer URL, against a small share without search. The web column measures the product as used and is not comparable with published no-tools scores.
 

@@ -252,6 +252,7 @@ jobs:
             fi
             : "${DREAMFERENCE_VLLM_HOST:?Configure a model endpoint on the translation runner}"
             line_limit="$(python3 -c 'from scripts.release_notes import MAX_LINE_CHARS; print(MAX_LINE_CHARS)')"
+            disclosures="$(python3 -c 'import sys; from scripts.release_notes import HOSTED_DISCLOSURES as d; print(d["en"], d[sys.argv[1]], sep="\n")' "$LOCALE")"
             scratch="$(mktemp -d)"
             trap 'rm -rf "$scratch"' EXIT
             mkdir "$scratch/home"
@@ -259,6 +260,7 @@ jobs:
               printf 'Translate the English Markdown below into the language with BCP 47 code %s.\n' "$LOCALE"
               printf '%s\n' 'Return only translated Markdown. Keep the same nonblank line count and structure, all {placeholders}, URLs, inline code and fenced code, and the Ragon version heading. Translate all prose, including headings and parentheticals.'
               printf 'Keep each line at or below %s characters. Keep each unwrapped paragraph on one line.\n' "$line_limit"
+              printf 'Where the first of these two lines appears, write the second in its place, word for word:\n%s\n\n' "$disclosures"
               cat english.md
             } > "$scratch/prompt"
             if (

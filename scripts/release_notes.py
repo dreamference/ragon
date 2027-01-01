@@ -10,7 +10,8 @@ release's description, so this script:
   newline in a release body as a line break. Headings, tables, code fences, HTML comments and blank
   lines are kept as they are, and a list item's nesting (its indentation) is kept;
 - refuses a description that is not finished: one that still contains ``{{TBD`` or a ``VARIANT``
-  marker. The header before the first rule is not checked, since it describes those markers.
+  marker. The header before the first rule is not checked, since it describes those markers;
+- refuses benchmark figures of hosted models without their disclosure, source or benchmark edition.
 
 Usage::
 
@@ -50,6 +51,54 @@ INLINE_CODE: Final[re.Pattern] = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
 # Existing specs unwrap paragraphs of up to 859 characters. Allow fourfold translation growth.
 MAX_LINE_CHARS: Final[int] = 3600
 MAX_GROWTH: Final[int] = 4
+# ruff: noqa: RUF001 (the sentences below are in their own scripts)
+# What a reader is told in every block that shows a hosted model's benchmark figures, word for word.
+HOSTED_DISCLOSURES: Final[dict[str, str]] = {
+    "en": "The hosted-model figures come from their publishers. We did not measure them.",
+    "zh": "托管模型的数据来自其发布方。我们没有测量这些数据。",
+    "hi": "होस्ट किए गए मॉडलों के आँकड़े उनके प्रकाशकों के हैं। हमने उन्हें नहीं मापा है।",
+    "es": "Las cifras de los modelos alojados proceden de sus editores. Nosotros no las hemos medido.",
+    "ar": "أرقام النماذج المستضافة مصدرها ناشروها. نحن لم نقسها.",
+    "fr": "Les chiffres des modèles hébergés viennent de leurs éditeurs. Nous ne les avons pas mesurés.",
+    "bn": "হোস্ট করা মডেলগুলোর পরিসংখ্যান তাদের প্রকাশকদের দেওয়া। আমরা সেগুলো পরিমাপ করিনি।",
+    "pt": "Os números dos modelos hospedados vêm de seus fornecedores. Nós não os medimos.",
+    "id": "Angka model yang di-host berasal dari penerbitnya. Kami tidak mengukurnya.",
+    "ur": "ہوسٹ کیے گئے ماڈلز کے اعداد و شمار ان کے ناشرین کے ہیں۔ ہم نے ان کی پیمائش نہیں کی۔",
+    "ru": "Показатели облачных моделей взяты у их издателей. Мы их не измеряли.",
+    "de": "Die Zahlen der gehosteten Modelle stammen von ihren Anbietern. Wir haben sie nicht gemessen.",
+    "ja": "ホスト型モデルの数値は提供元が公表したものです。当方では測定していません。",
+    "pcm": "Di hosted-model figures come from di people wey publish dem. We no measure dem.",
+    "mr": "होस्ट केलेल्या मॉडेल्सची आकडेवारी त्यांच्या प्रकाशकांची आहे. आम्ही ती मोजलेली नाही.",
+    "vi": "Số liệu của các mô hình được lưu trữ do nhà phát hành công bố. Chúng tôi không đo các số liệu này.",
+    "te": "హోస్ట్ చేసిన మోడళ్ల గణాంకాలు వాటి ప్రచురణకర్తలు ఇచ్చినవి. మేము వాటిని కొలవలేదు.",
+    "sw": "Takwimu za modeli zinazopangishwa zinatoka kwa wachapishaji wake. Sisi hatukuzipima.",
+    "ha": "Alkaluman samfuran da ake gudanarwa a gajimare sun fito ne daga masu wallafa su. Ba mu auna su ba.",
+    "tr": "Barındırılan modellerin rakamları yayıncılarından alınmıştır. Bunları biz ölçmedik.",
+}
+# The models only their provider serves. Names and benchmarks stay as they are in every language, so a block is
+# recognised by them and not by a mark that a translation or a rendering can lose with the disclosure.
+HOSTED_MODEL: Final[re.Pattern] = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:o[1-9](?:-(?:mini|pro))?"
+    r"|(?i:gpt-?\s?\d[a-z0-9]*(?:\.\d+)?(?:-\d{4}-\d\d-\d\d)?(?:[ -](?:mini|nano|pro|codex|max))*"
+    r"|claude[ -]\d(?:\.\d+)?(?:[ -](?:opus|sonnet|haiku))?"
+    r"|(?:claude[ -])?(?:opus|sonnet|haiku|fable)[ -]\d(?:[.-]\d{1,2})?"
+    r"|gemini[ -]\d(?:\.\d+)?(?:[ -](?:pro|flash|ultra|lite))*"
+    r"|grok[ -]\d(?:\.\d+)?))(?![A-Za-z0-9_])"
+)
+BENCHMARK_EDITION: Final[re.Pattern] = re.compile(
+    r"SWE-bench[ -](?:Verified|Pro|Lite|Multimodal|Multilingual)|SimpleQA[ -]Verified|GPQA[ -]Diamond"
+    r"|Terminal-Bench[ -]v?\d|ARC-AGI-\d|AIME[ -]20\d\d|LiveCodeBench[ -]v\d|MMLU-Pro",
+    re.I,
+)
+WEB_LINK: Final[re.Pattern] = re.compile(r"https?://[^\s)>\"]+")
+# Numbers that are not a result: a version, a price, a size or a speed.
+NOT_A_RESULT: Final[re.Pattern] = re.compile(
+    r"\d+(?:\.\d+){2,}|[$€£]\s?\d[\d.,]*|\d[\d.,]*\s?(?:USD|[KMGT]i?B|[KMB]|ms|s|tok/s)(?![A-Za-z])"
+)
+RESULT: Final[re.Pattern] = re.compile(r"\d\s?[%٪]|(?<![\d.,])\d{2,3}[.,٫]\d(?![\d.]*\.\d)")
+CELL_RESULT: Final[re.Pattern] = re.compile(r"\d[.,٫]\d|\|[\s*_]*\d+[\s*_]*(?=\|)")
+HEADING: Final[re.Pattern] = re.compile(r"^\s*#{1,6}\s+(.*?)[\s#¶]*$")
+HTML_COMMENT: Final[re.Pattern] = re.compile(r"<!--.*?-->", re.S)
 
 
 class ReleaseNotesError(Exception):
@@ -223,7 +272,8 @@ def render(path: Path) -> str:
         The unwrapped description, ending in one newline.
 
     Raises:
-        ReleaseNotesError: The spec is missing, has no description, or the description is unfinished.
+        ReleaseNotesError: The spec is missing, has no description, or the description is unfinished
+            or shows hosted-model figures without their disclosure, source or edition.
     """
     if not path.is_file():
         raise ReleaseNotesError(f"{path} does not exist; write the version's release notes first")
@@ -231,7 +281,75 @@ def render(path: Path) -> str:
     problem = unfinished(body)
     if problem:
         raise ReleaseNotesError(f"{path}: {problem}")
-    return "\n".join(unwrap(body)) + "\n"
+    notes = "\n".join(unwrap(body)) + "\n"
+    problems = hosted_figure_problems(str(path), notes)
+    if problems:
+        raise ReleaseNotesError("; ".join(problems))
+    return notes
+
+
+def _words(text: str) -> str:
+    """A text's words, without Markdown emphasis and line breaks."""
+    return " ".join(re.sub(r"[*_]", "", text).split())
+
+
+def _shows_hosted_result(line: str, header: str) -> bool:
+    """Whether a line, or a table row under its header, gives a hosted model's benchmark result."""
+    if not (HOSTED_MODEL.search(line) or HOSTED_MODEL.search(header)):
+        return False
+    rest = NOT_A_RESULT.sub("", HOSTED_MODEL.sub("", WEB_LINK.sub("", line)))
+    return bool(RESULT.search(rest) or (header and CELL_RESULT.search(rest)))
+
+
+def hosted_figure_problems(name: str, text: str, language: str = "en") -> list[str]:
+    """Check that hosted models' benchmark figures stand with their disclosure, source and edition.
+
+    A block is a table, or the lines of text, that gives such figures; it ends at the next table or
+    heading. Each block needs the language's sentence of ``HOSTED_DISCLOSURES`` after it or directly
+    before it, and one sentence serves one block. Each line or row with such a figure needs a web link
+    and a benchmark edition, its own or its table header's. Code blocks and comments do not count.
+
+    Args:
+        name: The file, for the messages.
+        text: The text as Markdown.
+        language: The text's language, one of ``LANGUAGES``.
+
+    Returns:
+        One message per problem, naming the file and the block.
+    """
+    disclosure = _words(HOSTED_DISCLOSURES.get(language, HOSTED_DISCLOSURES["en"]))
+    problems: list[str] = []
+    heading = header = ""
+    bare = given = covered = (
+        False  # a block lacks it; it stands ready for the next; this one has it
+    )
+    fence: str | None = None
+    for raw in [*HTML_COMMENT.sub("", text).splitlines(), "# "]:
+        previous, fence = fence, _fence_after(raw, fence)
+        if previous or fence:
+            continue
+        line = raw.lstrip("> ")
+        title = HEADING.match(line)
+        row = line.startswith("|")
+        if title or (row and not header):
+            if bare:
+                problems.append(f'{name}: block "{heading}": hosted figures without the disclosure')
+            bare = covered = False
+        if title:
+            heading, given = title.group(1), False
+        header = (header or line) if row else ""
+        if _shows_hosted_result(line, header):
+            covered, given = covered or given, False
+            bare = not covered
+            model = HOSTED_MODEL.search(line) or HOSTED_MODEL.search(header)
+            where = f'{name}: block "{heading}": {model.group(0) if model else ""}'
+            if not WEB_LINK.search(line + header):
+                problems.append(f"{where} has no source link")
+            if not BENCHMARK_EDITION.search(line + header):
+                problems.append(f"{where} names no benchmark edition")
+        if disclosure in _words(line):
+            bare, given, covered = False, not bare, False
+    return problems
 
 
 def bundle_dir(version: str, root: Optional[Path] = None) -> Path:
@@ -347,7 +465,7 @@ def _check_row(code: str, lines: list[str], english: list[str]) -> list[str]:
             problems.append(f"{prefix}: placeholders differ from English")
         if prose.split() == source.split() and _has_prose(source):
             problems.append(f"{prefix}: untranslated")
-    return problems
+    return problems + hosted_figure_problems(f"{code}.md", "\n".join(lines), code)
 
 
 def _has_prose(line: str) -> bool:

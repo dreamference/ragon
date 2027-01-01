@@ -8,7 +8,9 @@ built page, the stylesheets that page links (and its inline ``<style>``), and re
 - an id that no selector names and nothing refers to (no ``href="#id"``, no ``for``/``aria-*`` reference, no
   mention in a script the page loads, not on a section, landmark or heading), unless ``HOOK_IDS`` names it;
 - a linked stylesheet, script, icon or image (``src``, ``srcset``, ``href`` of a ``<link>``) that is not in the
-  build.
+  build;
+- benchmark figures of hosted models without their visible disclosure, source or benchmark edition, by the rule of
+  ``scripts/release_notes.py`` (also in a folder that ``--skip`` leaves out of the style check).
 
 Run ``python website/src/site_static_check.py [SITE_DIR]`` (default: ``website/``); it prints one line per
 problem and exits 1 when there is any. ``WebsiteBuilder`` runs it on the new pages before it makes them the front.
@@ -16,6 +18,7 @@ problem and exits 1 when there is any. ``WebsiteBuilder`` runs it on the new pag
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import sys
 from collections.abc import Iterable, Mapping
@@ -25,6 +28,7 @@ from typing import Final
 from urllib.parse import urlsplit
 
 SITE_DIR: Final[Path] = Path(__file__).resolve().parent.parent
+RELEASE_NOTES: Final[Path] = SITE_DIR.parent / "scripts" / "release_notes.py"
 # The source folders under website/ that are not published (docs.yml removes them before the upload).
 SKIPPED_DIRS: Final[frozenset[str]] = frozenset({"src", "i18n"})
 # Classes that carry no style on purpose; each one names why. A class is added here only with its reason.
@@ -81,6 +85,101 @@ ID_REFERENCES: Final[tuple[str, ...]] = (
     "aria-errormessage",
     "aria-flowto",
 )
+
+
+# Elements whose text no reader sees, and those that start a new line of text.
+UNSEEN_TAGS: Final[frozenset[str]] = frozenset({"title", "script", "style", "template", "noscript"})
+UNSEEN_ATTRS: Final[frozenset[str]] = frozenset({"hidden"})
+UNSEEN_STYLE: Final[re.Pattern[str]] = re.compile(r"display:none|visibility:hidden")
+HEADING_TAG: Final[re.Pattern[str]] = re.compile(r"h[1-6]")
+LINE_TAGS: Final[frozenset[str]] = frozenset(
+    {
+        "p",
+        "div",
+        "li",
+        "dt",
+        "dd",
+        "section",
+        "article",
+        "aside",
+        "figcaption",
+        "blockquote",
+        "pre",
+        "table",
+    }
+)
+
+
+class VisibleText(HTMLParser):
+    """A page's visible text as Markdown lines: its headings, table rows and links."""
+
+    def __init__(self) -> None:
+        """Start with nothing collected."""
+        super().__init__(convert_charrefs=True)
+        self.language = "en"
+        self.text = ""
+        self._links: list[str] = []
+        self._in_row = False
+        self._unseen = ""
+        self._depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Start a line, a row or a link; leave out an element that is not shown."""
+        values = {name: value or "" for name, value in attrs}
+        if self._unseen:
+            self._depth += tag == self._unseen
+            return
+        style = re.sub(r"\s", "", values.get("style", "").lower())
+        if tag in UNSEEN_TAGS or UNSEEN_ATTRS & values.keys() or UNSEEN_STYLE.search(style):
+            self._unseen, self._depth = tag, 1
+        elif tag in {"html"}:
+            self.language = values.get("lang", "en").split("-")[0].lower()
+        elif tag in {"tr"}:
+            self.text, self._in_row = self.text + "\n| ", True
+        elif tag in {"a"}:
+            self._links.append(values.get("href", ""))
+        elif HEADING_TAG.fullmatch(tag):
+            self.text += "\n# "
+        elif tag in LINE_TAGS:
+            self.text += " " if self._in_row else "\n"
+
+    def handle_endtag(self, tag: str) -> None:
+        """End what ``handle_starttag`` started."""
+        if self._unseen:
+            self._depth -= tag == self._unseen
+            self._unseen = self._unseen if self._depth else ""
+        elif tag in {"td", "th"}:
+            self.text += " | "
+        elif tag in {"tr"}:
+            # No line end here: the white space up to the next row would be an empty line, which ends a table.
+            self._in_row = False
+        elif tag in {"a"} and self._links:
+            self.text += f" ({self._links.pop()}) "
+        elif tag in LINE_TAGS or HEADING_TAG.fullmatch(tag):
+            self.text += " " if self._in_row else "\n"
+
+    def handle_data(self, data: str) -> None:
+        """Keep visible text, without the characters that mark a row, a heading or a code block."""
+        if not self._unseen:
+            self.text += re.sub(r"[\s|#`~]+", " ", data)
+
+
+def check_hosted_figures(name: str, text: str) -> list[str]:
+    """Return one line per hosted-model figure of a page that lacks its disclosure, source or edition.
+
+    Args:
+        name: The page, for the messages.
+        text: The page's HTML.
+    """
+    spec = importlib.util.spec_from_file_location("release_notes", RELEASE_NOTES)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"cannot load {RELEASE_NOTES}")
+    notes = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(notes)
+    page = VisibleText()
+    page.feed(text)
+    page.close()
+    return notes.hosted_figure_problems(name, page.text, page.language)
 
 
 class PageScan(HTMLParser):
@@ -228,8 +327,9 @@ def check_page(
         overlay: Files not written yet, by their site path (``/next/next.css``): their text.
     """
     overlay = overlay or {}
+    text = page.read_text(encoding="utf-8", errors="replace") if text is None else text
     scan = PageScan()
-    scan.feed(page.read_text(encoding="utf-8", errors="replace") if text is None else text)
+    scan.feed(text)
     name = page.relative_to(site).as_posix()
     css, missing = linked_text(site, page, scan.stylesheets, overlay, stylesheets=True)
     js, missing_js = linked_text(site, page, scan.scripts, overlay, stylesheets=False)
@@ -257,7 +357,7 @@ def check_page(
         problems.append(
             f"{name}: {len(loose_ids)} ids have no rule, link, label or script use: {' '.join(loose_ids)}"
         )
-    return problems
+    return problems + check_hosted_figures(name, text)
 
 
 def check_site(site: Path, pages: Iterable[Path] | None = None) -> list[str]:
@@ -276,7 +376,8 @@ def check_site(site: Path, pages: Iterable[Path] | None = None) -> list[str]:
 def main(argv: list[str]) -> int:
     """Check the site directory named on the command line (``website/`` by default).
 
-    ``--skip DIR`` (repeatable) leaves out a top-level folder, such as the MkDocs ``docs/`` of an assembled site.
+    ``--skip DIR`` (repeatable) leaves out a top-level folder, such as the MkDocs ``docs/`` of an assembled site;
+    its pages are still checked for hosted-model figures.
     """
     skip: set[str] = set()
     rest = []
@@ -289,6 +390,9 @@ def main(argv: list[str]) -> int:
     site = Path(rest[0]).resolve() if rest else SITE_DIR
     pages = [page for page in built_pages(site) if page.relative_to(site).parts[0] not in skip]
     problems = check_site(site, pages)
+    for page in sorted(set(built_pages(site)) - set(pages)):
+        text = page.read_text(encoding="utf-8", errors="replace")
+        problems.extend(check_hosted_figures(page.relative_to(site).as_posix(), text))
     for line in problems:
         sys.stdout.write(f"FAIL {line}\n")
     sys.stdout.write(f"{len(pages)} pages checked, {len(problems)} problems\n")

@@ -24,9 +24,6 @@ EDITION = "SWE-bench Verified"
 OURS = ("Ragon, our measurement", "61.5 %", EDITION, ("run method", "https://ours.example/method"))
 HOSTED = ("GPT-5", "62.5 %", EDITION, SOURCE)
 OTHER_HOSTED = ("Claude Opus 4", "60.5 %", EDITION, SOURCE)
-NOT_YET = pytest.mark.xfail(
-    strict=True, reason="bug #5571: a hosted figure is published with no disclosure or source"
-)
 
 
 def _load(name: str, path: Path) -> ModuleType:
@@ -89,7 +86,6 @@ def publication(request: pytest.FixtureRequest, tmp_path: Path) -> Publication:
     return Publication(request.param, tmp_path)
 
 
-@NOT_YET
 @pytest.mark.parametrize("bare_first", [True, False])
 def test_a_block_without_its_disclosure_fails_beside_one_that_has_it(
     publication: Publication, bare_first: bool, capsys: pytest.CaptureFixture[str]
@@ -101,7 +97,6 @@ def test_a_block_without_its_disclosure_fails_beside_one_that_has_it(
     assert "Full block" not in said
 
 
-@NOT_YET
 def test_two_tables_under_one_heading_each_need_the_disclosure(
     publication: Publication, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -115,7 +110,6 @@ def test_a_complete_comparison_passes(publication: Publication) -> None:
     assert publication.check(("Full block", [HOSTED, OURS, OTHER_HOSTED], DISCLOSURE)) == 0
 
 
-@NOT_YET
 @pytest.mark.parametrize(
     ("row", "missing"),
     [
@@ -143,12 +137,10 @@ def test_a_hosted_model_named_without_a_result_is_no_comparison(publication: Pub
     assert publication.check(("Keys", [OURS], text)) == 0
 
 
-@NOT_YET
 def test_a_result_in_a_sentence_counts_too(publication: Publication) -> None:
     assert publication.check(("Words", [OURS], "This is close to GPT-5 with 62.5 %.")) == 1
 
 
-@NOT_YET
 @pytest.mark.parametrize(
     "lost",
     [
@@ -188,7 +180,6 @@ def _translated_row(folder: Path, note: str) -> int:
     return NOTES.main(["--check-row", "de", str(english), str(german)])
 
 
-@NOT_YET
 def test_translated_notes_that_lose_the_disclosure_fail(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -201,7 +192,6 @@ def test_translated_notes_with_the_disclosure_pass(tmp_path: Path) -> None:
     assert _translated_row(tmp_path, GERMAN) == 0
 
 
-@NOT_YET
 def test_the_ask_benchmark_page_gives_each_published_score_its_source_and_the_disclosure() -> None:
     page = (ROOT / "docs" / "dev" / "ask-benchmark.md").read_text(encoding="utf-8")
     block = re.search(r"^## Published scores.*?(?=^## )", page, re.M | re.S)
@@ -209,3 +199,20 @@ def test_the_ask_benchmark_page_gives_each_published_score_its_source_and_the_di
     rows = [line for line in block[0].splitlines() if re.match(r"\| (GPT|Claude|Gemini|o3)", line)]
     assert len(rows) == 8
     assert all("SimpleQA Verified" in row and "](https://arxiv.org/" in row for row in rows)
+
+
+def test_the_committed_docs_and_release_notes_pass() -> None:
+    pages = [*(ROOT / "docs").rglob("*.md"), *(ROOT / "specs").glob("DREAMFERENCE_RELEASE_*.md")]
+    assert ROOT / "docs" / "dev" / "ask-benchmark.md" in pages
+    problems = []
+    for page in pages:
+        language = page.stem if page.parent.parent.name == "releases" else "en"
+        text = page.read_text(encoding="utf-8")
+        problems += NOTES.hosted_figure_problems(str(page.relative_to(ROOT)), text, language)
+    assert problems == []
+
+
+def test_every_language_has_its_own_disclosure() -> None:
+    assert tuple(NOTES.HOSTED_DISCLOSURES) == NOTES.LANGUAGES
+    assert NOTES.HOSTED_DISCLOSURES["en"] == DISCLOSURE
+    assert len(set(NOTES.HOSTED_DISCLOSURES.values())) == len(NOTES.LANGUAGES)
