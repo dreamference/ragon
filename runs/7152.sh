@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=8 needs=none platform=linux,spark scope=shared tools=python3.11,pytest,docker,git,node,npm
+# est_minutes=8 needs=none platform=linux scope=shared tools=python3.11,pytest,docker,git,node,npm
 # covers: A second client clones and pushes through the candidate's Forgejo URL.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
