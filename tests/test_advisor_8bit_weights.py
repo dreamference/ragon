@@ -197,7 +197,7 @@ def test_slow_fixture_ssh_still_reports_the_pair_state(boxes, same_weights: bool
     ssh.write_text(
         ssh.read_text().replace(
             "others =",
-            'if sys.argv[-1] == "advisor-record":\n    import time\n    time.sleep(2.2)\nothers =',
+            'if sys.argv[-1] == "advisor-record":\n    import time\n    time.sleep(3.5)\nothers =',
             1,
         )
     )

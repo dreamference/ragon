@@ -338,6 +338,8 @@ def _become(config: dict) -> None:
     process_engine.START_WAIT_S = config.get("start_wait_s", process_engine.START_WAIT_S)
     process_engine.NEXT_WAIT_S = config.get("next_wait_s", 1)  # no test waits the product's minutes
     process_engine.GIVE_UP_S = config.get("give_up_s", process_engine.GIVE_UP_S)
+    if "peer_probe_s" in config:  # `status` waits for the front, which waits that long for the peer
+        process_engine.PROBE_TIMEOUT_S = config["peer_probe_s"] + 1
     if config["other"] == "manifest":
         original = fixtures.blob
         fixtures.blob = lambda name: original(name)[::-1]
