@@ -9,6 +9,7 @@
 //! shows "typing" while a turn runs, and answers approvals from ✅/❌ reactions or a `yes`/`no`
 //! reply (the hub reads the replies).
 
+pub use crate::matrix_node::AWAITING_SETUP;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;

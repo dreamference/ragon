@@ -180,6 +180,11 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Keep setup, removal and the final binding write ordered across bridge and CLI processes.
 pub(crate) fn file_lock(dir: &Path, name: &str) -> std::io::Result<std::fs::File> {
     private_dir(dir)?;
+    file_lock_in(dir, name)
+}
+
+/// [`file_lock`] in a folder that stays as it is: a node's bridge folder is not the caller's to open or close.
+pub(crate) fn file_lock_in(dir: &Path, name: &str) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]

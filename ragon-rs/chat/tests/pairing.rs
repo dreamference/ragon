@@ -274,8 +274,7 @@ async fn a_code_never_reaches_a_former_primary() {
             let _ = tls.shutdown().await;
             read > 0
         });
-        write_primary(&dir, &gate, "node-one", None).unwrap();
-        std::fs::write(dir.join("primary-ca.pem"), &ca).unwrap();
+        write_primary(&dir, &gate, "node-one", Some(ragon_chat::bindings::Authority { pem: ca.as_bytes(), node_id: None })).unwrap();
         if let Some(id) = pinned {
             std::fs::write(dir.join("primary.json"), json!({ "gate": gate, "node": "node-one", "node_id": id }).to_string()).unwrap();
         }

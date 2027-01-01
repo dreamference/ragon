@@ -22,6 +22,8 @@ use crate::{
 
 /// EX_CONFIG: the service is installed but its enrollment files are absent.
 pub(crate) const NOT_CONFIGURED: i32 = 78;
+/// What `/status` says while nobody has set the service up; `ragon pair matrix` reads it.
+pub const AWAITING_SETUP: &str = "not configured";
 const SETUP_REPORTED: &str = ".matrix-awaiting-setup";
 const PERIOD: Duration = Duration::from_secs(2);
 /// Polls in a row that find no enrollment before a running service is stopped for it.
@@ -208,7 +210,7 @@ async fn ready<F: Future<Output = Option<Peer>>>(
 ) -> io::Result<Peer> {
     loop {
         if !args.provisioned()? {
-            detail.send_replace(Status::up("not configured"));
+            detail.send_replace(Status::up(AWAITING_SETUP));
         } else if let Some(peer) = discover().await {
             if let Service::Bridge = args.service {
                 let config = MatrixConfig::load(&args.data)

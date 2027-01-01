@@ -14,7 +14,7 @@
 //! - `primary.json`: `{"gate", "node", "node_id", "ca_pem"}`, written by `ragon chat pair`: where the
 //!   primary is, and its CA when it has its own;
 //! - `primary-ca.pem`: that CA again, for a bridge of an earlier release; read only where
-//!   `primary.json` has none;
+//!   `primary.json` has no `ca_pem` at all, as an earlier release wrote it (`null`: no CA);
 //! - `pairing-hints.json`: when each chat was last told how to pair (once a day).
 
 use std::collections::BTreeMap;
@@ -66,16 +66,32 @@ fn path(dir: &Path) -> PathBuf {
 /// Writes `text` to `path` readable by the owner only. The file is replaced by a rename, so an
 /// interrupted write leaves the old content and never a part of the new one.
 pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    // A symbolic link stays: what it names is replaced.
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let dir = target.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    // Owner only from its creation on Unix.
-    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
-    temporary.write_all(text.as_bytes())?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(&target)?;
-    Ok(())
+    Prepared::new(path, text)?.put_in_place()
+}
+
+/// A file's new content, written beside it and not in its place yet.
+struct Prepared {
+    temporary: tempfile::NamedTempFile,
+    target: PathBuf,
+}
+
+impl Prepared {
+    fn new(path: &Path, text: &str) -> std::io::Result<Self> {
+        use std::io::Write;
+        // A symbolic link stays: what it names is replaced.
+        let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let dir = target.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        // Owner only from its creation on Unix.
+        let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+        temporary.write_all(text.as_bytes())?;
+        temporary.as_file().sync_all()?;
+        Ok(Self { temporary, target })
+    }
+
+    fn put_in_place(self) -> std::io::Result<()> {
+        self.temporary.persist(&self.target)?;
+        Ok(())
+    }
 }
 
 impl Bindings {
@@ -439,32 +455,65 @@ pub(crate) struct BridgePrimary {
     node_id: Option<String>,
 }
 
-/// The CA that `primary.json` itself holds. An empty one is none: `primary-ca.pem` decides then.
-fn own_ca(setup: &Value) -> Option<Vec<u8>> {
-    setup.get("ca_pem").and_then(Value::as_str).filter(|pem| !pem.is_empty()).map(|pem| pem.as_bytes().to_vec())
+/// What `primary.json` itself says of the CA: none (an empty one is none too), or this one. The outer
+/// `None`: an earlier release wrote it, and `primary-ca.pem` decides.
+fn own_ca(setup: &Value) -> std::io::Result<Option<Option<Vec<u8>>>> {
+    match setup.get("ca_pem") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(pem)) => Ok(Some((!pem.is_empty()).then(|| pem.as_bytes().to_vec()))),
+        Some(_) => Err(std::io::Error::other("primary.json has no valid ca_pem")),
+    }
+}
+
+/// The setup that `read` gives (`primary.json`), and the CA that belongs to it. A pairing writes an
+/// earlier release's CA into `primary.json` before it replaces `primary-ca.pem` ([`write_primary`]):
+/// a setup that still is what it was after `ca` was read had that CA.
+fn setup_with_ca(
+    read: impl Fn() -> std::io::Result<Option<Value>>,
+    ca: impl Fn() -> std::io::Result<Option<Vec<u8>>>,
+) -> std::io::Result<Option<(Value, Option<Vec<u8>>)>> {
+    let mut setup = read()?;
+    loop {
+        let Some(value) = setup else { return Ok(None) };
+        if let Some(own) = own_ca(&value)? {
+            return Ok(Some((value, own)));
+        }
+        let beside = ca();
+        let now = read()?;
+        if now.as_ref() == Some(&value) {
+            return Ok(Some((value, beside?)));
+        }
+        setup = now;
+    }
+}
+
+/// `None` for a file that is not there.
+fn read_if_there(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn read_setup(dir: &Path) -> std::io::Result<Option<Value>> {
+    read_if_there(&dir.join("primary.json"))?.map(|bytes| serde_json::from_slice(&bytes).map_err(Into::into)).transpose()
 }
 
 impl BridgePrimary {
     pub(crate) fn read(dir: &Path) -> std::io::Result<Option<Self>> {
-        Ok(Self::read_with_ca(dir)?.map(|(primary, _)| primary))
+        read_setup(dir)?.map(|setup| Self::of(&setup)).transpose()
     }
 
-    /// The primary and the CA that the same file names for it, read at once.
-    fn read_with_ca(dir: &Path) -> std::io::Result<Option<(Self, Option<Vec<u8>>)>> {
-        let bytes = match std::fs::read(dir.join("primary.json")) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err),
-        };
-        let value: Value = serde_json::from_slice(&bytes)?;
-        let gate = value.get("gate").and_then(Value::as_str)
+    fn of(setup: &Value) -> std::io::Result<Self> {
+        let gate = setup.get("gate").and_then(Value::as_str)
             .ok_or_else(|| std::io::Error::other("primary.json has no gate"))?;
-        let primary = Self {
+        Ok(Self {
             gate: gate.trim_end_matches('/').to_string(),
-            node: value.get("node").and_then(Value::as_str).unwrap_or("this node").to_string(),
-            node_id: value.get("node_id").and_then(Value::as_str).map(str::to_string),
-        };
-        Ok(Some((primary, own_ca(&value))))
+            node: setup.get("node").and_then(Value::as_str).unwrap_or("this node").to_string(),
+            node_id: setup.get("node_id").and_then(Value::as_str).map(str::to_string),
+        })
     }
 }
 
@@ -512,34 +561,95 @@ pub struct Redeemed {
 /// Writes where the primary is, for the bridge: called by the pairing step. The bindings of another primary go:
 /// their keys are never sent to this one.
 ///
+/// All of it changes by the one rename of `primary.json`, which is the last step: a bridge that reads
+/// meanwhile, and one that is left with a pairing that failed, has the former setup whole.
+///
 /// # Errors
 /// The folder cannot be written.
 pub fn write_primary(dir: &Path, gate: &str, node: &str, authority: Option<Authority<'_>>) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let mut primary = json!({ "gate": gate, "node": node });
+    // One pairing at a time, and no binding is saved while they are set aside.
+    let _guard = crate::kakao::file_lock_in(dir, "bindings.lock")?;
+    let (file, ca_file) = (dir.join("primary.json"), dir.join("primary-ca.pem"));
     let id = authority.and_then(|authority| authority.node_id);
+    let pem = authority.map(|authority| String::from_utf8_lossy(authority.pem));
+    let mut primary = json!({ "gate": gate, "node": node, "ca_pem": pem });
     if let Some(id) = id {
         primary["node_id"] = id.into();
-    }
-    if let Some(Authority { pem, .. }) = authority {
-        let pem = String::from_utf8_lossy(pem);
-        // First, so that a failure leaves the former primary as it is. The address and its authority
-        // change together, by the one rename of `primary.json`.
-        write_private(&dir.join("primary-ca.pem"), &pem)?;
-        primary["ca_pem"] = pem.into();
     }
     let same = match (node_id(dir), id) {
         (Some(former), Some(id)) => former == id,
         // One of the two setups does not say whose it is: only the address can tell.
         _ => setup_field(dir, "gate").is_some_and(|former| former.trim_end_matches('/') == gate.trim_end_matches('/')),
     };
-    if !same && dir.join("primary.json").symlink_metadata().is_ok() {
-        match std::fs::remove_file(path(dir)) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
-            _ => {}
+    let other = !same && file.symlink_metadata().is_ok();
+    // What can fail comes first: the new setup is on the disk before anything of the former one changes.
+    let new = Prepared::new(&file, &primary.to_string())?;
+    let former_ca = match &pem {
+        Some(pem) => {
+            let former_ca = read_if_there(&ca_file)?;
+            keep_ca_with_setup(dir, former_ca.as_deref())?;
+            write_private(&ca_file, pem)?;
+            Some(former_ca)
+        }
+        None => None,
+    };
+    let aside = if other { set_aside(&path(dir)) } else { Ok(None) };
+    let done = aside.and_then(|aside| match new.put_in_place() {
+        Ok(()) => Ok(aside),
+        Err(err) => match aside.map(|aside| std::fs::rename(aside, path(dir))) {
+            Some(Err(lost)) => Err(std::io::Error::new(err.kind(), format!("{err}; the bindings stay in bindings.json.former: {lost}"))),
+            _ => Err(err),
+        },
+    });
+    match done {
+        Ok(aside) => {
+            if let Some(aside) = aside {
+                // Nothing reads it there; the next pairing takes it away if this does not.
+                let _ = std::fs::remove_file(aside);
+            }
+            Ok(())
+        }
+        Err(err) => {
+            // Only a bridge of an earlier release still reads this file: the former setup has its own.
+            let _ = match former_ca {
+                Some(Some(former)) => write_private(&ca_file, &String::from_utf8_lossy(&former)),
+                Some(None) => std::fs::remove_file(&ca_file),
+                None => Ok(()),
+            };
+            Err(err)
         }
     }
-    write_private(&dir.join("primary.json"), &primary.to_string())
+}
+
+/// Writes the CA of an earlier release's setup into its `primary.json`, which changes nothing that the
+/// setup says and lets `primary-ca.pem` go to another one.
+fn keep_ca_with_setup(dir: &Path, ca: Option<&[u8]>) -> std::io::Result<()> {
+    // A setup that nobody can read has no CA to keep.
+    let Ok(Some(mut setup)) = read_setup(dir) else { return Ok(()) };
+    if setup.get("ca_pem").is_some() {
+        return Ok(());
+    }
+    let Some(fields) = setup.as_object_mut() else { return Ok(()) };
+    fields.insert("ca_pem".into(), json!(ca.map(String::from_utf8_lossy)));
+    write_private(&dir.join("primary.json"), &setup.to_string())
+}
+
+/// Takes the bindings out of the bridge's sight without losing them; `None` without any.
+fn set_aside(bindings: &Path) -> std::io::Result<Option<PathBuf>> {
+    let aside = bindings.with_extension("json.former");
+    match bindings.symlink_metadata() {
+        Ok(there) if there.is_dir() => return Err(std::io::Error::other("bindings.json is a folder")),
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // Left by a pairing that was cut off; the keys in it are of no use to anybody.
+            crate::kakao::already_removed(std::fs::remove_file(aside))?;
+            return Ok(None);
+        }
+        Err(err) => return Err(err),
+    }
+    std::fs::rename(bindings, &aside)?;
+    Ok(Some(aside))
 }
 
 /// The node's service key: `RAGON_API_KEY`, else `~/.config/dreamference/service-key`.
@@ -600,8 +710,9 @@ impl Primary {
         if set_up_elsewhere(dir) {
             return None;
         }
-        let (BridgePrimary { gate, node, node_id }, ca_pem) = BridgePrimary::read_with_ca(dir).ok()??;
-        Some(Primary { gate, node, service_key, ca_pem: ca_pem.or_else(|| std::fs::read(dir.join("primary-ca.pem")).ok()), node_id })
+        let (setup, ca_pem) = setup_with_ca(|| read_setup(dir), || read_if_there(&dir.join("primary-ca.pem"))).ok()??;
+        let BridgePrimary { gate, node, node_id } = BridgePrimary::of(&setup).ok()?;
+        Some(Primary { gate, node, service_key, ca_pem, node_id })
     }
 
     /// The Kakao request path bounds every input before constructing a primary client.
@@ -609,19 +720,19 @@ impl Primary {
         if set_up_elsewhere(dir) {
             return None;
         }
-        let config: Value = serde_json::from_slice(&crate::hooks::read_file(&dir.join("primary.json"), MAX_REDEEM_REPLY, false)?).ok()?;
+        let setup = || {
+            let bytes = crate::hooks::read_file(&dir.join("primary.json"), MAX_REDEEM_REPLY, false);
+            bytes.map(|bytes| serde_json::from_slice(&bytes).map_err(Into::into)).transpose()
+        };
+        let (config, ca_pem) = setup_with_ca(setup, || match crate::hooks::read_regular(&dir.join("primary-ca.pem"), 256 * 1024, false) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }).ok()??;
         let key = std::env::var("RAGON_API_KEY").ok().or_else(|| {
             let bytes = crate::hooks::read_file(&home.join(".config/dreamference/service-key"), 4096, false)?;
             String::from_utf8(bytes).ok()
         })?;
-        let ca_pem = match own_ca(&config) {
-            Some(pem) => Some(pem),
-            None => match crate::hooks::read_regular(&dir.join("primary-ca.pem"), 256 * 1024, false) {
-                Ok(bytes) => Some(bytes),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-                Err(_) => return None,
-            },
-        };
         let key = key.trim();
         if key.is_empty() || key.len() > 4096 { return None; }
         Some(Primary {
