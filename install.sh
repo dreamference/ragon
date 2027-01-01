@@ -1833,6 +1833,7 @@ NVIDIA_UPGRADES=""   # NVIDIA's (DGX, CUDA, the driver, the kernels built for it
 FIRMWARE=""          # one "device: from -> to" per line
 INSTALL_UPDATES=0
 APT_CHECK_FAILED=0
+FW_CHECK_FAILED=0
 if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
     say "🔎 Checking for system updates (apt, firmware) ..."
     $SUDO apt-get -o DPkg::Lock::Timeout=300 -qq update > "$WORK/apt-update.log" 2>&1 \
@@ -1851,22 +1852,30 @@ if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
         $SUDO fwupdmgr refresh --force > /dev/null 2>&1 < /dev/null || true
         # fwupdmgr prints its JSON pretty, one key a line: a device's keys at depth 3, a release's
         # at 5. Exit 2 means nothing to update.
-        fwupdmgr get-updates --json --no-unreported-check < /dev/null 2>/dev/null > "$WORK/firmware.json" || true
-        FIRMWARE="$(awk '
-            function value(line) { sub(/^[^:]*: *"/, "", line); sub(/".*$/, "", line); return line }
-            /"Name" *:/ && depth == 3 { name = value($0); current = "" }
-            /"Version" *:/ && depth == 3 { current = value($0) }
-            /"Version" *:/ && depth == 5 && name != "" && !(name in seen) {
-                seen[name] = 1; print name ": " (current == "" ? "?" : current) " -> " value($0)
-            }
-            { line = $0; depth += gsub(/[{[]/, "", line) - gsub(/[]}]/, "", line) }
-        ' "$WORK/firmware.json")"
+        if fwupdmgr get-updates --json --no-unreported-check < /dev/null > "$WORK/firmware.json" 2> "$WORK/firmware-query.log"; then
+            FIRMWARE="$(awk '
+                function value(line) { sub(/^[^:]*: *"/, "", line); sub(/".*$/, "", line); return line }
+                /"Name" *:/ && depth == 3 { name = value($0); current = "" }
+                /"Version" *:/ && depth == 3 { current = value($0) }
+                /"Version" *:/ && depth == 5 && name != "" && !(name in seen) {
+                    seen[name] = 1; print name ": " (current == "" ? "?" : current) " -> " value($0)
+                }
+                { line = $0; depth += gsub(/[{[]/, "", line) - gsub(/[]}]/, "", line) }
+            ' "$WORK/firmware.json")"
+        elif [ "$?" -ne 2 ]; then
+            FW_CHECK_FAILED=1
+            say "⚠️  Could not determine firmware updates (fwupdmgr get-updates failed)."
+            cat "$WORK/firmware.json" "$WORK/firmware-query.log" >&2
+            step failed "firmware update check: run \`fwupdmgr get-updates\` for the diagnostic"
+        fi
     fi
     COUNT="$(printf '%s' "$UPGRADES" | wc -w | tr -d ' ')"
     FW_COUNT="$(printf '%s' "$FIRMWARE" | grep -c . || true)"
     if [ "$COUNT" -gt 0 ] || [ "$FW_COUNT" -gt 0 ]; then
         if [ "$APT_CHECK_FAILED" = 1 ]; then
             say "📦 System updates available: $FW_COUNT firmware update(s); package updates unknown."
+        elif [ "$FW_CHECK_FAILED" = 1 ]; then
+            say "📦 System updates available: $COUNT package(s); firmware updates unknown."
         else
             say "📦 System updates available: $COUNT package(s), $FW_COUNT firmware update(s)."
         fi
@@ -1880,7 +1889,7 @@ if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
             if [ -t 0 ]; then read -r answer || true; else read -r answer < /dev/tty || true; fi
             case "$answer" in y|Y|yes|Yes|YES) INSTALL_UPDATES=1 ;; esac
         fi
-    elif [ "$APT_CHECK_FAILED" = 0 ]; then
+    elif [ "$APT_CHECK_FAILED" = 0 ] && [ "$FW_CHECK_FAILED" = 0 ]; then
         say "✅ No system updates."
     fi
 fi

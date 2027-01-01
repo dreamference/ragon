@@ -2382,7 +2382,6 @@ def test_failed_apt_simulation_does_not_report_no_system_updates(tmp_path, relea
 
 
 @pytest.mark.parametrize("packages_available", [False, True])
-@pytest.mark.xfail(strict=True, reason="bug #7063: firmware query failure is ignored")
 def test_failed_firmware_query_is_reported_as_unknown(tmp_path, release_server, packages_available):
     diagnostic = "Failed to connect to the firmware service"
     (tmp_path / "firmware-query-error").write_text(diagnostic + "\n", encoding="utf-8")
