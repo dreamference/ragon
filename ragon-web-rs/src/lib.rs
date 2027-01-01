@@ -192,6 +192,25 @@ pub fn take_chars(text: &str, limit: usize) -> &str {
     }
 }
 
+/// Write CLI output, ending successfully if the downstream reader closes the pipe.
+pub fn with_stdout(
+    program: &str,
+    run: impl FnOnce(&mut std::io::StdoutLock<'_>) -> std::io::Result<std::process::ExitCode>,
+) -> std::process::ExitCode {
+    use std::io::{self, Write};
+    use std::process::ExitCode;
+
+    let mut out = io::stdout().lock();
+    match run(&mut out).and_then(|code| out.flush().map(|()| code)) {
+        Ok(code) => code,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{program}: could not write stdout: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,24 +421,5 @@ mod tests {
         let unusable = [("https_proxy", ""), ("ALL_PROXY", "socks5h://p:1080")];
         let error = proxy_for("https://a.com/x", env(&unusable)).err().unwrap();
         assert!(error.contains("ALL_PROXY"), "{error}");
-    }
-}
-
-/// Write CLI output, ending successfully if the downstream reader closes the pipe.
-pub fn with_stdout(
-    program: &str,
-    run: impl FnOnce(&mut std::io::StdoutLock<'_>) -> std::io::Result<std::process::ExitCode>,
-) -> std::process::ExitCode {
-    use std::io::{self, Write};
-    use std::process::ExitCode;
-
-    let mut out = io::stdout().lock();
-    match run(&mut out).and_then(|code| out.flush().map(|()| code)) {
-        Ok(code) => code,
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{program}: could not write stdout: {error}");
-            ExitCode::FAILURE
-        }
     }
 }
