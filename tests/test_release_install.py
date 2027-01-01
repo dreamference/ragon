@@ -51,6 +51,8 @@ from dreamference.vllm_server import (
 )
 from tests.conftest import UPDATE_CONTAINER_BINARIES
 
+# The full fixture includes shell startup, local downloads, and stand-in tools.
+INSTALL_FIXTURE_TIMEOUT = 240
 INSTALL_SH = Path(__file__).resolve().parent.parent / "install.sh"
 
 pytestmark = pytest.mark.skipif(
@@ -701,7 +703,7 @@ def run_install(
                 if piped
                 else {"stdin": subprocess.DEVNULL}
             ),
-            timeout=120,
+            timeout=INSTALL_FIXTURE_TIMEOUT,
             check=False,
             start_new_session=True,
         )
@@ -716,7 +718,9 @@ def run_install(
             *command,
         ]
         screen = "tee"  # Give the wrapper a controlling terminal before it redirects output.
-    result, printed = run_on_terminal(command, terminal_input, env=env, screen=screen)
+    result, printed = run_on_terminal(
+        command, terminal_input, env=env, limit=INSTALL_FIXTURE_TIMEOUT, screen=screen
+    )
     if output_file is not None:
         result.stdout = output_file.read_text(encoding="utf-8")
     if capture_terminal:

@@ -302,11 +302,6 @@ def dry_run(tmp_path, release_server, **env):
 
 
 @pytest.mark.parametrize("terminal_input", [None, "1\n"], ids=["pipe", "terminal"])
-@pytest.mark.xfail(
-    strict=True,
-    raises=(subprocess.TimeoutExpired, pytest.fail.Exception),
-    reason="bug #5208: the installer fixture can exhaust its watchdog during startup",
-)
 def test_mac_install_fixture_allows_slow_startup(
     tmp_path, release_server, charge_child_startup, terminal_input
 ):
