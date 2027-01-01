@@ -15,6 +15,7 @@ SMOKE = ROOT / "ragon-rs" / "browser" / "tests" / "real_chromium_smoke.rs"
 INSTALL = "Install Chromium for the release tests"
 CRATES = "Test every ragon-rs crate"
 PAGES = "Test the web pages in a real browser"
+SHIPPED_PAGES = "Test the web pages in a real browser (shipped TypeScript builders)"
 
 
 def _steps(job: str = "ragon-crates") -> list[dict[str, Any]]:
@@ -74,6 +75,19 @@ def test_the_page_tests_look_where_the_browser_was_installed() -> None:
         'PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"'
         in _steps("ragon")[_index(PAGES, "ragon")]["run"]
     )
+
+
+def test_every_page_test_step_builds_the_server_with_the_shipped_pages() -> None:
+    """Without the folder the test server holds no page: `bundled_chunk` then finds no file."""
+    page_tests = [
+        step
+        for step in _steps("ragon")
+        if "-p ragon-web-server" in step.get("run", "") and "--test browser_" in step["run"]
+    ]
+    dist = 'RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \\\n'
+    assert [step["name"] for step in page_tests] == [PAGES, SHIPPED_PAGES]
+    for step in page_tests:
+        assert dist in step["run"], step["name"]
 
 
 def test_the_browser_keeps_its_own_sandbox() -> None:

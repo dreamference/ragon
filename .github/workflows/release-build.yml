@@ -1606,6 +1606,7 @@ jobs:
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           RAGON_BROWSER_TESTS=1 RAGON_PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" RAGON_PYTHON="$(command -v python)" \
           RAGON_REPO_ROOT="$GITHUB_WORKSPACE" \
+          RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_real -- --test-threads=1
