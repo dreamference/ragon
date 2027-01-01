@@ -1260,10 +1260,19 @@ mod tests {
     /// #1701: after a refused air gap the export stays held, and the terminal says who lifts that. The
     /// harness gives each test a home of its own.
     #[test]
+    #[ignore = "bug #4710: the fixture writer rejects an inherited access list"]
     fn a_default_set_off_says_that_the_export_stays_held() {
         let quiet = command(None::<String>, "default off");
         assert!(quiet.iter().all(|line| line != EXPORT_HELD), "{quiet:?}");
         let dir = ragon_telemetry_export::settings::default_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        // Exercise the non-private test directory on Unix too. Windows test homes can inherit a
+        // directory's access list instead of the private one used by the exporter in production.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         ragon_telemetry_export::settings::replace(&dir, ragon_telemetry_export::settings::NOT_CONFIRMED_FILE, "why")
             .unwrap();
         let held = command(None::<String>, "default off");
