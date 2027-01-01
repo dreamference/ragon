@@ -34,6 +34,7 @@ pytestmark = needs_proc
 
 SWITCH = "[features] advisor_8bit_weights"
 DRAFTS = "[features] advisor_drafts"
+FIXTURE_SSH_PROBE_S = 10.0
 FOUR = [(False, False), (True, False), (False, True), (True, True)]  # drafts, 8-bit weights
 
 
@@ -49,9 +50,9 @@ def with_draft_layer(pair: list[AdvisorBox], **traits: object) -> None:
         box.write()
 
 
-def both_set_up(pair: list[AdvisorBox], drafts: bool, eight_bit: bool) -> None:
+def both_set_up(pair: list[AdvisorBox], drafts: bool, eight_bit: bool, **traits: object) -> None:
     """A pair that answers, with the same settings on both boxes."""
-    with_draft_layer(pair)
+    with_draft_layer(pair, **traits)
     for box in (pair[1], pair[0]):
         choose(box, drafts, eight_bit)
         box.setup()
@@ -127,7 +128,7 @@ def test_each_default_decides_its_own_switch_and_only_where_the_file_is_silent(
 
 @pytest.mark.parametrize(("drafts", "eight_bit"), FOUR)
 def test_each_of_the_four_combinations_answers(boxes, drafts: bool, eight_bit: bool) -> None:  # noqa: F811
-    both_set_up(boxes, drafts, eight_bit)
+    both_set_up(boxes, drafts, eight_bit, peer_probe_s=FIXTURE_SSH_PROBE_S)
     assert running(boxes[1])[1:] == expected(boxes[1], drafts, eight_bit)[1:]
     stage = expected(boxes[0], drafts, eight_bit)
     assert running(boxes[0]) == front_command(boxes[0], stage)
@@ -166,7 +167,7 @@ def test_a_pair_with_8bit_weights_on_one_half_only_does_not_answer_and_says_why(
     on: int,
     drafts: bool,
 ) -> None:
-    with_draft_layer(boxes)
+    with_draft_layer(boxes, peer_probe_s=FIXTURE_SSH_PROBE_S)
     for box in (boxes[1], boxes[0]):
         choose(box, drafts, box.half == on)
         assert set_up(box)[0] == 0
@@ -184,10 +185,9 @@ def test_a_pair_with_8bit_weights_on_one_half_only_does_not_answer_and_says_why(
     assert ask(boxes)[0] == 200
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5232: slow fixture SSH loses the stage record")
 @pytest.mark.parametrize("same_weights", [True, False])
 def test_slow_fixture_ssh_still_reports_the_pair_state(boxes, same_weights: bool) -> None:  # noqa: F811
-    with_draft_layer(boxes)
+    with_draft_layer(boxes, peer_probe_s=FIXTURE_SSH_PROBE_S)
     for box in (boxes[1], boxes[0]):
         choose(box, True, same_weights or box.half == 0)
         code, said = set_up(box)

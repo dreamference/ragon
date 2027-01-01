@@ -261,7 +261,18 @@ class AdvisorBox:
     def start(self, *argv: str) -> "subprocess.CompletedProcess[str]":
         """This file as a program on this box."""
         env = {**os.environ, "HOME": str(self.home), "PATH": str(self.home / "bin")}
-        env["PYTHONPATH"] = str(TESTS.parent)
+        pythonpath = [str(TESTS.parent)]
+        if self.half == 0 and "peer_probe_s" in self.traits:
+            # The detached HTTP front starts a fresh interpreter, so give it a fixture-local hook.
+            probe_s = float(str(self.traits["peer_probe_s"]))
+            (self.home / "sitecustomize.py").write_text(
+                "import sys\n"
+                'if sys.argv[0] == "-m":\n'
+                "    from dreamference.advisor import pair_readiness\n"
+                f"    pair_readiness.PEER_PROBE_S = {probe_s!r}\n"
+            )
+            pythonpath.insert(0, str(self.home))
+        env["PYTHONPATH"] = os.pathsep.join(pythonpath)
         return subprocess.run(
             [sys.executable, __file__, *argv],
             env=env, capture_output=True, text=True, timeout=120, check=False,
