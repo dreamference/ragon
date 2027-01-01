@@ -29,6 +29,11 @@ zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 zstd = "0.13"
 tempfile = "3.23.0"
 
+[dev-dependencies]
+# A company's certificate authority and a proxy that shows its certificates.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 libc = "0.2.182"
