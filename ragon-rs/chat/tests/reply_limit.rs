@@ -83,11 +83,34 @@ async fn a_wechat_reply_is_read_up_to_a_limit() {
 const BOT: &str = "@ragon:x";
 const OWNER: &str = "@owner:x";
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Pages {
+    /// All that was asked for at once.
+    #[default]
+    Whole,
+    /// First an empty page, then one event a page, with a token for more after the last one too.
+    Short,
+    /// As `Short`, but after message 2 the token leads back to the first page.
+    Circle,
+    /// The first page of the direct chat breaks off in the middle, with the status 200.
+    Cut,
+    /// Every page is empty and names a new token.
+    Endless,
+}
+
 /// A homeserver with a valid backlog after the sync `1`: whole it is larger than the bridge reads.
 #[derive(Clone, Default)]
 struct Backlog {
     /// Whether it is too large without the member state too.
     long: bool,
+    /// Whether it is too large with one event a room as well.
+    vast: bool,
+    /// Whether the invites alone are too large.
+    invited: bool,
+    /// Whether the first sync of one room breaks off, and that of another is refused.
+    rough: bool,
+    /// How the homeserver hands out a room's older events.
+    pages: Pages,
     /// Every request: its path and its query.
     asked: Arc<Mutex<Vec<(String, HashMap<String, String>)>>>,
 }
@@ -120,6 +143,9 @@ impl Backlog {
             _ => {}
         }
         let filter: Value = serde_json::from_str(&query["filter"]).unwrap();
+        if self.vast && let Some(answer) = self.vast_sync(&filter, query) {
+            return answer;
+        }
         let limit = filter["room"]["timeline"]["limit"].as_u64().unwrap() as usize;
         let members = filter["room"]["state"]["types"].as_array().unwrap().contains(&json!("m.room.member"));
         let mut joined = serde_json::Map::new();
@@ -131,7 +157,7 @@ impl Backlog {
             let limited = kept > 0 || room == "!crowd:x";
             joined.insert(room.into(), json!({ "state": { "events": state }, "timeline": { "events": all[kept..], "limited": limited, "prev_batch": format!("before-{kept}") } }));
         }
-        if members || (self.long && limit > 1) {
+        if members || self.vast || (self.long && limit > 1) {
             let name = "a".repeat(60 * 1024);
             let many: Vec<Value> = (0..1100).map(|n| json!({ "type": "m.room.member", "state_key": format!("@u{n}:x"), "sender": BOT, "content": { "membership": "join", "displayname": name } })).collect();
             joined.insert("!hall:x".into(), json!({ "state": { "events": many }, "timeline": { "events": [] } }));
@@ -139,9 +165,63 @@ impl Backlog {
         json!({ "next_batch": "2", "rooms": { "join": joined } })
     }
 
+    /// The sync of a vast backlog when it is asked for without any events, or for one room.
+    fn vast_sync(&self, filter: &Value, query: &HashMap<String, String>) -> Option<Value> {
+        let Some(rooms) = filter["room"]["rooms"].as_array() else {
+            let bare = ["timeline", "state"].iter().all(|part| filter["room"][part]["types"] == json!([]));
+            let name = "a".repeat(if self.invited { 65 * MIB } else { 1 });
+            let invite = json!([{ "type": "m.room.member", "state_key": BOT, "sender": OWNER, "content": { "membership": "invite", "displayname": name } }]);
+            // A room without new events may be left out here, or named without them.
+            return bare.then(|| json!({ "next_batch": "2", "rooms": { "join": { "!dm:x": {} }, "invite": { "!new:x": { "invite_state": { "events": invite } } } } }));
+        };
+        let Some(room) = rooms.first().and_then(Value::as_str) else { return Some(json!({ "next_batch": "2" })) };
+        assert_eq!(query.get("full_state").map(String::as_str), Some("true"), "a quiet room is answered at once");
+        let mut events = backlog(room);
+        if room == "!dm:x" {
+            // It came after the sync `2`, which the next sync starts from: that one brings it again.
+            events.push(said(5, OWNER));
+        }
+        let state = if room == "!secret:x" { json!([{ "type": "m.room.encryption", "state_key": "", "sender": OWNER }]) } else { json!([]) };
+        Some(json!({ "next_batch": "2b", "rooms": { "join": { room: { "state": { "events": state }, "timeline": { "events": events, "limited": room == "!crowd:x" } } } } }))
+    }
+
+    /// One page of `room`'s older events, as [`Pages`] says. A string is a body sent as it is.
+    fn page(&self, room: &str, query: &HashMap<String, String>) -> Value {
+        let from = &query["from"];
+        if self.pages == Pages::Endless {
+            let asked = self.asked("/messages").len();
+            return json!({ "start": from, "chunk": [], "end": format!("empty-{asked}") });
+        }
+        if self.pages == Pages::Cut && room == "!dm:x" && self.asked("!dm:x/messages").len() == 1 {
+            return json!("{ \"chunk\": [{ \"type\": \"m.room.mess");
+        }
+        let short = matches!(self.pages, Pages::Short | Pages::Circle);
+        if let Some(before) = from.strip_prefix("before-").filter(|_| short) {
+            return json!({ "start": from, "chunk": [], "end": format!("more-{before}") });
+        }
+        let before: usize = from.rsplit('-').next().unwrap().parse().unwrap();
+        let limit = if short { 1 } else { query["limit"].parse().unwrap() };
+        let chunk: Vec<Value> = backlog(room)[..before].iter().rev().take(limit).cloned().collect();
+        let mut page = json!({ "start": from, "chunk": chunk });
+        if short && before > 0 {
+            let back = self.pages == Pages::Circle && before == 2;
+            page["end"] = json!(if back { "before-3".to_string() } else { format!("more-{}", before - 1) });
+        }
+        page
+    }
+
     fn answer(&self, path: &str, query: &HashMap<String, String>) -> (StatusCode, Value) {
         let room = path.split('/').find(|part| part.starts_with('!')).unwrap_or_default();
         if path.ends_with("/sync") {
+            if self.rough {
+                let only = |room: &str| self.asked("/sync").iter().filter(|query| query["filter"].contains(room)).count() == 1 && query["filter"].contains(room);
+                if only("!dm:x") {
+                    return (StatusCode::OK, json!("{ \"next_ba"));
+                }
+                if only("!gone:x") {
+                    return (StatusCode::UNAUTHORIZED, json!({ "errcode": "M_UNKNOWN_TOKEN", "error": "signing in again" }));
+                }
+            }
             return (StatusCode::OK, self.sync(query));
         }
         if path.ends_with("/messages") {
@@ -149,13 +229,14 @@ impl Backlog {
                 return (StatusCode::FORBIDDEN, json!({ "errcode": "M_FORBIDDEN", "error": "not yours" }));
             }
             // The first question meets a server error that passes.
-            if self.asked("/messages").len() == 1 {
+            if self.pages != Pages::Cut && self.asked("/messages").len() == 1 {
                 return (StatusCode::SERVICE_UNAVAILABLE, json!({ "errcode": "M_UNKNOWN" }));
             }
             assert_eq!((query["dir"].as_str(), query["to"].as_str()), ("b", "1"), "only what came after the last sync");
-            let before: usize = query["from"].strip_prefix("before-").unwrap().parse().unwrap();
-            let chunk: Vec<Value> = backlog(room)[..before].iter().rev().take(query["limit"].parse().unwrap()).cloned().collect();
-            return (StatusCode::OK, json!({ "start": query["from"], "chunk": chunk }));
+            return (StatusCode::OK, self.page(room, query));
+        }
+        if path.ends_with("/joined_rooms") {
+            return (StatusCode::OK, json!({ "joined_rooms": ["!dm:x", "!secret:x", "!crowd:x", "!gone:x", "!quiet:x"] }));
         }
         if path.ends_with("/state") {
             let people = [BOT, OWNER, "@eve:x"];
@@ -183,7 +264,7 @@ impl Backlog {
                 if query.get("since").is_some_and(|since| since == "3") {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                (status, axum::Json(answer))
+                (status, answer.as_str().map_or_else(|| answer.to_string(), str::to_string))
             }
         });
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -239,8 +320,7 @@ async fn a_matrix_backlog_larger_than_the_limit_is_read_room_by_room() {
     let stand = Backlog { long: true, ..Backlog::default() };
     let (mut read, left) = stand.run(Some("1")).await;
     assert_eq!(read.pop().as_deref(), Some("matrix:!dm:x message 5"), "the sync after it is read too");
-    read.sort();
-    // Each once; the room whose older events the homeserver refuses holds up nothing.
+    // Each once and in order; the room whose older events the homeserver refuses holds up nothing.
     let parts = ["!dm:x message 1", "!dm:x message 2", "!dm:x message 3", "!dm:x message 4", "!gone:x message 42"];
     assert_eq!(read, parts.map(|line| format!("matrix:{line}")));
     assert_eq!(left, not_private());
@@ -255,4 +335,74 @@ async fn a_first_matrix_sync_larger_than_the_limit_answers_nothing_old() {
         assert_eq!(left, BTreeSet::from(["!secret:x".to_string()]));
         assert!(stand.asked("/messages").is_empty());
     }
+}
+
+/// The messages of the direct chat among `read`, in the order the bridge took them.
+fn direct(read: &[String]) -> Vec<&str> {
+    read.iter().filter_map(|line| line.strip_prefix("matrix:!dm:x message ")).collect()
+}
+
+#[tokio::test]
+async fn a_matrix_backlog_in_short_pages_is_read_to_its_end_and_in_order() {
+    let stand = Backlog { long: true, pages: Pages::Short, ..Backlog::default() };
+    let (read, left) = stand.run(Some("1")).await;
+    assert_eq!(direct(&read), ["1", "2", "3", "4", "5"]);
+    assert_eq!(left, not_private());
+    let since: Vec<String> = stand.asked("/sync").iter().map(|query| query["since"].clone()).collect();
+    assert_eq!(since[..5], ["1", "1", "1", "2", "3"], "the cursor moves once, past the whole batch");
+}
+
+#[tokio::test]
+async fn matrix_pages_that_lead_nowhere_end_the_backlog() {
+    let stand = Backlog { long: true, pages: Pages::Circle, ..Backlog::default() };
+    let (read, _) = stand.run(Some("1")).await;
+    assert_eq!(direct(&read), ["2", "3", "4", "5"], "no message is taken twice");
+    let stand = Backlog { long: true, pages: Pages::Endless, ..Backlog::default() };
+    let (read, _) = stand.run(Some("1")).await;
+    assert_eq!(direct(&read), ["4", "5"]);
+    let asked = stand.asked("/messages").len();
+    assert!((10..=200).contains(&asked), "{asked} requests");
+}
+
+#[tokio::test]
+async fn a_matrix_page_that_breaks_off_is_asked_for_again() {
+    let stand = Backlog { long: true, pages: Pages::Cut, ..Backlog::default() };
+    let (read, _) = stand.run(Some("1")).await;
+    assert_eq!(direct(&read), ["1", "2", "3", "4", "5"]);
+}
+
+#[tokio::test]
+async fn a_matrix_batch_too_large_with_one_event_a_room_is_taken_one_room_at_a_time() {
+    for invited in [false, true] {
+        let stand = Backlog { vast: true, invited, ..Backlog::default() };
+        let (read, left) = stand.run(Some("1")).await;
+        // Message 5 is in the room's own sync and in the next one.
+        assert_eq!(direct(&read), ["1", "2", "3", "4", "5"]);
+        let gone: Vec<&String> = read.iter().filter(|line| line.contains("!gone:x")).collect();
+        assert_eq!(gone, ["matrix:!gone:x message 41", "matrix:!gone:x message 42"]);
+        assert_eq!(left, not_private());
+        // Invites that are themselves too large are left where they are.
+        assert_eq!(stand.asked("/join/!new:x").len(), usize::from(!invited));
+    }
+}
+
+#[tokio::test]
+async fn a_first_matrix_sync_too_large_with_one_event_a_room_answers_nothing_old() {
+    let stand = Backlog { vast: true, ..Backlog::default() };
+    let (read, left) = stand.run(None).await;
+    // Message 5 came while the first sync was taken: it is answered, by the sync after it.
+    assert_eq!(direct(&read), ["5"]);
+    assert_eq!(read.len(), 1);
+    assert_eq!(left, BTreeSet::from(["!secret:x".to_string()]));
+}
+
+#[tokio::test]
+async fn a_matrix_batch_taken_one_room_at_a_time_survives_a_break() {
+    let stand = Backlog { vast: true, rough: true, ..Backlog::default() };
+    let (mut read, left) = stand.run(Some("1")).await;
+    // The refused room is read with the next try, which takes nothing twice.
+    read.sort();
+    let all = ["!dm:x message 1", "!dm:x message 2", "!dm:x message 3", "!dm:x message 4", "!dm:x message 5", "!gone:x message 41", "!gone:x message 42"];
+    assert_eq!(read, all.map(|line| format!("matrix:{line}")));
+    assert_eq!(left, not_private());
 }
