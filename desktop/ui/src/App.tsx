@@ -2046,7 +2046,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
     if (browserUse) await readBrowserStatus();
     await bridge.worktrees.bind(created.root, started.thread.id).catch(notice);
-    setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: cwd, location: "worktree", snapshot: null });
+    // Group Windows spellings that differ only in separators, while keeping the folder the user picked if Git resolved a different path.
+    const sourceCwd = cwd.replaceAll("/", "\\") === created.sourceCwd ? created.sourceCwd : cwd;
+    setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd, location: "worktree", snapshot: null });
     if (showOpened(started.thread, front)) setDrawer(false);
     const environment = newEnvs.find((entry) => entry.file === choice.environment) ?? null;
     if (environment?.setup.trim()) {

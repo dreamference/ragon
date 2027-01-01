@@ -289,7 +289,7 @@ describe("the folder a new chat sends the app server (#4393)", { timeout: 60_000
 });
 
 describe("a chat started from a Windows link (#2944)", { timeout: 60_000 }, () => {
-  it.fails("groups a Worktree chat from a forward-slash link with its Local chats (bug #2944)", async () => {
+  it("groups a Worktree chat from a forward-slash link with its Local chats (bug #2944)", async () => {
     const linked = "D:/p/app";
     const source = "D:\\p\\app";
     const checkout = "D:\\w\\1a2b\\app";
