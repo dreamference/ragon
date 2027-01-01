@@ -4043,7 +4043,7 @@ fn unreadable_documents_drop_stale_text_and_retry() {
 
     std::fs::write(&report, b"now contains a NUL\0 byte and cannot be indexed").unwrap();
     let permissions = std::fs::metadata(&other).unwrap().permissions();
-    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o0)).unwrap();
     assert!(
         std::fs::File::open(&other).is_err(),
         "run as an unprivileged user"
@@ -4326,7 +4326,7 @@ fn inaccessible_folder_and_root_keep_ids_until_recovery() {
     let (id, chunks) = row();
     assert!(chunks > 0);
     let permissions = folder.metadata().unwrap().permissions();
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o0)).unwrap();
     assert!(std::fs::read_dir(&folder).is_err());
     run();
     std::fs::set_permissions(&folder, permissions).unwrap();
@@ -4532,7 +4532,7 @@ fn rebuild_skips_an_unreadable_subfolder_but_refuses_an_unreadable_root() {
     std::fs::create_dir(&folder).unwrap();
     let rebuild_with_unreadable = |path: &Path| {
         let saved = path.metadata().unwrap().permissions();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o0)).unwrap();
         let unreadable = std::fs::read_dir(path).is_err();
         let result = index::run(&env, &docs, Some("documents"), true);
         std::fs::set_permissions(path, saved).unwrap();
