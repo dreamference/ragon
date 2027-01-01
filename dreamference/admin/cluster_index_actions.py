@@ -823,7 +823,7 @@ class AdminClusterIndexActions:
         for section, definitions in SECTIONS.items():
             by_name = {field.name: field for field in definitions}
             fields = AdminSettings.get(section, path).get("fields", [])
-            out[section] = {
+            values = {
                 f["name"]: (
                     f["value"]
                     if AdminSettings.why_not(by_name[f["name"]], f["value"]) is None
@@ -831,6 +831,8 @@ class AdminClusterIndexActions:
                 )
                 for f in fields
             }
+            # A setting that is not set and has no default stays out: the import would refuse it.
+            out[section] = {name: value for name, value in values.items() if value is not None}
         return out
 
     @classmethod
