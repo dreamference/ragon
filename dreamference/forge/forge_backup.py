@@ -516,7 +516,9 @@ class ForgeBackup:
             staged = Path(temporary) / source.name
             shutil.copytree(source, staged)
             staged.chmod(0o700)
+            cls._flush_tree(staged)
             staged.rename(folder / source.name)
+            cls._flush(folder)
         cls.keep(folder)
 
     @classmethod
@@ -700,13 +702,16 @@ class ForgeBackup:
         try:
             with tarfile.open(fileobj=stream, mode="r|") as archive:
                 archive.extractall(staging, filter="data")
-            if not (staging / name / "manifest.json").is_file():
+            staged = staging / name
+            if not (staged / MANIFEST).is_file():
                 print("refused: the stream held no backup set", flush=True)
                 return 2
+            cls._flush_tree(staged)
             target = root / name
             if target.exists():
                 shutil.rmtree(target)
-            Path(staging / name).replace(target)
+            staged.replace(target)
+            cls._flush(root)
         except (tarfile.TarError, OSError) as error:
             print(f"refused: {error}", flush=True)
             return 2

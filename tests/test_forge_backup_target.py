@@ -400,7 +400,6 @@ def test_a_low_disk_never_takes_the_newest_backup_apart(monkeypatch, started_nam
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows cannot flush a file opened for reading")
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6761: publish before flushing")
 @pytest.mark.parametrize("destination", ["folder", "node"])
 def test_a_published_set_is_flushed_before_retention(tmp_path, monkeypatch, destination):
     source = tmp_path / NAME
@@ -421,12 +420,11 @@ def test_a_published_set_is_flushed_before_retention(tmp_path, monkeypatch, dest
 
     def flush(path):
         actual_flush(path)
-        staged = path
-        while staged != root and staged.name != NAME:
-            staged = staged.parent
-        if staged != root and staged != target:
-            staged_flushes.add(path.relative_to(staged).as_posix())
-        if path == root and target.is_dir():
+        relative = path.relative_to(root)
+        if relative.parts[1:2] == (NAME,):
+            staged_flushes.add(Path(*relative.parts[2:]).as_posix())
+        if path == root:
+            assert target.is_dir()
             order.append("published directory flushed")
 
     def watch_publish(rename):

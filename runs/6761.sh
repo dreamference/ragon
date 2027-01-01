@@ -8,8 +8,9 @@ if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, toml, rich, argon2, crypto
 fi
 export PYTHONDONTWRITEBYTECODE=1
 cd "$RUN_REPO"
-run_pytest 6 \
+run_pytest 8 \
     tests/test_forge_backup.py::test_a_set_with_a_damaged_forgejo_db_does_not_restore \
     tests/test_forge_backup.py::test_a_set_with_a_sound_forgejo_db_restores_it_and_leaves_the_set_alone \
-    tests/test_forge_backup.py::test_a_set_is_on_the_disk_before_its_manifest_makes_it_whole
+    tests/test_forge_backup.py::test_a_set_is_on_the_disk_before_its_manifest_makes_it_whole \
+    tests/test_forge_backup_target.py::test_a_published_set_is_flushed_before_retention
 finish_run
