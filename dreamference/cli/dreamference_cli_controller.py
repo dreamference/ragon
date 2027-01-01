@@ -4384,10 +4384,14 @@ class DreamferenceCLIController:
         from dreamference.night_shift.night_shift_host import NightShiftHost
 
         try:
-            response = session.get(f"{vllm_host}/v1/models", headers=headers, timeout=5)
+            # Not followed when it moves: requests can hand the node's key on to another port.
+            response = session.get(
+                f"{vllm_host}/v1/models", headers=headers, timeout=5, allow_redirects=False
+            )
             if response.status_code in (401, 403):
                 raise ValueError("wants a key for its model list")
-            response.raise_for_status()
+            if response.status_code != _HTTP_OK:
+                raise ValueError("does not answer with a model list")
             listing = response.json()
         except requests.exceptions.RequestException as error:
             raise ValueError("does not answer with a model list") from error
