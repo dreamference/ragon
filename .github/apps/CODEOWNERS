@@ -3748,3 +3748,11 @@
 /runs/4950.sh                                      @dreamference/quality
 /tests/test_run_script_4950.py                   @dreamference/quality
 /runs/4925.sh @dreamference/release
+/dreamference/chat/embedding/unread_body.py           @dreamference/nodes
+/dreamference/chat/node_state_folder.py               @dreamference/web
+/ragon-rs/supervisor/src/node_state_folder.rs         @dreamference/nodes
+/ragon-rs/update-rollback/tests/administrator/mod.rs  @dreamference/release
+/ragon-rs/update-rollback/tests/resume_hold.rs        @dreamference/release
+/tests/test_node_state_folder.py                      @dreamference/quality
+/tests/test_run_script_4925_drill.py                  @dreamference/quality
+/tests/test_sidecar_refused_uploads.py                @dreamference/quality
