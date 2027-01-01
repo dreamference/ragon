@@ -1317,6 +1317,7 @@ mod radix_plus_tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "bug #4709: the missing program fixture has no drive")]
     fn control_sidecar_refuses_other_actions_and_reports_a_missing_program() {
         let err = control_sidecar(Path::new("/nonexistent/ragon"), None, "restart", "x").unwrap_err();
         assert!(err.contains("invalid sidecar action"), "{err}");
