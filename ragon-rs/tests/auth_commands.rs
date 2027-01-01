@@ -840,6 +840,47 @@ async fn pair_telegram_on_unwritable_supervised_node_dir_does_not_silently_drop_
     assert!(out.contains("supervised Telegram bridge"), "{out}");
 }
 
+/// The Matrix bridge a node supervises reads the primary from its own folder (`bridge-matrix`), not
+/// from the user's. A node where Matrix was never set up gets no such folder.
+#[test]
+#[ignore = "bug #6939"]
+async fn pair_matrix_gives_the_supervised_bridge_its_primary() {
+    let (stub, base) = (stub(&[]), tempdir("pair-matrix-node"));
+    let (home, node) = (base.join("client"), base.join("node"));
+    let bridge = node.join("bridge-matrix");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&node).unwrap();
+    unsafe { std::env::set_var("RAGON_NODE_DIR", &node) };
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let (code, out) = pair_in(&["matrix"], &stub, &home, &base, "").await;
+    assert_eq!(code, 0, "{out}");
+    assert!(!bridge.exists(), "a folder was made for a bridge that is not set up");
+
+    std::fs::create_dir(&bridge).unwrap();
+    let (code, out) = pair_in(&["matrix"], &stub, &home, &base, "").await;
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Pairing code for matrix: ABC234"), "{out}");
+    let primary = ragon_chat::bindings::Primary::load(&bridge, &base).expect("the supervised bridge knows no primary");
+    assert_eq!((primary.gate, primary.node), (stub.gate.clone(), "box".to_string()));
+}
+
+#[test]
+#[ignore = "bug #6939"]
+async fn pair_matrix_prints_no_code_the_supervised_bridge_cannot_redeem() {
+    let (stub, base) = (stub(&[]), tempdir("pair-matrix-unwritable"));
+    let (home, node) = (base.join("client"), base.join("node"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&node).unwrap();
+    // A regular file where the bridge's folder belongs: not writable on any platform.
+    std::fs::write(node.join("bridge-matrix"), "").unwrap();
+    unsafe { std::env::set_var("RAGON_NODE_DIR", &node) };
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let (code, out) = pair_in(&["matrix"], &stub, &home, &base, "").await;
+    assert_eq!(code, 1, "an unusable Matrix pairing must fail: {out}");
+    assert!(!out.contains("Pairing code for matrix:"), "an unusable code was printed");
+    assert!(out.contains("supervised Matrix bridge"), "{out}");
+}
+
 /// `ragon pair telegram` on a supervised node (RAGON_NODE_DIR) and without one: the node's key
 /// places count for the bridge it supervises, the user's key is the one in the OS profile, and a
 /// key beside CODEX_HOME (its parent's) is never taken for either.
