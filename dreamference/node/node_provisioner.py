@@ -888,13 +888,16 @@ class NodeProvisioner:
                 return self._fail(
                     host,
                     "stop secondary Signal bridges",
-                    f"the node did not confirm that they are off; run `{again}` there",
+                    f"the node did not confirm that they are off and keep the notice; run `{again}` there",
                     again,
                 )
             self._done(host, "disabled Signal on the secondary; its linked devices were kept")
         if answer.returncode != 0:
             return self._fail(
-                host, "check secondary phone bridges", "a phone bridge may still be on", ""
+                host,
+                "check secondary phone bridges",
+                "a phone bridge may still be on, or its notice was not kept",
+                "",
             )
         return True
 
