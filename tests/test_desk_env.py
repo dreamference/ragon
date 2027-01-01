@@ -672,16 +672,24 @@ def test_pdf_fallback_defaults_to_inherited_media_box(desk, sample_pdf, command)
 
 
 @pytest.mark.parametrize(
-    "command",
+    ("command", "platform"),
     [
-        ("python3", "-m", "pip"),
-        ("python", "-mpip"),
-        ("python3", "-IW", "ignore", "-Xdev", "-uBm", "pip"),
-        ("python", "--memory-cap", "512M", "--check-hash-based-pycs", "never", "-m", "pip"),
-        ("python", "-m", "pip.__main__"),
+        (("python3", "-m", "pip"), None),
+        (("python", "-mpip"), None),
+        (("python3", "-IW", "ignore", "-Xdev", "-uBm", "pip"), None),
+        (("python", "--memory-cap", "512M", "--check-hash-based-pycs", "never", "-m", "pip"), None),
+        (("python", "-m", "pip.__main__"), None),
+        pytest.param(
+            ("python", "--memory-cap", "512M", "--check-hash-based-pycs", "never", "-m", "pip"),
+            "darwin",
+            marks=pytest.mark.xfail(strict=True, reason="bug #6956: macOS prepends the cap warning", raises=AssertionError),
+            id="macos-capped",
+        ),
     ],
 )
-def test_python_module_pip_uses_offline_metadata_check(desk, command):
+def test_python_module_pip_uses_offline_metadata_check(desk, command, platform):
+    if platform:
+        desk.env["DESK_TEST_PLATFORM"] = platform
     desk.env["DESK_TEST_NO_RAW_PIP"] = "1"
     result = desk.run(*command, "install", "example-package")
     assert result.returncode == 0, result.stderr
