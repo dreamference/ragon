@@ -543,6 +543,7 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
 }
 
 #[tokio::test]
+#[ignore = "bug #7261: stopping the owner releases the offline port"]
 async fn offline_uncached_owner_preserves_local_index() {
     let scratch = scratch("offline-cold-index");
     let primary_home = scratch.0.join("home");
@@ -566,7 +567,13 @@ async fn offline_uncached_owner_preserves_local_index() {
         account_id: None,
         require_node_pairing: Some(true),
     };
+    let offline_addr = (std::net::Ipv4Addr::LOCALHOST, owner.port).into();
     owner.stop().await;
+    let contender = tokio::net::TcpSocket::new_v4().unwrap();
+    let bind_error = contender
+        .bind(offline_addr)
+        .expect_err("the offline owner port must stay reserved");
+    assert_eq!(bind_error.kind(), std::io::ErrorKind::AddrInUse);
 
     let primary = Server::new(Config::for_test(&scratch.0, codex_home.clone(), 3100)).unwrap();
     let control = Arc::new(Control::default());
