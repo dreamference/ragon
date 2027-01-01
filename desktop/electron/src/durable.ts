@@ -46,7 +46,14 @@ function unlessUnsupported(error: unknown): void {
 
 /** Puts the names in `folder` on the disk. */
 export function syncFolderSync(folder: string): void {
-  const descriptor = fs.openSync(folder, folderAccess());
+  syncOpenedSync(fs.openSync(folder, folderAccess()));
+}
+
+export async function syncFolder(folder: string): Promise<void> {
+  await syncOpened(await fs.promises.open(folder, folderAccess()));
+}
+
+function syncOpenedSync(descriptor: number): void {
   try {
     fs.fsyncSync(descriptor);
   } catch (error) {
@@ -56,8 +63,7 @@ export function syncFolderSync(folder: string): void {
   }
 }
 
-export async function syncFolder(folder: string): Promise<void> {
-  const handle = await fs.promises.open(folder, folderAccess());
+async function syncOpened(handle: fs.promises.FileHandle): Promise<void> {
   try {
     await handle.sync();
   } catch (error) {
@@ -81,7 +87,8 @@ function above(folder: string, home: string | null): { inHome: boolean; holders:
 /**
  * Puts the names that lead to `folder` on the disk, whoever made them: another app, or an earlier run
  * that was killed or failed before it could, leaves no sign of it. Ends below a folder this user may
- * not write to, as no app of the user's made a name there. Windows tells that only when the folder is opened.
+ * not write to, as no app of the user's made a name there. Windows tells that only when the folder is
+ * opened; once it is open, a failure to sync it is an error there too.
  */
 export function syncAboveSync(folder: string): void {
   let home: string | null = null;
@@ -98,12 +105,14 @@ export function syncAboveSync(folder: string): void {
       if (refused(error)) return;
       throw error;
     }
+    let descriptor: number;
     try {
-      syncFolderSync(holder);
+      descriptor = fs.openSync(holder, folderAccess());
     } catch (error) {
       if (process.platform === "win32" && !inHome && refused(error)) return;
       throw error;
     }
+    syncOpenedSync(descriptor);
   }
 }
 
@@ -117,12 +126,14 @@ export async function syncAbove(folder: string): Promise<void> {
       if (refused(error)) return;
       throw error;
     }
+    let handle: fs.promises.FileHandle;
     try {
-      await syncFolder(holder);
+      handle = await fs.promises.open(holder, folderAccess());
     } catch (error) {
       if (process.platform === "win32" && !inHome && refused(error)) return;
       throw error;
     }
+    await syncOpened(handle);
   }
 }
 

@@ -8,11 +8,18 @@ import { expect, vi } from "vitest";
 
 const real = (file: fs.PathLike) => path.join(fs.realpathSync(path.dirname(String(file))), path.basename(String(file)));
 
-/** For a test that says it is on Windows: folders are opened for writing there, which only Windows can do. */
+/**
+ * For a test that is about to say it is on another system: folders are still opened as this one can
+ * sync them, on Windows for writing and elsewhere for reading. Files are opened as asked.
+ */
 export function openFoldersAsHere(): void {
-  if (process.platform === "win32") return;
-  const open = fs.openSync.bind(fs);
-  vi.spyOn(fs, "openSync").mockImplementation((...args) => args[1] === "r+" ? open(args[0], "r") : open(...args));
+  const here = process.platform === "win32" ? "r+" : "r";
+  const access = (at: fs.PathLike, flags: string | number | undefined) =>
+    (flags === "r" || flags === "r+") && fs.statSync(at, { throwIfNoEntry: false })?.isDirectory() ? here : flags;
+  const openSync = fs.openSync.bind(fs);
+  const open = fs.promises.open.bind(fs.promises);
+  vi.spyOn(fs, "openSync").mockImplementation((at, flags, mode) => openSync(at, access(at, flags)!, mode));
+  vi.spyOn(fs.promises, "open").mockImplementation((at, flags, mode) => open(at, access(at, flags), mode));
 }
 
 /** Watches from now until `vi.restoreAllMocks`. */

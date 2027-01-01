@@ -437,7 +437,7 @@ describe("desktop automations bridge", () => {
     const DAILY = { kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
     const on = async <T>(run: () => Promise<T>): Promise<T> => {
       const real = Object.getOwnPropertyDescriptor(process, "platform")!;
-      if (platform === "win32") openFoldersAsHere();
+      openFoldersAsHere();
       Object.defineProperty(process, "platform", { ...real, value: platform });
       try {
         return await run();
