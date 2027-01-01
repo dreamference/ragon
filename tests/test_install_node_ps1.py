@@ -100,7 +100,6 @@ def test_the_ps_state_table_is_the_rust_one() -> None:
     assert ps_rows == rust_rows
 
 
-@pytest.mark.xfail(strict=True, reason="bug #2949: desktop locality text misstates Windows node-id access")
 @pytest.mark.parametrize(
     ("path", "end", "expected"),
     [

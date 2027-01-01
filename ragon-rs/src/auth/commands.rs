@@ -294,9 +294,9 @@ fn system() -> (&'static str, PathBuf) {
 #[cfg(test)]
 pub(crate) static TEST_SYSTEM: std::sync::Mutex<Option<(&'static str, PathBuf)>> = std::sync::Mutex::new(None);
 
-/// The id of this machine's node, from where every account may read it: on Linux the file that Avahi
-/// advertises the node from, on a Mac the daemon's own id file. `None` when the node left none there
-/// (a Linux node that is not advertised), and on Windows, where [`own_node_id`] is every account's.
+/// The id of this machine's node from its public Linux Avahi service file or macOS daemon id file.
+/// Returns `None` when no public id is available. Windows has no public fallback, so
+/// only accounts permitted by the node-id ACL can read it via [`own_node_id`].
 fn public_node_id() -> Option<String> {
     let (os, root) = system();
     let read = |path: &str| std::fs::read_to_string(root.join(path.trim_start_matches('/'))).ok();
