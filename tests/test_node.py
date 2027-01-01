@@ -3087,7 +3087,6 @@ def test_a_jobs_environment_is_built_once_per_lock_file_content_and_bound_read_o
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6288: setup outputs in the worktree are lost on reuse")
 def test_setup_output_in_the_worktree_is_there_for_the_second_job(job_node):
     from dreamference.node import NodeJob
 

@@ -733,7 +733,7 @@ class NodeJob:
             network = record["airgapped"] != AIRGAP_ON
             command, test = cls._commands(record)
             with Path(log).open("ab") as sink:
-                env_dir, problem = cls._environment(record, tree, network, sink)
+                env_dir, problem = cls._environment(record, tree, admin, network, sink)
                 if problem:
                     record["note"] = problem
                     return 1
@@ -859,7 +859,8 @@ class NodeJob:
             str: The name of the environment folder: the repository, then a digest of the setup
             command and the content of every lock file at the worktree's top.
         """
-        digest = hashlib.sha256(setup.encode())
+        # Old entries were cached without checking for worktree output.
+        digest = hashlib.sha256(b"worktree-check\0" + setup.encode())
         for name in LOCK_FILES:
             path = tree / name
             if path.is_file():
@@ -898,7 +899,7 @@ class NodeJob:
 
     @classmethod
     def _environment(
-        cls, record: dict[str, Any], tree: Path, network: bool, sink: BinaryIO
+        cls, record: dict[str, Any], tree: Path, admin: Path, network: bool, sink: BinaryIO
     ) -> tuple[Path | None, str | None]:
         """Builds the job's environment, or finds it built.
 
@@ -938,6 +939,28 @@ class NodeJob:
                     return (
                         None,
                         f"the environment's setup command failed (exit {code}); its output is in the log",
+                    )
+                # Inspect the fresh checkout through its original Git metadata, including
+                # ignored dependency folders such as node_modules.
+                status = cls._git(
+                    [
+                        "--git-dir",
+                        str(admin),
+                        "--work-tree",
+                        str(tree),
+                        "-c",
+                        "core.fsmonitor=false",
+                        "status",
+                        "--porcelain",
+                        "--ignored",
+                    ]
+                )
+                if status.returncode or status.stdout:
+                    shutil.rmtree(env_dir, ignore_errors=True)
+                    return None, (
+                        "could not check the worktree after environment setup"
+                        if status.returncode
+                        else "the environment's setup command changed the worktree; build into $RAGON_ENV"
                     )
                 cls._mark_complete(env_dir / ".complete", setup)
                 sink.write(b"--- setup done\n")
