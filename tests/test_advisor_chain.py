@@ -564,9 +564,12 @@ def test_a_dgx_spark_with_no_advisor_knows_nothing_of_three_macs(
     assert said.startswith("Advisor: not set up.") and "Macs" not in said
     assert AdvisorCommand.run(["setup"], env=env) == 2
     assert capsys.readouterr().out.strip() == USAGE
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as ended:
         DreamferenceCLIController.run_cli(["--config", str(config), "advisor", "setup", "--help"])
-    assert "--machines" not in capsys.readouterr().out
+    assert ended.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--half" in help_text and "--peer" in help_text
+    assert "--machines" not in help_text
 
 
 @pytest.mark.parametrize(
