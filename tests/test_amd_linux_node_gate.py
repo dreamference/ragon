@@ -523,8 +523,7 @@ def test_full_live_gate_passes_on_valid_strix_halo_node(tmp_path: Path, stand_in
     assert "sparse_head=ok" in rows["G1"][1]
     assert "live_auth_chat=ok" in rows["G3"][1]
     assert "test-gate-token" not in text
-    # G2 browses the type node_service_file.py advertises (_ragon-node._tcp), not a bare _ragon._tcp.
-    assert "AVAHI -rtkp _ragon-node._tcp" in (tmp_path / "ran").read_text(encoding="utf-8")
+    assert "AVAHI " not in (tmp_path / "ran").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -634,7 +633,6 @@ def test_hardware_kfd_carveout_stuck_vram_and_sparse_head_failures(
     assert "missing-sparse-head" in rows_ns["G1"][1]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5281: the Avahi file passes G2")
 def test_g2_requires_client_discovery_evidence(tmp_path: Path, stand_in: str) -> None:
     fs_root = _write_fake_strix_fs(tmp_path / "fs")
     evidence = _write_full_evidence(tmp_path / "evidence")
@@ -657,6 +655,48 @@ def test_g2_requires_client_discovery_evidence(tmp_path: Path, stand_in: str) ->
     )
     assert rows["G2"][0] == "fail", rows["G2"]
     assert code == 1
+
+
+def test_g2_accepts_the_client_probe_record(tmp_path: Path, stand_in: str) -> None:
+    fs_root = _write_fake_strix_fs(tmp_path / "fs")
+    evidence = _write_full_evidence(tmp_path / "evidence")
+    browse = tmp_path / "client-browse"
+    node = f"{tmp_path.name}.local"
+    browse.write_text(
+        f"""#!/bin/sh
+[ "$*" = "-rtplk _ragon-node._tcp" ] || exit 2
+echo '=;iface;IPv4;Strix;_ragon-node._tcp;local;{node};address;3100;"platform=strix-halo-linux"'
+""",
+        encoding="utf-8",
+    )
+    browse.chmod(0o755)
+    env = {**os.environ, "AVAHI_BROWSE": str(browse), "NODE_GATE_G2_HOST": node}
+    recorder = REAL_GATE.parent / "node_gate_evidence.sh"
+    subprocess.run(
+        ["bash", str(recorder), "record", str(evidence), "G2"],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    code, rows, _, _ = _run_gate(
+        tmp_path,
+        "--stage",
+        "short",
+        "--engine-url",
+        stand_in,
+        "--evidence",
+        str(evidence),
+        "--candidate",
+        CANDIDATE,
+        env_overrides={
+            "AMD_LINUX_FS": str(fs_root),
+            "AVAHI_BROWSE": str(tmp_path / "missing-browse"),
+        },
+    )
+    assert rows["G2"][0] == "pass", rows["G2"]
+    assert code == 0
 
 
 def test_avahi_egress_and_candidate_mismatch_failures(tmp_path: Path, stand_in: str) -> None:
@@ -915,13 +955,13 @@ def test_a_row_without_a_probe_script_cannot_be_recorded(tmp_path: Path) -> None
     recorder = REAL_GATE.parent / "node_gate_evidence.sh"
     env = {**os.environ, "NODE_GATE_RUN_ID": "r", "NODE_GATE_CANDIDATE": "c"}
     done = subprocess.run(
-        ["bash", str(recorder), "record", str(tmp_path), "G2"],
+        ["bash", str(recorder), "record", str(tmp_path), "G1"],
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert done.returncode == 2 and "no probe for G2" in done.stderr
+    assert done.returncode == 2 and "no probe for G1" in done.stderr
 
 
 def test_the_g12_probe_is_the_live_sidecar_suite_and_fails_unarmed(tmp_path: Path) -> None:

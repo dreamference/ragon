@@ -8,7 +8,10 @@
 # client Ask/Work, C1 SWE-bench slice 1, C2 perplexity, C3 decode/acceptance, C4 120K needle,
 # C5 tool-call schema parse rate & structured-output server tests) read `<evidence dir>/G<n>.env`
 # KEY=VALUE files; live checks probe sysfs, KFD, kernel floor, carve-out & stuck GPU memory,
-# container health, sparse drafter head, Avahi TXT, API smoke, and the egress audit hook.
+# container health, sparse drafter head, API smoke, and the egress audit hook.
+# For G2, record from a separate LAN client with NODE_GATE_G2_HOST set to the node's
+# mDNS hostname and run `scripts/node_gate_evidence.sh record DIR G2`. Copy G2.env
+# and G2.out to the node's evidence directory with the same run ID and candidate.
 # An evidence file counts only with run provenance (probe_cmd, probe_exit=0, probe_at, probe_digest):
 # record it with `scripts/node_gate_evidence.sh record DIR G<n> -- COMMAND...`; a hand-typed one fails.
 #
@@ -70,7 +73,6 @@ CURL="${CURL:-curl}"
 DOCKER="${DOCKER:-docker}"
 UNAME="${UNAME:-uname}"
 ID_CMD="${ID_CMD:-id}"
-AVAHI_BROWSE="${AVAHI_BROWSE:-avahi-browse}"
 ENGINE_PID_CMD="${ENGINE_PID_CMD:-pgrep -x ragon-serve}"
 ENGINE_CONTAINER="${ENGINE_CONTAINER:-dreamference-vllm-8000}"
 AMD_LINUX_FS="${AMD_LINUX_FS:-}"
@@ -407,33 +409,17 @@ check_G1() {
 }
 
 check_G2() {
-  # Avahi mDNS service advertisement & platform=strix-halo-linux TXT record.
-  local fs="$AMD_LINUX_FS"
-  local svc_file="${AVAHI_SERVICE_FILE:-$fs/etc/avahi/services/ragon-node.service}"
-  run_cmd G2 "$AVAHI_BROWSE" -rtkp _ragon-node._tcp
-  if [ -n "$evidence_dir" ] && [ -f "$evidence_dir/G2.env" ]; then
-    local bad="" good="" txt
-    expect G2 mdns_discovered eq 1
-    txt="$(ev G2 txt_platform)"
-    if [ "$txt" = "strix-halo-linux" ]; then
-      good="$good txt_platform=$txt"
-    else
-      bad="$bad txt_platform=${txt:-missing}!=strix-halo-linux"
-    fi
-    conclude G2
-    return
-  fi
-  if [ "$dry_run" -eq 1 ]; then
-    record G2 dry "would verify _ragon-node._tcp mDNS and platform=strix-halo-linux TXT ($svc_file or G2.env)"
-    return
-  fi
-  if [ -f "$svc_file" ] && grep -q "platform=strix-halo-linux" "$svc_file"; then
-    record G2 pass "Avahi service file advertises platform=strix-halo-linux"
-  elif "$AVAHI_BROWSE" -rtkp _ragon-node._tcp 2>/dev/null | grep -q "platform=strix-halo-linux"; then
-    record G2 pass "avahi-browse resolved _ragon-node._tcp with platform=strix-halo-linux"
+  # Only the LAN client's resolved service and platform TXT count as discovery.
+  need_evidence G2 || return
+  local bad="" good="" txt
+  expect G2 mdns_discovered eq 1
+  txt="$(ev G2 txt_platform)"
+  if [ "$txt" = "strix-halo-linux" ]; then
+    good="$good txt_platform=$txt"
   else
-    record G2 fail "platform=strix-halo-linux TXT not found in $svc_file or avahi-browse"
+    bad="$bad txt_platform=${txt:-missing}!=strix-halo-linux"
   fi
+  conclude G2
 }
 
 check_G3() {

@@ -71,6 +71,7 @@ node_gate_prepare() {
     [ -x "$probe" ] || continue
     name="$(basename "$probe" .sh)"
     case "$platform:$name" in
+      amd:G2) continue ;; # The LAN client records this row.
       *:G12|mac:G15|mac:G16|mac:G19|mac:G20) row="$name" ;;
       mac:G[0-9]*-mac) row="${name%-mac}" ;;
       amd:G[0-9]*) case "$name" in *-*) continue ;; esac; row="$name" ;;

@@ -98,6 +98,7 @@
 /runs/4452.sh @dreamference/quality
 /runs/3784.sh @dreamference/quality
 /runs/6521.sh @dreamference/agent
+/runs/5281.sh @dreamference/nodes
 /runs/5493.sh @dreamference/agent
 /runs/6029.sh                                   @dreamference/release
 /runs/6966.sh @dreamference/release
@@ -1195,6 +1196,7 @@
 /scripts/mac_node_gate.sh                       @dreamference/nodes
 /scripts/mac_node_gate_client.sh                @dreamference/nodes
 /scripts/mac_update_tests.sh                    @dreamference/nodes
+/scripts/node_gate_probes/G2.sh                 @dreamference/nodes
 /scripts/node_gate_evidence.sh                  @dreamference/nodes
 /tests/test_mac_node_gate.py                    @dreamference/nodes
 /tests/node_gate_provenance.py                 @dreamference/nodes
