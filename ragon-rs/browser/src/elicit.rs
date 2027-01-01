@@ -531,6 +531,13 @@ impl ApprovalPrompt {
     }
 }
 
+/// A terminal shows one question at a time, so a question about the user's own form waits behind Done.
+const HANDOFF_DONE_HINT: &str = ". Before a form is sent, Ragon asks you about it. \
+    If the page keeps waiting and you see no such question, answer Done: it comes next.";
+
+/// How often an open question lets its caller serve the browser.
+const SERVE_EVERY: Duration = Duration::from_millis(50);
+
 /// Sign-in / manual-submission hand-off steps (§6.3).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HandoffStep {
@@ -580,8 +587,12 @@ impl HandoffStep {
     pub fn request_params(self, origin: &str, reason: &str) -> Option<Value> {
         let canonical = canonical_origin(origin)?;
         let reason = sanitize_text(reason, MAX_PROMPT_VALUE_CHARS);
+        let hint = match self {
+            Self::Go => "",
+            Self::Done => HANDOFF_DONE_HINT,
+        };
         Some(json!({
-            "message": format!("The agent asks you to sign in to {canonical}: {reason}"),
+            "message": format!("The agent asks you to sign in to {canonical}: {reason}{hint}"),
             "requestedSchema": self.schema(),
         }))
     }
@@ -1183,7 +1194,7 @@ impl Elicitor {
                 return Outcome::Approved(grant);
             }
         }
-        let raw = match self.exchange(call, prompt.request_params(), &mut send) {
+        let raw = match self.exchange(call, prompt.request_params(), &mut send, None) {
             Ok(response) => response,
             Err(reason) => return Outcome::Denied(reason),
         };
@@ -1211,6 +1222,7 @@ impl Elicitor {
     }
 
     /// Elicit one hand-off step (`Go`, then `Done` or `Cancel`, §6.3) with fail-closed semantics.
+    /// `serve` runs again and again while the question is open; it may ask questions of its own.
     pub fn elicit_handoff(
         &self,
         call: &CallGuard,
@@ -1218,6 +1230,7 @@ impl Elicitor {
         reason: &str,
         step: HandoffStep,
         mut send: impl FnMut(&Value) -> io::Result<()>,
+        serve: Option<&mut dyn FnMut()>,
     ) -> HandoffOutcome {
         if let Some(log) = &self.unattended {
             log.approval("hand-off", origin);
@@ -1235,7 +1248,7 @@ impl Elicitor {
         let Some(params) = step.request_params(origin, reason) else {
             return HandoffOutcome::Cancelled(DenyReason::PolicyDenied);
         };
-        let raw = match self.exchange(call, params, &mut send) {
+        let raw = match self.exchange(call, params, &mut send, serve) {
             Ok(response) => response,
             Err(deny) => return HandoffOutcome::Cancelled(deny),
         };
@@ -1253,6 +1266,7 @@ impl Elicitor {
         call: &CallGuard,
         params: Value,
         send: &mut impl FnMut(&Value) -> io::Result<()>,
+        mut serve: Option<&mut dyn FnMut()>,
     ) -> Result<Value, DenyReason> {
         if self.timeout.is_zero() {
             return Err(DenyReason::TimedOut);
@@ -1353,8 +1367,17 @@ impl Elicitor {
                             state.pending.remove(&id);
                             break Err((DenyReason::TimedOut, true));
                         };
-                        let (next_state, _) = self.inner.1.wait_timeout(state, remaining).unwrap();
+                        let wait = if serve.is_some() { remaining.min(SERVE_EVERY) } else { remaining };
+                        let (next_state, waited) = self.inner.1.wait_timeout(state, wait).unwrap();
                         state = next_state;
+                        if waited.timed_out()
+                            && let Some(serve) = serve.as_mut()
+                        {
+                            // Unlocked: what it serves may ask a question and wait for the answer.
+                            drop(state);
+                            serve();
+                            state = self.inner.0.lock().unwrap();
+                        }
                     }
                 }
             }
@@ -1997,9 +2020,10 @@ mod tests {
                 .request_params("https://login.example", "enter password\nin window")
                 .unwrap();
             assert!(params.get("_meta").is_none());
+            let hint = if step == HandoffStep::Done { HANDOFF_DONE_HINT } else { "" };
             assert_eq!(
                 params["message"],
-                "The agent asks you to sign in to https://login.example: enter password in window"
+                format!("The agent asks you to sign in to https://login.example: enter password in window{hint}")
             );
             let decision = &params["requestedSchema"]["properties"]["decision"];
             assert_eq!(decision["default"], "cancel");

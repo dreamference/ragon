@@ -248,9 +248,11 @@ impl MutationGate {
         if let Some(handle) = carry {
             crate::carry::ask(&handle, validated.as_str(), call)?;
         }
-        let repeat: Option<ApprovalLifetime> = category
-            .repeatable()
-            .then_some(tiers.access_approval_lifetime);
+        // A hand-off's form is asked about each time: the prompt cannot show its fields, and an
+        // approval the agent holds for its own submits says nothing about it.
+        let repeat: Option<ApprovalLifetime> = (category.repeatable()
+            && !matches!(action, PlannedAction::Handoff))
+        .then_some(tiers.access_approval_lifetime);
         // `always` is never offered: the floor of every gated category is `ask` (§7.4).
         let choices = ChoiceSet::new(repeat, false);
         let key = repeat.and_then(|_| {
@@ -336,6 +338,19 @@ impl ActionGate for MutationGate {
             .unwrap()
             .arm_request_window(session_id)
             .map_err(|err| ToolOutput::error(format!("could not pause requests: {err}")))
+    }
+
+    fn handoff_started(&self, session: &Mutex<BrowserSession>, page_url: &str) {
+        self.window.lock().unwrap().ticket = None;
+        let carry = {
+            let session = session.lock().unwrap();
+            session.carry_handle().filter(|_| session.browser_user_rules_enabled())
+        };
+        *self.current.lock().unwrap() = Some(CurrentAction {
+            action: PlannedAction::Handoff,
+            page_url: page_url.to_owned(),
+            carry,
+        });
     }
 
     fn after_action<W: Write>(

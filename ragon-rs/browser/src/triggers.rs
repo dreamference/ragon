@@ -461,6 +461,7 @@ pub fn tool_name(action: &PlannedAction) -> &'static str {
         PlannedAction::FillForm { .. } => "browser_fill_form",
         PlannedAction::Select { .. } => "browser_select",
         PlannedAction::Press { .. } => "browser_press",
+        PlannedAction::Handoff => "browser_handoff",
     }
 }
 

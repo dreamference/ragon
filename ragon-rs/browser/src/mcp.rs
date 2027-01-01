@@ -179,14 +179,30 @@ impl<'a, W: Write> Call<'a, W> {
     }
 
     pub fn elicit_handoff(&self, origin: &str, reason: &str, step: HandoffStep) -> HandoffOutcome {
+        self.elicit_handoff_serving(origin, reason, step, None)
+    }
+
+    /// [`Self::elicit_handoff`], with `serve` run again and again until the user answers.
+    pub fn elicit_handoff_serving(
+        &self,
+        origin: &str,
+        reason: &str,
+        step: HandoffStep,
+        serve: Option<&mut dyn FnMut()>,
+    ) -> HandoffOutcome {
         if self.remote.is_some() {
             // A sign-in hand-off has no client prompt on the reverse channel yet: refuse.
             return HandoffOutcome::Cancelled(crate::elicit::DenyReason::PolicyDenied);
         }
         self.elicitor
-            .elicit_handoff(self.guard, origin, reason, step, |msg| {
-                self.writer.write_message(msg)
-            })
+            .elicit_handoff(
+                self.guard,
+                origin,
+                reason,
+                step,
+                |msg| self.writer.write_message(msg),
+                serve,
+            )
     }
 }
 

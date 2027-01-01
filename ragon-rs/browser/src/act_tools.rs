@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::rc::Rc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use url::Url;
 
 /// Tool refusal when typing into or selecting a password, OTP, or payment-card field (§6.1).
@@ -36,6 +37,10 @@ pub const SUGGESTION_KEY_REFUSAL: &str =
 /// Tool refusal when `browser_handoff` is called on a headless / no-display session (§6.3).
 pub const NO_DISPLAY_HANDOFF_REFUSAL: &str =
     "sign-in needs a display; this session continues signed out";
+
+/// Tool refusal when another acting tool has not returned yet.
+const HANDOFF_BUSY_REFUSAL: &str =
+    "another browser action is still running; call browser_handoff again when it has ended";
 
 /// Tool refusal when `browser_press` cannot tell what Enter would reach: nothing on the page
 /// reports the focus, or it is outside the verified top-level document.
@@ -127,6 +132,8 @@ pub enum PlannedAction {
         key: String,
         focused: Option<ActionTarget>,
     },
+    /// The user has the tab; the requests it sends are the user's own steps.
+    Handoff,
 }
 
 /// Seam for `BU17` / `BU18` / `BU21` (`P2.3`–`P2.4`, `P2.8` submit, purchase, send, delete,
@@ -151,6 +158,12 @@ pub trait ActionGate: Send + Sync {
     ) -> Result<(), ToolOutput> {
         let _ = (call, request);
         Err(ToolOutput::error(NEEDS_APPROVAL_MESSAGE))
+    }
+
+    /// The user takes over the tab on `page_url` (§6.3): until [`Self::action_finished`],
+    /// [`Self::decide_request`] answers for the unsafe page loads the user starts.
+    fn handoff_started(&self, session: &Mutex<BrowserSession>, page_url: &str) {
+        let _ = (session, page_url);
     }
 
     /// Called when an acting tool is done with `session_id`, on every path including errors,
@@ -219,6 +232,24 @@ impl ActionGate for AllowActionGate {
 pub struct ActDispatcher<A: ActionGate = AllowActionGate> {
     action_gate: A,
     display_probe: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Acting tools running now; calls may overlap.
+    acting: AtomicUsize,
+}
+
+/// Counts one acting tool from before its first question until it returns by any path.
+struct Acting<'a>(&'a AtomicUsize);
+
+impl<'a> Acting<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for Acting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Default for ActDispatcher<AllowActionGate> {
@@ -238,6 +269,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         Self {
             action_gate,
             display_probe: Box::new(|| default_clean_mode() == Mode::Headed),
+            acting: AtomicUsize::new(0),
         }
     }
 
@@ -248,6 +280,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         Self {
             action_gate,
             display_probe: Box::new(display_probe),
+            acting: AtomicUsize::new(0),
         }
     }
 
@@ -263,6 +296,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> Option<ToolOutput> {
+        let _acting = is_act_tool(name).then(|| Acting::new(&self.acting));
         match name {
             "browser_click" => Some(self.handle_click(read_dispatcher, arguments, call)),
             "browser_type" => Some(self.handle_type(read_dispatcher, arguments, call)),
@@ -940,10 +974,14 @@ impl<A: ActionGate> ActDispatcher<A> {
             return ToolOutput::error(NO_DISPLAY_HANDOFF_REFUSAL);
         }
 
-        let (pre_url, origin) = {
+        let (session_id, pre_url, origin) = {
             let session = read_dispatcher.session().lock().unwrap();
             let pre_url = match session.active_url() {
                 Ok(u) => u.to_owned(),
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let session_id = match session.active_session_id() {
+                Ok(id) => id.to_owned(),
                 Err(err) => return ToolOutput::error(err.to_string()),
             };
             let validated = match validate_navigation_url(&pre_url) {
@@ -953,9 +991,16 @@ impl<A: ActionGate> ActDispatcher<A> {
             let Some(origin) = validated.policy_origin() else {
                 return ToolOutput::error("browser_handoff requires an open http or https page");
             };
-            (pre_url, origin.to_owned())
+            (session_id, pre_url, origin.to_owned())
         };
 
+        // A request of an action that still runs must never count as a step of the user.
+        let busy = || {
+            (self.acting.load(Ordering::SeqCst) > 1).then(|| ToolOutput::error(HANDOFF_BUSY_REFUSAL))
+        };
+        if let Some(refused) = busy() {
+            return refused;
+        }
         match call.elicit_handoff(&origin, reason, HandoffStep::Go) {
             HandoffOutcome::Proceed => {}
             HandoffOutcome::Cancelled(deny_reason) => {
@@ -966,9 +1011,19 @@ impl<A: ActionGate> ActDispatcher<A> {
             return err;
         }
 
+        if let Some(refused) = busy() {
+            return refused;
+        }
+        let _scope = ActionScope::new(&self.action_gate, read_dispatcher.session(), &session_id);
+        self.action_gate.handoff_started(read_dispatcher.session(), &pre_url);
+        // One that started just now may have been overwritten in the gate. A later one is not.
+        if let Some(refused) = busy() {
+            return refused;
+        }
         // Bring the agent's tab forward in the visible window while the user signs in or submits.
         {
             let mut session = read_dispatcher.session().lock().unwrap();
+            session.begin_user_control();
             if let Ok(target_id) = session.active_target_id().map(str::to_owned) {
                 let _ = session.send_command(
                     "Target.activateTarget",
@@ -978,16 +1033,29 @@ impl<A: ActionGate> ActDispatcher<A> {
             }
         }
 
-        match call.elicit_handoff(&origin, reason, HandoffStep::Done) {
-            HandoffOutcome::Proceed => {}
+        let mut permitted = Some(origin.clone());
+        let mut serve = || {
+            read_dispatcher.session().lock().unwrap().serve_user_control(
+                read_dispatcher.gate(),
+                call,
+                &mut permitted,
+                &mut |request| self.action_gate.decide_request(call, request),
+            );
+        };
+        let done =
+            call.elicit_handoff_serving(&origin, reason, HandoffStep::Done, Some(&mut serve));
+        let refused = match done {
+            HandoffOutcome::Proceed => self.check_active(call).err(),
             HandoffOutcome::Cancelled(deny_reason) => {
-                return ToolOutput::denied(Outcome::Denied(deny_reason));
+                Some(ToolOutput::denied(Outcome::Denied(deny_reason)))
             }
-        }
-        if let Err(err) = self.check_active(call) {
-            return err;
+        };
+        if let Some(refused) = refused {
+            read_dispatcher.session().lock().unwrap().finish_request_window();
+            return refused;
         }
 
+        // A form sent just before Done is still held and asked about here.
         self.finish_with_snapshot(read_dispatcher, &pre_url, true, call)
     }
 
@@ -6355,7 +6423,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "bug #6137: the user's link did not load while the hand-off waited")]
     fn a_link_the_user_follows_during_a_handoff_loads_before_done() {
         let (mut handoff, done) = Handoff::start("GET", "http://127.0.0.1:8080/dashboard");
         assert!(
@@ -6370,7 +6437,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "bug #6137: the user's form was not asked about while the hand-off waited")]
     fn a_form_the_user_sends_during_a_handoff_is_asked_about_and_sent_before_done() {
         let (mut handoff, done) = Handoff::start("POST", "http://127.0.0.1:8080/session");
         let question = handoff.read();
@@ -6389,6 +6455,75 @@ pub(crate) mod tests {
         assert_eq!(result["isError"], false, "{result}");
         assert!(result["content"][0]["text"].as_str().unwrap().contains("Welcome back"), "{result}");
         assert!(calls(&recorded, "Fetch.failRequest").is_empty());
+    }
+
+    /// The terminal shows one question at a time: Done is answered before the one about the form.
+    #[test]
+    fn a_form_approved_after_done_is_still_sent() {
+        let (mut handoff, done) = Handoff::start("POST", "http://127.0.0.1:8080/session");
+        let question = handoff.read();
+        handoff.answer(&done, "done");
+        handoff.answer(&question, "once");
+        let (result, recorded) = handoff.finish();
+        assert_eq!(result["isError"], false, "{result}");
+        assert!(result["content"][0]["text"].as_str().unwrap().contains("Welcome back"), "{result}");
+        assert!(calls(&recorded, "Fetch.failRequest").is_empty());
+    }
+
+    #[test]
+    fn a_form_the_user_refuses_during_a_handoff_is_not_sent() {
+        let (mut handoff, done) = Handoff::start("POST", "http://127.0.0.1:8080/session");
+        let question = handoff.read();
+        // An approval for the agent's own submits is neither offered nor used here.
+        assert_eq!(
+            question["params"]["requestedSchema"]["properties"]["decision"]["enum"],
+            json!(["deny", "once"])
+        );
+        handoff.answer(&question, "deny");
+        assert!(handoff.told("Fetch.failRequest"), "the refused form was left waiting");
+        handoff.answer(&done, "done");
+        let (result, recorded) = handoff.finish();
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("Please sign in"), "{result}");
+        assert!(calls(&recorded, "Fetch.continueRequest").is_empty());
+    }
+
+    /// Calls may overlap: a request the agent's click started must not pass as the user's.
+    #[test]
+    fn a_handoff_is_refused_while_another_action_runs() {
+        let (rd, ad, _state, recorded, dir, channel, turn) = mutation_fixture();
+        let save = ref_of(&rd, &ad, &channel, "button \"Save\"");
+        let click = json!({"element": "Save", "ref": save});
+        let mut handoff = Handoff::serve(rd, recorded, dir, channel, turn);
+
+        // The click waits for its approval when the hand-off is called: no Go question.
+        handoff.call(11, "browser_click", click.clone());
+        let submit = handoff.read();
+        assert_eq!(submit["method"], "elicitation/create", "{submit}");
+        handoff.call(12, "browser_handoff", json!({"reason": "sign in"}));
+        let refused = handoff.read();
+        assert_eq!(refused["id"], 12, "{refused}");
+        assert!(error_text(&refused).contains("another browser action"), "{refused}");
+        handoff.answer(&submit, "deny");
+        assert_eq!(handoff.read()["id"], 11);
+
+        // The click starts while the Go question is open.
+        handoff.call(13, "browser_handoff", json!({"reason": "sign in"}));
+        let go = handoff.read();
+        handoff.call(14, "browser_click", click);
+        let submit = handoff.read();
+        handoff.answer(&go, "go");
+        let refused = handoff.read();
+        assert_eq!(refused["id"], 13, "{refused}");
+        assert!(error_text(&refused).contains("another browser action"), "{refused}");
+        handoff.answer(&submit, "deny");
+        assert_eq!(handoff.read()["id"], 14);
+
+        // With nothing else running it is asked again.
+        handoff.call(10, "browser_handoff", json!({"reason": "sign in"}));
+        let go = handoff.read();
+        handoff.answer(&go, "cancel");
+        handoff.finish();
     }
 
     #[test]

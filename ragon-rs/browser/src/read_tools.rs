@@ -638,6 +638,9 @@ pub struct BrowserSession {
     command_timeout: Duration,
     /// Session of the open action window, if any (`BU17`, §7.1).
     window: Option<String>,
+    /// The user has the tabs (a hand-off, §6.3): their unsafe page loads wait for the gates as in
+    /// an action window, while the page's own background requests stay untouched.
+    user_control: bool,
     /// Set while held requests are being resolved, so they are not held again.
     resolving: bool,
     /// Requests held paused inside the action window until the gates answer.
@@ -742,6 +745,7 @@ impl BrowserSession {
             snapshots: Snapshots::default(),
             command_timeout: COMMAND_TIMEOUT,
             window: None,
+            user_control: false,
             held: Vec::new(),
             resolving: false,
             approved_downloads: Vec::new(),
@@ -850,6 +854,7 @@ impl BrowserSession {
             snapshots: Snapshots::default(),
             command_timeout: COMMAND_TIMEOUT,
             window: None,
+            user_control: false,
             held: Vec::new(),
             resolving: false,
             approved_downloads: Vec::new(),
@@ -1524,7 +1529,7 @@ impl BrowserSession {
             return fail();
         }
         let unsafe_request = crate::triggers::is_mutating(method, raw_url);
-        if windowed && !self.resolving && (intercept.is_none() || unsafe_request) {
+        if (windowed || self.user_control) && !self.resolving && (intercept.is_none() || unsafe_request) {
             if self.hold_request(event, resource_type, false) {
                 return None;
             }
@@ -1687,7 +1692,7 @@ impl BrowserSession {
             ));
             return Some(refuse);
         }
-        let windowed = self.window.is_some();
+        let windowed = self.window.is_some() || self.user_control;
         if windowed && !self.resolving && intercept.is_none() {
             // Held with the action's other requests; the gate answers while the call settles.
             if self.hold_request(event, "Document", true) {
@@ -1800,14 +1805,55 @@ impl BrowserSession {
         Ok(())
     }
 
+    /// The user takes over the tabs until [`Self::finish_request_window`]. Interception stays on.
+    pub fn begin_user_control(&mut self) {
+        self.user_control = true;
+    }
+
+    /// Answer what the browser paused since the last call while the user has the tabs: a page load
+    /// goes through `gate`'s origin policy, an unsafe one through `mutation` first. `permitted` is
+    /// the origin the user's last permitted page load went to.
+    pub fn serve_user_control<G: NavigationGate, W: Write>(
+        &mut self,
+        gate: &G,
+        call: &Call<'_, W>,
+        permitted: &mut Option<String>,
+        mutation: &mut dyn FnMut(&HeldRequest) -> Result<(), ToolOutput>,
+    ) {
+        let mut intercept = NavigationIntercept {
+            gate,
+            call,
+            // The user may go on in a pop-up, as single sign-on does.
+            navigating_session_id: None,
+            current_permitted_origin: permitted.take(),
+            initial_file_url: None,
+            main_frame_denied: None,
+            embedded_asked: false,
+        };
+        let mut denied = None;
+        self.drain_pending_events_inner(&mut Some(&mut intercept));
+        self.resolve_held(&mut intercept, mutation, &mut denied);
+        *permitted = intercept.current_permitted_origin.take();
+        if let Some(refused) = denied.or(intercept.main_frame_denied.take()) {
+            self.note(format!(
+                "a page the user opened during the hand-off was not loaded: {}",
+                refused.text
+            ));
+        }
+    }
+
     /// Close the action window: every request still held is refused (fail closed) and the
     /// interception returns to documents only. Safe to call when no window is open.
     pub fn finish_request_window(&mut self) {
-        if self.window.take().is_none() {
+        let windowed = self.window.take().is_some();
+        if !std::mem::take(&mut self.user_control) && !windowed {
             return;
         }
         for held in std::mem::take(&mut self.held) {
             self.reply_paused(&held.session_id, &held.request_id, false);
+        }
+        if !windowed {
+            return;
         }
         // Every owned tab, not only the opener: a pop-up adopted inside the window widened too.
         let sessions: Vec<String> = self.tabs.iter().map(|t| t.session_id.clone()).collect();
