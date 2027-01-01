@@ -16,6 +16,15 @@ cargo test -j "${CARGO_BUILD_JOBS:-4}" --manifest-path "$manifest" \
     --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" --test phone_push -- "$test" --exact \
     2>&1 | tee "$RUN_EVIDENCE/$test.log"
 expect_cargo_pass "$RUN_EVIDENCE/$test.log" "$test"
+test=refused_pushes_report_content_free_diagnostics
+if cargo test -j "${CARGO_BUILD_JOBS:-4}" --manifest-path "$manifest" \
+    --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" --test phone_push -- "$test" --ignored --exact \
+    2>&1 | tee "$RUN_EVIDENCE/$test.log"; then
+    printf '%s\n' 'The push diagnostic now passes. Remove the expected-failure marker.' >&2
+    exit 1
+fi
+grep -Fq 'bug #7146 P05: push failures should name status codes and transport failures' "$RUN_EVIDENCE/$test.log"
+grep -Eq '^test result: FAILED\. 0 passed; 1 failed;' "$RUN_EVIDENCE/$test.log"
 node "$RUN_REPO/ragon-rs/web/tests/phone_page.mjs" "$RUN_REPO/ragon-rs/web/static/phone.js" |
     tee "$RUN_EVIDENCE/phone-page.log"
 finish_run
