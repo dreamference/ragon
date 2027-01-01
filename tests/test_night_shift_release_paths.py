@@ -96,7 +96,9 @@ def test_a_night_with_the_shipped_settings_leaves_a_branch_and_a_report(night, m
 
     finished = json.loads(task_file.read_text(encoding="utf-8"))
     assert finished["status"] == "done", (finished, logs(folder))
-    assert (finished["result"]["best_of"]["n"], finished["result"]["best_of"]["ran"]) == (3, 3), finished
+    assert (finished["result"]["best_of"]["n"], finished["result"]["best_of"]["ran"]) == (3, 3), (
+        finished
+    )
     branch = queued["branch"]
     assert git(repo, "show", f"{branch}:answer.txt").stdout == "42\n"
     assert git(repo, "rev-parse", f"{branch}^").stdout.strip() == base

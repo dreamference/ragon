@@ -117,18 +117,21 @@ def model_server(*, refuse: bool = False, held: bool = False, command: str | Non
         server.server_close()
 
 
+def kill_running(folder: Path) -> bool:
+    """Kills every process that runs a binary of `folder`; whether there was one."""
+    found = False
+    for entry in Path("/proc").glob("[0-9]*"):
+        with suppress(OSError):
+            if (entry / "exe").readlink().parent == folder:
+                found = True
+                os.kill(int(entry.name), signal.SIGKILL)
+    return found
+
+
 def kill_started(folder: Path) -> None:
     """Kills the processes that run a binary of this test's own folder and waits for them to exit."""
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        alive = False
-        for entry in Path("/proc").glob("[0-9]*"):
-            with suppress(OSError):
-                if (entry / "exe").readlink().parent == folder:
-                    alive = True
-                    os.kill(int(entry.name), signal.SIGKILL)
-        if not alive:
-            return
+    while kill_running(folder) and time.monotonic() < deadline:
         time.sleep(0.05)
 
 
@@ -282,7 +285,10 @@ def test_a_run_cut_off_by_a_restart_is_failed_as_interrupted_and_not_run_again(r
         finally:
             node.kill()
 
-    assert (record["state"], record["error"]) == ("failed", "interrupted"), (record.get("error"), node.output())
+    assert (record["state"], record["error"]) == ("failed", "interrupted"), (
+        record.get("error"),
+        node.output(),
+    )
     assert record["scheduled_at_ms"] == before["scheduled_at_ms"]
     assert len(same_time) == 1, same_time
     assert (later["state"], later.get("final_message")) == ("done", "pong"), later
