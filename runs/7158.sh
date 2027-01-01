@@ -15,5 +15,5 @@ prepare_linux_desktop_runtime "$RAGON_GATE_APP"
 copy_source desktop/electron/e2e desktop/electron/package.json desktop/electron/package-lock.json
 cd "$fixture/source/desktop/electron"
 install_js > "$RUN_EVIDENCE/electron-deps.log" 2>&1
-RAGON_REAL_E2E=1 run_playwright work-browser 1 real-app-browser-mention.e2e.ts --grep '#7158'
+RAGON_REAL_E2E=1 run_playwright work-browser 1 'real-app-browser-receipts\.e2e\.ts$' --grep '#7158'
 finish_run

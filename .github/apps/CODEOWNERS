@@ -1909,6 +1909,7 @@
 /desktop/electron/e2e/real-work-stop-revert.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/real-app-remote-sessions.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/real-app-browser-mention.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/real-app-browser-receipts.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/real-app-continue.e2e.ts   @dreamference/desktop
 /desktop/electron/e2e/real-app-init.e2e.ts       @dreamference/desktop
 /desktop/electron/e2e/real-app-delete.e2e.ts @dreamference/desktop
