@@ -1286,6 +1286,7 @@ impl Scheduler {
                     Ok(false) => {}
                     Err(err) => {
                         report.errors.push(format!("{}: could not check the record of {run_id}: {err}", pending.automation_id));
+                        pending.next_check_ms = pending.next_check_ms.max(now_ms + MAX_SLEEP_MS);
                         keep.push(pending);
                         continue;
                     }
