@@ -612,7 +612,10 @@ def test_the_shipped_test_patches_touch_only_test_files():
     # Read by Codex's tests alone: the schema they compare, and nextest's own settings.
     test_data = ("codex-rs/core/config.schema.json", "codex-rs/.config/nextest.toml")
     # Files whose tests sit in the same file, with the line their test module starts on.
-    inline_tests = {"codex-rs/tui/src/bottom_pane/chat_composer.rs": 5072}
+    inline_tests = {
+        "codex-rs/tui/src/bottom_pane/chat_composer.rs": 5072,
+        "codex-rs/codex-api/src/sse/responses.rs": 797,
+    }
     # These two files end in a dedicated cfg(test) module, after all proxy code.
     network_test_modules = {
         "codex-rs/network-proxy/src/http_proxy.rs": 1211,
@@ -630,7 +633,7 @@ def test_the_shipped_test_patches_touch_only_test_files():
                 assert not re.search(r"^-(?!-- )", text, flags=re.M), name
                 starts = [int(at) for at in re.findall(r"^@@ -(\d+)", text, flags=re.M)]
                 assert min(starts) > inline_tests[path], name
-                assert "+    #[test]" in text, name
+                assert re.search(r"^\+    #\[(tokio::)?test\]$", text, flags=re.M), name
                 continue
             if path in network_test_modules:
                 section = text.split(f"+++ b/{path}\n", 1)[1].split("\ndiff --git ", 1)[0]

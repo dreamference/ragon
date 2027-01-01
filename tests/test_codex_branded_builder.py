@@ -734,8 +734,13 @@ def test_the_patches_stay_small():
     assert sizes.pop("0085-preserve-patch-line-endings.patch") <= 480
     # #5847: the state of a thread's own MCP servers.
     assert sizes.pop("0086-thread-mcp-status.patch") <= 2_940
-    assert sizes.pop("0089-exec-closed-stdout.patch") <= 2_578
-    assert sizes.pop("0090-exec-output-schema-bom.patch") <= 505
+    for own, allowed in (
+        ("0089-exec-closed-stdout.patch", 2_578),
+        ("0090-exec-output-schema-bom.patch", 505),
+        # #6378: an answer cut at its limit is not finished, whatever its last event is called.
+        ("0110-cut-answer-is-incomplete.patch", 1_186),
+    ):
+        assert sizes.pop(own) <= allowed
     # #6374: the thread name index is changed under a lock shared between processes.
     assert sizes.pop("0092-session-index-lock.patch") <= 2_040
     # #6432: a 429 that asks for a short wait is retried after it, also before a transport switch,
@@ -747,8 +752,6 @@ def test_the_patches_stay_small():
     assert sizes.pop("0095-exec-resume-missing-name.patch") <= 894
     # #6152: keep the unreadable local-image warning restricted to the user-input boundary.
     assert sizes.pop("0101-attached-image-warning.patch") <= 1_388
-    # #6378: an answer cut at its limit is not a finished one, whatever its last event is called.
-    assert sizes.pop("0110-cut-answer-is-incomplete.patch") <= 1_186
     # Raised from 133,294, by what was needed, for growth in 0001 (1,047 bytes, #5854), 0002
     # (1,651 bytes, #5716) and 0029 (221 bytes, #5894); 135,347 after.
     # Raised from 135,348, by what was needed, for 0034's Mac search fallback (832 bytes, #5597);
