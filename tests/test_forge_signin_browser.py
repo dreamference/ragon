@@ -8,6 +8,7 @@ the accounts service on its own network's gateway, over plain HTTP; the release 
 (desktop/electron/e2e/gate-forge.e2e.ts) covers the node's certificate.
 """
 
+import base64
 import json
 import os
 import re
@@ -134,7 +135,7 @@ def forge_node(claim, request, tmp_path, monkeypatch):
                 service.shutdown()
 
 
-def test_a_member_signs_in_to_a_real_forgejo_with_their_ragon_account(forge_node) -> None:
+def _sign_in_to_forge(forge_node) -> None:
     token = ForgeAccounts.admin_token()
     assert ForgeContainer.api("GET", f"/users/{MEMBER}", token)[0] == 404
     env = dict(
@@ -158,3 +159,63 @@ def test_a_member_signs_in_to_a_real_forgejo_with_their_ragon_account(forge_node
     status, made = ForgeContainer.api("GET", f"/users/{MEMBER}", token)
     assert status == 200 and not made["is_admin"]
     assert made["email"] == ForgeOauthClient.linked_email(MEMBER, PRIMARY)
+
+
+def test_a_member_signs_in_to_a_real_forgejo_with_their_ragon_account(forge_node) -> None:
+    _sign_in_to_forge(forge_node)
+
+
+def test_a_second_client_clones_and_pushes_through_the_forge_url(forge_node, tmp_path) -> None:
+    _sign_in_to_forge(forge_node)
+    repo = "second-client"
+    status, created = ForgeContainer.api(
+        "POST",
+        f"/admin/users/{MEMBER}/repos",
+        ForgeAccounts.admin_token(),
+        {"name": repo, "private": True, "auto_init": True, "default_branch": "main"},
+    )
+    assert status == 201
+    url = created["clone_url"]
+    assert url == f"{forge_node['base']}/forge/{MEMBER}/{repo}.git"
+
+    token = ForgeAccounts.generate_token(MEMBER, "git-client-proof", "write:repository")
+    assert token is not None
+    basic = base64.b64encode(f"{MEMBER}:{token}".encode()).decode("ascii")
+    env = dict(
+        os.environ,
+        GIT_TERMINAL_PROMPT="0",
+        GIT_CONFIG_COUNT="2",
+        GIT_CONFIG_KEY_0="credential.helper",
+        GIT_CONFIG_VALUE_0="",
+        GIT_CONFIG_KEY_1=f"http.{url}.extraHeader",
+        GIT_CONFIG_VALUE_1=f"Authorization: Basic {basic}",
+    )
+
+    client = tmp_path / "second-client"
+
+    def git(*args: str) -> str:
+        result = subprocess.run(
+            ["git", *args], env=env, capture_output=True, text=True, timeout=30, check=False
+        )
+        assert result.returncode == 0, (args[0], result.stderr)
+        return result.stdout.strip()
+
+    git("clone", "--branch", "main", url, str(client))
+    start = git("-C", str(client), "rev-parse", "HEAD")
+    (client / "proof.txt").write_text("Pushed from a separate client.\n", encoding="utf-8")
+    git("-C", str(client), "add", "proof.txt")
+    git(
+        "-C",
+        str(client),
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "Record the client proof",
+    )
+    committed = git("-C", str(client), "rev-parse", "HEAD")
+    assert committed != start
+    git("-C", str(client), "push", "origin", "HEAD:refs/heads/main")
+    assert git("ls-remote", "--refs", url, "refs/heads/main") == f"{committed}\trefs/heads/main"
