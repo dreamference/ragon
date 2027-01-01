@@ -246,6 +246,16 @@ fn scratch_home() -> (tempfile::TempDir, PathBuf) {
     (dir, home)
 }
 
+fn run_index(
+    env: &Env,
+    docs: &DocsToml,
+    only: Option<&str>,
+    rebuild: bool,
+) -> anyhow::Result<Vec<(String, Outcome)>> {
+    docs.save()?;
+    index::run(env, docs, only, rebuild)
+}
+
 #[test]
 fn a_rebuild_defers_on_unreadable_quiet_hours_before_removing_the_database() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
@@ -268,7 +278,7 @@ fn a_rebuild_defers_on_unreadable_quiet_hours_before_removing_the_database() {
         started: Mutex::new(Vec::new()),
     };
     let env = env(&host, &home, exe());
-    let outcome = index::run(&env, &docs, Some("documents"), true).unwrap();
+    let outcome = run_index(&env, &docs, Some("documents"), true).unwrap();
     assert!(
         matches!(outcome.as_slice(), [(_, Outcome::Deferred(reason))]
         if reason.contains("background quiet hours"))
@@ -300,7 +310,7 @@ fn a_name_that_is_not_utf8_does_not_stop_the_other_files() {
     };
     let env = env(&host, &home, exe());
     let expected = vec![("documents".to_string(), Outcome::Ok)];
-    assert_eq!(index::run(&env, &docs, None, false).unwrap(), expected);
+    assert_eq!(run_index(&env, &docs, None, false).unwrap(), expected);
 
     let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
         .unwrap()
@@ -333,7 +343,7 @@ fn a_name_that_is_not_utf8_does_not_stop_the_other_files() {
     assert_eq!(answer.hits[0].rel, "quartz.md");
 
     host.started.lock().unwrap().clear();
-    assert_eq!(index::run(&env, &docs, None, false).unwrap(), expected);
+    assert_eq!(run_index(&env, &docs, None, false).unwrap(), expected);
     assert!(host
         .started
         .lock()
@@ -398,7 +408,7 @@ fn a_collection_is_indexed_searched_read_and_kept_current() {
         started: Mutex::new(Vec::new()),
     };
     let env = env(&host, &home, exe());
-    let outcome = index::run(&env, &docs, None, false).unwrap();
+    let outcome = run_index(&env, &docs, None, false).unwrap();
     assert_eq!(outcome, vec![("documents".to_string(), Outcome::Ok)]);
     // Two scopes, each named for `server start` to stop, the extractor capped at the PDF cap.
     let started = host.started.lock().unwrap().clone();
@@ -504,7 +514,7 @@ fn a_collection_is_indexed_searched_read_and_kept_current() {
     std::thread::sleep(Duration::from_millis(20));
     std::fs::write(docs_root.join("plain.txt"), "now about glaciers\n").unwrap();
     std::fs::remove_file(docs_root.join("coffee.md")).unwrap();
-    index::run(&env, &docs, None, false).unwrap();
+    run_index(&env, &docs, None, false).unwrap();
     let mut searcher = Searcher::default();
     searcher.refresh(&collections).unwrap();
     let answer = searcher
@@ -681,7 +691,7 @@ fn office_files_pages_mail_and_tables_are_indexed_searched_and_read() {
     };
     let env = env(&host, &home, exe());
     assert_eq!(
-        index::run(&env, &docs, None, false).unwrap(),
+        run_index(&env, &docs, None, false).unwrap(),
         vec![("documents".to_string(), Outcome::Ok)]
     );
     let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
@@ -992,7 +1002,7 @@ fn spreadsheets_and_presentations_are_indexed_and_read_in_their_own_parts() {
     };
     let env = env(&host, &home, exe());
     assert_eq!(
-        index::run(&env, &docs, None, false).unwrap(),
+        run_index(&env, &docs, None, false).unwrap(),
         vec![("documents".to_string(), Outcome::Ok)]
     );
     let collections: Vec<_> = docs.enabled().cloned().collect();
@@ -1096,7 +1106,7 @@ fn scanned_pages_and_images_are_read_by_ocr_once_and_again_when_they_change() {
     };
     let env = env(&host, &home, exe());
     assert_eq!(
-        index::run(&env, &docs, None, false).unwrap(),
+        run_index(&env, &docs, None, false).unwrap(),
         vec![("documents".to_string(), Outcome::Ok)]
     );
     // The OCR ran in a scope of its own, named for `server start` to stop.
@@ -1171,7 +1181,7 @@ fn scanned_pages_and_images_are_read_by_ocr_once_and_again_when_they_change() {
 
     // Read once: a second run starts no OCR scope.
     host.started.lock().unwrap().clear();
-    index::run(&env, &docs, None, false).unwrap();
+    run_index(&env, &docs, None, false).unwrap();
     assert!(
         !host
             .started
@@ -1185,7 +1195,7 @@ fn scanned_pages_and_images_are_read_by_ocr_once_and_again_when_they_change() {
     // A changed image is read again.
     std::thread::sleep(Duration::from_millis(20));
     std::fs::write(root.join("receipt.png"), png(100)).unwrap();
-    index::run(&env, &docs, None, false).unwrap();
+    run_index(&env, &docs, None, false).unwrap();
     assert!(host
         .started
         .lock()
@@ -1311,7 +1321,7 @@ fn the_real_models_read_a_scanned_page_of_every_script() {
     let mut env = env(&host, &home, exe());
     env.settings.extract_timeout_s = 120;
     assert_eq!(
-        index::run(&env, &docs, None, false).unwrap(),
+        run_index(&env, &docs, None, false).unwrap(),
         vec![("documents".to_string(), Outcome::Ok)]
     );
     let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
@@ -1406,7 +1416,7 @@ fn a_file_that_hangs_or_kills_the_extractor_fails_alone() {
     let env = env(&host, &home, fake_worker(&home));
     let started = std::time::Instant::now();
     assert_eq!(
-        index::run(&env, &docs, Some("notes"), false).unwrap()[0].1,
+        run_index(&env, &docs, Some("notes"), false).unwrap()[0].1,
         Outcome::Ok
     );
     assert!(started.elapsed() < Duration::from_secs(30));
@@ -1432,7 +1442,7 @@ fn a_file_that_hangs_or_kills_the_extractor_fails_alone() {
     assert_eq!(host.started.lock().unwrap().len(), 3);
     // A failed file is not retried until it changes.
     drop(conn);
-    index::run(&env, &docs, Some("notes"), false).unwrap();
+    run_index(&env, &docs, Some("notes"), false).unwrap();
     assert_eq!(host.started.lock().unwrap().len(), 3);
 }
 
@@ -1494,7 +1504,7 @@ fn an_ocr_scope_stopped_from_outside_leaves_the_scan_waiting() {
             .unwrap();
         ragon_docs::store::counts(&conn).unwrap()
     };
-    let stopped = index::run(&env, &docs, None, false).unwrap();
+    let stopped = run_index(&env, &docs, None, false).unwrap();
     let after_stop = counts();
     let ocr_status = ragon_docs::store::get_meta(
         &ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
@@ -1503,7 +1513,7 @@ fn an_ocr_scope_stopped_from_outside_leaves_the_scan_waiting() {
         "ocr_last_status",
     )
     .unwrap();
-    let again = index::run(&env, &docs, None, false).unwrap();
+    let again = run_index(&env, &docs, None, false).unwrap();
     let after_again = counts();
     // SAFETY: the tests of this file take turns (TURN).
     unsafe { std::env::remove_var("RAGON_DOCS_TEST_OCR") };
@@ -2071,7 +2081,7 @@ fn an_arabic_line_detected_in_pieces_is_read_from_the_right() {
     };
     let mut env = env(&host, &home, exe());
     env.settings.extract_timeout_s = 120;
-    index::run(&env, &docs, None, false).unwrap();
+    run_index(&env, &docs, None, false).unwrap();
     let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
         .unwrap()
         .unwrap();
@@ -2697,7 +2707,7 @@ fn a_new_binary_with_the_same_model_embeds_nothing_again() {
         started: Mutex::new(Vec::new()),
     };
     assert_eq!(
-        index::run(&env(&host, &home, exe()), &docs, None, false).unwrap(),
+        run_index(&env(&host, &home, exe()), &docs, None, false).unwrap(),
         vec![("documents".to_string(), Outcome::Ok)]
     );
     let db = ragon_docs::config::db_path("documents");
@@ -2719,7 +2729,7 @@ fn a_new_binary_with_the_same_model_embeds_nothing_again() {
     }
     host.started.lock().unwrap().clear();
     assert_eq!(
-        index::run(&env(&host, &home, upgraded.clone()), &docs, None, false).unwrap(),
+        run_index(&env(&host, &home, upgraded.clone()), &docs, None, false).unwrap(),
         vec![("documents".to_string(), Outcome::Ok)]
     );
     assert!(
@@ -2734,7 +2744,7 @@ fn a_new_binary_with_the_same_model_embeds_nothing_again() {
         "# New\n\nFresh words about basalt.\n",
     )
     .unwrap();
-    index::run(&env(&host, &home, upgraded), &docs, None, false).unwrap();
+    run_index(&env(&host, &home, upgraded), &docs, None, false).unwrap();
     let after = vectors(&db);
     assert_eq!(after.len(), before.len() + 1);
     assert_eq!(
@@ -2770,7 +2780,7 @@ fn a_model_change_embeds_every_chunk_again_and_nothing_else_does() {
         started: Mutex::new(Vec::new()),
     };
     let mut env = env(&host, &home, exe());
-    index::run(&env, &docs, None, false).unwrap();
+    run_index(&env, &docs, None, false).unwrap();
     let db = ragon_docs::config::db_path("documents");
     let total = vectors(&db).len();
     let events = home.join("events.jsonl");
@@ -2817,7 +2827,7 @@ fn a_model_change_embeds_every_chunk_again_and_nothing_else_does() {
     std::fs::write(model.join("model.onnx"), b"weights v2").unwrap();
     env.model_dir = model.clone();
     host.started.lock().unwrap().clear();
-    index::run(&env, &docs, None, false).unwrap();
+    run_index(&env, &docs, None, false).unwrap();
     assert!(
         host.started
             .lock()
@@ -2845,7 +2855,7 @@ fn an_extractor_change_reads_only_its_kind_again_and_embeds_only_changed_chunks(
         started: Mutex::new(Vec::new()),
     };
     let env = env(&host, &home, exe());
-    index::run(&env, &docs, None, false).unwrap();
+    run_index(&env, &docs, None, false).unwrap();
     let db = ragon_docs::config::db_path("documents");
     let before = vectors(&db);
     // The Markdown extractor of the database is older than this build's.
@@ -2861,7 +2871,7 @@ fn an_extractor_change_reads_only_its_kind_again_and_embeds_only_changed_chunks(
         .unwrap();
     }
     host.started.lock().unwrap().clear();
-    index::run(&env, &docs, None, false).unwrap();
+    run_index(&env, &docs, None, false).unwrap();
     let started = host.started.lock().unwrap().clone();
     assert!(
         started
@@ -2889,7 +2899,7 @@ fn an_extractor_change_reads_only_its_kind_again_and_embeds_only_changed_chunks(
     assert_eq!(sorted(vectors(&db)), sorted(before));
     // Nothing left to read: the next run starts nothing.
     host.started.lock().unwrap().clear();
-    index::run(&env, &docs, None, false).unwrap();
+    run_index(&env, &docs, None, false).unwrap();
     assert!(host.started.lock().unwrap().is_empty());
 }
 
@@ -2906,11 +2916,11 @@ fn indexing_one_disabled_collection_says_it_is_disabled() {
         started: Mutex::new(Vec::new()),
     };
     let env = env(&host, &home, exe());
-    let error = index::run(&env, &docs, Some("documents"), false)
+    let error = run_index(&env, &docs, Some("documents"), false)
         .expect_err("a disabled collection is not indexed in silence")
         .to_string();
     assert!(error.contains("`documents` is disabled"), "{error}");
-    let error = index::run(&env, &docs, Some("nothing"), false)
+    let error = run_index(&env, &docs, Some("nothing"), false)
         .unwrap_err()
         .to_string();
     assert!(error.contains("no collection named `nothing`"), "{error}");
@@ -2945,14 +2955,14 @@ fn a_night_shift_run_defers_indexing() {
     let lock = std::fs::File::create(night.join("runner.lock")).unwrap();
     ragon_docs::host::flock(&lock, false).unwrap();
     let env = env(&host, &home, exe());
-    let outcome = index::run(&env, &docs, None, false).unwrap();
+    let outcome = run_index(&env, &docs, None, false).unwrap();
     assert!(
         matches!(&outcome[0].1, Outcome::Deferred(why) if why.contains("Night Shift")),
         "{outcome:?}"
     );
     assert!(host.started.lock().unwrap().is_empty());
     drop(lock);
-    let outcome = index::run(&env, &docs, None, false).unwrap();
+    let outcome = run_index(&env, &docs, None, false).unwrap();
     assert_eq!(outcome[0].1, Outcome::Ok);
 }
 
@@ -2962,7 +2972,7 @@ fn a_database_over_the_size_cap_defers_indexing() {
     let (_dir, home, docs, host) = one_note();
     let mut env = env(&host, &home, exe());
     assert_eq!(
-        index::run(&env, &docs, None, false).unwrap()[0].1,
+        run_index(&env, &docs, None, false).unwrap()[0].1,
         Outcome::Ok
     );
     std::fs::write(
@@ -2973,7 +2983,7 @@ fn a_database_over_the_size_cap_defers_indexing() {
     let db = std::fs::metadata(ragon_docs::config::db_path("documents")).unwrap();
     env.settings.max_index_gb = db.len() as f64 / (1u64 << 30) as f64 / 2.0;
     let started = host.started.lock().unwrap().len();
-    let outcome = index::run(&env, &docs, None, false).unwrap();
+    let outcome = run_index(&env, &docs, None, false).unwrap();
     assert!(
         matches!(&outcome[0].1, Outcome::Deferred(why) if why.contains("docs_max_index_gb")),
         "{outcome:?}"
@@ -3033,7 +3043,7 @@ fn indexing_waits_where_no_user_systemd_can_cap_its_memory() {
     let host = NoSystemd(host);
     let mut env = env(&host.0, &home, exe());
     env.host = &host;
-    let outcome = index::run(&env, &docs, None, false).unwrap();
+    let outcome = run_index(&env, &docs, None, false).unwrap();
     assert!(
         matches!(&outcome[0].1, Outcome::Deferred(why) if why.contains("no user systemd")),
         "{outcome:?}"
@@ -3047,7 +3057,7 @@ fn a_citation_whose_file_became_a_folder_is_not_opened() {
     let (_dir, home, docs, host) = one_note();
     let env = env(&host, &home, exe());
     assert_eq!(
-        index::run(&env, &docs, None, false).unwrap()[0].1,
+        run_index(&env, &docs, None, false).unwrap()[0].1,
         Outcome::Ok
     );
     let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
@@ -3070,7 +3080,6 @@ fn a_citation_whose_file_became_a_folder_is_not_opened() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #7055: indexing can recreate a removed collection database"]
 fn a_collection_removed_during_a_run_is_not_indexed_again() {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc;
@@ -3326,7 +3335,7 @@ fn indexed_collections(home: &Path, collections: &[(&str, TestFiles)]) {
         dir: home.join("locks"),
         started: Mutex::new(Vec::new()),
     };
-    for (name, outcome) in index::run(&env(&host, home, exe()), &docs, None, false).unwrap() {
+    for (name, outcome) in run_index(&env(&host, home, exe()), &docs, None, false).unwrap() {
         assert_eq!(outcome, Outcome::Ok, "{name}");
     }
 }
@@ -3783,7 +3792,7 @@ fn index_fixed(home: &Path, settings: &str, rebuild: bool) {
     let mut env = env(&host, home, exe());
     env.settings = settings_of(settings);
     env.ocr_dir = home.join("no-ocr");
-    let outcomes = index::run(&env, &docs, None, rebuild).unwrap();
+    let outcomes = run_index(&env, &docs, None, rebuild).unwrap();
     assert!(
         outcomes.iter().all(|(_, outcome)| *outcome == Outcome::Ok),
         "{outcomes:?}"
@@ -3913,7 +3922,7 @@ fn the_ocr_timeout_setting_stops_a_hung_ocr_worker_and_the_other_scans_are_read(
     };
     let mut env = env(&host, &home, hanging_ocr_worker(&home));
     env.settings = settings_of("docs_ocr_timeout_s = 1");
-    let outcome = index::run(&env, &docs, None, false);
+    let outcome = run_index(&env, &docs, None, false);
     unsafe { std::env::remove_var("RAGON_DOCS_TEST_OCR") };
     assert_eq!(outcome.unwrap()[0].1, Outcome::Ok);
     let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
@@ -4527,7 +4536,7 @@ fn extractor_refresh_keeps_unchanged_passages_searchable() {
         dir: home.join("locks"),
         started: Mutex::new(Vec::new()),
     };
-    index::run(&env(&host, &home, exe()), &docs, None, false).unwrap();
+    run_index(&env(&host, &home, exe()), &docs, None, false).unwrap();
     let conn = ragon_docs::store::open_rw(&ragon_docs::config::db_path("documents")).unwrap();
     let mut versions = ragon_docs::extract::extractor_versions();
     versions.insert("markdown".into(), "old".into());
@@ -4541,7 +4550,7 @@ fn extractor_refresh_keeps_unchanged_passages_searchable() {
     let blocked = NoSystemd(host);
     let mut env = env(&blocked.0, &home, exe());
     env.host = &blocked;
-    let result = index::run(&env, &docs, None, false).unwrap();
+    let result = run_index(&env, &docs, None, false).unwrap();
     assert!(matches!(result[0].1, Outcome::Deferred(_)));
     assert!(search_finds(
         &home,
@@ -4562,7 +4571,7 @@ fn inaccessible_folder_and_root_keep_ids_until_recovery() {
     let folder = root.join("sub");
     std::fs::create_dir(&folder).unwrap();
     std::fs::rename(root.join("note.md"), folder.join("note.md")).unwrap();
-    let run = || index::run(&env, &docs, Some("documents"), false).unwrap();
+    let run = || run_index(&env, &docs, Some("documents"), false).unwrap();
     run();
     let row = || {
         let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
@@ -4594,7 +4603,7 @@ fn worker_io_failure_is_retried_without_a_file_change() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (dir, home, docs, host) = one_note();
     let env = env(&host, &home, exe());
-    index::run(&env, &docs, None, false).unwrap();
+    run_index(&env, &docs, None, false).unwrap();
     let db = ragon_docs::config::db_path("documents");
     // A connection for each look: a read holds the index, and the runs between must write it.
     let open = || ragon_docs::store::open_ro(&db).unwrap().unwrap();
@@ -4626,7 +4635,7 @@ fn worker_io_failure_is_retried_without_a_file_change() {
         open().query_row("SELECT status,(SELECT count(*) FROM chunks WHERE doc_id=d.id) FROM documents d WHERE id=?", [id], |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?))).unwrap()
     };
     assert_eq!(row(), ("unreadable".into(), 0));
-    index::run(&env, &docs, None, false).unwrap();
+    run_index(&env, &docs, None, false).unwrap();
     assert_eq!(row(), ("ok".into(), 1));
 }
 
@@ -4639,7 +4648,7 @@ fn copy_becomes_searchable_when_its_original_changes() {
     let env = env(&host, &home, exe());
     let folder = home.join("Documents");
     std::fs::copy(folder.join("note.md"), folder.join("note (1).md")).unwrap();
-    let run = || index::run(&env, &docs, None, false).unwrap();
+    let run = || run_index(&env, &docs, None, false).unwrap();
     run();
     let status = || {
         // Opened for each look: a read holds the index, and the run between must write it.
@@ -4672,14 +4681,14 @@ fn refused_rebuild_preserves_existing_passages() {
     let (_dir, home, docs, host) = one_note();
     docs.save().unwrap();
     let env = env(&host, &home, exe());
-    index::run(&env, &docs, None, false).unwrap();
+    run_index(&env, &docs, None, false).unwrap();
     let check = || assert!(search_finds(&home, "kettle", "note.md", "kettle is blue"));
     check();
     let root = home.join("Documents");
     let away = home.join("away");
     std::fs::rename(&root, &away).unwrap();
     assert!(matches!(
-        index::run(&env, &docs, Some("documents"), true).unwrap()[0].1,
+        run_index(&env, &docs, Some("documents"), true).unwrap()[0].1,
         Outcome::Failed(_)
     ));
     std::fs::rename(away, root).unwrap();
@@ -4697,7 +4706,7 @@ fn over_cap_scan_only_removes_deleted_documents() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home, docs, host) = one_note();
     let mut env = env(&host, &home, exe());
-    index::run(&env, &docs, None, false).unwrap();
+    run_index(&env, &docs, None, false).unwrap();
     let db = ragon_docs::config::db_path("documents");
     let counts = || {
         // Opened for each look: a read holds the index, and the run between must write it.
@@ -4714,7 +4723,7 @@ fn over_cap_scan_only_removes_deleted_documents() {
     std::fs::remove_file(home.join("Documents/note.md")).unwrap();
     std::fs::write(home.join("Documents/new.md"), "different").unwrap();
     assert!(matches!(
-        index::run(&env, &docs, Some("documents"), false).unwrap()[0].1,
+        run_index(&env, &docs, Some("documents"), false).unwrap()[0].1,
         Outcome::Deferred(_)
     ));
     assert_eq!(counts(), (0, 0));
@@ -4726,7 +4735,7 @@ fn rebuild_reads_new_passages_after_a_hot_journal() {
     let (_dir, home, docs, host) = one_note();
     docs.save().unwrap();
     let env = env(&host, &home, exe());
-    let run = |rebuild| index::run(&env, &docs, Some("documents"), rebuild).unwrap();
+    let run = |rebuild| run_index(&env, &docs, Some("documents"), rebuild).unwrap();
     assert_eq!(run(false)[0].1, Outcome::Ok);
     let db = ragon_docs::config::db_path("documents");
     // Dirty the old passage page first, then spill the cache before exiting without rollback.
@@ -4781,7 +4790,7 @@ fn rebuild_skips_an_unreadable_subfolder_but_refuses_an_unreadable_root() {
         let saved = path.metadata().unwrap().permissions();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o0)).unwrap();
         let unreadable = std::fs::read_dir(path).is_err();
-        let result = index::run(&env, &docs, Some("documents"), true);
+        let result = run_index(&env, &docs, Some("documents"), true);
         std::fs::set_permissions(path, saved).unwrap();
         assert!(unreadable);
         result.unwrap().remove(0).1

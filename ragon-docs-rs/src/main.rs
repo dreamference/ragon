@@ -335,8 +335,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
         Command::Remove { name } => {
-            let (_, removed) = DocsToml::update(|docs| docs.remove(&name))?;
-            index::remove_database(&name)?;
+            let removed = index::remove_collection(&name)?;
             writeln!(out, "Removed `{name}` ({}); its index, which held the documents' text, is deleted. The files are untouched.", removed.root.display())?;
             if removed.default {
                 writeln!(

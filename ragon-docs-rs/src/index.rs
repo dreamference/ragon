@@ -26,7 +26,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
-use crate::collections::Collection;
+use crate::collections::{self, Collection, DocsToml};
 use crate::config::{self, Settings};
 use crate::discover;
 use crate::extract::{Event, Job};
@@ -238,7 +238,7 @@ pub fn quiet_hours_refusal() -> Option<&'static str> {
 /// runs never write one database at once.
 pub fn run(
     env: &Env,
-    docs: &crate::collections::DocsToml,
+    docs: &DocsToml,
     only: Option<&str>,
     rebuild: bool,
 ) -> Result<Vec<(String, Outcome)>> {
@@ -273,6 +273,13 @@ pub fn run_with_lock_wait(
             out.push((collection.name.clone(), Outcome::Deferred(reason.into())));
             continue;
         }
+        let _collection_lock = lock_collection(&collection.name)?;
+        // A queued collection may have been removed while another one was being indexed.
+        // Removal takes the same lock, so it cannot delete this database during the run.
+        let current = DocsToml::load()?;
+        let Some(collection) = current.get(&collection.name).filter(|c| c.enabled) else {
+            continue;
+        };
         let outcome = index_collection(env, collection, rebuild)
             .unwrap_or_else(|e| Outcome::Failed(format!("{e:#}")));
         if let Ok(conn) = store::open_rw(&config::db_path(&collection.name)) {
@@ -293,11 +300,31 @@ pub fn run_with_lock_wait(
     Ok(out)
 }
 
-/// Deletes a collection's database and its journal.
-pub fn remove_database(name: &str) -> Result<()> {
+/// Uses a stable file beside the database, since removal unlinks the database itself.
+fn lock_collection(name: &str) -> Result<std::fs::File> {
+    collections::validate_name(name)?;
+    store::create_private_dir(&config::docs_dir())?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(config::db_path(name).with_extension("db.lock"))?;
+    host::flock(&lock, true)?;
+    Ok(lock)
+}
+
+/// Removes the configuration and the index after any active writer has finished.
+pub fn remove_collection(name: &str) -> Result<Collection> {
+    if DocsToml::load()?.get(name).is_none() {
+        bail!("no collection named `{name}`");
+    }
+    let _lock = lock_collection(name)?;
+    let (_, removed) = DocsToml::update(|docs| docs.remove(name))?;
     let db = config::db_path(name);
     remove_if_present(&db)?;
-    remove_database_sidecars(&db)
+    remove_database_sidecars(&db)?;
+    Ok(removed)
 }
 
 fn remove_database_sidecars(db: &Path) -> Result<()> {
