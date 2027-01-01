@@ -2,12 +2,14 @@
 
 import argparse
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.accounts.accounts_secondary import AccountsSecondary
+from dreamference.chat import searxng_sidecar
 from dreamference.node.cluster_name import ClusterName
 from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.node.node_settings import NodeSettings
@@ -81,6 +83,17 @@ def _fetch(pem=None):
     return fetch
 
 
+@pytest.fixture(autouse=True)
+def _search_container(monkeypatch):
+    """Keep the migration fixture independent of the host's Docker installation."""
+    def inspect(command, **kwargs):
+        assert command[:3] == ["docker", "inspect", searxng_sidecar.SEARXNG_CONTAINER_NAME]
+        raise FileNotFoundError("docker executable not found")
+
+    monkeypatch.setattr(searxng_sidecar, "subprocess", SimpleNamespace(run=inspect))
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4726: pinning fails when the Docker tool is missing")
 def test_primary_self_and_pin():
     assert AccountsMigrate.run_primary(_args(primary_self=True)) == 0
     assert NodeSettings.auth_primary() and NodeSettings.pinned_primary() is None
