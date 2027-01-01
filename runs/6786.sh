@@ -16,6 +16,10 @@ log="$("${PYTHON:-python3}" -m pytest -v -p no:cacheprovider tests/test_release_
 printf '%s\n' "$log" | tail -n 15
 # By name, so a test that is gone, renamed or skipped cannot pass unnoticed.
 for name in 'test_the_same_verifier_serves_a_version[draft-0.9.13]' \
+    'test_stable_publishers_hold_one_lock' \
+    'test_second_stable_publisher_cannot_move_latest_back[True]' \
+    'test_second_stable_publisher_cannot_move_latest_back[False]' \
+    'test_ordinary_inventory_uses_the_closest_lower_stable_version' \
     'test_the_same_verifier_serves_a_version[published-0.9.13]' \
     'test_the_same_publish_step_names_a_version[0.9.13]' \
     'test_the_same_engine_step_tags_a_version[0.9.13]' \
