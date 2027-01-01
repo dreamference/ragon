@@ -36,6 +36,7 @@ struct Link {
     requests: Arc<Mutex<Vec<String>>>,
     closed: Arc<Mutex<bool>>,
     next_batch: Arc<AtomicBool>,
+    refuse_airgap: Arc<AtomicBool>,
     pause_web: Arc<Mutex<Option<(&'static str, Arc<Pause>)>>>,
     /// The hub's answers to the server's requests on this link: `(request id, result)`.
     responses: Arc<Mutex<Vec<(Value, Value)>>>,
@@ -61,6 +62,10 @@ fn serve_link(link: &Link, reply: Reply) -> AgentHandle {
                 }
                 AgentCommand::Web { path, reply: to, .. } => {
                     link.requests.lock().unwrap().push(format!("web {path}"));
+                    if path.starts_with("/api/airgapped?") && link.refuse_airgap.load(Ordering::SeqCst) {
+                        let _ = to.send(Err("ragon web refused the bridge: HTTP error: 401 Unauthorized".into()));
+                        continue;
+                    }
                     let paused = {
                         let mut pending = link.pause_web.lock().unwrap();
                         if pending.as_ref().is_some_and(|(endpoint, _)| *endpoint == path) {
@@ -516,6 +521,40 @@ async fn pair_in_a_revoked_chat_drops_the_binding_and_the_hub_redeems_no_code() 
     pause(400).await;
     assert_eq!(said(&mut rig), vec![ragon_chat::bindings::instruction("matrix")]);
     assert_eq!(identity(&rig), None, "the revoked pairing left bindings.json and the hub bound nothing");
+}
+
+#[tokio::test]
+#[ignore = "bug #6918"]
+async fn a_revoked_chat_is_told_to_pair_again_when_it_asks() {
+    let chat = "telegram:7";
+    let key = "key-ada";
+    let mut rig = rig("ask-revoked", Some("ada"), &[(chat, "ada", key, chat)], ok_script(), |_| {});
+    rig.inbound.send(text(chat, "First question")).unwrap();
+    until("the first turn", || {
+        rig.link(key).is_some_and(|link| link.requests.lock().unwrap().iter().any(|method| method == "turn/start"))
+    }).await;
+    let link = rig.link(key).unwrap();
+    link.refuse_airgap.store(true, Ordering::SeqCst);
+
+    for revoked in [false, true] {
+        let expected = if revoked {
+            rig.primary.revoked.lock().unwrap().push(key.into());
+            ragon_chat::bindings::instruction_in(&rig.dir, "telegram")
+        } else {
+            "Ragon's web server did not say whether this thread is air-gapped, so nothing was sent. Try again in a moment.".into()
+        };
+        rig.inbound.send(text(chat, "Next question")).unwrap();
+        let notice = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(out) = rig.telegram.recv().await {
+                if let Outbound::Notice { text, .. } = out {
+                    return text;
+                }
+            }
+            panic!("the Telegram output closed");
+        }).await.expect("the hub must answer the chat");
+        assert_eq!(notice, expected, "pairing revoked: {revoked}");
+    }
+    assert_eq!(link.requests.lock().unwrap().iter().filter(|method| *method == "turn/start").count(), 1);
 }
 
 /// `/whoami` names the account only when the primary says the pairing stands, also before any
