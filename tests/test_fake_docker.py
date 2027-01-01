@@ -2,12 +2,9 @@
 
 import subprocess
 
-import pytest
-
 from tests.fake_docker import FakeDocker, _through_python
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #7098: tuple argv bypasses FakeDocker")
 def test_windows_adapter_sends_tuple_commands_to_fake_docker(tmp_path, monkeypatch):
     docker = FakeDocker.install(tmp_path / "docker", monkeypatch)
 

@@ -143,7 +143,7 @@ def _through_python(real, script: pathlib.Path):
     """`real` (a subprocess function), starting the stand-in where the argv says `docker`."""
 
     def call(argv, *args, **kwargs):
-        if isinstance(argv, list) and argv and argv[0] == "docker":
+        if isinstance(argv, (list, tuple)) and argv and argv[0] == "docker":
             argv = [sys.executable, str(script), *argv[1:]]
         return real(argv, *args, **kwargs)
 
