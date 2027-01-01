@@ -608,6 +608,126 @@ def step_text(workflow, job, name):
 
 
 @linux_only
+@pytest.mark.parametrize(
+    ("response", "api_exit", "allowed"),
+    [
+        ('{"visibility":"private"}', 0, True),
+        ('{"visibility":"public"}', 0, False),
+        ('{"visibility":"internal","private":true}', 0, False),
+        ('{"private":true}', 0, False),
+        ('{"visibility":""}', 0, False),
+        ("", 0, False),
+        ("invalid JSON", 0, False),
+        ('{"visibility":"private"}', 1, False),
+    ],
+)
+def test_candidate_trial_requires_private_repository(tmp_path, response, api_exit, allowed):
+    """Run the actual first workflow step with a stand-in for the repository API."""
+    candidate = jobs("release-candidate.yml")
+    assert next(iter(candidate)) == "identity"
+    step = candidate["identity"]["steps"][0]
+    assert step.get("id") == "trial-privacy", "The first job lacks a trial privacy check"
+    assert step["if"] == "inputs.trial"
+    program(
+        tmp_path,
+        "gh",
+        'test "$*" = "api repos/example/product" || exit 9\n'
+        'printf "%s" "$REPOSITORY_RESPONSE"\n'
+        'exit "$API_EXIT"\n',
+    )
+    done = bash(
+        ["--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        tmp_path,
+        "0.9.13",
+        GITHUB_REPOSITORY="example/product",
+        REPOSITORY_RESPONSE=response,
+        API_EXIT=str(api_exit),
+    )
+    output = tmp_path / "outputs"
+    if allowed:
+        assert done.returncode == 0, done.stderr
+        assert output.read_text() == "allowed=true\n"
+    else:
+        assert done.returncode != 0
+        assert done.stdout + done.stderr == (
+            "Candidate trials can run only in a private rehearsal repository.\n"
+        )
+        assert not output.exists()
+
+
+def test_candidate_jobs_require_the_privacy_check_before_building():
+    candidate = jobs("release-candidate.yml")
+    assert candidate["identity"]["outputs"].get("trial_allowed") == (
+        "${{ steps.trial-privacy.outputs.allowed }}"
+    )
+    for name in candidate.keys() - {"identity"}:
+        pending = [name]
+        seen = set()
+        while pending:
+            job_name = pending.pop()
+            if job_name in seen:
+                continue
+            seen.add(job_name)
+            job = candidate[job_name]
+            assert not re.search(r"\b(?:always|cancelled|failure)\s*\(", job.get("if", ""))
+            needs = job.get("needs", [])
+            pending.extend([needs] if isinstance(needs, str) else needs)
+        assert "identity" in seen, name
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("trial", "result", "proof", "reachable"),
+    [
+        (True, "success", "true", True),
+        (True, "success", "", False),
+        (True, "skipped", "true", False),
+        (True, "failure", "true", False),
+        (True, "cancelled", "true", False),
+        (False, "success", "true", False),
+    ],
+)
+def test_candidate_trial_upload_requires_a_passed_privacy_check(
+    tmp_path, trial, result, proof, reachable
+):
+    stage = jobs("release-candidate.yml")["stage-trial"]
+    assert "identity" in stage["needs"], "Trial upload does not require the privacy job"
+    assert any(
+        step.get("uses", "").startswith("actions/upload-artifact@") for step in stage["steps"]
+    )
+    condition = stage["if"].removeprefix("${{").removesuffix("}}").strip()
+    # Evaluate the workflow's equality/conjunction expression with the given job result.
+    condition = (
+        condition.replace("inputs.trial", '"$TRIAL" == true')
+        .replace("needs.identity.result", '"$GATE_RESULT"')
+        .replace("needs.identity.outputs.trial_allowed", '"$GATE_PROOF"')
+    )
+    done = bash(
+        ["-c", f"[[ {condition} ]]"],
+        tmp_path,
+        "0.9.13",
+        TRIAL=str(trial).lower(),
+        GATE_RESULT=result,
+        GATE_PROOF=proof,
+    )
+    assert done.returncode == (0 if reachable else 1), done.stderr
+
+
+def test_ordinary_candidate_keeps_the_base_jobs_and_permissions():
+    workflow = yaml.safe_load((WORKFLOWS / "release-candidate.yml").read_text())
+    candidate = workflow["jobs"]
+    del candidate["stage-trial"]
+    identity = candidate["identity"]
+    if identity["steps"][0].get("id") == "trial-privacy":
+        assert identity["steps"].pop(0)["if"] == "inputs.trial"
+        del identity["outputs"]["trial_allowed"]
+    # Compare every ordinary job, including its needs, permissions and steps, to the base.
+    plan = [workflow["permissions"], candidate]
+    digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+    assert digest == "9902b5e90538ad1790243a2c1691dd3a139497e078a7816bd941a1b401a02fdd"
+
+
+@linux_only
 @pytest.mark.parametrize("version", SERVED)
 @pytest.mark.parametrize("phase", ["draft", "published"])
 def test_the_same_verifier_serves_a_version(tmp_path, version, phase):
