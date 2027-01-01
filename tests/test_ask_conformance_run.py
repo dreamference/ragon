@@ -1286,7 +1286,9 @@ def test_candidate_gate_refuses_a_second_unmonitored_origin(tmp_path, monkeypatc
     run.options.url = mode_node
     monkeypatch.setenv("RAGON_RELEASE_GATE", "1")
     driven = []
-    monkeypatch.setattr(run, "stage_row", lambda case: {"$remote_url": "http://localhost:9"})
+    monkeypatch.setattr(
+        run, "stage_row", lambda case: run.values | {"$remote_url": "http://localhost:9"}
+    )
     monkeypatch.setattr(run, "require_mode", lambda url=None: None)
     monkeypatch.setattr(run, "attempt", lambda command: driven.append(command) or {})
     with pytest.raises(RUN["ModeMismatchError"], match="outside the monitored browser origins"):
@@ -1360,6 +1362,7 @@ def test_candidate_gate_checks_the_socket_that_served_the_journey(tmp_path, monk
         began = stat.rsplit(")", 1)[1].split()[19]
         monkeypatch.setattr(RUN["Driver"], "attempt", attempt)
         run.use(run.seeded | {"browser_server": f"{candidate.pid}:{began}"})
+        monkeypatch.setattr(run, "state", dict)
         command = {"id": "41", "variant": "plain"}
         if swapped:
             with pytest.raises(
