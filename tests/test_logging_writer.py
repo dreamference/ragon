@@ -826,17 +826,25 @@ def test_a_pending_archive_names_its_source_as_the_rust_writer_does(tmp_path):
     assert previous.read_bytes() == b"over the limit\n"
 
 
-@pytest.mark.parametrize("left", [b"", b"\x1f\x8b\x08"], ids=["empty", "cut"])
-def test_a_pending_archive_that_was_never_finished_does_not_stop_rotation(tmp_path, left):
-    """Tracker #6601: a crash can leave a pending file without a whole header."""
+@pytest.mark.parametrize(
+    "left",
+    [b"", b"\x1f\x8b\x08", gzip.compress(b"different\n")[:-1]],
+    ids=["empty", "cut-header", "cut-trailer"],
+)
+def test_a_pending_archive_that_was_never_finished_does_not_evict_a_generation(tmp_path, left):
     previous, pending = tmp_path / "held.1.log", tmp_path / "held.rotation.pending"
     previous.write_bytes(b"previous\n")
     pending.write_bytes(left)
-    (tmp_path / "held.log").write_bytes(b"over the limit\n")
-    sink = LogFileSink(tmp_path, "held", max_bytes=8, clock=lambda: EPOCH)
-    assert sink.rotate() is True
+    archives = {tmp_path / f"held.{n}.log.gz": gzip.compress(bytes([n])) for n in range(2, 5)}
+    for path, data in archives.items():
+        path.write_bytes(data)
+    (tmp_path / "held.log").write_bytes(b"under the limit\n")
+    sink = LogFileSink(tmp_path, "held", max_bytes=1000, clock=lambda: EPOCH)
+    sink.rotate()
+    sink.close()
     assert not pending.exists()
     assert previous.read_bytes() == b"previous\n"
+    assert {path: path.read_bytes() for path in archives} == archives
 
 
 @pytest.mark.parametrize("code", [errno.EACCES, errno.EIO])
