@@ -34,7 +34,7 @@ python_part() {
         tests/test_front_door_advisor.py::test_load_probe_finds_the_admitted_consult_on_the_second_advisor > "$log" 2>&1
     local rc=$?
     tail -n 8 "$log"
-    [[ $rc == 0 ]] && grep -Eq '^3 passed' "$log"
+    [[ $rc == 0 ]] && grep -Eq '^4 passed' "$log"
 }
 
 rust_part() {

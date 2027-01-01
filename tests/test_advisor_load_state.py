@@ -8,6 +8,7 @@ from pathlib import Path
 from threading import Event, Thread
 
 from dreamference.advisor.advisor_http_server import AdvisorHttpServer
+from dreamference.advisor.generation_error import GenerationError
 from dreamference.advisor.stage_generator import StageGenerator
 
 # A stage that reports its load on stderr as the engine does before answering.
@@ -80,3 +81,52 @@ def test_only_the_admitted_consult_can_read_its_load(tmp_path: Path, monkeypatch
             front.httpd.server_close()
             server.join()
         assert pending.result()[0] == 200
+
+
+def test_the_consult_keeps_its_load_while_its_refusal_is_looked_up(
+    tmp_path: Path, monkeypatch
+) -> None:
+    generator = StageGenerator([], tmp_path)
+    looking, finish = Event(), Event()
+
+    def complete(*_args):
+        generator.load = "loaded"
+        raise GenerationError("the stage ended")
+
+    def refusal() -> str:
+        looking.set()
+        assert finish.wait(10)
+        return "one half has drafts"
+
+    monkeypatch.setattr(generator, "complete", complete)
+    front = AdvisorHttpServer(generator, lambda: True, port=0, refusal=refusal, known=lambda: "")
+    server = Thread(target=front.serve_forever)
+    server.start()
+    consult = "a" * 16
+
+    def request(method, path):
+        link = HTTPConnection("127.0.0.1", front.port, timeout=10)
+        body = '{"messages":[]}' if method == "POST" else None
+        try:
+            link.request(method, path, body, {"X-Ragon-Advisor-Consult": consult})
+            reply = link.getresponse()
+            return reply.status, json.loads(reply.read())
+        finally:
+            link.close()
+
+    with ThreadPoolExecutor() as worker:
+        pending = worker.submit(request, "POST", "/v1/chat/completions")
+        try:
+            assert looking.wait(5)
+            held = request("GET", "/v1/models")[1]["data"][0]
+            finish.set()
+            answer = pending.result()
+            after = request("GET", "/v1/models")[1]["data"][0]
+        finally:
+            finish.set()
+            front.httpd.shutdown()
+            front.httpd.server_close()
+            server.join()
+    assert (held.get("consult"), held.get("load")) == (consult, "loaded")
+    assert answer == (503, {"error": "one half has drafts"})
+    assert "consult" not in after
