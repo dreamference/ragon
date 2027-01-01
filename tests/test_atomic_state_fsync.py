@@ -9,7 +9,8 @@ import pytest
 from dreamference.accounts.accounts_enterprise_secret_box import EnterpriseSecretBox
 from dreamference.accounts.accounts_remote_io import write_json
 from dreamference.accounts.groups import AccountsGroups
-from dreamference.admin.backups import AdminBackups
+from dreamference.admin.backup_error import BackupError
+from dreamference.admin.backups import SERVICE_UNIT, TIMER_UNIT, AdminBackups
 from dreamference.advisor import rename_new
 from dreamference.chat.gmail_search_service import GmailSearchService
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
@@ -67,6 +68,37 @@ def test_state_writers_fsync_before_replace_or_link(writer, tmp_path, monkeypatc
     WRITERS[writer](tmp_path)
     assert published, "the writer published nothing"
     assert all(on_disk for _target, on_disk in published), published
+
+
+@pytest.mark.parametrize("roll_back", [False, True], ids=["save", "rollback"])
+@pytest.mark.xfail(strict=True, reason="bug #7260: backup units are published without fsync")
+def test_backup_schedule_syncs_timer_and_service_before_rename(
+    roll_back: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, synced: set[tuple[int, int]]
+) -> None:
+    """The schedule publishes complete unit files, including on rollback."""
+    backups = AdminBackups(tmp_path, systemctl=lambda _args: 0)
+    backups.set_schedule("day", "02:30")
+    prior = {name: (backups.unit_dir / name).read_bytes() for name in (TIMER_UNIT, SERVICE_UNIT)}
+    published: dict[str, list[bool]] = {name: [] for name in prior}
+    replace = os.replace
+
+    def watch_replace(source: str | Path, target: str | Path) -> None:
+        path = Path(target)
+        if path.parent == backups.unit_dir and path.name in published:
+            status = Path(source).stat()
+            published[path.name].append((status.st_ino, status.st_size) in synced)
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", watch_replace)
+    if roll_back:
+        monkeypatch.setattr(backups, "systemctl", lambda _args: 1)
+        with pytest.raises(BackupError, match="timer"):
+            backups.set_schedule("week", "04:00")
+        assert {name: (backups.unit_dir / name).read_bytes() for name in prior} == prior
+        assert published == {TIMER_UNIT: [True, True], SERVICE_UNIT: [True, True]}
+    else:
+        backups.set_schedule("week", "04:00")
+        assert published == {TIMER_UNIT: [True], SERVICE_UNIT: [True]}
 
 
 def _without_hard_links(monkeypatch, refusal=errno.EPERM):
