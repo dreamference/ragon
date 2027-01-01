@@ -3862,3 +3862,4 @@
 /tests/test_binary_only_installs.py             @dreamference/quality
 /scripts/install_test_deps.py                   @dreamference/quality
 /runs/5566.sh                                   @dreamference/quality
+/scripts/verify_test_native_addons.cjs           @dreamference/quality
