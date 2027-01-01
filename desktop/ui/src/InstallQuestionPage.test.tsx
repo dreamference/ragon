@@ -10,6 +10,7 @@ import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import type { InstallKind, InstallQuestion, NodeEntry, NodeList } from "./bridge";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { INSTALL_WORDS as WORDS } from "./installWords";
+import workspaceStyles from "./styles.css?raw";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -202,6 +203,23 @@ describe("the app's first start", () => {
     expect(dialog(WORDS.question)).toBeNull();
     expect(sent).toContainEqual({ type: "node/install-kind", kind: "first" });
     expect(sent.some((message) => message.type === "node/list")).toBe(false);
+  });
+
+  it.fails("#7040 covers the workspace below the title row with the first-machine question", async () => {
+    const stylesheet = document.createElement("style");
+    stylesheet.textContent = workspaceStyles;
+    document.head.append(stylesheet);
+    host.style.setProperty("--title-row", "36px");
+    try {
+      await start(QUESTION);
+      await vi.waitFor(() => expect(dialog(WORDS.question)).not.toBeNull());
+      const overlay = dialog(WORDS.question)!.parentElement!;
+      const style = getComputedStyle(overlay);
+      expect(style.position).toBe("fixed");
+      expect(style.getPropertyValue("inset")).toMatch(/^36px 0(?:px)? 0(?:px)?(?: 0(?:px)?)?$/);
+    } finally {
+      stylesheet.remove();
+    }
   });
 
   it("goes straight to the welcome page on a client, and when the question cannot be read", async () => {
