@@ -218,6 +218,8 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 45
+    env:
+      TEST_NODE_VERSION: "24.19.0"
     defaults:
       run:
         working-directory: ide/vscode
@@ -225,10 +227,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
-      - run: npm ci
+          node-version: ${{ env.TEST_NODE_VERSION }}
+      - run: python3 ../../scripts/install_test_deps.py npm --node-version "$TEST_NODE_VERSION"
       # The panel in the package is built from desktop/ui; packaging fails without it.
-      - run: npm ci --ignore-scripts --prefix ../../desktop/ui
+      - run: python3 ../../scripts/install_test_deps.py npm --project ../../desktop/ui --node-version "$TEST_NODE_VERSION"
       - name: b-ide-01 typecheck
         id: b-ide-01-typecheck
         continue-on-error: true
