@@ -773,12 +773,13 @@ export async function main(options: MainOptions): Promise<void> {
     if (userFs.pendingCalls() > 0) hardExit();
   });
   // Windows: what ends the server also ends what that was just starting (ragon-tracker#6913), and would itself end with
-  // this process before it has done so. Its time is limited (`STOP_MS`).
+  // this process before it has done so. So it is waited for, and for each server stopped before. Its time is limited (`STOP_MS`).
   let serverEnded = process.platform !== "win32";
   app.on("will-quit", (event) => {
     if (serverEnded) return;
     event.preventDefault();
-    void server.stop().finally(() => {
+    void server.stop();
+    void server.allStopped().finally(() => {
       serverEnded = true;
       app.quit();
     });

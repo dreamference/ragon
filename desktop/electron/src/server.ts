@@ -72,6 +72,8 @@ export class AppServer {
   private child: ChildProcess | null = null;
   /** The end of the last server that was stopped. */
   private closing: Promise<void> = Promise.resolve();
+  /** The end of every server that was stopped and has not closed yet: a new one can start, and be stopped, before that. */
+  private readonly stops = new Set<Promise<void>>();
   /** The name given to the server that runs now, new at every start: its record in the home carries it (ask.ts). */
   private instanceName = "";
   private generation = 0;
@@ -567,8 +569,17 @@ export class AppServer {
   /** Kills the server and removes its busy marker; the next `start` starts a fresh one. Settles when it has closed, for a later call too. */
   stop(): Promise<void> {
     this.generation += 1;
-    if (this.child) this.closing = this.child.stop();
+    if (this.child) {
+      const stop = this.closing = this.child.stop();
+      this.stops.add(stop);
+      void stop.then(() => this.stops.delete(stop));
+    }
     return this.closing;
+  }
+
+  /** Settles when every server that was stopped has closed, not only the last one. */
+  async allStopped(): Promise<void> {
+    await Promise.all(this.stops);
   }
 
   get running(): boolean {
