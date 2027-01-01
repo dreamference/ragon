@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "Chưa có nhóm nào.",
   "admin.accounts.accountsText.groupName": "Tên nhóm",
   "admin.accounts.accountsText.groupMembers": "Thành viên nhóm",
+  "admin.accounts.accountsText.groupExpectedMembers": "Thành viên nhóm đã đọc trước đó",
   "admin.accounts.accountsText.groupSessions": "Số phiên tối đa của nhóm (tùy chọn)",
   "admin.accounts.accountsText.groupTokens": "Số token tối đa mỗi ngày của nhóm (tùy chọn)",
   "admin.accounts.accountsText.saveGroup": "Lưu nhóm",

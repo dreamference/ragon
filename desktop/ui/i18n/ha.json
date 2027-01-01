@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "Babu gungu har yanzu.",
   "admin.accounts.accountsText.groupName": "Sunan gungu",
   "admin.accounts.accountsText.groupMembers": "Mambobin gungu",
+  "admin.accounts.accountsText.groupExpectedMembers": "Mambobin ƙungiyar da aka karanta a baya",
   "admin.accounts.accountsText.groupSessions": "Iyakar sessions da gungu ke iya da ita (ba dole ba)",
   "admin.accounts.accountsText.groupTokens": "Iyakar tokens da gungu ke iya amfani da ita a kowace rana (ba dole ba)",
   "admin.accounts.accountsText.saveGroup": "Ajiye gungu",

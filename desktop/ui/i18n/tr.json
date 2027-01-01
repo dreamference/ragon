@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "Henüz grup yok.",
   "admin.accounts.accountsText.groupName": "Grup adı",
   "admin.accounts.accountsText.groupMembers": "Grup üyeleri",
+  "admin.accounts.accountsText.groupExpectedMembers": "Daha önce okunan grup üyeleri",
   "admin.accounts.accountsText.groupSessions": "Grup en fazla oturum (isteğe bağlı)",
   "admin.accounts.accountsText.groupTokens": "Günlük grup en fazla jeton (isteğe bağlı)",
   "admin.accounts.accountsText.saveGroup": "Grubu kaydet",

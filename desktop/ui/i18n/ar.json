@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "لا توجد مجموعات بعد.",
   "admin.accounts.accountsText.groupName": "اسم المجموعة",
   "admin.accounts.accountsText.groupMembers": "أعضاء المجموعة",
+  "admin.accounts.accountsText.groupExpectedMembers": "أعضاء المجموعة الذين جرت قراءتهم سابقًا",
   "admin.accounts.accountsText.groupSessions": "الحد الأقصى لجلسات المجموعة (اختياري)",
   "admin.accounts.accountsText.groupTokens": "الحد الأقصى لرموز المجموعة يوميًا (اختياري)",
   "admin.accounts.accountsText.saveGroup": "حفظ المجموعة",

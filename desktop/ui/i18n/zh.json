@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "暂无用户组。",
   "admin.accounts.accountsText.groupName": "用户组名称",
   "admin.accounts.accountsText.groupMembers": "用户组成员",
+  "admin.accounts.accountsText.groupExpectedMembers": "先前读取的组成员",
   "admin.accounts.accountsText.groupSessions": "用户组最大并发会话数（可选）",
   "admin.accounts.accountsText.groupTokens": "用户组每日最大 token 数（可选）",
   "admin.accounts.accountsText.saveGroup": "保存用户组",

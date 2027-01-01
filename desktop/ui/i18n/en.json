@@ -412,6 +412,7 @@
   "admin.accounts.accountsText.noGroups": "No groups yet.",
   "admin.accounts.accountsText.groupName": "Group name",
   "admin.accounts.accountsText.groupMembers": "Group members",
+  "admin.accounts.accountsText.groupExpectedMembers": "Previously read group members",
   "admin.accounts.accountsText.groupSessions": "Group max sessions (optional)",
   "admin.accounts.accountsText.groupTokens": "Group max tokens per day (optional)",
   "admin.accounts.accountsText.saveGroup": "Save group",

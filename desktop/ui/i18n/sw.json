@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "Hakuna kundi bado.",
   "admin.accounts.accountsText.groupName": "Jina la kundi",
   "admin.accounts.accountsText.groupMembers": "Wanachama wa kundi",
+  "admin.accounts.accountsText.groupExpectedMembers": "Wanachama wa kikundi waliosomwa awali",
   "admin.accounts.accountsText.groupSessions": "Namba kuu ya muktamo kwa kundi (hiyo haisharti)",
   "admin.accounts.accountsText.groupTokens": "Namba kuu ya tokens kwa siku kwa kundi (hiyo haisharti)",
   "admin.accounts.accountsText.saveGroup": "Hifadhi kundi",

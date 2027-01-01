@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "अभी कोई समूह नहीं है।",
   "admin.accounts.accountsText.groupName": "समूह का नाम",
   "admin.accounts.accountsText.groupMembers": "समूह के सदस्य",
+  "admin.accounts.accountsText.groupExpectedMembers": "पहले पढ़े गए समूह के सदस्य",
   "admin.accounts.accountsText.groupSessions": "समूह अधिकतम सेशन (वैकल्पिक)",
   "admin.accounts.accountsText.groupTokens": "समूह प्रतिदिन अधिकतम टोकन (वैकल्पिक)",
   "admin.accounts.accountsText.saveGroup": "समूह सहेजें",

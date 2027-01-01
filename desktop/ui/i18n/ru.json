@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "Групп пока нет.",
   "admin.accounts.accountsText.groupName": "Название группы",
   "admin.accounts.accountsText.groupMembers": "Участники группы",
+  "admin.accounts.accountsText.groupExpectedMembers": "Ранее прочитанный список участников группы",
   "admin.accounts.accountsText.groupSessions": "Макс. сессий в группе (необязательно)",
   "admin.accounts.accountsText.groupTokens": "Макс. токенов в группе в день (необязательно)",
   "admin.accounts.accountsText.saveGroup": "Сохранить группу",

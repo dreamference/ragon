@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "Belum ada grup.",
   "admin.accounts.accountsText.groupName": "Nama grup",
   "admin.accounts.accountsText.groupMembers": "Anggota grup",
+  "admin.accounts.accountsText.groupExpectedMembers": "Anggota grup yang sebelumnya dibaca",
   "admin.accounts.accountsText.groupSessions": "Sesi maks. grup (opsional)",
   "admin.accounts.accountsText.groupTokens": "Token maks. per hari untuk grup (opsional)",
   "admin.accounts.accountsText.saveGroup": "Simpan grup",

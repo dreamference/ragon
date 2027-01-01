@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "No group for now.",
   "admin.accounts.accountsText.groupName": "Group name",
   "admin.accounts.accountsText.groupMembers": "People wey dey inside the group",
+  "admin.accounts.accountsText.groupExpectedMembers": "Group members wey dem read before",
   "admin.accounts.accountsText.groupSessions": "Group maximum sessions (optional)",
   "admin.accounts.accountsText.groupTokens": "Group max tokens for each day (optional)",
   "admin.accounts.accountsText.saveGroup": "Save group",

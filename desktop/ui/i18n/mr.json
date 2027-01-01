@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "अजून गट नाहीत.",
   "admin.accounts.accountsText.groupName": "गटाचे नाव",
   "admin.accounts.accountsText.groupMembers": "गटाचे सदस्य",
+  "admin.accounts.accountsText.groupExpectedMembers": "यापूर्वी वाचलेले गट सदस्य",
   "admin.accounts.accountsText.groupSessions": "गटाची कमाल सत्रे (ऐच्छिक)",
   "admin.accounts.accountsText.groupTokens": "गटाचे दररोजचे कमाल टोकन्स (ऐच्छिक)",
   "admin.accounts.accountsText.saveGroup": "समूह साठवा",

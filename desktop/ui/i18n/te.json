@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "ఇంకా సమూహాలు లేవు.",
   "admin.accounts.accountsText.groupName": "సమూహం పేరు",
   "admin.accounts.accountsText.groupMembers": "సమూహ సభ్యులు",
+  "admin.accounts.accountsText.groupExpectedMembers": "ఇదివరకు చదివిన సమూహ సభ్యులు",
   "admin.accounts.accountsText.groupSessions": "సమూహం గరిష్ట సెషన్లు (ఐచ్ఛికం)",
   "admin.accounts.accountsText.groupTokens": "సమూహం రోజుకు గరిష్ట టోకెన్లు (ఐచ్ఛికం)",
   "admin.accounts.accountsText.saveGroup": "సమూహాన్ని సేవ్ చేయడం",

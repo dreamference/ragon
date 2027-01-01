@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "Noch keine Gruppen.",
   "admin.accounts.accountsText.groupName": "Gruppenname",
   "admin.accounts.accountsText.groupMembers": "Gruppenmitglieder",
+  "admin.accounts.accountsText.groupExpectedMembers": "Zuvor gelesene Gruppenmitglieder",
   "admin.accounts.accountsText.groupSessions": "Gruppemax. Sitzungen (optional)",
   "admin.accounts.accountsText.groupTokens": "Gruppemax. Tokens pro Tag (optional)",
   "admin.accounts.accountsText.saveGroup": "Gruppe speichern",

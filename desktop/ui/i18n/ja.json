@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "グループはまだありません。",
   "admin.accounts.accountsText.groupName": "グループ名",
   "admin.accounts.accountsText.groupMembers": "グループのメンバー",
+  "admin.accounts.accountsText.groupExpectedMembers": "前回読み込んだグループメンバー",
   "admin.accounts.accountsText.groupSessions": "グループの同時最大セッション数(任意)",
   "admin.accounts.accountsText.groupTokens": "グループの 1 日あたり最大トークン数(任意)",
   "admin.accounts.accountsText.saveGroup": "グループを保存",

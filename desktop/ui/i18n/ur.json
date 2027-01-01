@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "ابھی کوئی گروپ نہیں۔",
   "admin.accounts.accountsText.groupName": "گروپ کا نام",
   "admin.accounts.accountsText.groupMembers": "گروپ کے اراکین",
+  "admin.accounts.accountsText.groupExpectedMembers": "پہلے پڑھے گئے گروپ کے اراکین",
   "admin.accounts.accountsText.groupSessions": "گروپ کی زیادہ سے زیادہ سیشنز (اختیاری)",
   "admin.accounts.accountsText.groupTokens": "گروپ کے روزانہ زیادہ سے زیادہ ٹوکنز (اختیاری)",
   "admin.accounts.accountsText.saveGroup": "گروپ محفوظ کریں",

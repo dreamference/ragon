@@ -424,6 +424,7 @@
   "admin.accounts.accountsText.noGroups": "এখনও কোনো গ্রুপ নেই।",
   "admin.accounts.accountsText.groupName": "গ্রুপের নাম",
   "admin.accounts.accountsText.groupMembers": "গ্রুপ সদস্য",
+  "admin.accounts.accountsText.groupExpectedMembers": "আগে পড়া গ্রুপের সদস্যরা",
   "admin.accounts.accountsText.groupSessions": "গ্রুপের সর্বোচ্চ সেশন (ঐচ্ছিক)",
   "admin.accounts.accountsText.groupTokens": "গ্রুপের প্রতিদিনের সর্বোচ্চ টোকেন (ঐচ্ছিক)",
   "admin.accounts.accountsText.saveGroup": "গ্রুপ সংরক্ষণ করুন",
