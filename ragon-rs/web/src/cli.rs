@@ -1325,7 +1325,7 @@ pub async fn run_cli_with_runner_gate(
         Some("stop") => stop(&environment),
         Some("status") => status(&state),
         // A secondary and an unpaired node have returned above: this Mac has no primary.
-        Some("open") if keeps_no_accounts(system(), false) => {
+        Some("open") if nobody_signs_in(&environment) => {
             eprintln!("{}", crate::primary_only::NO_ACCOUNTS);
             1
         }
@@ -1388,11 +1388,20 @@ fn keeps_no_accounts(system: &str, named: bool) -> bool {
     system == "macos" && !named && std::env::var_os("RAGON_ACCOUNTS_URL").is_none()
 }
 
-/// Whether nobody can sign in to the web UI of this machine: [`keeps_no_accounts`], and it has no
-/// primary.
+/// Whether nobody can sign in to the web UI of this machine: a Mac without a primary, whose running
+/// server says so. This process does not know what accounts service that one was given; its own
+/// settings ([`keeps_no_accounts`]) count only while none runs. A server of an older version says
+/// nothing of it and serves its page whatever it was given, so it is not refused.
 fn nobody_signs_in(environment: &Environment) -> bool {
     use crate::primary_only::Role;
-    keeps_no_accounts(system(), false) && matches!(crate::primary_only::role(&environment.home), Role::Single | Role::Primary)
+    if system() != "macos" || !matches!(crate::primary_only::role(&environment.home), Role::Single | Role::Primary) {
+        return false;
+    }
+    let state = environment.state_dir();
+    match probe(&state, running_port(&state)) {
+        Some(health) => health.get("sign_in").and_then(Value::as_bool) == Some(false),
+        None => keeps_no_accounts(system(), false),
+    }
 }
 
 /// Whether a test says which system it runs on.

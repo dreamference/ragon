@@ -2265,7 +2265,11 @@ fn network_name(certified: &[String], served: &[String], own: &str) -> Option<St
 async fn healthz(State(server): State<Arc<Server>>) -> Response {
     json_response(
         StatusCode::OK,
-        json!({ "ok": true, "pid": std::process::id(), "lan": !server.config.lan_names.is_empty() }),
+        json!({
+            "ok": true, "pid": std::process::id(), "lan": !server.config.lan_names.is_empty(),
+            // The commands of a Mac ask it (`cli::nobody_signs_in`).
+            "sign_in": !server.primary.alone_without_accounts(),
+        }),
     )
 }
 
