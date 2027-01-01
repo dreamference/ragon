@@ -442,7 +442,6 @@ def verify_exhaustion(span):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the Windows simulation runs on Linux")
-@pytest.mark.xfail(strict=True, reason="bug #7042: the Linux fixture imports pwd on Windows")
 def test_cluster_door_fixture_is_skipped_in_windows_simulation():
     result = subprocess.run(
         [
@@ -471,8 +470,6 @@ def test_cluster_door_fixture_is_skipped_in_windows_simulation():
 
 def test_cluster_door_socket_activation(tmp_path, monkeypatch, capsys):
     """Use systemd's real socket activator for the unit, with no system manager changes."""
-    import pwd
-
     from dreamference.cli.host_root_helper_cmds import HostRootHelperCommand
     from dreamference.node import cluster_door_setup as door
 
@@ -491,7 +488,8 @@ def test_cluster_door_socket_activation(tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(HostRootHelperCommand, "install", staticmethod(lambda: 0))
         monkeypatch.setenv("SUDO_USER", "fixture")
         monkeypatch.setattr(os, "geteuid", lambda: 0)
-        monkeypatch.setattr(pwd, "getpwnam", lambda _: SimpleNamespace(pw_dir=os.environ["HOME"]))
+        # The dotted target lets the Windows collection guard recognize this POSIX-only fixture.
+        monkeypatch.setattr("pwd.getpwnam", lambda _: SimpleNamespace(pw_dir=os.environ["HOME"]))
 
         def systemctl(*words):
             calls.append(words)
