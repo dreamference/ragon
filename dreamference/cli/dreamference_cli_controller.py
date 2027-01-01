@@ -3519,12 +3519,10 @@ class DreamferenceCLIController:
         admin_exec_parser.add_argument("--job", default=None, help=argparse.SUPPRESS)
         admin_exec_parser.add_argument("--read-worker", action="store_true", help=argparse.SUPPRESS)
 
-        # Command: ragon-admin profile: forwards everything to the ragon-profile binary, which
-        # owns the options (and rejects unknown ones). `benchmark_server` is not here any more;
-        # run_cli answers it with a pointer.
+        # Show bare help here. The ragon-profile binary owns the arguments after its
+        # subcommand, including subcommand help.
         profile_parser = subparsers.add_parser(
             "profile",
-            add_help=False,
             help="Measure the running model server (forwards to ragon-profile)",
         )
         profile_parser.add_argument(

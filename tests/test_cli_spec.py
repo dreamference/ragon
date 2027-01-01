@@ -464,7 +464,6 @@ def test_benchmark_server_is_retired_and_points_at_profile(capsys):
     assert "benchmark_server" not in action.choices and "profile" in action.choices
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5673: bare profile help is rejected")
 @pytest.mark.parametrize("flag", ["-h", "--help"])
 def test_profile_bare_help_prints_usage(flag, capsys):
     with pytest.raises(SystemExit) as info:
