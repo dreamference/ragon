@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -647,8 +648,21 @@ def test_a_thread_that_needs_faketime_is_skipped_without_it(tmp_path, monkeypatc
     assert result.failures == ["skipped: faketime is not installed"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7019: the limit ends before the command prints")
-def test_the_harness_cuts_a_silent_turn_and_one_past_its_limit(tmp_path):
+class _LimitAfterOutput:
+    """The harness's clock: a turn's 60 s pass once it has printed, or after 30 real seconds."""
+
+    sleep = staticmethod(time.sleep)
+
+    def __init__(self, events: Path):
+        self.events = events
+        self.give_up = time.monotonic() + 30
+
+    def time(self) -> float:
+        printed = self.events.exists() and self.events.stat().st_size > 0
+        return 61.0 if printed or time.monotonic() > self.give_up else 0.0
+
+
+def test_the_harness_cuts_a_silent_turn_and_one_past_its_limit(tmp_path, monkeypatch):
     from askevals.session import run_turn
 
     # The chatty command prints late, as on a busy machine (#7019).
@@ -666,7 +680,9 @@ def test_the_harness_cuts_a_silent_turn_and_one_past_its_limit(tmp_path):
         chatty = ["bash", "-c", "sleep 1.5; while true; do echo x; sleep 0.1; done"]
         echo_cmd = ["echo", "ok"]
     silent = run_turn(sleep_cmd, dict(os.environ), tmp_path / "a.jsonl", 60, 0.3)
-    limit = run_turn(chatty, dict(os.environ), tmp_path / "b.jsonl", 0.6, 60)
+    with monkeypatch.context() as patch:
+        patch.setattr("askevals.session.time", _LimitAfterOutput(tmp_path / "b.jsonl"))
+        limit = run_turn(chatty, dict(os.environ), tmp_path / "b.jsonl", 60, 600)
     done = run_turn(echo_cmd, dict(os.environ), tmp_path / "c.jsonl", 60, 60)
     assert silent["cut"] == "silence" and silent["seconds"] < 5
     assert limit["cut"] == "limit" and (tmp_path / "b.jsonl").read_text(
