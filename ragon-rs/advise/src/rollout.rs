@@ -93,35 +93,55 @@ impl Item {
     }
 }
 
-/// The rollout records these system-supplied fragments with the user role. Match whole
-/// wrapped fragments, including multipart context, so prose mentioning a tag remains a task.
-fn runtime_context(mut text: &str) -> bool {
-    const WRAPPERS: &[(&str, &str)] = &[
-        ("# AGENTS.md instructions", "</INSTRUCTIONS>"),
-        ("<user_instructions>", "</user_instructions>"),
-        ("<environment_context>", "</environment_context>"),
-        ("<skill>", "</skill>"),
-        ("<codex_hook_prompt ", "</codex_hook_prompt>"),
-        ("<codex_hook_prompt>", "</codex_hook_prompt>"),
-        ("<subagent_notification>", "</subagent_notification>"),
-        ("<turn_aborted>", "</turn_aborted>"),
-        ("<user_shell_command>", "</user_shell_command>"),
-        ("<codex_internal_context ", "</codex_internal_context>"),
-        ("<goal_context>", "</goal_context>"),
-    ];
-    loop {
-        text = text.trim();
-        let Some(rest) = WRAPPERS
-            .iter()
-            .find_map(|&(open, close)| text.strip_prefix(open)?.split_once(close).map(|(_, rest)| rest))
+/// How Codex marks its own texts in messages with the user role: the start and the end of each, in lower case. A
+/// record without the kinds of its parts is told by these alone. They are the forms Codex's own matcher knows, those
+/// of its older builds among them; a warning has no fixed end. `<external_KEY>` ends with its own key.
+const FRAGMENTS: &[(&str, &str)] = &[
+    ("# agents.md instructions", "</instructions>"),
+    ("<user_instructions>", "</user_instructions>"),
+    ("<environment_context>", "</environment_context>"),
+    (EXTERNAL, ""),
+    ("<agent_message_board_notification>", "</agent_message_board_notification>"),
+    ("<skill>", "</skill>"),
+    ("<hook_prompt ", "</hook_prompt>"),
+    ("<codex_hook_prompt ", "</codex_hook_prompt>"),
+    ("<codex_hook_prompt>", "</codex_hook_prompt>"),
+    ("<subagent_notification>", "</subagent_notification>"),
+    ("<turn_aborted>", "</turn_aborted>"),
+    ("<user_shell_command>", "</user_shell_command>"),
+    ("<codex_internal_context ", "</codex_internal_context>"),
+    ("<goal_context>", "</goal_context>"),
+    ("<recommended_plugins>", "</recommended_plugins>"),
+    ("warning: the maximum number of unified exec processes you can keep open is", ""),
+    ("warning: apply_patch was requested via ", "use the apply_patch tool instead of exec_command."),
+    ("warning: your account was flagged for potentially high-risk cyber activity", ""),
+];
+const EXTERNAL: &str = "<external_";
+
+/// Whether a text is nothing but Codex's own fragments, so that prose which mentions a tag stays a task. A fragment
+/// reaches to the last end mark: what it quotes may hold the same one.
+fn runtime_context(text: &str) -> bool {
+    let text = text.trim();
+    if !text.starts_with(['<', '#', 'W', 'w']) {
+        return false;
+    }
+    let text = text.to_ascii_lowercase();
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let Some((body, open, close)) =
+            FRAGMENTS.iter().find_map(|&(open, close)| Some((rest.strip_prefix(open)?, open, close)))
         else {
             return false;
         };
-        if rest.trim().is_empty() {
-            return true;
-        }
-        text = rest;
+        let after = if open == EXTERNAL {
+            body.split_once('>').and_then(|(key, value)| value.rsplit_once(&format!("</external_{key}>")))
+        } else {
+            body.rsplit_once(close)
+        };
+        let Some((_, after)) = after else { return false };
+        rest = after.trim();
     }
+    true
 }
 
 /// Whether the kind that Codex recorded for a part of a message says that a person sent it. `None`: it does not say.

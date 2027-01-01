@@ -210,6 +210,74 @@ fn a_part_without_a_text_keeps_the_kinds_of_the_others_in_place() {
     assert_eq!(turn_start(&items), 1);
 }
 
+/// What a turn can be asked by, and what Codex adds to one, whatever the text looks like.
+#[test]
+fn each_recorded_kind_is_the_users_or_codexs_own() {
+    let fragment = "<codex_internal_context source=\"user_goal\">\nUser set the goal: \"ship it\"\n</codex_internal_context>";
+    let starts = |kind: &str, text: &str| {
+        turn_start(&parse(&[unmarked("Fix the parser."), message(&[(kind, Some(text))])].join("\n")).items) == 1
+    };
+    for kind in ["user.text", "user.goal", "user.goal.omitted", "user.heartbeat", "user.answered_question", "images.unsupported"] {
+        assert!(starts(kind, fragment), "{kind}");
+    }
+    for kind in ["goal.internal_context", "additional_content.user.text", "compaction.summary", "a_later.kind"] {
+        assert!(!starts(kind, "Go on with the next part."), "{kind}");
+    }
+    assert!(starts("unknown", "Go on with the next part.") && !starts("unknown", fragment), "the text decides");
+}
+
+/// Codex refreshes the context it adds with a message of the user role, also between the test run and the last words.
+#[test]
+fn a_context_refresh_after_a_test_run_starts_no_task_and_leaves_the_review_due() {
+    let task = "Make the parser accept empty input.";
+    let refresh = "<external_open_page>help.html</external_open_page>";
+    for refresh in [message(&[("additional_content.open_page", Some(refresh))]), unmarked(refresh)] {
+        let mut items = parse(&unmarked(task)).items;
+        items.push(cmd("pytest", Some("Process exited with code 0")));
+        items.extend(parse(&refresh).items);
+        items.push(Item::Assistant("Parser output: empty list.".into()));
+        assert_eq!(turn_start(&items), 0, "{refresh}");
+        assert_eq!(verdict(&items, &State::default(), false, true), Ok(Consult::Verdict));
+        assert!(full_packet(&items).starts_with(&format!("## User messages\n[1] {task}\n\n## Session\n")));
+    }
+}
+
+/// A record without kinds: the forms that Codex writes and that its own matcher still knows, some of them holding
+/// their end mark as text too.
+#[test]
+fn every_known_fragment_without_a_kind_is_context() {
+    let fragments = [
+        "# AGENTS.md instructions for docs\n\n<INSTRUCTIONS>\nEnd with </INSTRUCTIONS>.\n</INSTRUCTIONS>",
+        "<environment_context>\n  <cwd>docs</cwd>\n</environment_context>",
+        "<ENVIRONMENT_CONTEXT>docs</ENVIRONMENT_CONTEXT>",
+        "<external_open_page>see </external_other> and </external_open_page>.</external_open_page>",
+        "<agent_message_board_notification>post</agent_message_board_notification>",
+        "<skill>\n<name>parser</name>\n</skill>",
+        "<hook_prompt hook_run_id=\"stop:1\">Check it against the code.</hook_prompt>",
+        "<user_shell_command>\necho '</user_shell_command>'\nOutput:\n</user_shell_command>\n</user_shell_command>",
+        "<turn_aborted>\nstopped\n</turn_aborted>",
+        "<subagent_notification>{}</subagent_notification>",
+        "<codex_internal_context source=\"goal\">\ngo on\n</codex_internal_context>",
+        "<goal_context>go on</goal_context>",
+        "<recommended_plugins>\n- one\n</recommended_plugins>\n<environment_context></environment_context>",
+        "Warning: The maximum number of unified exec processes you can keep open is 60 and you have 61.",
+        "Warning: apply_patch was requested via exec_command. Use the apply_patch tool instead of exec_command.",
+        "Warning: Your account was flagged for potentially high-risk cyber activity and moved.",
+    ];
+    let started = |text: &str| turn_start(&parse(&[unmarked("Fix the parser."), unmarked(text)].join("\n")).items) == 1;
+    let tasks: Vec<_> = fragments.into_iter().filter(|text| started(text)).collect();
+    assert!(tasks.is_empty(), "taken for the user's: {tasks:#?}");
+    for text in [
+        "<external_open_page>see</external_other>",
+        "<skill>\n</skill> Why is this in the log?",
+        "Warning: the parser drops empty input.",
+        "# AGENTS.md instructions are too long, shorten them.",
+        "<external_",
+    ] {
+        assert!(started(text), "a user's words: {text}");
+    }
+}
+
 /// Kinds that do not match the parts one to one say nothing: the text decides, and prose is the user's.
 #[test]
 fn kinds_that_do_not_fit_the_parts_are_not_used() {
