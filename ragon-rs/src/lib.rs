@@ -3734,6 +3734,16 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #7183"]
+    fn needs_model_reads_no_flag_after_the_separator() {
+        for flag in ["--help", "-h", "--version", "-V"] {
+            assert!(model_needed(&["--", flag]), "{flag}");
+            assert!(model_needed(&["exec", "--", flag]), "{flag}");
+            assert!(!model_needed(&["exec", flag]), "{flag}");
+        }
+    }
+
+    #[test]
     fn a_second_start_leaves_a_running_session_on_its_endpoint() {
         let args = |list: &[&str]| -> Vec<OsString> { list.iter().map(OsString::from).collect() };
         let text = |out: Vec<OsString>| -> Vec<String> { out.into_iter().map(|a| a.to_string_lossy().into_owned()).collect() };
