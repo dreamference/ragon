@@ -155,6 +155,33 @@ def test_the_installer_names_a_service_of_another_copy(
     assert fragment.read_text(encoding="utf-8") == original
 
 
+def test_the_installer_edits_no_service_that_the_update_rollback_guards(
+    machine: _Machine, tmp_path: Path
+) -> None:
+    """#6911: the guard starts the version on record, so its unit is never one to edit by hand."""
+    rescue, old = tmp_path / "ragon-rescue", tmp_path / "ragon"
+    _place(rescue, program_bytes("older"))
+    machine.add(WEB, rescue)
+    fragment = machine.units / WEB
+    drop_in = machine.units / f"{WEB}.d/zz-ragon-rescue.conf"
+    drop_in.parent.mkdir()
+    command = f"{old} web serve --lan --port 8088"
+    unit = f"[Service]\nExecStart={command}\n"
+    guard = f"[Service]\nExecStart=\nExecStart={rescue} --start=user.{WEB} -- {command}\n"
+    fragment.write_text(unit, encoding="utf-8")
+    drop_in.write_text(guard, encoding="utf-8")
+
+    result = machine.install()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert machine.restarted() == []
+    assert "Change only the executable" not in result.stdout
+    assert f"{WEB} is guarded by the update rollback" in result.stdout
+    assert "`ragon update`" in result.stdout
+    assert fragment.read_text(encoding="utf-8") == unit
+    assert drop_in.read_text(encoding="utf-8") == guard
+
+
 @pytest.mark.parametrize("fault", ["fails", "broken"])
 @pytest.mark.parametrize("role", ROLES)
 def test_a_service_that_does_not_come_back_fails_the_install(
