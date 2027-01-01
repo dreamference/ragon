@@ -2,7 +2,9 @@
 
 import errno
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -141,3 +143,113 @@ def test_a_node_restore_on_a_full_disk_puts_the_files_back(
     ]
     assert MovePrimary.node_forget(inputs)["ok"]
     assert names(live) == ["node.toml", "primary.key"]
+
+
+def deny(monkeypatch: pytest.MonkeyPatch, *operations: str) -> None:
+    """From now on these `Path` operations on a kept copy fail, as with a file held open."""
+    for operation in operations:
+        real = getattr(Path, operation)
+
+        def denied(path: Path, *args: object, _real: Any = real, **kwargs: object) -> object:
+            if path.suffix == ".kept":
+                raise PermissionError(errno.EACCES, "held by another process", str(path))
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, operation, denied)
+
+
+def kept_bytes(path: Path) -> list[bytes]:
+    """What the copies kept beside `path` hold."""
+    return [copy.read_bytes() for copy in path.parent.glob(f".{path.name}.*.kept")]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6831: a copy that was not put back is removed")
+@pytest.mark.parametrize("denied", ["replace", "read_bytes"])
+def test_a_fleet_import_whose_put_back_fails_keeps_the_earlier_content(
+    denied: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved, other = tmp_path / "config.toml", tmp_path / "gate.toml"
+    saved.write_bytes(b"before")
+    other.write_bytes(b"before too")
+    real_read = Path.read_bytes
+
+    def unreadable(path: Path) -> bytes:
+        if path == saved:
+            raise PermissionError(errno.EACCES, "held by another process", str(path))
+        return real_read(path)
+
+    def apply(_payload: object) -> None:
+        saved.write_bytes(b"imported")
+        other.write_bytes(b"imported too")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def put_back_starts() -> None:
+        if denied == "replace":
+            deny(monkeypatch, "replace")
+        else:
+            monkeypatch.setattr(Path, "read_bytes", unreadable)
+
+    real_put_back = FleetFile._put_back
+
+    def put_back(saver: Callable[[], None]) -> None:
+        put_back_starts()
+        real_put_back(saver)
+
+    monkeypatch.setattr(FleetFile, "_put_back", staticmethod(put_back))
+    section = APPLY_ORDER[0]
+    with pytest.raises(OSError, match="No space"):
+        FleetFile._apply(
+            {section: None},
+            {section: apply},
+            {section: lambda: AdminClusterIndexActions._save_files([saved, other])},
+        )
+    monkeypatch.undo()
+    assert saved.read_bytes() == b"imported"
+    assert kept_bytes(saved) == [b"before"]
+    assert kept_bytes(other) == [b"before too"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6831: a copy that was not put back is removed")
+@pytest.mark.parametrize("units_on_disk", [True, False], ids=["kept", "from-state"])
+def test_a_schedule_change_whose_put_back_fails_keeps_the_earlier_content(
+    units_on_disk: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = []
+
+    def systemctl(arguments: list[str]) -> int:
+        if broken and arguments[0] == "daemon-reload":
+            broken.clear()
+            deny(monkeypatch, "replace")
+            return 1
+        return 0
+
+    backups = AdminBackups(tmp_path / "home", systemctl=systemctl)
+    backups.set_schedule("day", "02:30")
+    files = [backups.unit_dir / TIMER_UNIT, backups.unit_dir / SERVICE_UNIT, backups._state_path]
+    before = [path.read_bytes() for path in files]
+    if not units_on_disk:
+        for path in files[:2]:
+            path.unlink()
+
+    broken.append(True)
+    with pytest.raises(BackupError):
+        backups.set_schedule("day", "04:45")
+    monkeypatch.undo()
+    assert [kept_bytes(path) for path in files] == [[data] for data in before]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6831: a failed cleanup is the change's answer")
+@pytest.mark.parametrize("fails", [False, True], ids=["succeeds", "fails"])
+def test_a_copy_that_cannot_be_removed_does_not_change_the_schedules_answer(
+    fails: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    codes = [0]
+    backups = AdminBackups(tmp_path / "home", systemctl=lambda _arguments: codes[0])
+    backups.set_schedule("day", "02:30")
+    codes[0] = int(fails)
+    deny(monkeypatch, "replace", "unlink")
+    if fails:
+        with pytest.raises(BackupError):
+            backups.set_schedule("day", "04:45")
+    else:
+        assert backups.set_schedule("day", "04:45")["fields"]["at"] == "04:45"
