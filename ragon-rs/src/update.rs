@@ -1204,16 +1204,30 @@ async fn web_update_messages(
 /// older one does not know the word: then the installer is the missing step.
 #[cfg(target_os = "linux")]
 fn tell_node_upgrade(admin: &Path) -> anyhow::Result<()> {
-    let status = ragon_safegit::programs::given(admin)
-        .and_then(|mut admin| admin.args(["node", "upgrade", "--notice"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status())
+    let output = ragon_safegit::programs::given(admin)
+        .and_then(|mut admin| {
+            admin
+                .args(["node", "upgrade", "--notice"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::inherit())
+                .output()
+        })
         .context("could not start ragon-admin node upgrade")?;
+    let status = output.status;
     match status.code() {
         Some(0) => Ok(()),
         Some(2) => bail!(
             "This machine is a node, and its node package (ragon-admin) is older than this ragon. \
              Run the release installer here to update it; until then the node works as before."
         ),
-        _ => bail!("ragon-admin node upgrade exited with {status}"),
+        _ => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let reason = stderr.trim();
+            if reason.is_empty() {
+                bail!("ragon-admin node upgrade exited with {status}");
+            }
+            bail!("ragon-admin node upgrade exited with {status}: {reason}");
+        }
     }
 }
 
@@ -4646,7 +4660,6 @@ pub(crate) mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "bug #6959"]
     fn an_update_tells_why_the_nodes_own_part_failed() {
         use std::os::unix::fs::PermissionsExt;
 
