@@ -402,7 +402,7 @@ def test_a_failed_update_whose_undo_fails_too_says_that_programs_changed(
     ("stdout", "stderr", "ended"),
     [
         ("Updated.", f"{NIGHT_SHIFT}\n{NOTICE}", NOTICE),
-        (f"{NIGHT_SHIFT}\n{NOTICE}\nUpdated.", "", "Updated."),
+        (f"{NIGHT_SHIFT}\n{NIGHT_SHIFT}\n{NOTICE}\nUpdated.", "", "Updated."),
     ],
     ids=["the last line is a warning", "the last line is the result"],
 )
