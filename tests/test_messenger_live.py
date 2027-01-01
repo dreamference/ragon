@@ -888,13 +888,34 @@ def test_a_first_sign_in_confirms_the_primary_where_ragon_asks_for_it(
     assert typed == "secret\n"
 
 
-def test_a_refused_sign_in_says_whether_the_primary_was_shown_and_nothing_else(tmp_path):
+@pytest.mark.parametrize(
+    ("probe_exit", "label"),
+    [(0, "fingerprint supplied"), (2, "fingerprint unavailable")],
+    ids=["supplied", "unavailable"],
+)
+def test_a_refused_sign_in_says_whether_a_fingerprint_was_supplied_and_nothing_else(
+    tmp_path, probe_exit, label
+):
+    """Tracker #6579: the sign-in can refuse the very fingerprint the look showed before it."""
     ragon = fake_ragon(
-        tmp_path, "import sys\nsys.stdin.read()\nprint('a private text')\nraise SystemExit(1)\n"
+        tmp_path,
+        "import json, sys\n"
+        "args = sys.argv[1:]\n"
+        "if '--look' in args:\n"
+        f"    if {probe_exit} == 0:\n"
+        "        print(json.dumps({'certificate': 'BA78-16BF'}))\n"
+        f"    raise SystemExit({probe_exit})\n"
+        "sys.stdin.read()\n"
+        "print('a private text', args)\n"
+        "print('a private text', args, file=sys.stderr)\n"
+        "now = 'C0DE-0001'  # the certificate changed after the look\n"
+        "raise SystemExit(0 if args[-2:] == ['--fingerprint', now] else 1)\n",
     )
-    with pytest.raises(pairing.Unpairable, match=r"\(exit 1, primary not shown\)$") as refused:
+    with pytest.raises(pairing.Unpairable) as refused:
         pairing.sign_in(ragon, {}, "tester", "secret")
-    assert "private" not in str(refused.value)
+    assert str(refused.value) == (
+        f"the test user could not sign in to the scratch home (exit 1, {label})"
+    )
 
 
 def test_a_sign_in_that_does_not_end_names_nobody(tmp_path, monkeypatch):
