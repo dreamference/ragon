@@ -1771,33 +1771,138 @@ def test_a_second_run_is_not_undone_over_later_work(tmp_path, edit):
     assert AccountsThreadMove._restore_state(home, root) == kept
 
 
-@pytest.mark.parametrize("finished", [False, True])
-def test_a_refused_restore_keeps_a_later_edit_that_is_still_in_the_wal(tmp_path, finished):
+def _store_bytes(*tops):
+    """Every database of the homes and all that SQLite keeps beside them, byte for byte."""
+    return {path: path.read_bytes() for top in tops for path in top.glob("*.sqlite*")}
+
+
+def _dies_after(path, script, *args):
+    """Runs SQL in a process that is killed with the database open."""
+    code = "import os, sqlite3, sys\ndb = sqlite3.connect(sys.argv[1])\n" + script + "os._exit(9)\n"
+    killed = subprocess.run([sys.executable, "-c", code, str(path), *args], timeout=30, check=False)
+    assert killed.returncode == 9
+
+
+LATER_EDIT = """
+db.execute("UPDATE threads SET title='later edit' WHERE id=?", sys.argv[2:])
+db.commit()
+"""
+# More than the cache holds, so that the database is half written and its journal is needed.
+HALF_WRITTEN = """
+db.execute("PRAGMA cache_size=3")
+db.execute("BEGIN")
+db.execute("CREATE TABLE half AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n"
+           " WHERE i<80) SELECT zeroblob(8192) FROM n")
+"""
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug #6295: a refused restore has already run SQLite on the homes"
+)
+@pytest.mark.parametrize("stage", ["finished", "stopped removal", "stopped restore"])
+def test_a_refused_restore_keeps_a_later_edit_that_is_still_in_the_wal(tmp_path, stage):
     home, root, manifest = _home(tmp_path), tmp_path / "root", tmp_path / "move.json"
     _wal(home)
     AccountsThreadMove.prepare_root(home, root, "7")
     record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
-    if not finished:
+    if stage == "stopped removal":
         record = {k: v for k, v in record.items() if k not in ("after", "afterContent")}
         files = AccountsThreadMove._file_digests(root)
         record["rootContent"] = {"rows": AccountsThreadMove._content(root), "files": files}
     AccountsThreadMove.write_manifest(manifest, record)
-    change = """
-import os, sqlite3, sys
-db = sqlite3.connect(sys.argv[1])
-db.execute("UPDATE threads SET title='later edit' WHERE id=?", sys.argv[2:])
-db.commit()
-os._exit(9)
-"""
+    refusal = "was used since the move"
+    if stage == "stopped restore":
+        refusal = "changed since the restore checkpoint"
+        with (
+            patch.object(AccountsThreadMove, "_publish_restore", side_effect=_Cut),
+            pytest.raises(_Cut),
+        ):
+            AccountsThreadMove.restore(record, manifest)
     path = home / "state_5.sqlite"
-    args = [sys.executable, "-c", change, str(path), OWNER_SIGNAL]
-    assert subprocess.run(args, timeout=30, check=False).returncode == 9
+    _dies_after(path, LATER_EDIT, OWNER_SIGNAL)
     assert Path(f"{path}-wal").stat().st_size
-    with pytest.raises(AccountsError, match="was used since the move"):
+    kept = _store_bytes(home, root)
+    with pytest.raises(AccountsError, match=refusal):
         AccountsThreadMove.restore(record, manifest)
+    assert _store_bytes(home, root) == kept
     assert AccountsThreadMove._row(home, OWNER_SIGNAL)["title"] == "later edit"
     assert AccountsThreadMove._row(root, THEIR_SIGNAL)
     assert not AccountsThreadMove._row(home, THEIR_SIGNAL)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug #6295: a refused restore has already run SQLite on the homes"
+)
+@pytest.mark.parametrize("side", ["home", "root"])
+def test_a_refused_restore_leaves_a_half_written_database_and_its_journal(tmp_path, side):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    top = home if side == "home" else root
+    _edit_title(top, OWNER_SIGNAL if side == "home" else THEIR_SIGNAL)
+    whole = (top / "state_5.sqlite").read_bytes()
+    _dies_after(top / "state_5.sqlite", HALF_WRITTEN)
+    assert (top / "state_5.sqlite").read_bytes() != whole
+    kept = _store_bytes(home, root)
+    assert top / "state_5.sqlite-journal" in kept
+    with pytest.raises(AccountsError, match="was used since the move"):
+        AccountsThreadMove.restore(record)
+    assert _store_bytes(home, root) == kept
+
+
+@pytest.mark.parametrize("side", ["home", "root"])
+def test_a_restore_takes_back_a_half_written_transaction(tmp_path, side):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    empty = AccountsThreadMove.manifest(root)
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    path = (home if side == "home" else root) / "state_5.sqlite"
+    whole = path.read_bytes()
+    _dies_after(path, HALF_WRITTEN)
+    assert path.read_bytes() != whole
+    assert AccountsThreadMove.restore(record) == record["before"]["home"]
+    assert AccountsThreadMove.manifest(root)["threads"] == empty["threads"]
+    with contextlib.closing(sqlite3.connect(root / "state_5.sqlite")) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='half'").fetchone()
+
+
+def test_a_killed_removal_that_is_still_in_the_wal_can_be_undone(tmp_path):
+    threads = [THEIR_SIGNAL, THEIR_OLDER]
+    home, root, manifest, before = _half_removed(tmp_path, threads, wal=True)
+    path = home / "logs_2.sqlite"
+    _dies_after(
+        path,
+        "db.execute('DELETE FROM logs WHERE thread_id=?', sys.argv[2:])\ndb.commit()\n",
+        THEIR_SIGNAL,
+    )
+    assert Path(f"{path}-wal").stat().st_size
+    record = json.loads(manifest.read_text(encoding="utf-8"))
+    assert AccountsThreadMove.restore(record, manifest) == before
+    assert AccountsThreadMove.manifest(root)["threads"] == []
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug #6295: a refused restore has already run SQLite on the homes"
+)
+def test_a_restore_stops_when_a_database_changes_while_it_is_checked(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    stage = AccountsThreadMove._stage_restore
+
+    def used_meanwhile(*args):
+        final = stage(*args)
+        _edit_title(home, OWNER_SIGNAL)
+        return final
+
+    with (
+        patch.object(AccountsThreadMove, "_stage_restore", side_effect=used_meanwhile),
+        pytest.raises(AccountsError, match="changed while it was checked"),
+    ):
+        AccountsThreadMove.restore(record)
+    assert AccountsThreadMove._row(home, OWNER_SIGNAL)["title"] == "later edit"
+    assert not (tmp_path / "bk/restore-started").exists()
 
 
 def _link_out(top, name, outside):
