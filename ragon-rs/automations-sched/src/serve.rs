@@ -44,37 +44,51 @@ pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> H
     handle
 }
 
-/// Makes `api` refuse every "run now" once the loop that holds this has ended, however it ends.
-struct ClosedAtTheEnd(Arc<crate::api::Api>);
+/// Whether `api` takes a "run now": only while a loop holds the lock of the store, this one or that of
+/// another process, and no more once the loop that holds this has ended, however it ends.
+struct Dispatch(Option<Arc<crate::api::Api>>);
 
-impl Drop for ClosedAtTheEnd {
+impl Dispatch {
+    fn set(&self, available: bool) {
+        if let Some(api) = &self.0 {
+            api.set_dispatch_available(available);
+        }
+    }
+
+    /// Takes the lock of the store whose `sidecars_root` this is. Without a holder nothing takes a request up.
+    fn take_lock(&self, sidecars_root: &Path) -> Option<std::fs::File> {
+        let lock = crate::host::acquire_instance_lock(&sidecars_root.join(".scheduler.lock"));
+        self.set(lock.is_some() || crate::host::scheduler_runs(sidecars_root));
+        lock
+    }
+}
+
+impl Drop for Dispatch {
     fn drop(&mut self) {
-        self.0.set_dispatch_available(false);
+        self.set(false);
     }
 }
 
 fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle, api: Option<Arc<crate::api::Api>>) -> tokio::task::JoinHandle<()> {
     let store = AutomationStore::new(codex_home);
-    let lock_path = store.sidecars_root().join(".scheduler.lock");
+    let sidecars_root = store.sidecars_root();
     let inner = Arc::new(Mutex::new((Scheduler::new(store.clone(), settings), machine)));
     let task = handle;
     // Before the task, which moves it: dropped with the task, also one that never ran or that panicked.
-    let closed = api.map(ClosedAtTheEnd);
+    let dispatch = Dispatch(api);
+    // Held for the life of the loop; a second loop on the same store waits for it. The first try is made here, so
+    // that the API knows from the start whether a request is taken up.
+    let mut instance_lock = dispatch.take_lock(&sidecars_root);
     tokio::spawn(async move {
-        let _closed = closed;
-        // Held for the life of the loop; a second loop on the same store waits for it.
-        let mut instance_lock: Option<std::fs::File> = None;
         let mut shown: Option<std::fs::File> = None;
         loop {
             if instance_lock.is_none() {
-                instance_lock = crate::host::acquire_instance_lock(&lock_path);
-                if instance_lock.is_none() {
-                    tokio::select! {
-                        () = tokio::time::sleep(std::time::Duration::from_millis(MAX_SLEEP_MS.unsigned_abs())) => {}
-                        () = task.stop.notified() => break,
-                    }
-                    continue;
+                tokio::select! {
+                    () = tokio::time::sleep(std::time::Duration::from_millis(MAX_SLEEP_MS.unsigned_abs())) => {}
+                    () = task.stop.notified() => break,
                 }
+                instance_lock = dispatch.take_lock(&sidecars_root);
+                continue;
             }
             shown = shown.or_else(|| crate::host::show_loop(&store));
             let now = now_ms();
@@ -160,8 +174,6 @@ impl PreparedScheduler {
     }
 
     fn start(self, machine: HostMachine) -> Handle {
-        // A request is saved, so whichever loop holds the lock of this store takes it up, also before this one does.
-        self.api.set_dispatch_available(true);
         spawn_with_handle(self.codex_home, self.settings, machine, self.handle.clone(), Some(self.api));
         self.handle
     }
