@@ -63,7 +63,26 @@ pub fn run(repo: Repo, settings: Settings, parent: Option<i32>) -> Result<()> {
             pending = pending.max(Some(request));
         }
         let busy = match child.as_mut() {
-            Some(c) => c.try_wait()?.is_none(),
+            Some(c) => match c.try_wait()? {
+                None => true,
+                Some(status) => {
+                    // Early supervisor errors have no outcome line. With telemetry on the
+                    // child's stderr was discarded, so record the failure here without its text.
+                    if !status.success() {
+                        if crate::paths::telemetry_on() {
+                            let _ = crate::paths::append_code_index_line(
+                                &repo.main_root,
+                                "supervisor failed",
+                                "outcome=failed",
+                            );
+                        }
+                        if std::fs::symlink_metadata(&state).is_ok_and(|meta| meta.is_dir()) {
+                            let _ = std::fs::remove_file(state.join("code_index.building"));
+                        }
+                    }
+                    false
+                }
+            },
             None => index::running(&repo),
         };
         // Probed during a run too, so the idle clock never spans a stretch nobody watched.
