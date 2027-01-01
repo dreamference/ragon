@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BUNDLE_NAME, bundleName, bundleServer, entryPath, fetchingCommand, installBundle, listBundles, readArchive, readBundle, removeBundle, settingValues, substitute, ENTRY_LIMIT } from "./mcpb";
 import { makeZip, manifestText, type FixtureEntry } from "./test-zip";
@@ -309,7 +309,8 @@ fs.rename = async (from, to) => {
   }
   return rename(from, to);
 };
-await installBundle(file, codexHome, JSON.parse(places), { expected: "notes-search", values: { root: "/n" }, replace: true, platform: "linux" });
+const saveConfig = ({ dir }) => fs.writeFile(codexHome + "/server.txt", dir);
+await installBundle(file, codexHome, JSON.parse(places), { expected: "notes-search", values: { root: "/n" }, replace: true, platform: "linux", saveConfig });
 process.exit(0);
 `;
 
@@ -377,6 +378,23 @@ describe("two processes on one bundle store", () => {
     await removed;
     expect(fs.readdirSync(root)).toEqual([]);
   }, 30_000);
+  it.fails("#6791 a removal that waited for another process's install takes out the server it wrote too", async () => {
+    const config = path.join(codexHome, "server.txt");
+    const second = await pausedReplacement();
+    const removed = removeBundle(codexHome, "notes-search", 20_000, async () => fs.rmSync(config));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await second.resume();
+    await removed;
+    expect(fs.existsSync(config)).toBe(false);
+    expect(fs.readdirSync(root)).toEqual([]);
+  }, 30_000);
+  it("#6791 a removal refused while another process is installing leaves the server", async () => {
+    const second = await pausedReplacement();
+    const removeConfig = vi.fn(async () => undefined);
+    await expect(removeBundle(codexHome, "notes-search", 100, removeConfig)).rejects.toThrow(/try again/);
+    expect(removeConfig).not.toHaveBeenCalled();
+    await second.resume();
+  }, 30_000);
   it("#6791 a process killed while installing holds nothing back", async () => {
     const second = await pausedReplacement();
     await second.kill();
@@ -424,6 +442,42 @@ describe("a leftover that cannot be cleared", () => {
     await removeBundle(codexHome, "notes-search");
     expect(await listBundles(codexHome)).toEqual([]);
     expect(fs.readdirSync(root)).toEqual([]);
+  });
+  it.skipIf(process.platform === "win32").fails("#6791 a removal fails when the bundles cannot be looked at", async () => {
+    fs.chmodSync(codexHome, 0o000);
+    try {
+      await expect(removeBundle(codexHome, "notes-search")).rejects.toThrow(/EACCES/);
+    } finally {
+      fs.chmodSync(codexHome, 0o755);
+    }
+    expect((await listBundles(codexHome)).map((entry) => entry.name)).toEqual(["notes-search"]);
+  });
+  it.skipIf(process.platform === "win32").fails("#6791 a removal fails when an older folder of the same name in other capitals cannot be removed", async () => {
+    // A store that ignores case, as on macOS and Windows: both names are one folder.
+    if (!fs.existsSync(path.join(root, "Notes-Search"))) fs.symlinkSync("notes-search", path.join(root, "Notes-Search"));
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+    const stuck = path.join(root, old.replace("notes-search", "Notes-Search"), "stuck");
+    fs.mkdirSync(stuck, { recursive: true });
+    fs.writeFileSync(path.join(stuck, "file"), "x");
+    fs.chmodSync(stuck, 0o555);
+    const removeConfig = vi.fn(async () => undefined);
+    try {
+      await expect(removeBundle(codexHome, "notes-search", 100, removeConfig)).rejects.toThrow(/an earlier install of notes-search left/);
+      expect(removeConfig).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(root, "notes-search", "manifest.json"))).toBe(true);
+    } finally {
+      fs.chmodSync(stuck, 0o755);
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+  it.fails("#6791 a removal keeps the folder when the server cannot be taken out, and takes the server out when the folder is gone", async () => {
+    await expect(removeBundle(codexHome, "notes-search", 100, async () => { throw new Error("config.toml was not saved"); })).rejects.toThrow(/not saved/);
+    expect((await listBundles(codexHome)).map((entry) => entry.name)).toEqual(["notes-search"]);
+    fs.rmSync(root, { recursive: true });
+    const removeConfig = vi.fn(async () => undefined);
+    await removeBundle(codexHome, "notes-search", 100, removeConfig);
+    expect(removeConfig).toHaveBeenCalledOnce();
   });
   it("#6791 a listing and a removal make nothing in a home without bundles", async () => {
     const empty = path.join(scratch, "empty");

@@ -36,7 +36,7 @@ afterEach(() => {
 
 async function mount(config: unknown = {}, airgapped = false): Promise<void> {
   const client = { request } as unknown as RpcClient;
-  await act(async () => { root.render(<McpBundles client={client} config={config} airgapped={airgapped} notice={notice} onChanged={onChanged} />); });
+  await act(async () => { root.render(<McpBundles {...{ client }} config={config} airgapped={airgapped} notice={notice} onChanged={onChanged} />); });
   await act(async () => { await Promise.resolve(); });
 }
 function button(label: string): HTMLButtonElement {
@@ -76,6 +76,17 @@ describe("McpBundles", () => {
     expect(request).toHaveBeenCalledWith("config/batchWrite", expect.anything());
     expect(remove).toHaveBeenCalledWith("demo");
     expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it.fails("#6791 leaves config.toml to the main process, which holds the bundles, when a removal is refused", async () => {
+    vi.spyOn(bridge.mcpBundles, "list").mockResolvedValue([installedBundle]);
+    vi.spyOn(bridge.mcpBundles, "remove").mockRejectedValue(new Error("another MCP bundle is being installed"));
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    await mount();
+    await click("Remove");
+    expect(notice).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
   });
 
   it("keeps the bundle when removal is declined", async () => {

@@ -2165,3 +2165,33 @@ it("applies a turn's file undo for the window that holds its composer", async ()
   await f.handle(message, f.own);
   expect(commands).toHaveBeenLastCalledWith(write, f.home);
 });
+
+it.fails("#6791 a Remove that waits for a replacement takes out the server the replacement wrote, with its folder", async () => {
+  const f = fixture();
+  await seedInstalledBundle(f);
+  const token = await pickBundle(f);
+  const servers: Record<string, unknown> = {};
+  let saving = () => {};
+  let save = () => {};
+  const reached = new Promise<void>((resolve) => (saving = resolve));
+  const held = new Promise<void>((resolve) => (save = resolve));
+  vi.spyOn(f.server, "request").mockImplementation(async (method, params) => {
+    expect(method).toBe("config/batchWrite");
+    const [edit] = (params as { edits: { keyPath: string; value: unknown }[] }).edits;
+    if (edit.value !== null) {
+      saving();
+      await held;
+    }
+    servers[edit.keyPath] = edit.value;
+    return { result: {} };
+  });
+  const replaced = f.handle({ type: "mcpb/install", token, values: {}, replace: true }, f.own);
+  await reached;
+  const removed = f.handle({ type: "mcpb/remove", name: bundleName }, f.own);
+  // Long enough for a removal that does not wait to write first.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  save();
+  await Promise.all([replaced, removed]);
+  expect(servers).toEqual({ [`mcp_servers.${bundleName}`]: null });
+  expect(fs.existsSync(path.join(f.agent, "mcpb", bundleName))).toBe(false);
+});
