@@ -117,13 +117,16 @@ class Terminal:
     """The built `ragon` on a pseudo terminal, its screen drawn by pyte, typed into as its user does."""
 
     def __init__(self, ragon: str, folder: Path, env: dict[str, str], *args: str) -> None:
-        self._pexpect = pytest.importorskip("pexpect")
         pyte = pytest.importorskip("pyte")
         self._screen = pyte.Screen(200, 60)
         self._stream = pyte.ByteStream(self._screen)
-        self.child = self._pexpect.spawn(
-            ragon, list(args), cwd=str(folder), env=env, dimensions=(60, 200)
-        )
+        self.child, self.timeout_error, self.eof_error = self._spawn(ragon, folder, env, args)
+
+    @staticmethod
+    def _spawn(ragon, folder, env, args):
+        pexpect = pytest.importorskip("pexpect")
+        child = pexpect.spawn(ragon, list(args), cwd=str(folder), env=env, dimensions=(60, 200))
+        return child, pexpect.TIMEOUT, pexpect.EOF
 
     def text(self) -> str:
         return "\n".join(line.rstrip() for line in self._screen.display)
@@ -133,9 +136,9 @@ class Terminal:
         while time.monotonic() < end:
             try:
                 self._stream.feed(self.child.read_nonblocking(65536, timeout=0.2))
-            except self._pexpect.TIMEOUT:
+            except self.timeout_error:
                 pass
-            except self._pexpect.EOF:
+            except self.eof_error:
                 pytest.fail(f"ragon ended before {what}:\n{self.text()}")
             if predicate():
                 return

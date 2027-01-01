@@ -10,17 +10,19 @@ the same home. The sign-in holds when the second start asks for nothing, the ser
 the stored credential and the gate lets a question through to the model.
 
 Gated like tests/test_accounts_signin_browser.py (RAGON_E2E_RAGON, RAGON_E2E_PLAYWRIGHT_DIR,
-RAGON_E2E_REQUIRE=1); pexpect and pyte draw the terminal. `runs/5886.py <row>` runs one row.
+RAGON_E2E_REQUIRE=1); a PTY or ConPTY feeds pyte. `runs/5886.py <row>` runs one row.
 """
 
 import json
 import os
 import re
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
 from contextlib import ExitStack, contextmanager, suppress
+from pathlib import Path
 from typing import NamedTuple
 
 import enterprise_fake_provider
@@ -36,11 +38,6 @@ from tests.test_accounts_signin_browser import _start, drive
 from tests.test_accounts_signin_company_browser import provider_stub
 from tests.test_e2e_node_request import _gate
 from tests.test_ragon_session_with_stand_in import Terminal
-
-try:
-    import pexpect
-except ImportError:  # `Terminal` skips then
-    pexpect = None
 
 pytestmark = page_browser.pytestmark
 
@@ -124,6 +121,31 @@ class Primary:
         return answer["access_token"]
 
 
+class WindowsTerminal(Terminal):
+    """The same terminal screen driver connected to a Windows pseudoconsole."""
+
+    def __init__(self, ragon, folder, env):
+        # Keep the fixture in the non-admin sandbox so the Windows setup does not
+        # provision system accounts. This setting lives only in the test process.
+        super().__init__(ragon, folder, env, "-c", 'windows.sandbox="unelevated"')
+        self._screen.write_process_input = self.child.send
+
+    @staticmethod
+    def _spawn(ragon, folder, env, args):
+        from tests.first_sign_in_conpty import ConPty
+
+        child = ConPty(str(Path(ragon).resolve(strict=True)), args, folder, env, 60, 200)
+        return child, TimeoutError, EOFError
+
+    def text(self):
+        """Read the screen with a canonical separator in the displayed project path."""
+        return re.sub(
+            r"(?<=default · )(?:~|[a-zA-Z]:)\\(?:[^\n]*\\)?project(?=\s|$)",
+            "~/project",
+            super().text(),
+        )
+
+
 class Computer:
     """A computer that never ran Ragon: an empty home and no credential in its environment."""
 
@@ -141,12 +163,35 @@ class Computer:
             "XDG_RUNTIME_DIR": str(runtime),
             "DREAMFERENCE_VLLM_HOST": primary.url,
         }
+        if sys.platform == "win32":
+            local = self.home / "AppData" / "Local"
+            roaming = self.home / "AppData" / "Roaming"
+            local.mkdir(parents=True)
+            roaming.mkdir()
+            self.env.update(
+                {
+                    key: os.environ[key]
+                    for key in ("SystemRoot", "SystemDrive", "USERNAME")
+                    if key in os.environ
+                }
+            )
+            self.env.update(
+                USERPROFILE=str(self.home),
+                LOCALAPPDATA=str(local),
+                APPDATA=str(roaming),
+                TEMP=str(runtime),
+                TMP=str(runtime),
+                # Existing integration guard: keep certificate import out of the account's
+                # root store. The fingerprint prompt and Ragon's on-disk pin still run.
+                RAGON_TEST_CASE_FILE=str(folder / "first-sign-in"),
+            )
         self.shown = []  # every screen a test waited for
 
     @contextmanager
     def terminal(self):
         """`ragon` started by a person in an empty folder; ended on leaving."""
-        terminal = Terminal(RAGON, self.home / "project", self.env)
+        terminal_type = WindowsTerminal if sys.platform == "win32" else Terminal
+        terminal = terminal_type(RAGON, self.home / "project", self.env)
         try:
             yield terminal
         finally:
@@ -158,7 +203,7 @@ class Computer:
         terminal.submit("/quit")
         end = time.monotonic() + 20
         while terminal.child.isalive() and time.monotonic() < end:
-            with suppress(pexpect.TIMEOUT, pexpect.EOF):
+            with suppress(terminal.timeout_error, terminal.eof_error):
                 terminal.child.read_nonblocking(65536, timeout=0.2)
         assert not terminal.child.isalive(), "the terminal did not end"
 
@@ -273,6 +318,10 @@ def computer(tmp_path):
 def choose(computer, terminal, number):
     """Picks a line of the first screen."""
     computer.first_screen(terminal)
+    if isinstance(terminal, WindowsTerminal):
+        terminal.pause(0.5)
+        if number == "1":
+            number = "\r"
     terminal.child.send(number)
 
 

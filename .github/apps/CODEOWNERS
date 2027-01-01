@@ -1815,6 +1815,7 @@
 /tests/test_web_user_service.py  @dreamference/quality
 /tests/accounts_page_driver.js  @dreamference/nodes @dreamference/security
 /tests/test_accounts_signin_browser.py  @dreamference/nodes @dreamference/security
+/tests/first_sign_in_conpty.py @dreamference/security
 /tests/test_first_sign_in_terminal.py @dreamference/security
 /tests/test_first_sign_in_by_address.py @dreamference/security
 /tests/live_node.py @dreamference/security

@@ -83,7 +83,7 @@ setup(
             # The terminal tests of the built `ragon` (tests/test_ragon_node_slash.py and the
             # slash-command suite).
             "pexpect>=4.9; sys_platform != 'win32'",
-            "pyte>=0.8.2; sys_platform != 'win32'",
+            "pyte>=0.8.2",
         ],
         # The vendors' Python SDKs, unmodified: tests/test_gate_sdk_compat.py (AUTH §18) and
         # tests/test_gate_vendor_sdks.py (CLAUDE_API CA1). Never in the node venv.

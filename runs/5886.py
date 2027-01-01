@@ -4,7 +4,10 @@
 Usage: 5886.py ROW-ID...    (`5886.py --list` prints the 18 rows and what can run)
 
 RAGON_E2E_RAGON is the candidate's `ragon`, RAGON_E2E_PLAYWRIGHT_DIR a folder with Playwright and its
-Chromium. Exit 0: every named row passed. 1: a row failed. 2: a row is unknown, belongs to another system
+Chromium. Windows needs a candidate with the integration guard that keeps certificate import
+out of the account's root store.
+
+Exit 0: every named row passed. 1: a row failed. 2: a row is unknown, belongs to another system
 or has no test yet; then nothing runs, and the row is named.
 """
 
@@ -44,8 +47,6 @@ def refusal(row, here):
         return f"this system is {here}"
     if not ROWS[surface]:
         return "no test of the packaged app is written for it"
-    if system == "windows":
-        return "the terminal test has no Windows console yet"
     return ""
 
 
@@ -56,7 +57,12 @@ def passed(row):
         report = Path(folder) / "report.xml"
         command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
         command += [f"--junitxml={report}", *(f"{FILE}::{test}" for test in tests)]
-        env = {**os.environ, "RAGON_E2E_REQUIRE": "1", "PYTHONPATH": str(REPO)}
+        env = {
+            **os.environ,
+            "RAGON_E2E_REQUIRE": "1",
+            "PYTHONPATH": str(REPO),
+            "PYTHONIOENCODING": "utf-8",
+        }
         done = subprocess.run(
             command,
             cwd=REPO,
@@ -67,7 +73,8 @@ def passed(row):
         )
         cases = ET.parse(report).findall(".//testcase") if report.exists() else []
     clean = all(case.find(tag) is None for case in cases for tag in ("error", "failure", "skipped"))
-    sys.stdout.write(f"----- {row}\n{done.stdout.decode(errors='replace')}")
+    sys.stdout.buffer.write(f"----- {row}\n".encode() + done.stdout)
+    sys.stdout.buffer.flush()
     return done.returncode == 0 and len(cases) == len(tests) and clean
 
 
