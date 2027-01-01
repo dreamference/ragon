@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from functools import partial
@@ -902,6 +903,7 @@ class GateNode:
 @pytest.mark.parametrize("replacement", ["door-sets-aside", "door-rolls-back", "update-restarts"])
 def test_ending_a_gate_keeps_the_units_of_one_being_replaced(monkeypatch, operation, replacement):
     """The sibling gate is set aside or removed while the other one ends; it needs the units after."""
+    from dreamference.config import file_lock
     from dreamference.node.avahi_bus import AvahiBus
     from dreamference.node.cluster_door import ClusterDoor
     from dreamference.node.cluster_door_setup import ClusterDoorSetup
@@ -910,7 +912,10 @@ def test_ending_a_gate_keeps_the_units_of_one_being_replaced(monkeypatch, operat
     from dreamference.vllm_server.model_gate import ModelGate
 
     node = GateNode(monkeypatch)
-    monkeypatch.setattr(vllm_server_manager, "UNITS_WAIT_S", 0.0, raising=False)
+    monkeypatch.setattr(vllm_server_manager, "UNITS_WAIT_S", 0.2, raising=False)
+    waits = []
+    clock = SimpleNamespace(monotonic=time.monotonic, sleep=waits.append)
+    monkeypatch.setattr(file_lock, "time", clock, raising=False)
     monkeypatch.setattr(ModelGate, "probe", classmethod(lambda cls, host, timeout=2.0: {}))
     seen = []
 
@@ -936,6 +941,8 @@ def test_ending_a_gate_keeps_the_units_of_one_being_replaced(monkeypatch, operat
     assert node.running[node.sibling] and not node.running.get(node.own)
     if node.stopped:
         raise SharedUnitsStoppedError(f"{replacement}, {operation}: stopped {node.stopped}")
+    # A launch holds the lock of an advisor setup, for which another gate's end waits a second.
+    assert bool(waits) is (operation in {"stop", "remove"}), "who waits for the replacement"
 
     # Nothing is kept for good: the sibling is the last gate now.
     from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
