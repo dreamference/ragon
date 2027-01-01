@@ -554,6 +554,7 @@ class ForgeBackup:
             staged = Path(temporary) / source.name
             shutil.copytree(source, staged)
             staged.chmod(0o700)
+            cls._verify_staged(staged)
             cls._flush_tree(staged)
             # Another node may have been given the folder during the copy.
             with cls._holding_chosen_folder(folder):
@@ -754,6 +755,7 @@ class ForgeBackup:
                 return 2
             # Before it takes the place of a set that restores, or the retention counts it.
             cls._check_received(staged)
+            cls._verify_staged(staged)
             cls._flush_tree(staged)
             with cls._received_lock():
                 cls._settle_replaced(root)
@@ -768,9 +770,7 @@ class ForgeBackup:
 
     @classmethod
     def _check_received(cls, staged: Path) -> None:
-        """Refuse a set that `unpack` would refuse, without unpacking it.
-
-        The dump is read to its end. Only a restore compares the refs.
+        """Check the archive layout before rebuilding a received set.
 
         Args:
             staged: The received set, still in its scratch folder.
@@ -794,6 +794,21 @@ class ForgeBackup:
         database = staged / "forgejo.db"
         if database.is_file() and not cls._sound_database(database):
             raise RuntimeError("the set's forgejo.db is damaged")
+
+    @classmethod
+    def _verify_staged(cls, staged: Path) -> None:
+        """Rebuild a staged set and compare its refs before publishing it."""
+        scratch_root = ForgeSettings.share_dir()
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        cls._sweep_scratch(scratch_root, "forge-check-")
+        with tempfile.TemporaryDirectory(prefix="forge-check-", dir=scratch_root) as scratch:
+            data = Path(scratch) / "data"
+            try:
+                manifest = cls.unpack(staged, data)
+            except tarfile.TarError as error:
+                raise RuntimeError(f"the dump cannot be restored: {error}") from error
+            if differences := cls.compare(manifest, data / "git" / "repositories"):
+                raise RuntimeError(f"the dump restores with {len(differences)} refs different")
 
     @classmethod
     def _received_lock(cls) -> AbstractContextManager[None]:
@@ -1076,12 +1091,25 @@ class ForgeBackup:
         connection = sqlite3.connect(database)
         connection.create_function("unistr", 1, cls.unistr, deterministic=True)
         try:
+            connection.set_authorizer(cls._authorize_dump)
             connection.executescript(sql.read_text(encoding="utf-8"))
             connection.commit()
         except sqlite3.Error as error:
             raise RuntimeError(f"the database could not be rebuilt: {error}") from error
         finally:
             connection.close()
+
+    @staticmethod
+    def _authorize_dump(
+        action: int, arg: str | None, _value: str | None, _database: str | None, _source: str | None
+    ) -> int:
+        """Keep SQL replay confined to SQLite's scratch database."""
+        if action == sqlite3.SQLITE_ATTACH or (
+            action == sqlite3.SQLITE_PRAGMA
+            and arg in {"data_store_directory", "temp_store_directory"}
+        ):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
 
     @staticmethod
     def _sound_database(database: Path) -> bool:

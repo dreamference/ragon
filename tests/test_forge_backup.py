@@ -670,7 +670,9 @@ def test_forge_backup_take_reports_a_failed_dump_and_returns_none(monkeypatch, c
 
 
 @pytest.mark.parametrize("run", ["take", "check", "receive", "copy"])
-def test_the_scratch_folders_of_a_killed_run_go_after_a_day(tmp_path, monkeypatch, run):
+def test_the_scratch_folders_of_a_killed_run_go_after_a_day(
+    tmp_path, monkeypatch, run, repositories
+):
     monkeypatch.setattr(
         ForgeContainer,
         "forgejo",
@@ -682,7 +684,7 @@ def test_the_scratch_folders_of_a_killed_run_go_after_a_day(tmp_path, monkeypatc
         tmp_path / "usb",
     )
     source = tmp_path / NAME
-    source.mkdir()
+    make_set(source, repositories)
     chosen.mkdir()
     ForgeBackup._mark_folder(chosen)
     local = [share / "forge-restore-a1", share / "forge-check-b2"]
@@ -711,7 +713,7 @@ def test_the_scratch_folders_of_a_killed_run_go_after_a_day(tmp_path, monkeypatc
             ForgeBackup.receive(name, io.BytesIO(b"no tar"))
         else:
             ForgeBackup.copy_to_folder(source, chosen)
-            (chosen / NAME).rmdir()
+            shutil.rmtree(chosen / NAME)
 
     go(NAME)
     assert all(folder.is_dir() for folder in (*stale, *kept)), "a run of today may still use them"
