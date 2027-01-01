@@ -848,6 +848,20 @@ class AdminUpdatePowerActions:
         fields["changed"] = True
         return {"ok": ok, "summary": summary, "fields": fields}
 
+    @staticmethod
+    def _signal_installed() -> bool:
+        """Whether a Signal bridge is installed here, also one that is stopped or on a secondary."""
+        from dreamference.audit.egress_audit import (
+            SIGNAL_INSTANCE_PREFIX,
+            SIGNAL_INSTANCE_SUFFIX,
+            SIGNAL_UNIT,
+            EgressAudit,
+        )
+
+        template = f"{SIGNAL_INSTANCE_PREFIX}{SIGNAL_INSTANCE_SUFFIX}"
+        folder = Path(EgressAudit.SYSTEMD_SYSTEM_DIR)
+        return any((folder / unit).is_file() for unit in (SIGNAL_UNIT, template))
+
     @classmethod
     def update_restart(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`update.restart`: restarts `server`, `web` or `bridges` on the updated binaries."""
@@ -857,14 +871,12 @@ class AdminUpdatePowerActions:
         units = RESTART_GROUP_UNITS.get(which)
         if units is None:
             return cls._refused("Field 'which' must be one of server, web or bridges.")
-        bridges = which == BRIDGES_RESTART_GROUP and shutil.which("systemctl") is not None
-        if bridges:
-            from dreamference.node.move_primary import MovePrimary
-
-            units = tuple(unit for unit in units if MovePrimary.unit_path(unit).is_file())
+        bridges = which == BRIDGES_RESTART_GROUP
         restarted: list[str] = []
         for unit in units:
             ok, detail = cls._restart_unit(unit)
+            if bridges and not ok and detail.endswith(f"Unit {unit} not found."):
+                continue  # never set up, or just removed: systemd knows each folder a unit can be in
             if not ok:
                 return {
                     "ok": False,
@@ -873,11 +885,8 @@ class AdminUpdatePowerActions:
                 }
             restarted.append(unit)
         summary = f"Restarted {which} ({', '.join(restarted)})." if restarted else NO_CHAT_SERVICE
-        if bridges:
-            from dreamference.admin.runner import AdminRunner
-
-            if AdminRunner._read_bridges()["signal"]:
-                summary = f"{summary} {SIGNAL_REFRESH}"
+        if bridges and cls._signal_installed():
+            summary = f"{summary} {SIGNAL_REFRESH}"
         if units == RESTART_GROUP_UNITS["web"]:
             # From 0.9.11 only the primary serves the web UI: say where it is now (one line).
             elsewhere = NodeSettings.web_elsewhere_line()

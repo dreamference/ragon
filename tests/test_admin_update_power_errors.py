@@ -512,7 +512,6 @@ def test_restarting_the_bridges_without_signal_does_not_name_it(home: Path) -> N
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the bridges are systemd units")
-@pytest.mark.xfail(strict=True, reason="bug #6966: reads enablement and one folder")
 @pytest.mark.parametrize("unit", [SIGNAL, NAMED_SIGNAL])
 def test_restarting_the_bridges_names_a_signal_that_was_stopped(unit: str, home: Path) -> None:
     """`ragon signal stop` disables the unit; the installation stays and is renewed like any other."""
@@ -522,7 +521,6 @@ def test_restarting_the_bridges_names_a_signal_that_was_stopped(unit: str, home:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the bridges are systemd units")
-@pytest.mark.xfail(strict=True, reason="bug #6966: reads enablement and one folder")
 def test_restarting_the_bridges_names_signal_on_a_secondary_too(home: Path) -> None:
     settings = home / ".config" / "dreamference" / "node-advertise.json"
     settings.parent.mkdir(parents=True)
@@ -533,14 +531,12 @@ def test_restarting_the_bridges_names_signal_on_a_secondary_too(home: Path) -> N
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the bridges are systemd units")
-@pytest.mark.xfail(strict=True, reason="bug #6966: reads enablement and one folder")
 def test_restarting_the_bridges_finds_a_chat_service_wherever_systemd_does(home: Path) -> None:
     answer, restarted = _restart_bridges(home, CHAT, chat_units=".local/share/systemd/user")
     assert restarted == [CHAT] == answer["fields"]["units"], answer
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the bridges are systemd units")
-@pytest.mark.xfail(strict=True, reason="bug #6966: reads enablement and one folder")
 def test_restarting_the_bridges_as_the_chat_service_is_removed(home: Path) -> None:
     (home / "removed-now").touch()
     answer, restarted = _restart_bridges(home, CHAT)
