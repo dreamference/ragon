@@ -149,9 +149,9 @@ def _through_python(real, script: pathlib.Path):
             if environment is None:
                 environment = os.environ
             search_path = environment.get("PATH", "").split(os.pathsep)
-            script_dir = os.path.normcase(os.path.abspath(script.parent))
+            script_dir = os.path.normcase(os.path.abspath(script.parent))  # noqa: PTH100 (a PATH entry is compared as written)
             if not any(
-                os.path.normcase(os.path.abspath(entry)) == script_dir
+                os.path.normcase(os.path.abspath(entry)) == script_dir  # noqa: PTH100 (a PATH entry is compared as written)
                 for entry in search_path
                 if entry
             ):
