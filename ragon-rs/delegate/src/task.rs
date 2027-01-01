@@ -1505,7 +1505,7 @@ pub fn format_stats(stats: &[ClassStats]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::exec::RunOutput;
+    use crate::exec::{RunOutput, git_alone};
     use crate::lookup::stays_inside;
     use crate::tools::tests::{link_folder, make_submodule_folders, submodule_spellings};
     use std::cell::RefCell;
@@ -3487,6 +3487,81 @@ pub(crate) mod tests {
         put(&w.wt, "src/new.py", "src/new.py:1:1: F401 of the edit\n");
         assert!(of("src/new.py").is_empty());
         assert!(!inside.0.borrow().contains("run sh\n"), "Windows has no `sh`");
+    }
+
+    /// A `ruff` that says how many bytes it read and their sum, as a finding.
+    #[cfg(unix)]
+    fn summing(wt: &Path) -> String {
+        put(wt, "check", "set -- $(cksum)\necho \"sum:1:1: $1 of $2\"\n");
+        "/bin/sh".to_string()
+    }
+
+    /// Commits `bytes` as `src/c.py` and gives what [`summing`] says of them and of the file at HEAD.
+    #[cfg(unix)]
+    fn sums(tag: &str, bytes: &[u8]) -> (String, String) {
+        let (w, env, _) = repository(tag, &[], |main| std::fs::write(main.join("src/c.py"), bytes).unwrap());
+        put(&w.wt, "src/c.py", "of the edit\n");
+        let inside = Inside(RefCell::default());
+        let found = ruff_baseline(&inside, &env, &w.wt, &summing(&w.wt), "src/c.py").unwrap();
+        let file = w.wt.join("bytes");
+        std::fs::write(&file, bytes).unwrap();
+        let mut cksum = std::process::Command::new("cksum");
+        let said = cksum.stdin(std::fs::File::open(&file).unwrap()).output().unwrap();
+        let said = String::from_utf8(said.stdout).unwrap();
+        let mut words = said.split_whitespace();
+        let due = format!("sum:{} of {}", words.next().unwrap(), words.next().unwrap());
+        (found.first().map_or_else(|| "no finding".into(), |(key, _)| key.clone()), due)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ruff_reads_the_bytes_of_the_file_at_head() {
+        let (read, due) = sums("latin", b"# -*- coding: latin-1 -*-\r\nx = '\xe9\xff'\n");
+        assert_eq!(read, due);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_file_at_head_is_read_to_its_end() {
+        let (read, due) = sums("long", &b"x = 1  # a line\n".repeat(17 * 64 * 1024));
+        assert_eq!(read, due);
+    }
+
+    #[test]
+    fn a_file_at_head_that_cannot_be_read_is_no_new_file() {
+        let (w, env, _) = repository("unread", &[], |main| put(main, "src/d.py", "of d alone\n"));
+        let inside = Inside(RefCell::default());
+        let of = |path: &str| ruff_baseline(&inside, &env, &w.wt, "no-ruff", path);
+        assert_eq!(of("src/new.py"), Ok(vec![]));
+        let object = git_alone(&w.wt, &["rev-parse", "HEAD:src/d.py"]).unwrap();
+        let (folder, name) = object.trim().split_at(2);
+        let object = w.wt.parent().unwrap().join("main/.git/objects").join(folder).join(name);
+        std::fs::rename(&object, object.with_extension("away")).unwrap();
+        let said = of("src/d.py").unwrap_err();
+        assert!(said.contains("src/d.py"), "{said}");
+        assert_eq!(*inside.0.borrow(), "", "ruff was started");
+    }
+
+    /// Through the sandbox of a built `ragon`, which `DREAMFERENCE_DELEGATE_RAGON` names.
+    #[test]
+    #[ignore = "needs a built ragon: runs/6128.sh and runs/6128.ps1 name one"]
+    fn the_findings_at_head_come_through_the_real_sandbox() {
+        let (w, mut env, _) = repository("sandbox", &[], |main| {
+            put(main, "src/b.py", "src/b.py:3:1: E501 of head\n");
+        });
+        put(&w.wt, "src/b.py", "src/b.py:3:1: F401 of the edit\n");
+        env.ragon_bin = std::env::var("DREAMFERENCE_DELEGATE_RAGON").expect("a built ragon");
+        sandbox_check(&crate::exec::SystemRunner, &env.ragon_bin, &w.wt).unwrap();
+        let ruff = if cfg!(windows) {
+            put(&w.wt, "ruff.cmd", "@findstr \"^\"\r\n");
+            w.wt.join("ruff.cmd").display().to_string().replace(r"\\?\", "")
+        } else {
+            put(&w.wt, "check", "cat\n");
+            "/bin/sh".to_string()
+        };
+        let found = ruff_baseline(&crate::exec::SystemRunner, &env, &w.wt, &ruff, "src/b.py").unwrap();
+        let found: Vec<String> = found.into_iter().map(|(key, _)| key).collect();
+        assert_eq!(found, ["src/b.py:E501 of head"]);
     }
 
     #[cfg(unix)]
