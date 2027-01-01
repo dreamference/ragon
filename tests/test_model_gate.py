@@ -660,6 +660,7 @@ def test_the_service_runs_on_its_own_as_the_container_runs_it(claim, tmp_path):
     # The adapter rules, the guard, the TLS port, the credential check and the compat answers travel beside it.
     for helper in (
         "model_gate_adapters.py",
+        "model_gate_metrics.py",
         "model_gate_guard.py",
         "model_gate_tls.py",
         "model_gate_listener.py",
@@ -790,7 +791,12 @@ def test_starting_the_gate_copies_the_service_beside_its_state(monkeypatch):
     assert policy["version"] == 2
     assert policy["settings"]["default"] == {"day": None, "month": None}
     assert (model_gate.GATE_DIR / "model_gate_service.py").read_text() == SERVICE.read_text()
-    staged = ("model_gate_adapters.py", "model_gate_guard.py", "model_gate_auth.py")
+    staged = (
+        "model_gate_adapters.py",
+        "model_gate_guard.py",
+        "model_gate_auth.py",
+        "model_gate_metrics.py",
+    )
     for rules in (
         *staged,
         "model_gate_placement.py",

@@ -630,6 +630,7 @@ def test_the_copied_service_serves_https_on_its_own_as_the_container_runs_it(cla
     for name in (
         "model_gate_service.py",
         "model_gate_adapters.py",
+        "model_gate_metrics.py",
         "model_gate_guard.py",
         "model_gate_tls.py",
         "model_gate_listener.py",
