@@ -16,6 +16,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import zlib from "node:zlib";
 
 /** The largest `.mcpb` file read. */
@@ -460,30 +461,82 @@ const lockKey = (dir: string): string => (process.platform === "linux" ? dir : d
 const LEFTOVER = /^\.([A-Za-z0-9_-]{1,64})\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(partial|old)$/;
 const recovering = new Map<string, Promise<void>>();
 
+/** How long an install or a removal waits for another one on the same store. */
+const STORE_WAIT_MS = 10_000;
+
+/**
+ * The lock on a home's bundles, held by one install, removal or recovery at a time in any process:
+ * a transaction on the empty database `$CODEX_HOME/mcpb.lock`, which the system ends with the process
+ * that holds it. Null while another holds it.
+ */
+function tryStoreLock(codexHome: string): DatabaseSync | null {
+  const store = new DatabaseSync(path.join(codexHome, "mcpb.lock"), { timeout: 0 });
+  try {
+    store.exec("BEGIN EXCLUSIVE");
+    return store;
+  } catch (error) {
+    store.close();
+    // SQLITE_BUSY, in the low byte of SQLite's extended codes.
+    if (((error as { errcode?: number }).errcode ?? 0) % 256 === 5) return null;
+    throw error;
+  }
+}
+
+async function storeLock(codexHome: string, waitMs: number): Promise<DatabaseSync> {
+  const deadline = performance.now() + waitMs;
+  for (;;) {
+    const store = tryStoreLock(codexHome);
+    if (store) return store;
+    if (performance.now() >= deadline) throw new Error("another MCP bundle is being installed or removed: try again when that has finished");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 /**
  * Clears what an install that never finished left (a quit, a crash, a power cut), and puts back a
- * bundle it had moved aside. Leaves alone the folders of a bundle being installed now.
+ * bundle it had moved aside. Does nothing while an install or a removal holds the store: the folders
+ * are then in use, and the next listing looks again.
  */
-function recoverBundles(root: string): Promise<void> {
+function recoverBundles(codexHome: string): Promise<void> {
+  const root = bundlesFolder(codexHome);
   let running = recovering.get(root);
   if (!running) {
-    running = sweepLeftovers(root).finally(() => recovering.delete(root));
+    running = (async () => {
+      const entries = await fs.readdir(root).catch(() => []);
+      if (!entries.some((name) => LEFTOVER.test(name))) return;
+      const store = tryStoreLock(codexHome);
+      if (!store) return;
+      try {
+        await sweepLeftovers(root);
+      } finally {
+        store.close();
+      }
+    })()
+      // The bundles in place are listed all the same.
+      .catch(() => undefined)
+      .finally(() => recovering.delete(root));
     recovering.set(root, running);
   }
   return running;
 }
 
-async function sweepLeftovers(root: string): Promise<void> {
-  const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
+/**
+ * Only under the store's lock. What cannot be moved or removed now is tried again the next time,
+ * except that `needed`'s older folder must be settled: it could come back after a removal.
+ */
+async function sweepLeftovers(root: string, needed?: string): Promise<void> {
+  const entries = await fs.readdir(root, { withFileTypes: true });
   for (const entry of entries) {
     const match = entry.isDirectory() ? LEFTOVER.exec(entry.name) : null;
     if (!match) continue;
     const dir = path.join(root, match[1]!);
-    if (installing.has(lockKey(dir))) continue;
     const left = path.join(root, entry.name);
-    // What cannot be moved or removed now is tried again the next time.
-    if (match[2] === "old" && !(await exists(dir))) await fs.rename(left, dir).catch(() => null);
-    else await fs.rm(left, { recursive: true, force: true }).catch(() => null);
+    try {
+      if (match[2] === "old" && !(await exists(dir))) await fs.rename(left, dir);
+      else await fs.rm(left, { recursive: true, force: true });
+    } catch (error) {
+      if (match[2] === "old" && match[1] === needed) throw new Error(`an earlier install of ${needed} left ${left}, which cannot be cleared: ${error}`, { cause: error });
+    }
   }
 }
 
@@ -498,6 +551,7 @@ export async function installBundle(file: string, codexHome: string, places: Pla
   platform?: NodeJS.Platform;
   fetching?: (command: string) => Promise<void>;
   saveConfig?: (installed: Installed) => Promise<void>;
+  waitMs?: number;
 }): Promise<Installed> {
   const platform = options.platform ?? process.platform;
   const { archive, manifest, summary } = await readBundle(file, codexHome, places, platform);
@@ -507,14 +561,17 @@ export async function installBundle(file: string, codexHome: string, places: Pla
   const root = bundlesFolder(codexHome);
   const dir = path.join(root, summary.name);
   const lock = lockKey(dir);
-  await recoverBundles(root);
   if (installing.has(lock)) throw new Error(`a bundle named ${summary.name} is being installed already`);
   installing.add(lock);
 
   const partial = path.join(root, `.${summary.name}.${randomUUID()}.partial`);
+  let store: DatabaseSync | undefined;
   let backup: string | undefined;
   let swapped = false;
   try {
+    await fs.mkdir(codexHome, { recursive: true });
+    store = await storeLock(codexHome, options.waitMs ?? STORE_WAIT_MS);
+    if (await exists(root)) await sweepLeftovers(root, summary.name);
     if (await exists(dir) && !options.replace) throw new Error(`a bundle named ${summary.name} is installed already: remove it first, or replace it`);
     const server = bundleServer(manifest, dir, places, values, platform);
     const fetches = fetchingCommand(server.command);
@@ -551,6 +608,7 @@ export async function installBundle(file: string, codexHome: string, places: Pla
     throw error;
   } finally {
     await fs.rm(partial, { recursive: true, force: true }).catch(() => null);
+    store?.close();
     installing.delete(lock);
   }
 }
@@ -581,16 +639,25 @@ export async function unpack(file: string, archive: Archive, into: string): Prom
 }
 
 /** Removes an installed bundle's folder; nothing when it is not there. */
-export async function removeBundle(codexHome: string, name: string): Promise<void> {
+export async function removeBundle(codexHome: string, name: string, waitMs = STORE_WAIT_MS): Promise<void> {
   if (!BUNDLE_NAME.test(name)) throw new Error(`not a bundle name: ${name}`);
   const root = bundlesFolder(codexHome);
-  // First, or a folder left aside would later bring the removed bundle back.
-  await recoverBundles(root);
-  const dir = path.join(root, name);
-  const stats = await fs.lstat(dir).catch(() => null);
-  if (!stats) return;
-  if (!stats.isDirectory()) throw new Error(`${dir} is not a bundle's folder`);
-  await fs.rm(dir, { recursive: true, force: true });
+  if (!(await exists(root))) return;
+  const store = await storeLock(codexHome, waitMs);
+  try {
+    // First, or a folder left aside would later bring the removed bundle back.
+    await sweepLeftovers(root, name);
+    const dir = path.join(root, name);
+    const stats = await fs.lstat(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!stats) return;
+    if (!stats.isDirectory()) throw new Error(`${dir} is not a bundle's folder`);
+    await fs.rm(dir, { recursive: true, force: true });
+  } finally {
+    store.close();
+  }
 }
 
 /** An installed bundle, as Skills and tools lists it. */
@@ -605,7 +672,7 @@ export interface InstalledBundle {
 /** The bundles under `$CODEX_HOME/mcpb/`, by name. */
 export async function listBundles(codexHome: string): Promise<InstalledBundle[]> {
   const root = bundlesFolder(codexHome);
-  await recoverBundles(root);
+  await recoverBundles(codexHome);
   const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
   const found: InstalledBundle[] = [];
   for (const entry of entries) {

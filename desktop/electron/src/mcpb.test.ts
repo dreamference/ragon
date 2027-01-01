@@ -352,7 +352,7 @@ describe("two processes on one bundle store", () => {
   }
   const leftovers = () => fs.readdirSync(root).filter((name) => name.startsWith(".")).map((name) => name.split(".").pop()).sort();
 
-  it.fails("#6791 a listing leaves the folders another process is installing with", async () => {
+  it("#6791 a listing leaves the folders another process is installing with", async () => {
     const second = await pausedReplacement();
     await listBundles(codexHome);
     expect(leftovers()).toEqual(["old", "partial"]);
@@ -360,7 +360,7 @@ describe("two processes on one bundle store", () => {
     expect(fs.readFileSync(path.join(root, "notes-search", "new.txt"), "utf8")).toBe("new");
     expect(fs.readdirSync(root)).toEqual(["notes-search"]);
   }, 30_000);
-  it.fails("#6791 a removal and an install are refused while another process is installing", async () => {
+  it("#6791 a removal and an install are refused while another process is installing", async () => {
     const second = await pausedReplacement();
     await expect(removeBundle(codexHome, "notes-search", 100)).rejects.toThrow(/try again/);
     await expect(installBundle(bundle(good()), codexHome, places, { ...options, replace: true, waitMs: 100 })).rejects.toThrow(/try again/);
@@ -368,7 +368,7 @@ describe("two processes on one bundle store", () => {
     await second.resume();
     expect((await listBundles(codexHome)).map((entry) => entry.name)).toEqual(["notes-search"]);
   }, 30_000);
-  it.fails("#6791 a removal waits for another process's install to finish", async () => {
+  it("#6791 a removal waits for another process's install to finish", async () => {
     const second = await pausedReplacement();
     const removed = removeBundle(codexHome, "notes-search", 20_000);
     // Long enough for a removal that does not wait to take the folders away.
@@ -397,7 +397,7 @@ describe("a leftover that cannot be cleared", () => {
   });
 
   // Windows has no folder mode that refuses a change inside it.
-  it.skipIf(process.platform === "win32").fails("#6791 a removal and an install fail when the stranded bundle cannot be put back", async () => {
+  it.skipIf(process.platform === "win32")("#6791 a removal and an install fail when the stranded bundle cannot be put back", async () => {
     fs.renameSync(path.join(root, "notes-search"), path.join(root, old));
     fs.chmodSync(root, 0o555);
     try {
@@ -410,7 +410,7 @@ describe("a leftover that cannot be cleared", () => {
     await removeBundle(codexHome, "notes-search");
     expect(fs.readdirSync(root)).toEqual([]);
   });
-  it.skipIf(process.platform === "win32").fails("#6791 a removal fails and keeps the bundle when its older folder cannot be removed", async () => {
+  it.skipIf(process.platform === "win32")("#6791 a removal fails and keeps the bundle when its older folder cannot be removed", async () => {
     const stuck = path.join(root, old, "stuck");
     fs.mkdirSync(stuck, { recursive: true });
     fs.writeFileSync(path.join(stuck, "file"), "x");
