@@ -338,13 +338,33 @@ mod tests {
         );
     }
 
+    fn forge_browse_fixture() -> (Advertisement, String) {
+        let forge = Advertisement {
+            node_id: "forgenode9".into(),
+            forge: Some(("record".into(), 3200)),
+            ..ad()
+        };
+        (forge, "forge-browse-test".into())
+    }
+
+    #[test]
+    #[ignore = "bug #5244: simultaneous forge browse fixtures advertise the same identity"]
+    fn concurrent_forge_browse_fixtures_advertise_distinct_identities() {
+        let (first, first_name) = forge_browse_fixture();
+        let (second, second_name) = forge_browse_fixture();
+        let first = forge_service(&first, &first_name, "").unwrap().unwrap();
+        let second = forge_service(&second, &second_name, "").unwrap().unwrap();
+        assert_ne!(first.get_fullname(), second.get_fullname());
+        assert_ne!(first.get_property_val_str("node"), second.get_property_val_str("node"));
+    }
+
     /// The real path: a forge registered on this machine is in the browse's answer with its TXT,
     /// and the browse listens for the whole window. Skipped where the machine has no multicast
     /// interface (no answer at all).
     #[test]
     fn a_browse_finds_a_registered_forge_with_its_txt_after_the_whole_window() {
-        let forge = Advertisement { node_id: "forgenode9".into(), forge: Some(("record".into(), 3200)), ..ad() };
-        let Ok(reg) = Registration::start(&forge, "forge-browse-test", "") else { return };
+        let (forge, name) = forge_browse_fixture();
+        let Ok(reg) = Registration::start(&forge, &name, "") else { return };
         let window = Duration::from_secs(4);
         let began = Instant::now();
         let answer = browse(FORGE_TYPE, window);
@@ -352,10 +372,10 @@ mod tests {
         reg.stop();
         let answer = answer.expect("a browse that ran is an answer");
         assert!(took >= window, "cut short at {took:?}");
-        let Some(mine) = answer.iter().find(|e| e.contains(&("node".to_string(), "forgenode9".to_string()))) else {
+        let Some(mine) = answer.iter().find(|e| e.contains(&("node".into(), forge.node_id.clone()))) else {
             return; // no multicast loopback here; the Windows runner decides
         };
-        assert_eq!(mine[0], ("name".to_string(), "forge-browse-test".to_string()));
+        assert_eq!(mine[0], ("name".into(), name));
         assert!(mine.contains(&("role".to_string(), "record".to_string())), "{mine:?}");
     }
 
