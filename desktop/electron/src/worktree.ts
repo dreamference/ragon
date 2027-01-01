@@ -481,9 +481,9 @@ export async function remove(sourceCwd: string, checkout: string, worktreeRoot: 
 
 /** Takes Git's own lock on the checkout's index, and answers how to give it back. */
 async function lockIndex(checkout: string, admin: string): Promise<() => Promise<void>> {
-  await recoverHandoffLock(checkout, admin);
   const lockPath = path.join(admin, "index.lock");
-  const { lock, marker } = await handoffIndexLock(admin).catch((error: NodeJS.ErrnoException) => {
+  await recoverWorktreeLock(lockPath, "ragon-index", checkout);
+  const { lock, marker } = await worktreeLock(lockPath, "ragon-index").catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "EEXIST") throw error;
     throw new GitError(`Another Git process is changing what is staged in ${checkout}: it is not removed. Try again when it is done. If none is running, delete ${lockPath}.`);
   });
