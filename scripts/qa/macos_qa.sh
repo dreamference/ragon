@@ -78,9 +78,7 @@ shows_version() {
 }
 
 rate_limited() {
-    grep -qi 'rate limit' <<< "$1" && return 0
-    [[ "$(curl -s -m 20 https://api.github.com/rate_limit \
-        | python3 -c 'import json, sys; print(json.load(sys.stdin)["rate"]["remaining"])' 2>/dev/null)" == "0" ]]
+    grep -Eqi "GitHub.*API rate limit|API rate limit exceeded" <<< "$1"
 }
 
 latest="$(curl -fsSI -m 30 -o /dev/null -w '%{redirect_url}' "$REPO_URL/releases/latest" | sed -E 's#.*/tag/v?##')"

@@ -135,7 +135,6 @@ def test_the_lan_leg_asks_no_question_of_a_primary_it_could_not_confirm(tmp_path
         assert stderr == ""
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6881: skipped Mac installs report success")
 def test_macos_qa_alerts_when_all_installs_are_skipped(monkeypatch, tmp_path):
     import json
 
@@ -165,7 +164,6 @@ def test_macos_qa_alerts_when_all_installs_are_skipped(monkeypatch, tmp_path):
     assert "install checks" in alerts[0]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6881: unrelated failures become skips")
 @pytest.mark.parametrize("script", ["macos_qa.sh", "desktop_linux_qa.sh"])
 def test_empty_api_budget_does_not_hide_unrelated_install_failure(script):
     source = SCRIPT.with_name(script).read_text(encoding="utf-8")

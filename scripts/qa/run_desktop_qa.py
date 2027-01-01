@@ -46,6 +46,11 @@ SCRIPTS = {
 OFFICE_GUEST_SCRIPT = Path(__file__).with_name("desk_office_guest.sh")
 OFFICE_SKIPPED = "Desk check: office files on this desktop"
 OFFICE_ON_GUEST = "Desk check: office files on the guest"
+MAC_INSTALL_CHECKS = {
+    "install.sh of the previous release",
+    "install.sh of the latest release, ragon --version",
+    "desktop app: dmg install",
+}
 STAND_IN = Path(__file__).parents[1] / "audit_model_server.py"
 TITLES = {"linux": "Desktop QA", MACOS: "macOS QA"}
 REPORTS = Path.home() / ".local/state/dreamference/qa"
@@ -58,6 +63,7 @@ MARK = "QA-RESULT "
 PASS = "pass"
 FAIL = "fail"
 SKIP = "skip"
+INCOMPLETE = "incomplete"
 UNREACHABLE = "unreachable"
 SSH_FAILED = 255
 
@@ -274,6 +280,10 @@ def main() -> int:
         result = UNREACHABLE if code == SSH_FAILED else "broken"
     elif failed or code != 0:
         result = FAIL
+    elif args.platform == MACOS and not any(
+        check["name"] in MAC_INSTALL_CHECKS and check.get("status") == PASS for check in checks
+    ):
+        result = INCOMPLETE
     else:
         result = PASS
 
@@ -303,6 +313,8 @@ def main() -> int:
             what = "failed: " + "; ".join(failed)
         elif result == FAIL:
             what = f"ended with exit {code}"
+        elif result == INCOMPLETE:
+            what = "completed no install checks"
         else:
             what = "could not reach the machine" if result == UNREACHABLE else "printed no results"
         notify(

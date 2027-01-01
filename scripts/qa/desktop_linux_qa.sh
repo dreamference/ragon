@@ -77,11 +77,8 @@ log "latest release: ${latest:-unknown}"
 
 # A check that met GitHub's rate limit for unauthenticated calls proves nothing about Ragon: it
 # is skipped with that reason rather than failed.
-# install.sh's curl says only "403", so the budget itself is asked too (that call is free).
 rate_limited() {
-    grep -qi 'rate limit' <<< "$1" && return 0
-    [[ "$(curl -s -m 20 https://api.github.com/rate_limit \
-        | python3 -c 'import json, sys; print(json.load(sys.stdin)["rate"]["remaining"])' 2>/dev/null)" == "0" ]]
+    grep -Eqi "GitHub.*API rate limit|API rate limit exceeded" <<< "$1"
 }
 
 # 1. `ragon update` on the desktop's own release install, as its user runs it.
