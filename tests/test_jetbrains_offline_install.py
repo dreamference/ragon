@@ -385,9 +385,6 @@ def test_replacement_restores_previous_version_on_rename_error(installer, bundle
     assert jar.read_bytes() != original
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6351: a fresh marker of a killed older installer blocks the next run"
-)
 def test_a_lock_left_by_a_killed_run_does_not_block_the_next(installer, bundle):
     _, _, _, plugins = bundle
     old_marker(plugins)
@@ -402,13 +399,7 @@ def test_a_lock_left_by_a_killed_run_does_not_block_the_next(installer, bundle):
     [
         ("ragon", False),
         ("previous-ragon", False),
-        pytest.param(
-            "previous-ragon",
-            True,
-            marks=pytest.mark.xfail(
-                strict=True, reason="bug #6351: an unrelated plugin in ragon/ blocks the recovery"
-            ),
-        ),
+        ("previous-ragon", True),
     ],
 )
 def test_retry_restores_the_stranded_plugin_before_replacing_it(
@@ -464,9 +455,6 @@ def test_a_live_installer_keeps_the_lock(installer, bundle):
     assert run_install(installer, bundle) == 0
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6351: a fresh marker of a killed older installer blocks the next run"
-)
 def test_restores_a_backup_from_the_old_installer_layout(installer, bundle):
     plugin, _, _, plugins = bundle
     stage = plugins / ".ragon-install-interrupted"
@@ -485,15 +473,7 @@ def test_restores_a_backup_from_the_old_installer_layout(installer, bundle):
 @pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="needs a suspended process")
 @pytest.mark.parametrize(
     "age",
-    [
-        0,
-        pytest.param(
-            OLD_AGE,
-            marks=pytest.mark.xfail(
-                strict=True, reason="bug #6351: a suspended older installer loses its marker"
-            ),
-        ),
-    ],
+    [0, OLD_AGE],
 )
 def test_a_live_old_installer_keeps_its_marker(installer, bundle, tmp_path, capsys, age):
     """A real suspended process with the installer's name, found in the system's own list."""
@@ -521,7 +501,6 @@ def test_a_live_old_installer_keeps_its_marker(installer, bundle, tmp_path, caps
     assert run_install(installer, bundle) == 0
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6351: only the age of the marker is checked")
 @pytest.mark.parametrize(
     "answer",
     [
@@ -551,7 +530,6 @@ def test_an_old_marker_stays_when_its_installer_may_run(installer, bundle, answe
     assert install_entries(plugins) == [marker]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6351: only the age of the marker is checked")
 def test_an_old_marker_that_changes_hands_during_the_check_stays(installer, bundle):
     _, _, _, plugins = bundle
     marker = old_marker(plugins, age=OLD_AGE)
@@ -567,7 +545,6 @@ def test_an_old_marker_that_changes_hands_during_the_check_stays(installer, bund
     assert install_entries(plugins) == [marker]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6351: only the age of the marker is checked")
 def test_this_run_and_the_shell_that_started_it_do_not_count_as_older(installer, bundle):
     _, _, _, plugins = bundle
     old_marker(plugins)
@@ -579,7 +556,15 @@ def test_this_run_and_the_shell_that_started_it_do_not_count_as_older(installer,
     assert run_install(installer, bundle) == 0
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6351: the marker is for a moment like an older one")
+def test_windows_uses_its_own_process_list(installer, monkeypatch):
+    monkeypatch.setattr(installer, "WINDOWS", os.name)
+    answer = subprocess.CompletedProcess([], 0, stdout=f"4 0 \r\n70 4 {INSTALLER_COMMAND}\r\n")
+    run = Mock(return_value=answer)
+    monkeypatch.setattr(installer.subprocess, "run", run)
+    assert installer.another_installer_runs()
+    assert run.call_args.args[0][0] == "powershell"
+
+
 @pytest.mark.parametrize("step", ["touch", "rmdir"])
 def test_a_kill_while_the_marker_changes_leaves_none_of_the_old_kind(
     installer, bundle, monkeypatch, step

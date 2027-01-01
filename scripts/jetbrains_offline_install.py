@@ -12,7 +12,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 import unicodedata
 import zipfile
 from collections.abc import Iterator
@@ -28,11 +27,26 @@ SIGNER_LOCK: Final = Path(__file__).resolve().parents[1] / "ide/jetbrains/signer
 INSTALL_LOCK: Final = ".ragon-install.lock"
 INSTALL_LEASE: Final = ".ragon-install.lease"
 STAGE_PREFIX: Final = ".ragon-install-"
+DEFAULT_DIR: Final = "ragon"
 ROLLBACK_DIR: Final = "rollback"
 RETIRED_DIR: Final = "retired"
-MARKER_OWNER: Final = "lease-owner"
-OLD_MARKER_AGE: Final = 60 * 60  # seconds
 WINDOWS: Final = "nt"
+INSTALLER_COMMAND: Final = re.compile(
+    r"""(?:^|[\s/\\"'])jetbrains_offline_install\.py(?:[\s"']|$)"""
+)
+# One line per process: its number, its parent's number and its command line.
+PROCESS_LIST: Final = ("ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args=")
+# Windows hides the command line of some processes; a Python one may then be an installer.
+WINDOWS_PROCESS_LIST: Final = (
+    "powershell",
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | ForEach-Object { "
+    "$line = $_.CommandLine -replace '\\s+', ' '; "
+    "if (-not $line -and $_.Name -like 'py*') { $line = 'jetbrains_offline_install.py' }; "
+    "'{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $line }",
+)
 MAX_ARCHIVE: Final = 128 << 20
 MAX_EXPANDED: Final = 256 << 20
 MAX_ENTRIES: Final = 8192
@@ -231,29 +245,78 @@ def plugin_directory(path: Path) -> Iterator[Path]:
         os.close(fd)
 
 
-def claim_marker(plugins: Path) -> Path:
-    """Take the lock directory that installers without a lease file use, while holding the lease.
+def running_processes() -> dict[int, tuple[int, str]]:
+    """Map each process of this computer to its parent and its command line."""
+    windows = os.name == WINDOWS
+    listing = subprocess.run(
+        WINDOWS_PROCESS_LIST if windows else PROCESS_LIST,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=True,
+    ).stdout
+    processes = {}
+    for line in filter(str.strip, listing.split("\n")):
+        pid, parent, *command = line.split(None, 2)
+        processes[int(pid)] = (int(parent), "".join(command))
+    # A system that hides other users' processes also hides the first one.
+    if not processes or (not windows and 1 not in processes):
+        raise PackagingError("the process list is incomplete")
+    return processes
 
-    The owner file tells our marker from theirs. One of ours is stale, because we hold the lease.
-    An empty one may belong to a running older installer, so only its age can show that it is stale.
+
+def another_installer_runs() -> bool:
+    """Look for an installer other than this process and the commands that started it."""
+    processes = running_processes()
+    pid = os.getpid()
+    while pid in processes:
+        pid, _ = processes.pop(pid)
+    return any(INSTALLER_COMMAND.search(command) for _, command in processes.values())
+
+
+def remove_old_marker(lock: Path) -> None:
+    """Remove the lock directory of an older installer that no longer runs.
+
+    The directory does not show whether its installer is alive, and neither does its age: a
+    suspended one continues later. So every running installer counts as its owner.
+    """
+    if lock.resolve() != lock.parent.resolve() / lock.name or any(lock.iterdir()):
+        raise PackagingError("unsafe installation lock directory")
+    before = lock.lstat()
+    try:
+        running = another_installer_runs()
+    except (OSError, ValueError, subprocess.SubprocessError, PackagingError):
+        running = True
+    after = lock.lstat()
+    if (
+        running
+        or not os.path.samestat(before, after)
+        or (before.st_mtime_ns, before.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns)
+    ):
+        raise PackagingError(
+            "an older installer may still be running; "
+            f"if none is, delete {lock.name!r} in the plugins directory"
+        )
+    lock.rmdir()
+
+
+def claim_marker(plugins: Path) -> Path:
+    """Keep installers without a lease file out, while holding the lease.
+
+    They use a directory as their lock. Ours is a file with the same name: they can neither create
+    nor remove it, and it appears and disappears in one step. One that is already there is stale,
+    because we hold the lease.
     """
     lock = plugins / INSTALL_LOCK
-    owner = lock / MARKER_OWNER
-    try:
-        lock.mkdir(mode=0o700)
-    except FileExistsError:
-        if lock.resolve() != plugins.resolve() / lock.name or any(
-            entry.name != MARKER_OWNER or entry.is_symlink() for entry in lock.iterdir()
-        ):
-            raise PackagingError("unsafe installation lock directory") from None
-        if not os.path.lexists(owner) and time.time() - lock.stat().st_mtime < OLD_MARKER_AGE:
-            raise PackagingError(
-                "an older installer may still be running; "
-                f"if none is, delete {INSTALL_LOCK!r} in the plugins directory"
-            ) from None
-    # An older installer can neither create nor remove a directory that is not empty.
-    owner.touch(mode=0o600)
-    return owner
+    if os.path.lexists(lock):
+        if stat.S_ISREG(lock.lstat().st_mode):
+            return lock
+        remove_old_marker(lock)
+    lock.touch(mode=0o600, exist_ok=False)
+    return lock
 
 
 @contextmanager
@@ -275,13 +338,12 @@ def installation_lease(plugins: Path) -> Iterator[None]:
             import fcntl
 
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        owner = claim_marker(plugins)
+        marker = claim_marker(plugins)
         try:
             yield
         finally:
             # Remove the legacy marker so older installers can still run after this one.
-            owner.unlink()
-            owner.parent.rmdir()
+            marker.unlink()
     finally:
         # Keep the lease file in place so every installer locks the same file.
         os.close(fd)
@@ -300,8 +362,8 @@ def installation_stage(plugins: Path) -> Iterator[Path]:
                 shutil.rmtree(stage)
 
 
-def install_destination(plugins: Path) -> Path:
-    """Find the existing Ragon installation before choosing a destination."""
+def installed_plugin(plugins: Path) -> Path | None:
+    """Find the existing Ragon installation."""
     root = plugins.resolve()
     matches = []
     for child in plugins.iterdir():
@@ -316,15 +378,18 @@ def install_destination(plugins: Path) -> Path:
     if len(matches) > 1:
         names = ", ".join(sorted(child.name for child in matches))
         raise PackagingError(f"multiple Ragon plugins found: {names}")
-    if matches:
-        return matches[0]
-    dest = plugins / "ragon"
+    return matches[0] if matches else None
+
+
+def default_destination(plugins: Path) -> Path:
+    """Choose the directory of a first installation."""
+    dest = plugins / DEFAULT_DIR
     if os.path.lexists(dest):
         raise PackagingError(f"another plugin occupies the installation directory {dest.name!r}")
     return dest
 
 
-def previous_plugins(plugins: Path, default: Path) -> list[tuple[Path, Path]]:
+def previous_plugins(plugins: Path) -> list[tuple[Path, Path]]:
     """Find rollback data in the installer's private staging directories."""
     root = plugins.resolve()
     backups = []
@@ -341,7 +406,7 @@ def previous_plugins(plugins: Path, default: Path) -> list[tuple[Path, Path]]:
                 raise PackagingError("unsafe interrupted installation owner or permissions")
         if os.path.lexists(legacy):
             # Older installers stored the plugin directly and did not record its name.
-            backups.append((legacy, default))
+            backups.append((legacy, plugins / DEFAULT_DIR))
         if os.path.lexists(rollback):
             if not rollback.is_dir() or rollback.resolve() != root / stage.name / rollback.name:
                 raise PackagingError("unsafe interrupted installation rollback directory")
@@ -356,26 +421,27 @@ def retire_backup(stage: Path, backup: Path) -> None:
 
 def restore_previous_plugin(plugins: Path) -> Path:
     """Restore a single interrupted replacement before attempting another."""
-    dest = install_destination(plugins)
-    backups = previous_plugins(plugins, dest)
-    if os.path.lexists(dest):
+    installed = installed_plugin(plugins)
+    backups = previous_plugins(plugins)
+    if installed:
         for backup, _ in backups:
             stage = plugins / backup.relative_to(plugins).parts[0]
             retire_backup(stage, backup)
             shutil.rmtree(stage, ignore_errors=True)
-        return dest
+        return installed
     if len(backups) > 1:
         raise PackagingError("multiple interrupted installations need recovery")
-    if backups:
-        backup, dest = backups[0]
-        if (
-            os.path.lexists(dest)
-            or not backup.is_dir()
-            or backup.resolve() != plugins.resolve() / backup.relative_to(plugins)
-            or installed_plugin_ids(backup) != [PLUGIN_ID]
-        ):
-            raise PackagingError(f"cannot restore previous Ragon plugin at {dest.name!r}")
-        backup.rename(dest)
+    if not backups:
+        return default_destination(plugins)
+    backup, dest = backups[0]
+    if (
+        os.path.lexists(dest)
+        or not backup.is_dir()
+        or backup.resolve() != plugins.resolve() / backup.relative_to(plugins)
+        or installed_plugin_ids(backup) != [PLUGIN_ID]
+    ):
+        raise PackagingError(f"cannot restore previous Ragon plugin at {dest.name!r}")
+    backup.rename(dest)
     return dest
 
 
