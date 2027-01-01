@@ -326,7 +326,11 @@ fn notice_add(args: Vec<String>) -> i32 {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
-    match Store::open(&db).and_then(|mut store| store.enqueue_notice(now, &notice)) {
+    let directory = db.parent().map_or(Ok(()), std::fs::create_dir_all);
+    match directory
+        .and_then(|()| Store::open(&db))
+        .and_then(|mut store| store.enqueue_notice(now, &notice))
+    {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("cannot store the notice: {e}");

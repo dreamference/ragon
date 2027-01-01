@@ -93,7 +93,6 @@ fn notices_cli_preserves_ids_and_exclusive_cursor_across_restart() {
 }
 
 #[test]
-#[ignore = "bug #7216: notice-add cannot open a store in a missing directory"]
 fn notice_add_creates_the_store_on_first_use() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("monitor").join("store.sqlite");
