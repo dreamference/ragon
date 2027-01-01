@@ -20,12 +20,14 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Final
 
 from dreamference import toml_reader
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
+from dreamference.config.file_lock import FileLock
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.config.port_claim import PortClaim
 from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
@@ -56,6 +58,8 @@ from dreamference.vllm_server.model_gate_turns import (
 
 # Where the gate's state lives on the host; mounted read-only into its container.
 GATE_DIR: Final[Path] = Path("~/.local/state/dreamference/model-gate").expanduser()
+# Held while a gate is replaced, beside that folder: the containers see nothing of it.
+CHANGE_LOCK: Final[str] = "model-gate.lock"
 CONTAINER_STATE_DIR: Final[str] = "/ragon-gate"
 CONTAINER_CLUSTER_DIR: Final[str] = "/ragon-cluster-tls"
 # The desktop installers the primary's operator staged: named by this variable for `server start`,
@@ -539,6 +543,27 @@ class ModelGate:
         ]
 
     @classmethod
+    @contextlib.contextmanager
+    def changing(cls, wait_s: float | None = None) -> Iterator[None]:
+        """Keeps the replacement of a gate and the end of the units all gates share apart.
+
+        A gate that is being replaced runs for docker no more, or not yet, and still needs those
+        units: whoever ends them counts the gates under this lock. A thread that holds it must not
+        ask for the lock of an advisor setup, which is always taken first.
+
+        Args:
+            wait_s: How long to wait for it; None waits until it is free.
+
+        Raises:
+            BlockingIOError: It was still held after `wait_s`.
+            OSError: The lock file cannot be made.
+        """
+        path = GATE_DIR.with_name(CHANGE_LOCK)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock.holding(path, wait_s):
+            yield
+
+    @classmethod
     def start(cls, port: int, docker_image: str, adapters: bool | None = None) -> bool:
         """Replaces the gate's container.
 
@@ -558,10 +583,12 @@ class ModelGate:
         Raises:
             SystemExit: The node's `config.toml` cannot be read; the gate that runs stays.
         """
-        ok, detail = cls.replace(port, docker_image, adapters)
+        with cls.changing():
+            ok, detail = cls.replace(port, docker_image, adapters)
+            if ok:
+                cls.start_accounts()
+                cls.start_web()
         if ok:
-            cls.start_accounts()
-            cls.start_web()
             cls.start_app_server(port)
             cls.follow_nodes()
         else:
@@ -573,6 +600,14 @@ class ModelGate:
         cls, port: int, docker_image: str, adapters: bool | None = None
     ) -> tuple[bool, str]:
         """Replace only the gate container and wait for its probe to answer; `adapters` as `start`."""
+        with cls.changing():
+            return cls._replace_container(port, docker_image, adapters)
+
+    @classmethod
+    def _replace_container(
+        cls, port: int, docker_image: str, adapters: bool | None
+    ) -> tuple[bool, str]:
+        """Does what `replace` says, under the lock that it holds."""
         try:
             AdapterServing.gate_mounts(adapters)
         except OSError as error:
