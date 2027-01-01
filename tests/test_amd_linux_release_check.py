@@ -472,7 +472,6 @@ def test_a_broken_install_server_start_or_model_list_fails_the_check(box, broken
     assert "AMD_LINUX_RELEASE_CHECK FAIL" in out.stdout and "install=FAIL(" in out.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6884: a listed model is never asked anything")
 @pytest.mark.parametrize(
     "broken",
     [{"FAKE_ASK_RC": "22"}, {"FAKE_ANSWER": ""}, {"FAKE_ANSWER": "401"}],

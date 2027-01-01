@@ -1,12 +1,22 @@
-# Install a published release the way Homebrew and Scoop users do, on clean GitHub-hosted runners:
-# generate the formula and the manifest from the release's signed SHA256SUMS, install from them,
-# run `ragon --version`, remove. No tap, bucket or token is read or written, so it also runs before
-# the channels exist. Run by hand after a release; give `previous` to install that release first and
-# then upgrade from it.
+# Install a published release the way Homebrew, Scoop and WinGet users do, on clean GitHub-hosted
+# runners: generate the formula and the manifests from the release's signed SHA256SUMS, install from
+# them, run `ragon --version`, remove. No tap, bucket or token is read or written, so it also runs
+# before the channels exist. release.yml calls it after each stable release; it also runs by hand.
+# Homebrew and Scoop install `previous` first, if given, and then upgrade from it.
 # Never self-hosted: a clean machine is the point.
 name: Package channels
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Published stable release to install, for example 0.9.12"
+        type: string
+        required: true
+      previous:
+        description: "Older release to install first and upgrade from (empty: a fresh install only)"
+        type: string
+        default: ""
+  workflow_call:
     inputs:
       version:
         description: "Published stable release to install, for example 0.9.12"
@@ -121,3 +131,140 @@ jobs:
           }
           & $scoop uninstall ragon
           if (Test-Path $ragon) { throw 'ragon is still there after the uninstall' }
+  winget:
+    name: WinGet on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the signed checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -v '^#' ragon-rs/release-signing.pub | awk 'NF {print "ragon-release " $1 " " $2}' > trusted
+          for version in $PREVIOUS $VERSION; do
+            gh release download "v$version" --repo dreamference/ragon --dir "sums-$version" \
+              --pattern SHA256SUMS --pattern SHA256SUMS.sig --pattern 'ragon-*.sha256sums'
+            ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release \
+              -s "sums-$version/SHA256SUMS.sig" < "sums-$version/SHA256SUMS"
+            "$(command -v python || command -v python3)" scripts/promotion_checksums.py full "sums-$version" "sums-$version/SHA256SUMS" > "sums-$version/every-file"
+          done
+      # The script of the same step in release.yml, so that what is installed is what is submitted.
+      - name: Generate WinGet manifests from the published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ inputs.version }}
+          WINGET_REFRESH: "false"
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::WinGet publication requires a stable release version."
+            exit 1
+          fi
+          endpoint="repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
+          if [[ "$WINGET_REFRESH" == true ]]; then
+            endpoint="repos/$GITHUB_REPOSITORY/releases/latest"
+          fi
+          gh api "$endpoint" > winget-release.json
+          jq -e --arg tag "$TAG" '.tag_name == $tag and (.draft or .prerelease | not)' winget-release.json >/dev/null
+          for arch in x64 arm64; do
+            if ! jq -e --arg name "Ragon-Setup-$VERSION-$arch.exe" 'any(.assets[]; .name == $name)' winget-release.json >/dev/null; then
+              echo "::notice::Skipping WinGet publication: release has no $arch desktop installer."
+              exit 0
+            fi
+          done
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          release = json.loads(Path("winget-release.json").read_text())
+          sums = Path("SHA256SUMS").read_text().splitlines()
+          package = "Dreamference.Ragon"
+          schema = "1.12.0"
+          path = Path("winget-manifests")
+          path.mkdir()
+          common = f'PackageIdentifier: {package}\nPackageVersion: "{version}"\n'
+          installers = """InstallerType: nullsoft
+          Scope: user
+          InstallModes:
+          - interactive
+          - silent
+          UpgradeBehavior: install
+          ProductCode: Ragon
+          AppsAndFeaturesEntries:
+          - DisplayName: Ragon
+            Publisher: Dreamference
+            ProductCode: Ragon
+          Installers:
+          """
+          for arch in ("x64", "arm64"):
+              name = f"Ragon-Setup-{version}-{arch}.exe"
+              matches = [line.split()[0] for line in sums if line.split()[1:] == [name]]
+              digest = next(asset["digest"] for asset in release["assets"] if asset["name"] == name)
+              if (len(matches) != 1 or not re.fullmatch(r"[a-fA-F0-9]{64}", matches[0])
+                      or digest != f"sha256:{matches[0].lower()}"):
+                  raise SystemExit(f"WinGet: {name} has no unique checksum matching the release asset.")
+              installers += (
+                  f"- Architecture: {arch}\n"
+                  f"  InstallerUrl: https://github.com/{repo}/releases/download/{tag}/{name}\n"
+                  f"  InstallerSha256: {matches[0].upper()}\n"
+              )
+          locale = f"""PackageLocale: en-US
+          Publisher: Dreamference
+          PublisherUrl: https://github.com/dreamference
+          PublisherSupportUrl: https://github.com/{repo}/issues
+          PackageName: Ragon
+          PackageUrl: https://github.com/{repo}
+          License: AGPL-3.0-or-later
+          LicenseUrl: https://github.com/{repo}/blob/{tag}/LICENSE
+          ShortDescription: The Ragon desktop app for connecting to a Ragon node.
+          ReleaseNotesUrl: https://github.com/{repo}/releases/tag/{tag}
+          """
+          for suffix, kind, body in (
+              ("", "version", "DefaultLocale: en-US\n"),
+              (".installer", "installer", installers),
+              (".locale.en-US", "defaultLocale", locale),
+          ):
+              header = f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind}.{schema}.schema.json\n"
+              (path / f"{package}{suffix}.yaml").write_text(
+                  f"{header}\n{common}{body}ManifestType: {kind}\nManifestVersion: {schema}\n"
+              )
+          PY
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: The manifests use the verified checksums
+        shell: bash
+        run: cmp SHA256SUMS "sums-$VERSION/SHA256SUMS"
+      - name: Install, run and remove with WinGet
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          winget --version
+          if ($LASTEXITCODE) { throw 'WinGet does not run here' }
+          winget settings --enable LocalManifestFiles
+          if ($LASTEXITCODE) { throw 'WinGet refused local manifests' }
+          winget install --manifest winget-manifests --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE) { throw "the install ended with $LASTEXITCODE" }
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\Ragon\App'
+          $installed = [string](& (Join-Path $app 'resources\ragon.exe') --version)
+          if ($LASTEXITCODE) { throw "ragon --version ended with $LASTEXITCODE" }
+          $installed
+          if (" $($installed -creplace '\+g[0-9a-f]{12}$') " -notlike "* $env:VERSION *") { throw "expected $env:VERSION, got '$installed'" }
+          winget uninstall --manifest winget-manifests --silent --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE) { throw "the uninstall ended with $LASTEXITCODE" }
+          # The uninstaller copies itself elsewhere and returns at once: wait for the folder to go.
+          $deadline = (Get-Date).AddSeconds(120)
+          while ((Test-Path $app) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if (Test-Path $app) { throw 'Ragon is still there after the uninstall' }

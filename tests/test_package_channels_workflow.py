@@ -31,19 +31,19 @@ def test_a_refused_channel_upload_leaves_the_release_job_green() -> None:
     assert not any("continue-on-error" in s for s in steps[:-2])
 
 
-def test_the_install_check_runs_by_hand_on_clean_hosted_machines_without_secrets() -> None:
+def test_the_install_check_runs_on_clean_hosted_machines_without_secrets() -> None:
     """A clean machine per system and processor, and nothing it could publish with."""
-    assert set(CHANNELS[True]) == {"workflow_dispatch"}
+    assert set(CHANNELS[True]) == {"workflow_dispatch", "workflow_call"}
     assert CHANNELS["permissions"] == {"contents": "read"}
     assert "secrets." not in (WORKFLOWS / "package-channels.yml").read_text(encoding="utf-8")
     runners = {name: job["strategy"]["matrix"]["runner"] for name, job in JOBS.items()}
     assert runners == {
         "homebrew": ["macos-15", "macos-15-intel"],
         "scoop": ["windows-2025", "windows-11-arm"],
+        "winget": ["windows-2025"],
     }
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6884: no release starts the install check")
 def test_a_published_stable_release_is_installed_from_its_channels() -> None:
     """The release calls the check itself, with the release before it to upgrade from."""
     triggers = CHANNELS[True]
@@ -67,7 +67,6 @@ def test_a_published_stable_release_is_installed_from_its_channels() -> None:
     }
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6884: no release names the one before it")
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a step of an Ubuntu job")
 @pytest.mark.parametrize(
     ("published", "previous"),
@@ -110,7 +109,6 @@ def test_the_release_names_the_stable_release_before_it(
     assert output.read_text(encoding="utf-8") == f"version={previous}\n"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6884: nothing installs a release with WinGet")
 def test_winget_installs_runs_and_removes_what_the_release_submits() -> None:
     """The manifests come from the publication's own script, over the sums this job verified."""
     steps = JOBS["winget"]["steps"]

@@ -33,7 +33,8 @@
 #   --install-from DIR the RC release directory on the box: install it into a fresh isolated HOME
 #                      (install.sh --role node --from DIR, without host setup or model start), start
 #                      the managed server (ragon-admin server start --port PORT of --engine-url) and
-#                      require --expect-model in /v1/models. `server start` and `server stop` act on
+#                      require --expect-model in /v1/models and its right answer to one question
+#                      with one exact answer. `server start` and `server stop` act on
 #                      containers, user services and an advertisement that every node on the box
 #                      shares, whatever the port or HOME. So the check REFUSES before it pulls or
 #                      runs anything (install=FAIL(refused: ...), naming what to stop or remove)
@@ -277,7 +278,8 @@ if [ "$res_pull" != FAIL ]; then
 fi
 
 # Install smoke: the RC installed as a node into an isolated HOME, the managed server started,
-# the expected model listed. A check that only ran ragon-run could PASS with a broken installer.
+# the expected model listed and asked one question. A check that only ran ragon-run could PASS with
+# a broken installer, and one that only read the list with a model that answers nothing.
 if [ "$skip_install" = 1 ]; then res_install=skipped
 elif [ "$install_smoke" = 0 ]; then
   res_install="FAIL(--install-from and --expect-model are required, or --skip-install-smoke)"; fails+=(install)
@@ -298,7 +300,10 @@ else
     ( trap '' INT TERM HUP; export HOME="$iso"
       "$admin" server start --port "$port" < /dev/null >> "$log/install" 2>&1 \
         && curl -fsS --noproxy '*' --max-time 10 "http://127.0.0.1:$port/v1/models" > "$log/models" 2>> "$log/install" \
-        && python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in [m.get("id") for m in json.load(open(sys.argv[2])).get("data", [])] else 1)' "$expect_model" "$log/models" )
+        && python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in [m.get("id") for m in json.load(open(sys.argv[2])).get("data", [])] else 1)' "$expect_model" "$log/models" \
+        && python3 -c 'import json,sys; json.dump({"model": sys.argv[1], "messages": [{"role": "user", "content": "What is 17 times 23? Answer with the number only."}], "max_tokens": 32, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False}}, open(sys.argv[2], "w"))' "$expect_model" "$log/question" \
+        && curl -fsS --noproxy '*' --max-time 120 -H 'Content-Type: application/json' -d "@$log/question" "http://127.0.0.1:$port/v1/chat/completions" > "$log/answer" 2>> "$log/install" \
+        && python3 -c 'import json,sys; said=json.load(open(sys.argv[1]))["choices"][0]["message"]["content"]; sys.exit(0 if (said or "").strip().rstrip(".") == "391" else f"asked for 17 times 23, the model said {said!r}, not 391")' "$log/answer" 2>> "$log/install" )
     inst_rc=$?
     if [ $inst_rc -eq 0 ]; then res_install="ok($expect_model)"; else res_install="FAIL(rc $inst_rc)"; fi
   fi
