@@ -8,6 +8,7 @@ is no option to bind anything else.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import mimetypes
 import os
@@ -146,16 +147,31 @@ class ModelServer:
         return alive
 
     def served(self, seconds: float) -> str:
-        """Return the first model the server lists.
+        """Return the first model the server lists, read within the given seconds.
 
         Raises:
-            ValueError: It lists none.
+            ValueError: It lists none, or wants a key; the operator reads which on stderr.
         """
-        with urllib.request.urlopen(f"{self.url}/models", timeout=seconds) as response:
-            listed = json.load(response).get("data")
-        if not listed or not listed[0].get("id"):
-            raise ValueError("the model server lists no model")
-        return str(listed[0]["id"])
+        until, data, name = time.monotonic() + seconds, b"", None
+        why = "lists no model"
+        try:
+            with urllib.request.urlopen(f"{self.url}/models", timeout=seconds) as response:
+                # The timeout is for one read; a list that comes in pieces can take many.
+                while piece := response.read1():
+                    data += piece
+                    if time.monotonic() > until:
+                        raise TimeoutError
+            name = json.loads(data)["data"][0]["id"]
+        except urllib.error.HTTPError as error:
+            if error.code not in (401, 403):
+                raise
+            why = "wants a key for its model list, and this service has none"
+        except (ValueError, KeyError, IndexError, TypeError):
+            pass
+        if not isinstance(name, str) or not name:
+            print(f"assistant: the model server {why}", file=sys.stderr, flush=True)
+            raise ValueError(why)
+        return name
 
     def complete(self, system: str, user: str, tokens: int, seconds: float) -> str:
         """Return one whole reply as it was written; nothing at all when the model did not come to its end.
@@ -164,11 +180,13 @@ class ModelServer:
             system: The rules and the pages.
             user: What the visitor wrote, and what goes with it.
             tokens: The most tokens to write.
-            seconds: How long to wait.
+            seconds: How long to wait, for the model's name too when it is not known yet.
         """
+        until = time.monotonic() + seconds
+        if not self.model:
+            self.model = self.served(seconds)
         body = {
-            # Asked for each reply: the server may start later than this service, or change its model.
-            "model": self.model or self.served(min(2, seconds)),
+            "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "max_tokens": tokens,
             "temperature": 0.0,
@@ -179,7 +197,7 @@ class ModelServer:
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(request, timeout=seconds) as response:
+        with urllib.request.urlopen(request, timeout=max(0.01, until - time.monotonic())) as response:
             choice = json.load(response)["choices"][0]
         if choice.get("finish_reason") != "stop":
             return ""
@@ -228,12 +246,14 @@ class Assistant:
         The ``delta`` is passages of the public pages, word for word; no word the model writes is in it.
         """
         deadline = time.monotonic() + ANSWER_SECONDS
+        # Its own copy: the next answer asks for the model's name again, which may have changed.
+        model = copy.copy(self.model)
 
         def ask(system: str, user: str, tokens: int) -> str:
             seconds = min(CALL_SECONDS, deadline - time.monotonic())
             if seconds <= 0:
                 raise TimeoutError
-            return str(self.model.complete(system, user, tokens, seconds))
+            return str(model.complete(system, user, tokens, seconds))
 
         code, english = language.split("-")[0], question
         found: list[Passage] = []
