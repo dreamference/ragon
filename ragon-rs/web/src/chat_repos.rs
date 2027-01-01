@@ -11757,9 +11757,29 @@ mod tests {
         .expect("the finished turn is not watched on");
     }
 
+    /// What the stand-in app-server does wrong on one connection.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Fault {
+        /// Closes before the WebSocket handshake.
+        NoHandshake,
+        /// Refuses `thread/resume`.
+        ResumeError,
+        /// Refuses `thread/turns/list`; the thread is loaded.
+        ListError,
+        /// Refuses `thread/turns/list`; the thread is not loaded.
+        ListErrorNotLoaded,
+        /// Lists the turn before this one: the running one is not stored yet.
+        ListBehind,
+        /// Goes away with `turn/interrupt` unread.
+        LosesInterrupt,
+    }
+
     /// A Work turn `turn-r1` of thread `thr-r1` in a checkout, and a stand-in app-server for the server's own follower.
     struct Orphan {
         _s: Scratch,
+        /// What goes wrong on the next connections, one for each; then nothing does.
+        faults: Arc<Mutex<std::collections::VecDeque<Fault>>>,
+        app_server: tokio::task::JoinHandle<()>,
         server: Arc<Server>,
         probe: Arc<StubProbe>,
         seen: tokio::sync::mpsc::UnboundedReceiver<Value>,
@@ -11805,9 +11825,15 @@ mod tests {
 
             let listener = crate::app_server::TestListener::bind(&server.config.socket).unwrap();
             let (seen_tx, seen) = tokio::sync::mpsc::unbounded_channel::<Value>();
-            tokio::spawn(async move {
+            let faults = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+            let next_faults = faults.clone();
+            let app_server = tokio::spawn(async move {
                 loop {
                     let stream = listener.accept().await.unwrap();
+                    let fault: Option<Fault> = next_faults.lock().unwrap().pop_front();
+                    if fault == Some(Fault::NoHandshake) {
+                        continue;
+                    }
                     let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
                     let (seen_tx, items, between, after) = (seen_tx.clone(), items.clone(), between.clone(), after.clone());
                     tokio::spawn(async move {
@@ -11815,7 +11841,26 @@ mod tests {
                             let request: Value = serde_json::from_str(text.as_str()).unwrap();
                             let _ = seen_tx.send(request.clone());
                             let Some(id) = request.get("id").cloned() else { continue };
-                            let (result, then) = match request["method"].as_str().unwrap_or("") {
+                            let method = request["method"].as_str().unwrap_or("");
+                            let refused = match fault {
+                                Some(Fault::LosesInterrupt) if method == "turn/interrupt" => return,
+                                Some(Fault::ResumeError) => method == "thread/resume",
+                                Some(Fault::ListError | Fault::ListErrorNotLoaded) => method == "thread/turns/list",
+                                _ => false,
+                            };
+                            if refused {
+                                let error = json!({ "id": id, "error": { "code": -32603, "message": "failed to read thread" } });
+                                ws.send(Message::Text(error.to_string().into())).await.unwrap();
+                                continue;
+                            }
+                            let (result, then) = match method {
+                                "thread/loaded/list" => {
+                                    let loaded = if fault == Some(Fault::ListErrorNotLoaded) { json!([]) } else { json!(["thr-r1"]) };
+                                    (json!({ "data": loaded, "nextCursor": null }), Vec::new())
+                                }
+                                "thread/turns/list" if fault == Some(Fault::ListBehind) => {
+                                    (json!({ "data": [{ "id": "turn-r0", "status": "completed" }] }), after.clone())
+                                }
                                 "thread/resume" => {
                                     let page = (request["params"]["initialTurnsPage"]["itemsView"] == "full")
                                         .then(|| json!({ "data": [{ "id": "turn-r1", "status": "inProgress", "items": items }] }));
@@ -11832,7 +11877,27 @@ mod tests {
                     });
                 }
             });
-            Orphan { _s: s, server, probe, seen }
+            Orphan { _s: s, faults, app_server, server, probe, seen }
+        }
+
+        fn fail_next(&self, fault: Fault) {
+            self.faults.lock().unwrap().push_back(fault);
+        }
+
+        /// One sweep, until its follower gave up: whether the turn is still watched, for the next sweep.
+        async fn sweep_leaves_the_watch(&self) -> bool {
+            sweep_full_access(&self.server).await;
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let owner = self.server.chat_repos.watches.lock().unwrap().get("turn-r1").map(|w| w.owner_tab);
+                    if owner.is_none_or(|tab| tab == NO_TAB) {
+                        return owner.is_some();
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the follower did not give up")
         }
 
         /// What the page on `tab` is told.
@@ -11997,6 +12062,145 @@ mod tests {
         o.server.forget_tab(101);
         o.probe.set_now_ms(800_000);
         assert_eq!(o.server.chat_repos.check_watches_for_tab(102), vec![]);
+    }
+
+    /// Bug #6675: a command and a tool call that only the next owner saw start are on the watch it inherits.
+    #[tokio::test]
+    async fn an_item_another_page_saw_start_is_on_the_watch() {
+        let settings = "work_command_seconds = 600\nwork_answer_seconds = 0\nwork_tool_calls = 2";
+        let o = Orphan::start("orphan-inherit", settings, json!([]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.page(102, "turn/started", turn_started());
+        o.page(102, "item/started", item_of_turn("item/started", "cmd-p")["params"].clone());
+        o.server.forget_tab(101);
+        assert_eq!(o.server.chat_repos.check_watches_for_tab(102), vec![], "one tool call was counted twice");
+        o.probe.set_now_ms(800_000);
+        assert_eq!(o.server.chat_repos.check_watches_for_tab(102).len(), 1, "the running command has no bound");
+    }
+
+    /// Bug #6675: two pages that close at the same time leave the watch to the server, never to one of them.
+    #[tokio::test]
+    async fn pages_that_close_together_leave_the_watch_to_the_server() {
+        let o = Orphan::start("orphan-together", "", json!([]), vec![], vec![]).await;
+        let repos = &o.server.chat_repos;
+        for round in 0..200 {
+            o.page(101, "turn/started", turn_started());
+            o.page(102, "turn/started", turn_started());
+            std::thread::scope(|scope| {
+                // The first page has looked for a successor and waits for the watches; the second then closes.
+                let watches = repos.watches.lock().unwrap();
+                let first = scope.spawn(|| repos.forget_tab(101));
+                std::thread::sleep(Duration::from_millis(3));
+                drop(watches);
+                repos.forget_tab(102);
+                first.join().unwrap();
+            });
+            let owner = repos.watches.lock().unwrap()["turn-r1"].owner_tab;
+            assert_eq!(owner, NO_TAB, "round {round}: the watch belongs to page {owner}, which closed");
+            repos.remove_turn_watch(Some("turn-r1"), "thr-r1");
+        }
+    }
+
+    /// Bug #6675: a connection that fails does not show that the turn ended; the next sweep follows it.
+    #[tokio::test]
+    async fn a_failed_connection_keeps_the_watch() {
+        let mut o = Orphan::start("orphan-handshake", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.server.forget_tab(101);
+        o.fail_next(Fault::NoHandshake);
+        assert!(o.sweep_leaves_the_watch().await, "one failed handshake ended the watch of a running turn");
+        sweep_full_access(&o.server).await;
+        assert!(o.steered_as_time_passes(700_000).await, "the turn has no bound after a failed handshake");
+    }
+
+    /// Bug #6675: an app-server that is gone for good does not keep the thread busy for ever.
+    #[tokio::test]
+    async fn nothing_listening_sweep_after_sweep_ends_the_watch() {
+        let mut o = Orphan::start("orphan-gone", "", json!([]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.server.forget_tab(101);
+        o.app_server.abort();
+        let _ = (&mut o.app_server).await;
+        assert!(o.sweep_leaves_the_watch().await, "one refused connection ended the watch");
+        assert!(o.sweep_leaves_the_watch().await, "two refused connections ended the watch");
+        assert!(!o.sweep_leaves_the_watch().await, "the watch of a dead app-server stays");
+        assert!(!o.server.marker_path().exists(), "the thread stays busy");
+    }
+
+    /// Bug #6675: an error of the turn list does not show that the turn ended.
+    #[tokio::test]
+    async fn a_refused_turn_list_keeps_the_watch_of_a_loaded_thread() {
+        let mut o = Orphan::start("orphan-list", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.server.forget_tab(101);
+        o.fail_next(Fault::ListError);
+        assert!(o.sweep_leaves_the_watch().await, "a refused turn list ended the watch of a running turn");
+        sweep_full_access(&o.server).await;
+        assert!(o.steered_as_time_passes(700_000).await, "the turn has no bound after a refused turn list");
+    }
+
+    /// Bug #6675: with the thread not loaded no turn of it runs, whatever the turn list says.
+    #[tokio::test]
+    async fn a_refused_turn_list_of_a_thread_not_loaded_ends_the_watch() {
+        let o = Orphan::start("orphan-unloaded", "", json!([]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.server.forget_tab(101);
+        o.fail_next(Fault::ListErrorNotLoaded);
+        assert!(!o.sweep_leaves_the_watch().await, "a thread that is not loaded stays watched");
+    }
+
+    /// Bug #6675: without the resume no notification comes, so the follower tries again.
+    #[tokio::test]
+    async fn a_refused_resume_is_tried_again() {
+        let mut o = Orphan::start("orphan-resume", "", json!([]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.server.forget_tab(101);
+        o.fail_next(Fault::ResumeError);
+        assert!(o.sweep_leaves_the_watch().await, "a refused resume ended the watch of a running turn");
+        o.request("thread/resume").await.expect("the first resume");
+        sweep_full_access(&o.server).await;
+        o.request("thread/resume").await.expect("the resume is not tried again");
+    }
+
+    /// Bug #6675: a running turn that is not stored yet is known from the resume.
+    #[tokio::test]
+    async fn a_running_turn_missing_from_the_list_is_followed() {
+        let mut o = Orphan::start("orphan-behind", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.server.forget_tab(101);
+        o.fail_next(Fault::ListBehind);
+        sweep_full_access(&o.server).await;
+        assert!(o.steered_as_time_passes(700_000).await, "a turn that is not stored yet has no bound");
+    }
+
+    /// Bug #6675: an interrupt lost with the connection is sent again.
+    #[tokio::test]
+    async fn an_interrupt_lost_with_the_connection_is_sent_again() {
+        let mut o = Orphan::start("orphan-interrupt", "work_tool_calls = 1", json!([]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.page(101, "item/started", item_of_turn("item/started", "t1")["params"].clone());
+        o.server.forget_tab(101);
+        o.probe.set_now_ms(161_000);
+        o.fail_next(Fault::LosesInterrupt);
+        assert!(o.sweep_leaves_the_watch().await);
+        o.request("turn/interrupt").await.expect("the first interrupt");
+        sweep_full_access(&o.server).await;
+        o.request("turn/interrupt").await.expect("the lost interrupt is not sent again");
+    }
+
+    /// Bug #6675: the same when the page that was to send the interrupt closes and another page follows.
+    #[tokio::test]
+    async fn an_interrupt_of_a_closing_page_is_sent_by_the_next() {
+        let o = Orphan::start("orphan-interrupt-page", "work_tool_calls = 1", json!([]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.page(102, "turn/started", turn_started());
+        o.page(101, "item/started", item_of_turn("item/started", "t1")["params"].clone());
+        o.probe.set_now_ms(161_000);
+        assert_eq!(o.server.chat_repos.check_watches_for_tab(101).len(), 1);
+        o.server.forget_tab(101);
+        let again = o.server.chat_repos.check_watches_for_tab(102);
+        assert!(matches!(again.as_slice(), [(_, _, crate::repo_limits::RepoVerdict::Interrupt(_))]), "{again:?}");
+        assert_eq!(o.server.chat_repos.check_watches_for_tab(102), vec![], "one interrupt for each page");
     }
 
     #[tokio::test]

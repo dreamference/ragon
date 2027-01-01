@@ -19,7 +19,17 @@ names=(a_turn_keeps_its_bounds_when_the_last_page_following_it_closes
     a_tool_call_told_twice_counts_once
     a_notification_before_the_turn_list_is_applied
     an_unfollowed_turn_stays_busy_until_it_ends
-    a_command_another_page_saw_end_is_gone_from_the_watch)
+    a_command_another_page_saw_end_is_gone_from_the_watch
+    an_item_another_page_saw_start_is_on_the_watch
+    pages_that_close_together_leave_the_watch_to_the_server
+    a_failed_connection_keeps_the_watch
+    nothing_listening_sweep_after_sweep_ends_the_watch
+    a_refused_turn_list_keeps_the_watch_of_a_loaded_thread
+    a_refused_turn_list_of_a_thread_not_loaded_ends_the_watch
+    a_refused_resume_is_tried_again
+    a_running_turn_missing_from_the_list_is_followed
+    an_interrupt_lost_with_the_connection_is_sent_again
+    an_interrupt_of_a_closing_page_is_sent_by_the_next)
 tests=("${names[@]/#/chat_repos::tests::}")
 cd "$fixture/source"
 cargo test --manifest-path ragon-rs/web/Cargo.toml -j "${CARGO_BUILD_JOBS:-4}" --lib -- --exact "${tests[@]}" 2>&1 |
