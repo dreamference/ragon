@@ -108,7 +108,7 @@ Each names its test (`CT-n`, §3.8).
 
 ### 3.1 Life and renewal
 
-- **CR-1. Thirty years.** A new cluster authority ends 30 years after it was made. [CT-1]
+- **CR-1. Thirty years.** A new authority of ours (C-1, C-4, C-6 and C-9) ends 30 years after it was made. [CT-1]
 - **CR-2. Same key, same name.** An authority that is issued again keeps its key and its name, so everything it signed and everybody who trusts it by key carries on. It is issued again while it still outlives the longest certificate it can sign. [CT-1, CT-2]
 - **CR-3. Nothing outlives its signer.** A certificate never ends later than the authority above it. [CT-1]
 - **CR-4. Something running renews it.** Every certificate that Ragon issues or orders and that has an end in use (C-1 to C-14 and C-22, and R-1) is looked at no less than once a day by something that runs by itself. Start, setup or a command typed by a person do not count. A machine that was off looks as soon as it is on again, before the service opens. The test starts the installed timer or task, not the maker. Notices have a wake-up of their own (CR-20). [CT-3]
@@ -188,7 +188,7 @@ Names are proposals; the registry (§4) holds the real ones.
 
 | Test | File | Shows |
 |---|---|---|
-| CT-1 | `tests/test_certificate_authority_life.py` | For each of the four authorities: 30 years (C-1; the others as Q-2 decides) counted from the moment it was made; issued again inside its window with the same key, name and limits; an old leaf still connects; what it signs never ends later, also when little is left and under a company's short-lived authority (§2.3) |
+| CT-1 | `tests/test_certificate_authority_life.py` | For each of the four authorities: 30 years (Q-2) counted from the moment it was made; issued again inside its window with the same key, name and limits; an old leaf still connects; what it signs never ends later, also when little is left and under a company's short-lived authority (§2.3) |
 | CT-2 | `ragon-rs/src/auth/pin.rs::a_reissued_authority_with_the_same_key_is_no_change`, `tests/test_certificate_same_key.py`, `ragon-rs/remote-node/src/pairing_wire.rs` | In the launcher and in both pairing clients: same key, name and limits: no question, new text and digests stored, the saved sign-in connects twice. Before the old text's end, and first contact after it. A stop in the middle. Another key, another name or a wider limit: question, old pin untouched. The daily run brings the text to a member |
 | CT-3 | `tests/test_certificate_clock_node.py` (C-5), `_remote.py` (C-6 to C-8), `_matrix.py` (C-9, C-10), `_public.py` (C-11 to C-13; C-14 and C-22 in CT-20), and a test in `ragon-rs/web/src/node_tls.rs` and `ragon-rs/remote-node/src/ca.rs` | The three parts above for each row, started by the installed timer or task at its time, and once at the start of the machine; also that it renews **before** the end |
 | CT-4 | `tests/test_certificate_remote_run.py` | The installed run's own command, on a machine set up without a public name and on one whose public certificate was switched off: the private leaf and the token are newer afterwards |
@@ -209,6 +209,10 @@ Names are proposals; the registry (§4) holds the real ones.
 | CT-19 | `tests/test_certificate_registry.py` | §4 |
 | CT-20 | `tests/test_certificate_two_names.py`, with the stand-in authority of the door's step S-2 | The clock test for NAME and for `forge.NAME`, each in turn. **Run 1:** a stream is open; the renewal fails; the same day a second, fresh order without `replaces` succeeds; the next handshake shows the new serial number and the stream goes on. **Run 2:** one name keeps failing through the daily, the hourly and the after-the-end notices, which name it and no other, while the other name renews. With valid CAA throughout, when only C-22 expires, Forge presents its expired certificate and the page and API remain accessible on the renewed C-14. When only C-14 expires, the page presents its expired certificate, the API closes and Forge remains accessible on the renewed C-22. Verify each surface from a client in each run, then recover the failing name and verify its notices stop |
 | CT-21 | `tests/test_certificate_revocations.py` | The clock past the old list's end: a member connects and a removed one is refused. The same after a renewal, a restore and for a node that was off. The number never falls. A key marked as copied gets no new certificate |
+
+### 3.9 Known limits
+
+- **A backup that is older than a removal does not know it.** Restored on another machine, such a backup brings the removed node back: its certificate is not on the revocation list there. The operator removes the node again; the restore and the user guide say so. On the machine that still has the authority's database the later revocations stay (CR-30).
 
 ## 4. The law, and the test that holds it
 
@@ -322,14 +326,14 @@ Both A and B have one limit: the authority is made by a helper that belongs to r
 
 ## 7. For the owner
 
-Nothing here is resolved. Each has a recommendation where there is one. Where a ruling already answers a part, the row says so, and only the rest is asked.
+Only Q-2 is resolved here. Each other one has a recommendation where there is one. Where a ruling already answers a part, the row says so, and only the rest is asked.
 
 ### 7.1 Questions
 
 | | Question | Recommendation |
 |---|---|---|
 | Q-1 | For existing ten-year authorities, A or B? (§6. C is a change of key, which the ruling excludes, #7206) | answered: A, existing authorities are left alone |
-| Q-2 | The ruling names the *cluster* authority. Do the node's (C-4), remote access's (C-6) and the phone's Matrix authority (C-9) get 30 years too? | Yes, the same rule for all four |
+| Q-2 | The ruling names the *cluster* authority. Do the node's (C-4), remote access's (C-6) and the phone's Matrix authority (C-9) get 30 years too? | **Ruled by the owner on 2027-01-01: yes. All four long-lived authorities get 30 years** |
 | Q-3 | The 30-year number reaches an existing machine only with a `sudo` step. Ask for it at the update, or leave it until the helper is updated for another reason? | Leave it |
 | Q-4 | The token cannot live longer than 365 days. "Longest life allowed" is ruled (#7206), and 365 days is that. Open: is 90 days left the right moment to renew? | Yes |
 | Q-5 | **Asked only when step 12a shows that unattended sign-in fails** (CR-27). Then: may the node stop the control plane for a few seconds and insert a token into its database, or is `remote remove --purge` with joining every device again acceptable? Insert/Purge. Purge would require changing CR-27 | Insert |
@@ -347,7 +351,7 @@ Nothing here is resolved. Each has a recommendation where there is one. Where a 
 |---|---|---|
 | D-1 | AUTH §1, ruling 9: "Key rotation, refresh-token rotation, rate limits, lockout, guessing limits for pairing and device codes, client registration and certificate rotation are on the 3.0 list" | Certificates renew themselves in 0.9.13. Rotation to a new key is still not built. The other items of the sentence are not touched |
 | D-2 | AUTH (line 65): "TLS ships in 0.9.9; certificate rotation stays on the 3.0 list." | As D-1 |
-| D-3 | AUTH (line 307): "the server certificate is valid 825 days; the CA ten years; rotation is a 3.0 item." | 825 days stays. The cluster authority: 30 years. The node's own: Q-2. Renewal is in 0.9.13 |
+| D-3 | AUTH (line 307): "the server certificate is valid 825 days; the CA ten years; rotation is a 3.0 item." | 825 days stays. The cluster authority: 30 years. The node's own: 30 years too (Q-2). Renewal is in 0.9.13 |
 | D-4 | AUTH (line 934), list for 3.0: "certificate rotation and a PKI beyond each node's own CA." | Renewal leaves that list. The rest stays |
 | D-5 | CLOUD_NODE (line 440): "Left in 3.0, stated in the user guide: disk encryption keyed from an owned side, confidential computing, certificate rotation of a cloud node's gate CA (the 3.0 PKI item)." | A cloud node's authority is C-4 and renews with the same key. The user guide's sentence changes too |
 | D-6 | ENTERPRISE_AUTH (line 15): "Node certificate rotation, fleet PKI and smart cards stay in 3.0."; line 216: "Kept in 3.0: node certificate rotation, fleet PKI, smart cards." | Node certificates (C-3, C-5) renew in 0.9.13. Fleet PKI and smart cards stay |

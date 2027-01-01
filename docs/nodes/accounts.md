@@ -408,6 +408,8 @@ machine the primary. The nodes accept it without being paired again. Each comput
 8. Erase the old machine. Certificates that it or a node was given after the backup are not known
    to the new primary. They cannot be revoked and stay valid until they end, a node's also after the
    restore gave it a new one.
+9. **Remove again every node that you removed after the backup was made.** The backup does not know
+   about the removal, so the new primary accepts that node again.
 
 What to know:
 
