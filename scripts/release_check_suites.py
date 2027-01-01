@@ -294,7 +294,12 @@ SUITES: tuple[Suite, ...] = (
     Suite(
         "web-candidate",
         ("tests/test_web_ask_browser_gated.py",),
-        needs=("RAGON_ASK_ENGINE_PORT", "RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR", "RAGON_ASK_CONF_ARGS"),
+        needs=(
+            "RAGON_ASK_ENGINE_PORT",
+            "RAGON_E2E_RAGON",
+            "RAGON_E2E_PLAYWRIGHT_DIR",
+            "RAGON_ASK_CONF_ARGS",
+        ),
         sets={"RAGON_RELEASE_GATE": "1"},
         explicit_only=True,
     ),
@@ -342,13 +347,13 @@ def junit_counts(path: Path, allowed: tuple[str, ...] = ()) -> tuple[int, int, i
     return tests, skipped, bad
 
 
-
 def web_candidate_receipt_error(path: Path) -> str | None:
     """Require one passing receipt for each named real-node browser case."""
     cases = list(ET.parse(path).getroot().iter("testcase"))
     for name in WEB_CANDIDATE_CASES:
         matched = [
-            case for case in cases
+            case
+            for case in cases
             if case.get("name") == name
             and case.get("classname") == "tests.test_web_ask_browser_gated"
         ]
