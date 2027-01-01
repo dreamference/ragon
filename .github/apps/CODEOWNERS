@@ -2154,6 +2154,7 @@
 /desktop/ui/src/appWorktrees.test.tsx            @dreamference/desktop
 /desktop/ui/src/appWorktreeCleanup.test.tsx      @dreamference/desktop
 /desktop/electron/src/worktree-cleanup.ts         @dreamference/desktop
+/desktop/ui/src/appWorktreeStart.test.tsx @dreamference/desktop
 /desktop/ui/src/appWorktreeHandoff.test.tsx      @dreamference/desktop
 /desktop/ui/src/appSendOrder.test.tsx            @dreamference/desktop
 /desktop/ui/src/sendQueue.ts                     @dreamference/desktop
