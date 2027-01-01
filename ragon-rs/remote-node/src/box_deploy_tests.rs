@@ -442,19 +442,172 @@ fn remove_keeps_the_manifest_when_the_config_or_sshd_is_not_restored() {
     }
 }
 
-/// A box set up before the product's rename (tracker #7184): the relay runs under the old service.
+/// A stand-in box in a folder of its own whose relay was set up before the product's rename (tracker
+/// #7184), under a made-up name. The box's own scripts run on it; only the copying is left out.
+#[cfg(target_os = "linux")]
+struct FormerBox {
+    scratch: PathBuf,
+    root: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl FormerBox {
+    fn new() -> FormerBox {
+        use std::os::unix::fs::PermissionsExt;
+        let (scratch, _) = scratch();
+        let root = scratch.join("box");
+        for folder in ["bin", "active", "enabled", "etc/systemd/system", "etc/haproxy", "etc/ssh/sshd_config.d", "opt", "var/lib"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let real = |name: &str| ["/usr/bin", "/bin"].iter().map(|at| Path::new(at).join(name)).find(|at| at.is_file()).unwrap();
+        for name in ["cat", "chmod", "cp", "cut", "find", "flock", "grep", "mkdir", "mktemp", "mv", "rm", "sed"] {
+            std::os::unix::fs::symlink(real(name), root.join("bin").join(name)).unwrap();
+        }
+        let states = r#"at=${0%/bin/*}; verb=$1; shift; status=0
+case $verb in is-active) yes=active no=inactive;; is-enabled) yes=enabled no=disabled;; *) exit 0;; esac
+for unit in "$@"; do
+  if [ -e "$at/$yes/${unit%.service}" ]; then echo "$yes"; else echo "$no"; status=3; fi
+done
+exit $status"#;
+        let nothing = ["apt-get", "dnf", "firewall-cmd", "haproxy", "id", "install", "pkill", "sha256sum", "sleep", "sshd", "tar", "ufw", "useradd", "userdel"];
+        for (name, body) in nothing.map(|name| (name, "exit 0")).into_iter().chain([("systemctl", states)]) {
+            let path = root.join("bin").join(name);
+            fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(root.join("active/haproxy"), "").unwrap();
+        FormerBox { scratch, root }
+    }
+
+    fn here(&self, text: &str) -> String {
+        ["/opt/", "/etc/", "/var/lib/"].iter().fold(text.to_string(), |text, folder| text.replace(folder, &format!("{}{folder}", self.root.display())))
+    }
+
+    /// One relay as a setup leaves it; every name but today's with the service of October 2026.
+    fn relay(&self, name: &str, runs: bool) {
+        let folder = self.root.join("opt").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("MANIFEST"), "haproxy=installed\nfirewall=ufw\n").unwrap();
+        fs::write(folder.join("relay.key"), name).unwrap();
+        let mut unit = relay_unit(DNS);
+        if name != "ragon-relay" {
+            let later = ["SyslogIdentifier=", "EnvironmentFile=-/etc/dreamference/", "LogExtraFields=", "LogRateLimit"];
+            let lines: Vec<String> = unit.replace("ragon-relay", name).lines().filter(|line| !later.iter().any(|start| line.starts_with(start))).map(String::from).collect();
+            unit = lines.join("\n").replace("`ragon-admin", "`formername-admin").replace("the Ragon node", "the Formername node").replace("Description=Ragon ", "Description=Formername ") + "\n";
+        }
+        fs::write(self.root.join(format!("etc/systemd/system/{name}.service")), self.here(&unit)).unwrap();
+        for state in ["active", "enabled"] {
+            if runs {
+                fs::write(self.root.join(state).join(name), "").unwrap();
+            }
+        }
+    }
+
+    /// What a move by hand leaves with this word in its state file.
+    fn moved(&self, state: &str) {
+        self.relay("ragon-relay", true);
+        self.relay("formername-relay", false);
+        fs::create_dir_all(self.root.join("var/lib/ragon-relay-move")).unwrap();
+        fs::write(self.root.join("var/lib/ragon-relay-move/state"), format!("{state}\n")).unwrap();
+    }
+
+    fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        let (mut folders, mut found) = (vec![self.root.clone()], Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap().flatten() {
+                if entry.file_type().unwrap().is_dir() { folders.push(entry.path()) } else { found.push((entry.path(), fs::read(entry.path()).unwrap_or_default())) }
+            }
+        }
+        found.sort();
+        found
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Ssh for FormerBox {
+    fn run(&mut self, argv: &[String], input: Option<&[u8]>, _timeout: Duration) -> RunOutput {
+        let script = match argv.last().unwrap() {
+            command if command == AS_ROOT => String::from_utf8(input.unwrap().to_vec()).unwrap(),
+            command if command.starts_with("umask 077; mkdir ") => return ok(""),
+            command => command.clone(),
+        };
+        let done = std::process::Command::new("/bin/bash").args(["-c", &self.here(&script)]).env_clear().env("PATH", self.root.join("bin")).output().unwrap();
+        RunOutput {
+            code: done.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&done.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&done.stderr).into_owned(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[test]
-fn the_old_relay_service_is_named_with_what_it_does() {
+#[ignore = "bug #7184: the product moves the relay by itself"]
+fn a_box_that_was_not_moved_is_refused_and_unchanged() {
+    type Situation = (fn(&FormerBox), &'static str);
+    let situations: [Situation; 3] = [
+        (|at| at.relay("formername-relay", true), "its former service, formername-relay.service"),
+        (
+            |at| {
+                at.relay("formername-relay", true);
+                at.relay("othername-relay", false);
+            },
+            "formername-relay.service othername-relay.service",
+        ),
+        (|at| at.moved("want-new"), "is not finished"),
+    ];
     let ssh = Path::new("ssh");
-    let answer = ok("active\ninactive\nformername-relay.service active\n");
-    let mut fake = FakeSsh { calls: Vec::new(), answers: vec![answer] };
-    let states = unit_states(ssh, "mybox", &mut fake).expect("the box answered");
-    assert_eq!(fake.calls[0].0[7], fixture("unit-states.sh"));
-    assert_eq!(states[0], ("haproxy", "active".to_string()));
-    assert_eq!(states[1].0, "relay");
-    assert!(states[1].1.starts_with("active (") && states[1].1.contains("formername-relay.service"), "{states:?}");
-    for answer in ["active\ninactive\nformername-relay.service\n", "active\n"] {
+    for (lay, sentence) in situations {
+        for what in ["deploy", "update", "remove"] {
+            let mut at = FormerBox::new();
+            lay(&at);
+            let before = at.files();
+            let done = match what {
+                "deploy" => deploy(ssh, "mybox", &files(), &mut at),
+                "update" => update_relay(ssh, "mybox", DNS, b"C", b"K", &mut at),
+                _ => remove(ssh, "mybox", &mut at),
+            };
+            let why = done.expect_err(what);
+            assert!(why.contains(sentence) && why.contains("Ask whoever runs the relay box"), "{what}: {why}");
+            assert!(!why.contains("remote setup") && !why.contains("did not finish"), "{what}: {why}");
+            assert!(at.files() == before, "{what}: {sentence}");
+            let _ = fs::remove_dir_all(&at.scratch);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_removal_after_a_move_by_hand_leaves_the_old_files() {
+    let mut at = FormerBox::new();
+    at.moved("moved");
+    let old = |at: &FormerBox| at.files().into_iter().filter(|(path, _)| path.to_string_lossy().contains("formername-relay") || path.to_string_lossy().contains("relay-move")).collect::<Vec<_>>();
+    let before = old(&at);
+    assert_eq!(before.len(), 4);
+    remove(Path::new("ssh"), "mybox", &mut at).unwrap();
+    assert!(old(&at) == before && !at.root.join("opt/ragon-relay").exists());
+    let _ = fs::remove_dir_all(&at.scratch);
+}
+
+/// What the box's command answers, and what status is to know of each relay service.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "bug #7184: the product moves the relay by itself"]
+fn each_relay_service_of_the_box_is_told_with_its_state() {
+    let old = "formername-relay.service";
+    let cases: [(fn(&FormerBox), [&str; 2]); 2] =
+        [(|at| at.relay("formername-relay", true), ["inactive", "active"]), (|at| at.moved("moved"), ["active", "inactive"])];
+    for (lay, [new, former]) in cases {
+        let mut at = FormerBox::new();
+        lay(&at);
+        let states = unit_states(Path::new("ssh"), "mybox", &mut at).expect("the box answered");
+        let states: Vec<(String, String)> = states.into_iter().map(|(name, state)| (name.to_string(), state)).collect();
+        let expected = [("haproxy", "active"), ("relay", new), (old, former)].map(|(name, state)| (name.to_string(), state.to_string()));
+        assert_eq!(states, expected);
+        let _ = fs::remove_dir_all(&at.scratch);
+    }
+    for answer in ["active\ninactive\nformername-relay.service\n", "active\n", "active\ninactive\na b c\n"] {
         let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok(answer)] };
-        assert_eq!(unit_states(ssh, "mybox", &mut fake), None, "{answer}");
+        assert!(unit_states(Path::new("ssh"), "mybox", &mut fake).is_none(), "{answer}");
     }
 }

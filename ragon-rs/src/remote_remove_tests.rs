@@ -590,3 +590,27 @@ fn an_enrolled_windows_purge_can_retry_after_the_box_answers() {
     assert_eq!(ssh.commands.len(), 2);
     assert!(!dirs.record().exists() && !certificate.exists());
 }
+
+/// What a box whose relay was not moved answers to everything (tracker #7184).
+pub(crate) fn refused() -> RunOutput {
+    let sentence = "The relay on this box still runs under its former service, formername-relay.service. Ask whoever runs the relay box to move it first; nothing on it was changed.";
+    RunOutput { code: 1, stdout: format!("ragon-box-refused {sentence}\n"), stderr: String::new() }
+}
+
+#[test]
+#[ignore = "bug #7184: the product moves the relay by itself"]
+fn a_removal_changes_nothing_while_the_old_relay_runs() {
+    for purge in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = RemoteDirs::unix(root.path());
+        let before = placed(&dirs, Some(r#"{"dns_name": "remote.example.org", "ssh": "the-box"}"#), None);
+        std::fs::write(dirs.server.join("config.yaml"), "x").unwrap();
+        let switches = [dirs.state.join("hooks.json")];
+        let (outcome, _, switched) = removed_answering(&dirs, &switches, root.path().join("supervisor").join("node"), &RemoveArgs { purge, yes: true }, refused());
+        let (code, why) = outcome.unwrap_err();
+        assert!(code == 1 && why.contains("former service, formername-relay.service. Ask whoever runs the relay box"), "purge {purge}: {why}");
+        assert!(!switched && dirs.server.join("config.yaml").is_file(), "purge {purge}");
+        let left: Vec<_> = held(&dirs).into_iter().filter(|(name, _)| !name.ends_with(".lock")).collect();
+        assert_eq!(left, before, "purge {purge}");
+    }
+}

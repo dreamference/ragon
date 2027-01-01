@@ -721,3 +721,36 @@ fn setup_and_remove_wait_for_each_other() {
         command.join().unwrap();
     }
 }
+
+/// A box that setup could use, if its relay did not run under its former service (tracker #7184).
+struct NotMoved(Vec<String>);
+
+impl Ssh for NotMoved {
+    fn run(&mut self, argv: &[String], _input: Option<&[u8]>, _timeout: Duration) -> RunOutput {
+        self.0.push(argv.join(" "));
+        if self.0.len() > 1 {
+            return super::super::remove::tests::refused();
+        }
+        RunOutput { code: 0, stdout: "arch=x86_64\nroot=yes\npackages=apt\nhost_key=ssh-ed25519 AAAA\n".into(), stderr: String::new() }
+    }
+}
+
+#[test]
+#[ignore = "bug #7184: the product moves the relay by itself"]
+fn a_setup_changes_nothing_on_a_box_that_was_not_moved() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = RemoteDirs::unix(root.path());
+    std::fs::create_dir_all(&dirs.state).unwrap();
+    // No CA can be made here: a setup that goes on ends there, before it touches this machine.
+    std::fs::write(ca::ca_certificate(&dirs).parent().unwrap(), "x").unwrap();
+    let install = root.path().join("install");
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::write(install.join(control_plane::program_name(cfg!(windows))), "x").unwrap();
+    let mut ssh = NotMoved(Vec::new());
+    let args = SetupArgs { dns_name: "remote.example.org".into(), yes: true, ..Default::default() };
+    let outcome = set_up_here(&args, &dirs, &[], &install, Some("01234567-89ab-cdef-0123-456789abcdef".into()), &mut ssh);
+    let (code, why) = outcome.unwrap_err();
+    assert!(code == 1 && why.contains("former service, formername-relay.service. Ask whoever runs the relay box"), "{why}");
+    assert_eq!(ssh.0.len(), 2, "{:?}", ssh.0);
+    assert!(!dirs.record().exists() && !dirs.server.join("config.yaml").exists());
+}

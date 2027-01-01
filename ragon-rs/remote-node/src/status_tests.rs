@@ -303,6 +303,27 @@ fn everything_answering_is_healthy_and_prints_the_linux_lines() {
     );
 }
 
+/// The relay of a box set up before the product's rename (tracker #7184): what runs is judged, and the
+/// former service is told with what to do about it.
+#[test]
+#[ignore = "bug #7184: the product moves the relay by itself"]
+fn the_relay_that_runs_is_judged_whatever_its_service() {
+    let old = "formername-relay.service";
+    for (new, former, healthy, advice) in [
+        ("inactive", "active", true, true),
+        ("active", "inactive", true, false),
+        ("active", "active", false, true),
+        ("inactive", "inactive", false, false),
+    ] {
+        let mut facts = healthy_facts();
+        facts.units = Some([("haproxy", "active"), ("relay", new), (old, former)].map(|(name, state)| (name.into(), state.into())).to_vec());
+        let (told, well) = lines(&facts);
+        assert_eq!(well, healthy, "{new} {former}");
+        assert_eq!(told[1], format!("Box units:  haproxy active, relay {new}, {old} {former}"));
+        assert_eq!(told.iter().any(|line| line.contains("Ask whoever runs the relay box")), advice, "{told:?}");
+    }
+}
+
 #[test]
 fn each_failing_part_makes_status_unhealthy() {
     let cases: Vec<(&str, Box<dyn Fn(&mut Facts)>)> = vec![
