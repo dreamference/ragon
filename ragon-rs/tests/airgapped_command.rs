@@ -57,6 +57,11 @@ fn main() {
         _ => {}
     }
     let tests: &[(&str, fn())] = &[
+        #[cfg(target_os = "linux")]
+        (
+            "/airgapped can check the seal with HOME under /tmp",
+            slash_on_and_off_with_temporary_home,
+        ),
         (
             "/airgapped on and off write the session's level and the hold",
             slash_on_and_off,
@@ -406,6 +411,26 @@ fn json_sealed_by() {
         "{out:?}"
     );
     assert_eq!(b.json(&[]), ("off".into(), "config".into()));
+}
+
+#[cfg(target_os = "linux")]
+fn slash_on_and_off_with_temporary_home() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .env("HOME", home.path())
+        .args([
+            "--exact",
+            "/airgapped on and off write the session's level and the hold",
+        ])
+        .output()
+        .unwrap();
+    // Strict expected failure for bug #5245: neither success nor another error qualifies.
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.lines().any(|line| line == "on is held by a seal"),
+        "{out:?}"
+    );
+    eprintln!("bug #5245 reproduced: {stderr}");
 }
 
 fn slash_on_and_off() {
