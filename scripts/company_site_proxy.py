@@ -115,12 +115,15 @@ async def serve_proxy(folder: Path, outside: str) -> None:
             await writer.drain()
             return
         there = await asyncio.open_connection(outside, WEB_PORT, ssl=trust, server_hostname=host)
-        writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
-        await writer.start_tls(company)
-        request = await asyncio.wait_for(reader.readuntil(b"\r\n"), SECONDS)
-        note(host, request.decode("latin-1").strip())
-        there[1].write(request)
-        await asyncio.gather(copy(reader, there[1]), copy(there[0], writer))
+        try:
+            writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            await writer.start_tls(company)
+            request = await asyncio.wait_for(reader.readuntil(b"\r\n"), SECONDS)
+            note(host, request.decode("latin-1").strip())
+            there[1].write(request)
+            await asyncio.gather(copy(reader, there[1]), copy(there[0], writer))
+        finally:
+            there[1].close()
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:

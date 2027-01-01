@@ -132,7 +132,6 @@ def test_both_authorities_write_certificates_that_strict_verification_asks_for(
     assert names.critical and not list(server.subject)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5515: the connection outside stays open")
 def test_the_proxy_leaves_no_connection_outside_when_the_client_fails() -> None:
     seen = probe("cleanup")
 
