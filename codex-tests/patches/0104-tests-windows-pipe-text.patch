@@ -1,0 +1,161 @@
+diff --git a/codex-rs/core/tests/suite/mod.rs b/codex-rs/core/tests/suite/mod.rs
+--- a/codex-rs/core/tests/suite/mod.rs
++++ b/codex-rs/core/tests/suite/mod.rs
+@@ -235,2 +235,4 @@ mod window_headers;
+ #[cfg(target_os = "windows")]
++mod windows_pipe_text;
++#[cfg(target_os = "windows")]
+ mod windows_sandbox;
+diff --git a/codex-rs/core/tests/suite/windows_pipe_text.rs b/codex-rs/core/tests/suite/windows_pipe_text.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/tests/suite/windows_pipe_text.rs
+@@ -0,0 +1,148 @@
++//! What `cmd.exe` writes to a pipe arrives as text, whatever code page it writes in (tracker #6424).
++use anyhow::Context;
++use anyhow::Result;
++use codex_protocol::models::PermissionProfile;
++use codex_protocol::protocol::AskForApproval;
++use codex_protocol::protocol::EventMsg;
++use codex_protocol::protocol::ThreadSettingsOverrides;
++use codex_protocol::user_input::UserInput;
++use core_test_support::responses::ev_assistant_message;
++use core_test_support::responses::ev_completed;
++use core_test_support::responses::ev_function_call;
++use core_test_support::responses::ev_response_created;
++use core_test_support::responses::mount_sse_sequence;
++use core_test_support::responses::sse;
++use core_test_support::responses::start_mock_server;
++use core_test_support::test_codex::test_codex;
++use core_test_support::test_codex::turn_permission_fields;
++use core_test_support::wait_for_event_with_timeout;
++use pretty_assertions::assert_eq;
++use std::time::Duration;
++
++const CITY: &str = "Grüße Köln";
++const CP1252: &[u8] = b"Gr\xFC\xDFe K\xF6ln";
++const CP850: &[u8] = b"Gr\x81\xE1e K\x94ln";
++
++/// One test with its cases in turn: `chcp` stays for the next command where the console is shared.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "bug #6424"]
++async fn cmd_pipe_output_is_text_in_every_code_page() -> Result<()> {
++    let server = start_mock_server().await;
++    let test = test_codex().build(&server).await?;
++    let cwd = test.config.cwd.as_path().to_path_buf();
++    let batch = |page: u32, text: &[u8]| -> Result<()> {
++        let head = format!("@echo off\r\nchcp {page}>nul\r\n");
++        let body = [
++            head.as_bytes(),
++            b"echo ",
++            text,
++            b"\r\n1>&2 echo ",
++            text,
++            b"\r\n",
++        ]
++        .concat();
++        Ok(std::fs::write(cwd.join(format!("page{page}.cmd")), body)?)
++    };
++    batch(1252, CP1252)?;
++    batch(850, CP850)?;
++    batch(65001, CITY.as_bytes())?;
++    // `dir /b` writes one line in two parts.
++    std::fs::create_dir(cwd.join("names"))?;
++    std::fs::write(cwd.join("names").join(CITY), "")?;
++    std::fs::write(cwd.join("names").join("Zoë"), "")?;
++
++    let twice = format!("{CITY}\r\n{CITY}\r\n");
++    let cases = [
++        (
++            "ansi",
++            "cmd.exe /d /c call page1252.cmd".to_string(),
++            twice.clone(),
++        ),
++        (
++            "oem",
++            "cmd.exe /d /c call page850.cmd".to_string(),
++            twice.clone(),
++        ),
++        (
++            "utf8",
++            "cmd.exe /d /c call page65001.cmd".to_string(),
++            twice,
++        ),
++        (
++            "unicode",
++            format!("cmd.exe /d /u /c echo {CITY}"),
++            format!("{CITY}\r\n"),
++        ),
++        (
++            "unicode-parts",
++            "cmd.exe /d /u /c dir /b names".to_string(),
++            format!("{CITY}\r\nZoë\r\n"),
++        ),
++    ];
++    let mut seen = Vec::new();
++    let mut expected = Vec::new();
++    for (call_id, command, text) in cases {
++        let args = serde_json::json!({ "cmd": command, "yield_time_ms": 20_000 });
++        let requests = mount_sse_sequence(
++            &server,
++            vec![
++                sse(vec![
++                    ev_response_created("resp-1"),
++                    ev_function_call(call_id, "exec_command", &args.to_string()),
++                    ev_completed("resp-1"),
++                ]),
++                sse(vec![
++                    ev_response_created("resp-2"),
++                    ev_assistant_message("msg-1", "done"),
++                    ev_completed("resp-2"),
++                ]),
++            ],
++        )
++        .await;
++        let (sandbox_policy, permission_profile) =
++            turn_permission_fields(PermissionProfile::Disabled, &cwd);
++        test.codex
++            .start_or_steer_turn(
++                codex_core::TurnInputRequest::user_input(vec![UserInput::Text {
++                    text: "run it".into(),
++                    text_elements: Vec::new(),
++                }])
++                .with_thread_settings(ThreadSettingsOverrides {
++                    approval_policy: Some(AskForApproval::Never),
++                    sandbox_policy: Some(sandbox_policy),
++                    permission_profile,
++                    ..Default::default()
++                }),
++            )
++            .await?;
++
++        let mut live = String::new();
++        let mut receipt = None;
++        loop {
++            match wait_for_event_with_timeout(&test.codex, |_| true, Duration::from_secs(60)).await
++            {
++                // As the app server does it: each part on its own.
++                EventMsg::ExecCommandOutputDelta(part) => {
++                    live.push_str(&String::from_utf8_lossy(&part.chunk))
++                }
++                EventMsg::ExecCommandEnd(end) => {
++                    receipt = Some((end.aggregated_output, end.exit_code))
++                }
++                EventMsg::TurnComplete(_) => break,
++                _ => {}
++            }
++        }
++        let request = requests
++            .last_request()
++            .context("the model is told the result")?;
++        let item = request.function_call_output(call_id);
++        let told = item["output"].as_str().context("the result is text")?;
++        let told = told
++            .split_once("Output:\n")
++            .map_or(told, |(_, output)| output);
++        seen.push((call_id, told.to_string(), live, receipt));
++        expected.push((call_id, text.clone(), text.clone(), Some((text, 0))));
++    }
++    assert_eq!(seen, expected);
++    Ok(())
++}
