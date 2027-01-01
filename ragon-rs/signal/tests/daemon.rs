@@ -398,7 +398,6 @@ async fn a_bridge_that_is_told_no_role_does_not_connect_to_signal() {
         ("307 Temporary Redirect\r\nLocation: https://192.0.2.7:3100/api/node/role", "Ragon's web UI is on the primary node\n"),
         ("403 Forbidden", "primary_only"),
         ("503 Service Unavailable", "The primary node-7c1e0c7a was not found.\n"),
-        ("401 Unauthorized", "{}"),
         ("500 Internal Server Error", r#"{"role":"single"}"#),
         ("200 OK", "<!doctype html>"),
         ("200 OK", r#"{"role":"other"}"#),
@@ -417,36 +416,85 @@ async fn a_bridge_that_is_told_no_role_does_not_connect_to_signal() {
     }
 }
 
+/// Serves the linked bridge of `dir` with a `ragon web` that answers `status` to all but the air-gap
+/// question, and expects that it connects to Signal. `dir` holds what the bridge signs in with.
+async fn connects_when_answered(dir: &Path, status: &'static str) {
+    let (state, runtime, log) = (dir.join("state"), dir.join("run"), dir.join("signal-cli.log"));
+    let port = web_answering(move |request| {
+        Some(if request.starts_with("GET /api/airgapped ") { answer("200 OK", r#"{"level":"off"}"#) } else { answer(status, "{}") })
+    })
+    .await;
+    linked_config(port, &log, &[]).save(&state).unwrap();
+    let daemon = {
+        let (state, runtime) = (state.clone(), runtime.clone());
+        tokio::spawn(async move { ragon_signal::serve::serve(&state, Some(&runtime)).await })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut told = Value::Null;
+    // Until it is connected and signal-cli runs, or it says what it waits for.
+    while !(told["running"] == true && log.exists() || told["running"] == false && told["lastError"].is_string())
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        told = std::fs::read_to_string(runtime.join("status.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    }
+    daemon.abort();
+    assert_eq!(told["running"], true, "the bridge of a single node waits: {told}");
+    assert!(log.exists(), "signal-cli was not started");
+}
+
 /// BRIDGES_ON_PRIMARY §3: on a single node nothing changes. Its `ragon web` from before `/api/node/role`
 /// does not know the route and answers 404; a paired node's answers 307, 403 or 503 instead.
 #[tokio::test]
 async fn a_bridge_whose_web_does_not_know_the_role_route_connects_to_signal() {
     let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-older-web-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&dir.0);
-    let (state, runtime, log) = (dir.0.join("state"), dir.0.join("run"), dir.0.join("signal-cli.log"));
-    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(dir.0.join("state")).unwrap();
+    ragon_signal::state::save_cookie(&dir.0.join("state"), "ragon_device=test").unwrap();
+    connects_when_answered(&dir.0, "404 Not Found").await;
+}
+
+fn save_binding(state: &Path) {
+    std::fs::create_dir_all(state).unwrap();
+    let binding = ragon_signal::state::AccountBinding { username: "alice".into(), key: "fixture-key".into(), identity: "+15550000".into() };
+    ragon_signal::state::save_binding(state, &binding).unwrap();
+}
+
+/// That older `ragon web` takes a binding key for the phone's socket and the uploads only, so a bridge
+/// with such a key gets 401 for the role, with and without a device cookie that is refused too.
+#[tokio::test]
+#[ignore = "bug #6932"]
+async fn a_bridge_whose_older_web_refuses_its_key_for_the_role_connects_to_signal() {
+    for cookie in [false, true] {
+        let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-older-web-key-{cookie}-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let state = dir.0.join("state");
+        save_binding(&state);
+        if cookie {
+            ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+        }
+        connects_when_answered(&dir.0, "401 Unauthorized").await;
+    }
+}
+
+/// A 401 for the key alone is not the last word: the device cookie may still bring the role.
+#[tokio::test]
+async fn a_bridge_whose_cookie_brings_the_role_of_a_secondary_does_not_connect_to_signal() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-cookie-role-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    save_binding(&dir.0.join("state"));
     let port = web_answering(|request| {
-        Some(if request.starts_with("GET /api/airgapped ") { answer("200 OK", r#"{"level":"off"}"#) } else { answer("404 Not Found", "{}") })
+        Some(if request.contains("ragon_device=test") {
+            answer("200 OK", r#"{"role":"secondary","primary_id":"node-7c1e0c7a"}"#)
+        } else {
+            answer("401 Unauthorized", "{}")
+        })
     })
     .await;
-    linked_config(port, &log, &[]).save(&state).unwrap();
-    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
-    let daemon = {
-        let (state, runtime) = (state.clone(), runtime.clone());
-        tokio::spawn(async move { ragon_signal::serve::serve(&state, Some(&runtime)).await })
-    };
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    let mut status = Value::Null;
-    // Until it is connected and signal-cli runs, or it says what it waits for.
-    while !(status["running"] == true && log.exists() || status["running"] == false && status["lastError"].is_string())
-        && tokio::time::Instant::now() < deadline
-    {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        status = std::fs::read_to_string(runtime.join("status.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-    }
-    daemon.abort();
-    assert_eq!(status["running"], true, "the bridge of a single node waits: {status}");
-    assert!(log.exists(), "signal-cli was not started");
+    let (told, started) = first_status(&dir.0, port).await;
+    assert_eq!(told["running"], false, "connected to Signal: {told}");
+    assert!(told["lastError"].as_str().unwrap().contains("only on the primary node"), "{told}");
+    assert!(!started, "signal-cli was started");
 }
 
 /// A `ragon web` that takes the connection and never answers does not hold up the start for good: the

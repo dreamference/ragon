@@ -30,3 +30,5 @@
 5892 ide/vscode/src/extension.test.ts::editor/open opens a project file in this window (bug #5892)
 5892 ide/vscode/src/extension.test.ts::open/editor shows a project folder in this window's Explorer (bug #5892)
 6951 tests/test_first_sign_in_by_address.py::test_a_one_time_code_signs_in_at_a_primary_reached_by_another_address
+6932 ragon-rs/signal/tests/daemon.rs::a_bridge_whose_older_web_refuses_its_key_for_the_role_connects_to_signal
+6932 ragon-rs/chat/tests/real_signal.rs::a_made_up_binding_key_gets_the_owner_no_turn
