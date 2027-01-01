@@ -183,6 +183,7 @@ pub fn unit_text(ragon: &Path) -> String {
          LogRateLimitBurst=20000\n\
          ExecStart={} sync agent\n\
          Restart=on-failure\n\
+         SuccessExitStatus=3\n\
          RestartSec=5\n\
          MemoryMax=256M\n\
          Nice=10\n\
@@ -715,7 +716,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6521: the service treats an unpaired device as a failure"]
     fn the_unit_treats_an_unpaired_exit_as_success() {
         let text = unit_text(Path::new("/example/ragon"));
         assert!(text.lines().any(|line| line == "Restart=on-failure"));
