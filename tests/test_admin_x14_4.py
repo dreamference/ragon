@@ -503,10 +503,12 @@ def test_putting_a_saved_file_back_on_a_full_disk_does_not_cut_it_short(
     with pytest.raises(OSError):
         put_back()
     assert saved.read_bytes() == b"imported"
-    assert list(tmp_path.iterdir()) == [saved]
+    (kept,) = set(tmp_path.iterdir()) - {saved}
+    assert kept.read_bytes() == b"before"
     monkeypatch.undo()
     put_back()
     assert saved.read_bytes() == b"before"
+    assert list(tmp_path.iterdir()) == [saved]
 
 
 def test_one_put_back_that_fails_does_not_stop_the_others(
