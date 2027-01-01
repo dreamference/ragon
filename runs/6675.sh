@@ -27,6 +27,7 @@ names=(a_turn_keeps_its_bounds_when_the_last_page_following_it_closes
     a_refused_turn_list_keeps_the_watch_of_a_loaded_thread
     a_refused_turn_list_of_a_thread_not_loaded_ends_the_watch
     a_refused_resume_is_tried_again
+    a_refused_resume_still_holds_the_bounds
     a_running_turn_missing_from_the_list_is_followed
     an_interrupt_lost_with_the_connection_is_sent_again
     an_interrupt_of_a_closing_page_is_sent_by_the_next)

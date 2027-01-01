@@ -12199,6 +12199,20 @@ mod tests {
         o.request("thread/resume").await.expect("the resume is not tried again");
     }
 
+    /// Bug #6675: an app-server that refuses every resume does not free the turn of its bounds.
+    #[tokio::test]
+    async fn a_refused_resume_still_holds_the_bounds() {
+        let mut o = Orphan::start("orphan-deaf", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.server.forget_tab(101);
+        for (now, expected) in [(800_000, "turn/steer"), (870_000, "turn/interrupt")] {
+            o.probe.set_now_ms(now);
+            o.fail_next(Fault::ResumeError);
+            assert!(o.sweep_leaves_the_watch().await);
+            assert!(o.request(expected).await.is_some(), "no {expected} while the resume is refused");
+        }
+    }
+
     /// Bug #6675: a running turn that is not stored yet is known from the resume.
     #[tokio::test]
     async fn a_running_turn_missing_from_the_list_is_followed() {
