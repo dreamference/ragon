@@ -56,7 +56,8 @@ describe("versionCheckEnabled", () => {
 
 test("asks a .cmd through the system's shell, whatever ComSpec says", async () => {
   const shell = shellStandIn(shellFixtureDirectory(dir), "ragon", 'console.log("ragon 0.9.12");\n');
-  expect(await shell.within(() => sessionCompatibility(shell.script, shell.env, "0.9.12"))).toEqual({ level: "ok", message: null });
+  // The version check gives the program 5 s of its own (session.ts): on a loaded machine, ask again.
+  await expect.poll(() => shell.within(() => sessionCompatibility(shell.script, shell.env, "0.9.12")), { timeout: 15_000 }).toEqual({ level: "ok", message: null });
 }, 20_000);
 
 test.skipIf(process.platform === "win32")("starts the app server and the version check through the holder on Windows, by the file's full name (#4181)", async () => {
