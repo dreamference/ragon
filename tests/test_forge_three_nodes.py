@@ -4,6 +4,9 @@
 and the restore are real. systemd, docker and the network are stand-ins.
 """
 
+import argparse
+import json
+import shutil
 import subprocess
 from types import SimpleNamespace
 
@@ -111,12 +114,12 @@ def test_the_backup_of_the_first_node_is_restored_on_the_node_that_holds_it(
 
 # Copies from the other machine's home, as `scp -rp HOST.local:PATTERN FOLDER/` does.
 SCP = """#!/bin/bash
-[[ "$1" == -rp && "$2" == second.local:* ]] || exit 2
-cp -rp "$FLEET"/second/${2#second.local:} "$3"
+[[ "$1" == -rp && "$2" == worker@second.local:* ]] || exit 2
+cp -rp "$FLEET"/second/${2#worker@second.local:} "$3"
 """
 # The only thing asked of the other machine is that it goes off.
 SSH = """#!/bin/bash
-[[ "$*" == "-t second.local sudo shutdown -h now" ]] && touch "$FLEET/second-is-off"
+[[ "$*" == "-t worker@second.local sudo shutdown -h now" ]] && touch "$FLEET/second-is-off"
 """
 
 
@@ -128,7 +131,16 @@ def moved(three, monkeypatch):
         tuple: The fleet, and the commit in the backup that `second` took last.
     """
     monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "second"))
-    here = {"node": three.ids["second"], "name": "second", "address": "192.0.2.8"}
+    here = {"node": three.ids["second"], "name": "second", "address": "192.0.2.8", "user": "worker"}
+    monkeypatch.setattr("getpass.getuser", lambda: "worker")  # the account on `second`
+
+    def connect(address, timeout=None, **_):
+        """Only the machine that was turned off stops answering."""
+        if address[0] == here["address"] and (three.root / "second-is-off").exists():
+            raise TimeoutError("no route")
+        return SimpleNamespace(close=int)
+
+    monkeypatch.setattr("socket.create_connection", connect)
     first = {"node": three.ids["first"], "name": "first", "address": "192.0.2.7"}
     monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: [first, here]))
     monkeypatch.setattr(NodeBrowser, "browse_service", classmethod(lambda cls, kind, timeout=6: []))
@@ -152,13 +164,29 @@ def moved(three, monkeypatch):
     return three, sha
 
 
+def run_forge(*words):
+    """Run `ragon-admin forge WORDS` as the command line does."""
+    parser = argparse.ArgumentParser()
+    ForgeCommand.add_parser(parser.add_subparsers())
+    return ForgeCommand.dispatch(parser.parse_args(["forge", *words]))
+
+
+def confirm(monkeypatch):
+    """Put somebody at the terminal who says yes; returns what was asked."""
+    asked = []
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", lambda text: asked.append(text) or "y")
+    return asked
+
+
 def commands_in(said):
     """The commands a message names, each on an indented line of its own."""
     return [line.strip() for line in said.splitlines() if line.startswith("   ")]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6615: a refusal without the commands")
 def test_a_forge_that_0_9_12_moved_is_handed_over_by_the_commands_every_refusal_names(
-    moved, capsys
+    moved, monkeypatch, capsys
 ):
     fleet, sha = moved
     said = {}
@@ -167,6 +195,10 @@ def test_a_forge_that_0_9_12_moved_is_handed_over_by_the_commands_every_refusal_
     said["the update on the node it was moved to"] = capsys.readouterr().out
     assert ForgeMove.promote(None, yes=True) == 1
     said["promote there"] = capsys.readouterr().out
+    assert ForgeService.on(show_password=False) == 1
+    said["on, there"] = capsys.readouterr().out
+    assert run_forge("move", "here") == 2
+    said["move there"] = capsys.readouterr().out
     said["status there"] = "\n".join(ForgeCommand.header_lines({}, "record", False))
     fleet.at("first")
     assert ForgeService.on(show_password=False) == 1
@@ -181,9 +213,12 @@ def test_a_forge_that_0_9_12_moved_is_handed_over_by_the_commands_every_refusal_
     assert commands and named == dict.fromkeys(said, commands)
     for command in commands[:-1]:
         subprocess.run(["bash", "-c", command], check=True)
-    fleet.up = not (fleet.root / "second-is-off").exists()
+    assert (fleet.root / "second-is-off").exists()
     assert commands[-1] == "ragon-admin forge promote"
-    assert ForgeMove.promote(None, yes=True) == 0, capsys.readouterr().out
+    capsys.readouterr()
+    asked = confirm(monkeypatch)
+    assert run_forge("promote") == 0, capsys.readouterr().out
+    assert len(asked) == 1 and "instead of second" in asked[0]
     assert ForgeSettings.role() == "record" and ForgeService.primary_refusal() is None
     heads = ForgeBackup.repository_refs(ForgeSettings.data_dir() / "git" / "repositories")
     assert heads is not None and heads["owner/demo"]["refs/heads/main"] == sha
@@ -206,3 +241,40 @@ def test_no_other_paired_machine_is_told_to_hand_its_forge_over(moved, capsys):
     assert ForgeMove.promote(None, yes=True) == 1
     assert "holds no backup set" in capsys.readouterr().out
     assert ForgeCommand.header_lines({}, "mirror", False)[1:] == [f"💡 {PRIMARY_ONLY}"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6615: the newest set, whoever took it")
+def test_the_hand_over_restores_the_set_of_the_node_the_forge_was_moved_to(
+    moved, monkeypatch, capsys
+):
+    fleet, sha = moved
+    fleet.at("second")
+    copied = ForgeBackup.latest()
+    assert copied is not None
+    fleet.at("first")
+    # The primary's own set has a newer name, and lies in a folder outside its disk.
+    external = fleet.root / "external"
+    external.mkdir()
+    ForgeBackup.configure(folder=external)
+    newer = external / "forge-29991231-063000"
+    shutil.copytree(copied, newer)
+    manifest = json.loads((newer / "manifest.json").read_text())
+    (newer / "manifest.json").write_text(json.dumps({**manifest, "node": fleet.ids["first"]}))
+    assert ForgeBackup.latest() == newer
+
+    (fleet.root / "second-is-off").touch()  # it went off before its set was copied
+    assert ForgeMove.promote(None, yes=True) == 1
+    said = capsys.readouterr().out
+    assert "no backup set of second" in said and len(commands_in(said)) == 3
+    assert ForgeSettings.role() == "mirror", "the primary's own old set is not the moved forge"
+
+    subprocess.run(["bash", "-c", commands_in(said)[0]], check=True)
+    (fleet.root / "second-is-off").unlink()
+    assert ForgeMove.promote(None, yes=True) == 1, "the node the set came from still answers"
+    capsys.readouterr()
+    (fleet.root / "second-is-off").touch()
+    asked = confirm(monkeypatch)
+    assert run_forge("promote") == 0, capsys.readouterr().out
+    assert copied.name in asked[0] and newer.name not in asked[0]
+    heads = ForgeBackup.repository_refs(ForgeSettings.data_dir() / "git" / "repositories")
+    assert heads is not None and heads["owner/demo"]["refs/heads/main"] == sha
