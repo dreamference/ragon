@@ -184,6 +184,31 @@ def test_a_pair_with_8bit_weights_on_one_half_only_does_not_answer_and_says_why(
     assert ask(boxes)[0] == 200
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5232: slow fixture SSH loses the stage record")
+@pytest.mark.parametrize("same_weights", [True, False])
+def test_slow_fixture_ssh_still_reports_the_pair_state(boxes, same_weights: bool) -> None:  # noqa: F811
+    with_draft_layer(boxes)
+    for box in (boxes[1], boxes[0]):
+        choose(box, True, same_weights or box.half == 0)
+        code, said = set_up(box)
+        assert code == 0, said
+
+    ssh = boxes[0].home / "bin" / "ssh"
+    ssh.write_text(
+        ssh.read_text().replace(
+            "others =",
+            'if sys.argv[-1] == "advisor-record":\n    import time\n    time.sleep(2.2)\nothers =',
+            1,
+        )
+    )
+    if same_weights:
+        assert _verdicts(boxes) == (0, "ready", 0)
+    else:
+        status, kind, body = post(boxes, False)
+        assert (status, kind) == (503, "application/json"), body
+        assert SWITCH in json.loads(body)["error"], body
+
+
 @pytest.mark.parametrize("drafts_on", [0, 1])
 def test_halves_that_differ_in_both_settings_name_both(boxes, drafts_on: int) -> None:  # noqa: F811
     """One half has drafts only and the other 8-bit weights only."""
