@@ -7,9 +7,11 @@ notifier and systemd are stand-ins. Every reply is made up.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,6 +53,9 @@ SIGNAL_REFUSAL = (
     "The model on node-a is busy with a benchmark run (run-a, 37/100 done), so this question was "
     "not answered. Ask again when the run has finished."
 )
+
+# The real comparison of the live bridge with the tested build; the `live` fixture replaces it.
+OTHER_DAEMON = signal_device.other_daemon
 
 
 def _signal(tmp_path, *texts):
@@ -163,6 +168,68 @@ def test_a_search_whose_answer_was_an_error_is_not_a_pass(tmp_path, monkeypatch)
     monkeypatch.setattr(suite, "session_for", lambda question: searched)
     suite.check_search(1)
     assert [r.status for r in (*run.results, *other.results)] == ["fail", "fail"]
+
+
+ANSWERED = "The latest stable Unix kernel is Linux 6.17."
+
+
+@pytest.fixture
+def asked(tmp_path, monkeypatch, live):
+    """`asked(messenger, check, said, commands)`: the runner's exit code when the bridge says this."""
+
+    def ask(messenger, check, said, commands):
+        def half(run, *args):
+            if messenger == "telegram":
+                suite, _ = _telegram(tmp_path, monkeypatch, *said)
+            else:
+                suite, _ = _signal(tmp_path, *said)
+            suite.run = run
+            suite.session_for = lambda question: SimpleNamespace(commands=commands)
+            getattr(suite, check)(*([1] if messenger == "telegram" else []))
+
+        monkeypatch.setattr(live, f"run_{messenger}", half)
+        return _run(live, messenger)
+
+    return ask
+
+
+@pytest.mark.parametrize("check", ["check_search", "check_typo"])
+@pytest.mark.parametrize("messenger", ["telegram", "signal"])
+@pytest.mark.parametrize(
+    ("said", "code"),
+    [
+        ((NOTICES[0],), 1),
+        (("Heard: what is the latest kernel", NOTICES[0]), 1),
+        (("Heard: what is the latest kernel",), 1),
+        ((" ", NOTICES[3]), 1),
+        ((ANSWERED, NOTICES[2]), 1),
+        ((), 1),
+        ((ANSWERED,), 0),
+    ],
+)
+def test_an_answer_that_never_came_is_the_bridges_failure(
+    tmp_path, asked, messenger, check, said, code
+):
+    searched = ["ragon-search 'linux kernel'"]
+    assert asked(messenger, check, said, searched) == code
+    assert gate.marker_path().exists() == (code == 1)
+    [row] = _latest(tmp_path)["results"]
+    assert row["status"] == ("fail" if code else "pass")
+
+
+@pytest.mark.parametrize("messenger", ["telegram", "signal"])
+def test_an_answer_without_a_search_stays_a_finding_about_the_model(tmp_path, asked, messenger):
+    assert asked(messenger, "check_search", (ANSWERED,), []) == 0
+    [row] = _latest(tmp_path)["results"]
+    assert (row["severity"], row["status"]) == ("model", "fail")
+
+
+@pytest.mark.parametrize("check", ["check_search", "check_typo"])
+@pytest.mark.parametrize("messenger", ["telegram", "signal"])
+def test_a_held_gate_is_no_failure_of_these_checks_either(asked, messenger, check):
+    refusal = TELEGRAM_REFUSAL if messenger == "telegram" else SIGNAL_REFUSAL
+    assert asked(messenger, check, (refusal,), []) == 3
+    assert not gate.marker_path().exists()
 
 
 # The check reports its own failure ------------------------------------------------------------------
@@ -283,6 +350,141 @@ def test_a_run_that_died_is_reported_by_its_own_unit_once(tmp_path, monkeypatch,
     assert sorted(reports.iterdir()) == written
 
 
+def _told(tmp_path, live_run) -> Path:
+    """Puts a notifier in place; returns the file its messages go to."""
+    told = tmp_path / "told"
+    live_run.NOTIFY.write_text(f'#!/bin/sh\necho "$1" >> {told}\n')
+    live_run.NOTIFY.chmod(0o755)
+    return told
+
+
+def _dead(monkeypatch, live_run, invocation):
+    """What systemd starts when the run with this invocation id ended in failure."""
+    monkeypatch.setenv("MONITOR_INVOCATION_ID", invocation)
+    monkeypatch.setattr(sys, "argv", ["run.py", "report-dead-run"])
+    assert live_run.main() == 0
+
+
+def test_a_run_that_dies_right_after_a_green_one_is_reported(tmp_path, monkeypatch, live):
+    told = _told(tmp_path, live)
+    monkeypatch.setenv("INVOCATION_ID", "a" * 32)
+    monkeypatch.setattr(live, "run_telegram", _green("telegram"))
+    monkeypatch.setattr(live, "run_signal", _green("signal"))
+    assert _run(live) == 0
+    _dead(monkeypatch, live, "b" * 32)
+    receipt = json.loads((tmp_path / "cache" / "reports" / "receipt.json").read_text())
+    assert receipt["exit_code"] == _latest(tmp_path)["exit_code"] == 1
+    assert gate.marker_path().exists() and "the run" in told.read_text()
+
+
+def test_a_failed_run_that_reported_itself_is_not_reported_again(tmp_path, monkeypatch, live):
+    told = _told(tmp_path, live)
+    monkeypatch.setenv("INVOCATION_ID", "a" * 32)
+    monkeypatch.setattr(live, "run_signal", _breaks)
+    assert _run(live, "signal", notice=True) == 1
+    # However late its handler starts, and whoever ran the check by hand in between.
+    for path in (tmp_path / "cache" / "reports").iterdir():
+        os.utime(path, (0, 0))
+    monkeypatch.delenv("INVOCATION_ID")
+    monkeypatch.setattr(live, "run_signal", _green("signal"))
+    assert _run(live, "signal") == 0
+    _dead(monkeypatch, live, "a" * 32)
+    assert _latest(tmp_path)["exit_code"] == 0 and len(told.read_text().splitlines()) == 1
+
+
+def test_a_run_killed_between_its_report_and_its_notice_is_reported(tmp_path, monkeypatch, live):
+    def killed(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setenv("INVOCATION_ID", "a" * 32)
+    monkeypatch.setattr(live, "run_signal", _breaks)
+    monkeypatch.setattr(live, "notify", killed)
+    with pytest.raises(KeyboardInterrupt):
+        live.run_suite("signal", False, False, True, False)
+    monkeypatch.undo()
+    monkeypatch.setattr(gate, "state_dir", lambda: tmp_path / "state")
+    monkeypatch.setattr(live.paths, "cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.setattr(live, "NOTIFY", tmp_path / "owner-notify")
+    told = _told(tmp_path, live)
+    _dead(monkeypatch, live, "a" * 32)
+    assert "the run" in told.read_text()
+
+
+@pytest.mark.parametrize(("hours", "red"), [(None, False), (29, False), (31, True)])
+def test_a_nightly_run_that_never_came_is_reported_by_the_other_timer(
+    tmp_path, monkeypatch, live, hours, red
+):
+    monkeypatch.setattr(gate.AfterMerge, "check", lambda self, start: 0)
+    monkeypatch.setattr(sys, "argv", ["run.py", "after-merge"])
+    monkeypatch.setattr(live, "run_telegram", _green("telegram"))
+    monkeypatch.setattr(live, "run_signal", _green("signal"))
+    if hours is not None:
+        assert _run(live) == 0
+        # A hand run of one messenger is not the nightly check.
+        now = time.time()
+        monkeypatch.setattr(time, "time", lambda: now + hours * 3600)
+        assert _run(live, "signal") == 0
+    for _ in range(2):
+        assert live.main() == 0
+    assert gate.marker_path().exists() == red
+    found = list((tmp_path / "cache").rglob("2*.json"))
+    assert len(found) == (0 if hours is None else 3 if red else 2)
+
+
+# Two runs at once -----------------------------------------------------------------------------------
+
+
+def test_a_second_run_waits_so_the_last_result_is_the_last_runs(tmp_path, monkeypatch, live):
+    """A green run that overlapped a red one took its marker away, or its report was overwritten."""
+    began, go_on, order = threading.Event(), threading.Event(), []
+
+    def half(run, *args):
+        red = not order
+        order.append("red" if red else "green")
+        if red:
+            began.set()
+            assert go_on.wait(30)
+            _breaks()
+        _green("signal")(run)
+
+    monkeypatch.setattr(live, "run_signal", half)
+    codes = {}
+    runs = [
+        threading.Thread(target=lambda n=n: codes.update({n: _run(live, "signal")}))
+        for n in ("first", "second")
+    ]
+    runs[0].start()
+    assert began.wait(30)
+    runs[1].start()
+    runs[1].join(1)
+    waited = order == ["red"]
+    go_on.set()
+    for one in runs:
+        one.join(30)
+    assert waited, "the second run asked the same messenger beside the first"
+    assert codes == {"first": 1, "second": 0}
+    assert _latest(tmp_path)["exit_code"] == 0
+
+
+def test_a_reader_never_sees_half_a_report_or_none(tmp_path, monkeypatch):
+    first = report.Run(started=1.0)
+    report.write(first, tmp_path)
+    before = (tmp_path / "receipt.json").read_text()
+    (tmp_path / "reader").hardlink_to(tmp_path / "receipt.json")
+    seen = []
+    link = Path.symlink_to
+
+    def watched(self, target, *args):
+        seen.append((tmp_path / "latest.json").exists() and (tmp_path / "latest.md").exists())
+        link(self, target, *args)
+
+    monkeypatch.setattr(Path, "symlink_to", watched)
+    report.write(report.Run(started=90.0), tmp_path)
+    assert (tmp_path / "reader").read_text() == before, "the receipt was rewritten in place"
+    assert seen and all(seen)
+    assert json.loads((tmp_path / "latest.json").read_text())["started"] == "1970-01-01T00:01:30Z"
+
+
 # Which build answered -------------------------------------------------------------------------------
 
 
@@ -324,6 +526,36 @@ def test_signal_counts_only_when_the_tested_builds_daemon_answered(tmp_path, mon
     monkeypatch.setattr(signal_device, "DAEMON", running, raising=False)
     monkeypatch.setattr(signal_device, "daemon_started", lambda: started, raising=False)
     assert _run(live, "signal") == (0 if daemon == "same" else 3)
+
+
+@pytest.mark.parametrize("meanwhile", ["nothing", "restarted", "replaced"])
+def test_a_daemon_changed_during_the_exchange_did_not_prove_the_build(
+    tmp_path, monkeypatch, live, meanwhile
+):
+    tested, running = tmp_path / "ragon", tmp_path / "daemon"
+    for path in (tested, tested.with_name("ragon-signal"), running):
+        path.write_text("built")
+    started = [time.time() + 3600]
+    monkeypatch.setattr(bridge, "RAGON", tested)
+    monkeypatch.setattr(signal_device, "DAEMON", running)
+    monkeypatch.setattr(signal_device, "daemon_started", lambda: started[0])
+    monkeypatch.setattr(signal_device, "other_daemon", OTHER_DAEMON)
+    monkeypatch.setattr(
+        signal_suite, "SignalRpc", lambda *args: SimpleNamespace(close=lambda: None)
+    )
+
+    def suite(rpc, root, cache, run, queue):
+        def run_all():
+            _green("signal")(run)
+            if meanwhile == "restarted":
+                started[0] += 60
+            if meanwhile == "replaced":
+                running.write_text("another")
+
+        return SimpleNamespace(run_all=run_all)
+
+    monkeypatch.setattr(signal_suite, "SignalSuite", suite)
+    assert _run(live, "signal") == (0 if meanwhile == "nothing" else 3)
 
 
 @pytest.mark.parametrize(

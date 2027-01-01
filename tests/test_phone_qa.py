@@ -195,6 +195,35 @@ def test_dry_run_and_units_touch_no_machine(
     assert "DRY-RUN MATRIX-QA PASS:" in mx_out
 
 
+@pytest.mark.parametrize(
+    ("body", "verdict"),
+    [
+        ("MATRIXOK", "MATRIXOK"),
+        ("* MATRIXOK", "* MATRIXOK"),
+        ("Working on it…", None),
+        ("MATR", None),
+        ("The answer failed: MATRIXOK was not reached", "The answer failed:"),
+        (
+            "* \N{BIRD} Ragon is not reachable right now: refused",
+            "Ragon is not reachable right now:",
+        ),
+        ("(Ragon finished without writing an answer.)", "(Ragon finished without writing"),
+    ],
+)
+def test_matrix_live_check_names_the_bridges_error_at_once(body: str, verdict: str | None) -> None:
+    """Tracker #6867: an error sentence was waited out for 180 s, or passed when it held the word."""
+    matrix_qa = _load_module("matrix_live_check", SCRIPTS_QA / "matrix_live_check.py")
+    remote: dict[str, Any] = {"__name__": "remote"}
+    exec(matrix_qa.REMOTE_MATRIX_E2E_PY, remote)
+    notices = list(matrix_qa.NOTICE_STARTS)
+    if verdict is None or "MATRIXOK" in verdict:
+        assert remote["answer_in"](body, "matrixok", notices) == verdict
+        return
+    with pytest.raises(RuntimeError, match="in place of an answer") as said:
+        remote["answer_in"](body, "matrixok", notices)
+    assert verdict in str(said.value) and "refused" not in str(said.value)
+
+
 def test_phone_browser_driver_submits_real_pair_form_without_injected_fetch_bypass() -> None:
     """The phone browser driver must click the real /pair form and never fall back to page.evaluate fetch."""
     driver = (SCRIPTS_QA / "phone_browser_drive.mjs").read_text(encoding="utf-8")
