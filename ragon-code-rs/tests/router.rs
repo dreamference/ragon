@@ -604,6 +604,109 @@ fn an_unknown_graph_schema_is_not_read() {
     assert_eq!(rows(&out, "exact").len(), 6, "{out}");
 }
 
+// #7162: compare the same repository with neither layer, while building, and
+// with a graph that exists but cannot be read by this release.
+fn incompatible_graph_only(f: &common::Fixture) {
+    std::fs::remove_dir_all(f.repo.scip_dir()).unwrap();
+    rusqlite::Connection::open(&f.graph_db)
+        .unwrap()
+        .execute_batch("CREATE TABLE extra (x);")
+        .unwrap();
+}
+
+#[test]
+#[should_panic(expected = "#7162 C03: definition hides graph damage")]
+fn index_state_damaged_only_cli_definition_gives_recovery() {
+    let f = fixture();
+    incompatible_graph_only(&f);
+    let (code, out) = f.run(&["def", "make_circle"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        out.contains("schema") && out.contains("ragon update"),
+        "#7162 C03: definition hides graph damage: {out}"
+    );
+}
+
+#[test]
+fn index_state_damaged_only_status_gives_recovery() {
+    let f = fixture();
+    incompatible_graph_only(&f);
+    let (code, damaged) = f.run(&["status"]);
+    assert_eq!(code, 0, "{damaged}");
+    assert!(
+        damaged.contains("universal: unavailable:") && damaged.contains("ragon update"),
+        "{damaged}"
+    );
+
+    std::fs::remove_file(&f.graph_db).unwrap();
+    let (code, absent) = f.run(&["status"]);
+    assert_eq!(code, 0, "{absent}");
+    assert!(absent.contains("universal: not built yet"), "{absent}");
+}
+
+#[test]
+#[should_panic(expected = "#7162 C04: unreadable graph advertised as ready")]
+fn index_state_damaged_only_does_not_advertise_ready_tools() {
+    let f = fixture();
+    let (code, ready) = f.run(&["prompt-block", "--tools"]);
+    assert_eq!(code, 0, "{ready}");
+    assert!(ready.contains("code_def"), "{ready}");
+
+    incompatible_graph_only(&f);
+    let (code, damaged) = f.run(&["prompt-block", "--tools"]);
+    assert_eq!(code, 0, "{damaged}");
+    assert!(
+        !damaged.contains("code_def"),
+        "#7162 C04: unreadable graph advertised as ready: {damaged}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "#7162 C05: graph read error hid the exact answer")]
+fn index_state_graph_data_error_preserves_exact_definition() {
+    let f = fixture();
+    let (code, ready) = f.run(&["def", "make_circle"]);
+    assert_eq!(code, 0, "{ready}");
+    assert!(ready.contains("exact shapes/geometry.py:26"), "{ready}");
+
+    // SQLite permits a blob in a TEXT column. This keeps the schema and project
+    // readable while making the typed file-stamp read fail.
+    let graph = rusqlite::Connection::open(&f.graph_db).unwrap();
+    assert!(
+        graph
+            .execute(
+                "UPDATE file_hashes SET sha256 = X'00' WHERE project = ?1",
+                [&f.project]
+            )
+            .unwrap()
+            > 0
+    );
+    let (code, out) = f.run(&["def", "make_circle"]);
+    assert!(
+        code == 0
+            && out.contains("exact shapes/geometry.py:26")
+            && out.contains("universal layer unavailable"),
+        "#7162 C05: graph read error hid the exact answer: {out}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "#7162 C06: damaged manifest reported as absent")]
+fn index_state_status_distinguishes_a_truncated_manifest_from_absence() {
+    let f = fixture();
+    let (code, ready) = f.run(&["status"]);
+    assert_eq!(code, 0, "{ready}");
+    assert!(ready.contains("exact: scip-python:shapes: ok"), "{ready}");
+    assert!(shapes_store(&f).is_file());
+
+    std::fs::write(f.repo.scip_dir().join("manifest.json"), b"{").unwrap();
+    let (code, damaged) = f.run(&["status"]);
+    assert!(
+        code == 0 && damaged.contains("manifest") && !damaged.contains("no SCIP index yet"),
+        "#7162 C06: damaged manifest reported as absent: {damaged}"
+    );
+}
+
 #[test]
 fn worktrees_read_the_main_index_and_tag_their_own_edits() {
     let f = fixture();
@@ -1033,6 +1136,47 @@ fn mcp_says_when_the_index_is_being_built() {
     );
     let text = lines[0]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("being built"), "{text}");
+}
+
+#[test]
+#[should_panic(expected = "#7162 C03/C09: MCP did not report graph damage as a tool error")]
+fn index_state_mcp_distinguishes_absent_building_and_damaged() {
+    let f = fixture();
+    std::fs::remove_dir_all(f.repo.scip_dir()).unwrap();
+    let graph = f.graph_db.with_extension("saved");
+    std::fs::rename(&f.graph_db, &graph).unwrap();
+
+    let definition = || {
+        let reply = mcp_session(
+            &f,
+            &[br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"code_def","arguments":{"name":"make_circle"}}}"#],
+        );
+        let result = &reply[0]["result"];
+        (
+            result["isError"].as_bool().unwrap_or(false),
+            result["content"][0]["text"].as_str().unwrap().to_owned(),
+        )
+    };
+    let (error, absent) = definition();
+    assert!(!error && absent.contains("no code index"), "{absent}");
+
+    std::fs::create_dir_all(f.repo.state_dir()).unwrap();
+    let marker = f.repo.state_dir().join("code_index.building");
+    std::fs::write(&marker, "").unwrap();
+    let (error, building) = definition();
+    assert!(!error && building.contains("being built"), "{building}");
+    std::fs::remove_file(marker).unwrap();
+
+    std::fs::rename(graph, &f.graph_db).unwrap();
+    rusqlite::Connection::open(&f.graph_db)
+        .unwrap()
+        .execute_batch("CREATE TABLE extra (x);")
+        .unwrap();
+    let (error, damaged) = definition();
+    assert!(
+        error && damaged.contains("schema") && damaged.contains("ragon update"),
+        "#7162 C03/C09: MCP did not report graph damage as a tool error: {damaged}"
+    );
 }
 
 #[test]
