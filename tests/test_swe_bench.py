@@ -1098,6 +1098,7 @@ class FakeHarness:
         self.version = swe_bench_settings.HARNESS_VERSION
         self.bad_gold = set()
         self.noop_resolves = set()
+        self.grading_timeouts = set()
         # Instance to (FAIL_TO_PASS failures, PASS_TO_PASS failures): written as the harness's
         # `tests_status` for those instances; the others' reports carry no test results.
         self.test_failures = {}
@@ -1150,6 +1151,16 @@ class FakeHarness:
             )
             self.report_directories.append(directory)
             directory.mkdir(parents=True, exist_ok=True)
+            if model != "gold" and instance_id in self.grading_timeouts:
+                timeout = command[command.index("-t") + 1]
+                (directory / "run_instance.log").write_text(
+                    "2026-01-01 01:00:00,000 - INFO - Traceback (most recent call last):\n"
+                    f"swebench.harness.utils.EvaluationError: Error in evaluation for {instance_id}: "
+                    f"Test timed out after {timeout} seconds.\n"
+                    f"Check ({directory / 'run_instance.log'}) for more information.\n",
+                    encoding="utf-8",
+                )
+                continue
             verdict = {"resolved": resolved, "patch_successfully_applied": applied}
             if instance_id in self.test_failures:
                 f2p, p2p = self.test_failures[instance_id]
@@ -2147,6 +2158,25 @@ def test_eval_grades_only_the_ungraded_and_never_hands_the_harness_an_empty_patc
     # Nothing new: no harness call at all.
     SweBenchEvaluator.grade(store, bench["settings"])
     assert len(bench["harness"].calls) == validation_calls + 1
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5277: test timeouts are retried as missing grades")
+def test_eval_records_a_test_timeout_without_retrying_or_counting_it(bench):
+    instance_id = "acme__widget-1"
+    run(bench, instances=[instance_id])
+    store = SweBenchRunStore("r1")
+    harness = bench["harness"]
+    settings = bench["settings"]
+    calls = len(harness.calls)
+    harness.grading_timeouts.add(instance_id)
+
+    assert SweBenchEvaluator.grade(store, settings) == {}
+    assert SweBenchEvaluator.grade(store, settings) == {}
+    assert SweBenchEvaluator.grade(store, settings, variant="drop-test-hunks") == {}
+
+    assert len(harness.calls) == calls + 1
+    assert store.grading(1)["timeouts"][instance_id]["seconds"] == settings.eval_timeout_s
+    assert instance_id not in store.grading(1)["results"]
 
 
 def test_a_changed_grader_starts_a_new_grading_of_every_instance(bench):
