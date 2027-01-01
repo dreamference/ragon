@@ -1387,14 +1387,18 @@ def test_desktop_install_defers_while_app_is_running(tmp_path, release_server, m
     child = None
     if running != "closed":
         active.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(shutil.which("sleep") or "/bin/sleep", active)
-        active.chmod(0o755)
         if sys.platform == "darwin":
+            # Use an owned Mach-O that the linker can sign when it creates it.
             subprocess.run(
-                ["/usr/bin/codesign", "--force", "--sign", "-", str(active)],
+                ["/usr/bin/cc", "-x", "c", "-o", str(active), "-"],
+                input="#include <unistd.h>\nint main(void) { sleep(90); return 0; }\n",
+                text=True,
                 check=True,
                 capture_output=True,
             )
+        else:
+            shutil.copyfile(shutil.which("sleep") or "/bin/sleep", active)
+            active.chmod(0o755)
         child = subprocess.Popen([str(active), "90"])
     try:
         assets = mac_release() if mac else linux_release()
