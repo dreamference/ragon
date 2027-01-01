@@ -2981,3 +2981,53 @@ async fn a_run_now_is_refused_after_the_scheduler_has_stopped() {
     };
     tokio::time::timeout(std::time::Duration::from_secs(5), refused).await.expect("the stopped scheduler still takes runs");
 }
+
+// Tracker #2661: nobody holds the scheduler's lock and it cannot be taken, so no loop would take the run up.
+#[tokio::test]
+async fn a_run_now_is_refused_while_the_scheduler_cannot_take_its_lock() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    let lock = AutomationStore::new(&home).sidecars_root().join(".scheduler.lock");
+    std::fs::create_dir_all(&lock).unwrap();
+    let (prepared, api) = ragon_automations_sched::serve::prepare_on(std::env::consts::OS, home.clone(), home.clone(), Arc::new(|| false));
+    let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
+    assert_eq!(ask(&api, "POST", "/api/automations", paused("later")).status, 201);
+    let refused = ask(&api, "POST", "/api/automations/later/run", Value::Null);
+    assert_eq!(refused.status, 503, "{:?}", refused.body);
+    std::fs::remove_dir(&lock).unwrap();
+    let taken = async {
+        while ask(&api, "POST", "/api/automations/later/run", Value::Null).status != 202 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), taken).await.expect("runs are taken again once the lock is");
+    handle.stop();
+}
+
+// Tracker #2661: while another scheduler holds the lock its standby takes runs, and runs them itself after the handover.
+#[tokio::test]
+async fn a_standby_takes_a_run_now_and_runs_it_after_the_handover() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    let store = AutomationStore::new(&home);
+    let holder = ragon_automations_sched::host::acquire_instance_lock(&store.sidecars_root().join(".scheduler.lock")).expect("no other scheduler");
+    let (prepared, api) = ragon_automations_sched::serve::prepare_on(std::env::consts::OS, home.clone(), home.clone(), Arc::new(|| false));
+    let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
+    assert_eq!(ask(&api, "POST", "/api/automations", paused("later")).status, 201);
+    let accepted = ask(&api, "POST", "/api/automations/later/run", Value::Null);
+    assert_eq!(accepted.status, 202, "{:?}", accepted.body);
+    let run_id = accepted.body["run_id"].as_str().unwrap().to_owned();
+    let taken_up = || {
+        store.load_run("later", &run_id).is_ok()
+            || std::fs::read_to_string(store.sidecars_root().join("queue.json")).is_ok_and(|queue| queue.contains(&run_id))
+    };
+    assert!(!taken_up(), "the standby itself runs nothing");
+    drop(holder);
+    let handover = async {
+        while !taken_up() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), handover).await.expect("the standby takes the run up");
+    handle.stop();
+}
