@@ -6,6 +6,7 @@ import json
 import os
 import runpy
 import shlex
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -1277,6 +1278,106 @@ def test_a_remote_row_requires_the_rendered_origins_mode_and_identity(
                 RUN["write_rows"](run, out)
             assert out.read_text(encoding="utf-8") == ""
         assert driven == ([remote] if starts_driver else [])
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the candidate gate runs on Linux")
+def test_candidate_gate_refuses_a_second_unmonitored_origin(tmp_path, monkeypatch, mode_node):
+    run, _ = make_run(tmp_path, monkeypatch)
+    run.options.url = mode_node
+    monkeypatch.setenv("RAGON_RELEASE_GATE", "1")
+    driven = []
+    monkeypatch.setattr(run, "stage_row", lambda case: {"$remote_url": "http://localhost:9"})
+    monkeypatch.setattr(run, "require_mode", lambda url=None: None)
+    monkeypatch.setattr(run, "attempt", lambda command: driven.append(command) or {})
+    with pytest.raises(RUN["ModeMismatchError"], match="outside the monitored browser origins"):
+        run.row(CASES["89"], "confirm")
+    assert not driven
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the candidate gate runs on Linux")
+@pytest.mark.parametrize("swapped", [False, True])
+def test_candidate_gate_checks_the_socket_that_served_the_journey(tmp_path, monkeypatch, swapped):
+    run, home = make_run(tmp_path, monkeypatch)
+    program = Path(sys.executable).resolve()
+    monkeypatch.setenv("RAGON_RELEASE_GATE", "1")
+    monkeypatch.setenv("RAGON_E2E_RAGON", str(program))
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        host, port = free.getsockname()
+    run.options.url = f"http://{host}:{port}"
+    code = (
+        "import socket, sys; "
+        "s = socket.create_server((sys.argv[1], int(sys.argv[2]))); "
+        "print('up', flush=True); c, _ = s.accept(); "
+        "c.recv(16); c.sendall(b'served'); c.close()"
+    )
+
+    def start():
+        process = subprocess.Popen(
+            [str(program), "-c", code, host, str(port)], stdout=subprocess.PIPE
+        )
+        processes.append(process)
+        assert process.stdout is not None
+        assert process.stdout.readline() == b"up\n"
+        return process
+
+    processes = []
+    accepted = []
+    candidate = start()
+    try:
+        # The fixture records only the process it actually launched. The replacement uses the
+        # exact same executable, but it never gets the candidate's launch record.
+        began = subprocess.check_output(["ps", "-o", "lstart=", "-p", str(candidate.pid)], text=True)
+        home.with_name(f"{home.name}.pid").write_text(json.dumps([candidate.pid, began.strip()]))
+        args = []
+        original = RUN["Driver"].__init__
+
+        def driver(self, argv, given, token):
+            args[:] = argv
+            original(self, argv, given, token)
+
+        def attempt(self, command, change):
+            if swapped:
+                candidate.kill()
+                candidate.wait()
+                replacement = start()
+            try:
+                if "--candidate-proxy" in args:
+                    proxy = int(args[args.index("--candidate-proxy") + 1])
+                    sock = socket.create_connection((host, proxy), timeout=5)
+                    sock.sendall(b"\x05\x01\x00")
+                    assert sock.recv(2) == b"\x05\x00"
+                    sock.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(host) + port.to_bytes(2, "big"))
+                    with sock.makefile("rb") as response:
+                        if response.read(10)[1] != 0:
+                            sock.close()
+                            return {}
+                else:
+                    sock = socket.create_connection((host, port), timeout=5)
+                with sock:
+                    sock.sendall(b"journey")
+                    accepted.append(sock.recv(6))
+            finally:
+                if swapped:
+                    replacement.kill()
+                    replacement.wait()
+            return {}
+
+        monkeypatch.setattr(RUN["Driver"], "__init__", driver)
+        monkeypatch.setattr(RUN["Driver"], "attempt", attempt)
+        run.use(run.seeded)
+        command = {"id": "41", "variant": "plain"}
+        if swapped:
+            with pytest.raises(RUN["ModeMismatchError"], match="not served by the launched candidate"):
+                run.attempt(command)
+            assert not accepted
+        else:
+            run.attempt(command)
+            assert accepted == [b"served"]
+    finally:
+        run.close()
+        for process in processes:
+            process.kill()
+            process.wait()
 
 
 def test_an_idle_lock_during_a_long_row_is_unlocked_before_the_mode_is_read(tmp_path, monkeypatch):
