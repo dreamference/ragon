@@ -1117,8 +1117,37 @@ describe("managed worktrees", () => {
     expect(others[0].stderr).toContain("index.lock");
   }
 
-  it.fails("loses nothing that another process stages after the first read (bug #5949)", () => stageMeanwhile("first read"), 45_000);
-  it.fails("loses nothing that another process stages as the files are deleted (bug #5949)", () => stageMeanwhile("destroy"), 45_000);
+  it("loses nothing that another process stages after the first read (bug #5949)", () => stageMeanwhile("first read"), 45_000);
+  it("loses nothing that another process stages as the files are deleted (bug #5949)", () => stageMeanwhile("destroy"), 45_000);
+
+  it("keeps a worktree whose index another process holds, and gives the index back after a refusal (bug #5949)", async () => {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const admin = run(checkout, "rev-parse", "--absolute-git-dir");
+    const lock = path.join(admin, "index.lock");
+    const leftovers = () => fs.readdirSync(admin).filter((name) => name.startsWith("ragon-index-") || name === "index.lock");
+    const removal = () => worktree.remove(source, checkout, root, "held-thread", agentHome);
+    fs.writeFileSync(lock, "");
+    await expect(removal()).rejects.toThrow("index.lock");
+    expect(leftovers()).toEqual(["index.lock"]);
+    fs.rmSync(lock);
+
+    fs.writeFileSync(path.join(checkout, "src", "main.py"), "print('staged')\n");
+    run(checkout, "add", "--", "src/main.py");
+    fs.writeFileSync(path.join(checkout, "src", "main.py"), "print('hello')\n");
+    await expect(removal()).rejects.toThrow("Only the index has the staged version");
+    expect(leftovers()).toEqual([]);
+    run(checkout, "reset", "-q");
+
+    // What an app killed during a removal leaves.
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    const marker = path.join(admin, `ragon-index-${dead}-${crypto.randomUUID()}`);
+    fs.writeFileSync(marker, "");
+    fs.linkSync(marker, lock);
+    await removal();
+    expect(fs.existsSync(checkout)).toBe(false);
+    expect(fs.existsSync(admin)).toBe(false);
+  }, 45_000);
 
   describe("with another git repository inside (#4773)", () => {
     /** A worktree of `app`, with the submodule `lib` checked out by `git submodule update --init` when `submodule` says which of its commits `app` names. */

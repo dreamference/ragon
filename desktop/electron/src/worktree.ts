@@ -470,6 +470,35 @@ export async function remove(sourceCwd: string, checkout: string, worktreeRoot: 
   if (permanent) throw new GitError(`${checkout} is a permanent worktree: it is not removed`);
   checkout = await userFs.realPath(checkout);
   await requireIdle(home, checkout);
+  // Until the files are gone no other Git process can stage anything: the index that is checked is the one that goes.
+  const unlock = await lockIndex(checkout, (await managedDirectories(sourceRoot, checkout)).admin);
+  try {
+    return await removeLocked(sourceRoot, checkout, name, home);
+  } finally {
+    await unlock();
+  }
+}
+
+/** Takes Git's own lock on the checkout's index, and answers how to give it back. */
+async function lockIndex(checkout: string, admin: string): Promise<() => Promise<void>> {
+  await recoverHandoffLock(checkout, admin);
+  const lockPath = path.join(admin, "index.lock");
+  const { lock, marker } = await handoffIndexLock(admin).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "EEXIST") throw error;
+    throw new GitError(`Another Git process is changing what is staged in ${checkout}: it is not removed. Try again when it is done. If none is running, delete ${lockPath}.`);
+  });
+  // Windows does not delete an open file.
+  await lock.close();
+  return async () => {
+    // With the checkout removed, the same path can be another worktree's already.
+    const own = await fs.lstat(marker, { bigint: true }).catch(() => null);
+    const held = own && await fs.lstat(lockPath, { bigint: true }).catch(() => null);
+    if (held && held.ino === own.ino && held.dev === own.dev) await fs.rm(lockPath, { force: true }).catch(() => {});
+    await fs.rm(marker, { force: true }).catch(() => {});
+  };
+}
+
+async function removeLocked(sourceRoot: string, checkout: string, name: string | null, home: string | null): Promise<string | null> {
   const before = await checkoutEntries(checkout);
   const { saved, links, beginDeletion } = await saveAndCheck(sourceRoot, checkout, name ?? `removal-${crypto.randomUUID()}`, name !== null);
 
