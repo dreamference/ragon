@@ -534,6 +534,30 @@ async fn the_host_refuses_what_concerns_a_thread_kept_on_this_device_and_answers
 }
 
 #[tokio::test]
+#[ignore = "bug #7060: discovery resumes threads it already knows are kept"]
+async fn a_kept_loaded_thread_is_inspected_once_per_attachment() {
+    let scratch = scratch("kept-discovery");
+    let socket = scratch.0.join("s.sock");
+    let (mut heard_rx, _say) = fake_app_server(&socket).await;
+    let (events, _asked) = mpsc::unbounded_channel();
+    let connection = Connection::open(&socket, events).await.unwrap();
+    let settings = Settings { exclude: vec![PathBuf::from("/home/user/secret")], ..Settings::default() };
+    let expected = [T.to_string()].into_iter().collect();
+    assert_eq!(connection.attach_loaded(&settings).await, expected);
+    assert_eq!(connection.attach_loaded(&settings).await, expected);
+    let requests = heard_so_far(&mut heard_rx);
+
+    // A folder previously kept must still attach when it is offered again.
+    assert!(connection.attach_loaded(&Settings::default()).await.contains(HIDDEN));
+    assert!(!connection.holds(EPHEMERAL));
+
+    for kept in [HIDDEN, EPHEMERAL] {
+        let resumes = requests.iter().filter(|v| v["method"] == "thread/resume" && v["params"]["threadId"] == kept).count();
+        assert_eq!(resumes, 1, "an unchanged kept thread was resumed again: {kept}");
+    }
+}
+
+#[tokio::test]
 async fn a_folder_excluded_while_its_thread_is_followed_is_let_go() {
     let scratch = scratch("let-go");
     let socket = scratch.0.join("s.sock");
