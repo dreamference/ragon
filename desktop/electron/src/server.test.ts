@@ -450,6 +450,26 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
 // On Windows a `.cmd` is started through cmd.exe, so the process held here is the shell: killing it
 // alone leaves the program behind it running (ragon-tracker#2533).
 describe("stopping a child", () => {
+  async function removeStoppingChildFixture(dir: string): Promise<void> {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  it.fails("cleans up the stopping-child fixture after a transient sharing violation (#7050)", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-tree-"));
+    const removeSync = fs.rmSync;
+    const remove = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      if (target === dir) throw Object.assign(new Error("fixture folder still held"), { code: "EBUSY" });
+      return removeSync(target, options);
+    });
+    try {
+      await removeStoppingChildFixture(dir);
+      expect(fs.existsSync(dir)).toBe(false);
+    } finally {
+      remove.mockRestore();
+      removeSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // Its end is its close: on Windows the holder, and with it what it held, such as the folders above a script, is gone
   // a moment after the kill, and only then can they be removed (tracker #4181).
   it("settles its stop when the child has closed, not at the kill", async () => {
@@ -532,7 +552,7 @@ describe("stopping a child", () => {
     } finally {
       await server.stop();
       if (pid && running(pid)) process.kill(pid);
-      fs.rmSync(dir, { recursive: true, force: true });
+      await removeStoppingChildFixture(dir);
     }
   });
 });
