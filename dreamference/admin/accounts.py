@@ -903,7 +903,9 @@ class AdminAccounts:
         }
         for member in changes.get("members", ()):
             self._active_person(store, str(member))
-        saved = AccountsGroups(self.groups_path).edit_group(group_name, changes)
+        saved = AccountsGroups(self.groups_path).edit_group(
+            group_name, changes, expected_members=inputs.get("expectedMembers")
+        )
         store.audit(f"group-set:group={group_name}:by={admin}", admin, "admin", "ok")
         return {
             "summary": TEXT["group_saved"].format(group=group_name),

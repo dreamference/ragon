@@ -43,6 +43,7 @@ TEXT: Final[dict[str, str]] = {
     "bad_name": "A name is 1 to 32 letters, digits, dots, dashes or underscores.",
     "bad_limit": "A limit is a whole number in range, or empty for the default.",
     "no_group": "There is no such group.",
+    "membership_changed": "Group membership changed. Reload and try again.",
     "taken": "That user is already in another group; remove them from it first.",
     "too_many": "There are too many groups or members.",
     "bad_store": "The groups file is damaged; fix or remove it.",
@@ -97,13 +98,16 @@ class AccountsGroups:
             name, {"members": members, "sessions": sessions, "tokensPerDay": tokens_per_day}
         )
 
-    def edit_group(self, name: str, changes: Mapping[str, Any]) -> dict[str, Any]:
+    def edit_group(
+        self, name: str, changes: Mapping[str, Any], *, expected_members: str | None = None
+    ) -> dict[str, Any]:
         """Creates a group or changes only the named fields of the saved one.
 
         Args:
             name: The group name.
             changes: Any of `members`, `sessions` and `tokensPerDay`. A field that is not here
                 stays as it is; an empty member list or a None limit clears it.
+            expected_members: Compact JSON of the sorted membership used to prepare a replacement.
 
         Returns:
             dict[str, Any]: The group as saved.
@@ -114,10 +118,15 @@ class AccountsGroups:
         self._check_name(name)
         with exclusive(self._path):
             data = self._load()
+            current = data["groups"].get(name, {})
+            if expected_members is not None:
+                actual = json.dumps(sorted(current.get("members", [])), separators=(",", ":"))
+                if actual != expected_members:
+                    raise AccountsError(TEXT["membership_changed"])
             group = {
                 "members": [],
                 **self._limits(None, None),
-                **data["groups"].get(name, {}),
+                **current,
                 **changes,
             }
             members = group["members"]
