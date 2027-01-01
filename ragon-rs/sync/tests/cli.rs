@@ -4,7 +4,8 @@
 #![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 use std::sync::Arc;
 
 use ragon_sync::config::DeviceFile;
@@ -82,7 +83,7 @@ impl Root {
         std::fs::read_to_string(self.0.join("systemctl.log")).unwrap_or_default()
     }
 
-    fn run(&self, words: &str, node: bool) -> (Option<i32>, String) {
+    fn command(&self, words: &str, node: bool) -> Command {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args(["--exact", "cli_child", "--nocapture", "--test-threads=1"])
@@ -96,7 +97,11 @@ impl Root {
         if node {
             command.env("RAGON_SYNC_NODE", "1");
         }
-        let output = command.output().unwrap();
+        command
+    }
+
+    fn run(&self, words: &str, node: bool) -> (Option<i32>, String) {
+        let output = self.command(words, node).output().unwrap();
         let text = String::from_utf8_lossy(&output.stdout).into_owned()
             + &String::from_utf8_lossy(&output.stderr);
         (output.status.code(), text)
@@ -126,6 +131,50 @@ fn paired(codex_home: &Path, local: bool) {
         local,
     };
     device.save(codex_home).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "bug #6949: a second agent runs a sync cycle in the same home"]
+async fn a_second_agent_on_one_home_ends() {
+    let root = Root::new("one-agent");
+    let codex = root.codex();
+    paired(&codex, false);
+    let status = ragon_sync::agent::status_path(&codex);
+    let mut first = tokio::process::Command::from(root.command("agent", false))
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let deadline = Duration::from_secs(10);
+    tokio::time::timeout(deadline, async {
+        while !status.is_file() {
+            assert!(first.try_wait().unwrap().is_none(), "the first agent exited");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the first agent did not run a cycle");
+
+    let second = tokio::time::timeout(
+        deadline,
+        tokio::process::Command::from(root.command("agent --once", false))
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("the second agent did not exit")
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert_eq!(second.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("Another sync agent is already running"), "{stderr}");
+    assert!(first.try_wait().unwrap().is_none(), "the first agent was interrupted");
+
+    let (code, text) = root.run("disable", false);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(tokio::time::timeout(deadline, first.wait()).await.unwrap().unwrap().success());
+    let (code, text) = root.run("agent --once", false);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("no node found"), "{text}");
 }
 
 #[test]
