@@ -328,7 +328,7 @@ Nothing here is resolved. Each has a recommendation where there is one. Where a 
 
 | | Question | Recommendation |
 |---|---|---|
-| Q-1 | For existing ten-year authorities, A or B? (§6. C is a change of key, which the ruling excludes, #7206) | A |
+| Q-1 | For existing ten-year authorities, A or B? (§6. C is a change of key, which the ruling excludes, #7206) | answered: A, existing authorities are left alone |
 | Q-2 | The ruling names the *cluster* authority. Do the node's (C-4), remote access's (C-6) and the phone's Matrix authority (C-9) get 30 years too? | Yes, the same rule for all four |
 | Q-3 | The 30-year number reaches an existing machine only with a `sudo` step. Ask for it at the update, or leave it until the helper is updated for another reason? | Leave it |
 | Q-4 | The token cannot live longer than 365 days. "Longest life allowed" is ruled (#7206), and 365 days is that. Open: is 90 days left the right moment to renew? | Yes |
@@ -339,7 +339,7 @@ Nothing here is resolved. Each has a recommendation where there is one. Where a 
 | Q-8b | Include manually exported copies? | Yes |
 | Q-9 | The short fingerprint that a user confirms once is taken from the certificate, so it changes when the same authority is issued again, although nothing is wrong. Keep it, or take it from the key? | Keep it. The client compares keys; the text a user confirmed is not asked about again |
 | Q-10 | In air-gapped mode remote access and the messenger hooks stay open. May their public certificates (C-11 to C-13) be renewed in that mode, as they are today, although that is a call to the internet? Page, door and Forge are not part of the question: they are closed in that mode (PW-55, PD-53) | Yes, for as long as the tunnel itself stays open in that mode |
-| Q-11 | C-15 renews automatically with one named DNS provider. All other operators get early warning and supply a replacement. | Cloudflare is the written default for the provider. The row stays `owed` until provider failure and recovery are proven. |
+| Q-11 | C-15 renews automatically with one named DNS provider. All other operators get early warning and supply a replacement. | answered by the owner on 2027-01-01: Cloudflare, DNS only |
 
 ### 7.2 Differences from other specs
 
