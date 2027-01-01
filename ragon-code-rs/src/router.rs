@@ -186,8 +186,7 @@ pub struct Context {
     pub stores: Vec<ScipStore>,
     pub store_changes: Vec<ChangeSet>,
     pub store_errors: Vec<String>,
-    manifest: Manifest,
-    manifest_unreadable: bool,
+    manifest_error: Option<String>,
     /// Union of every layer's changed files (present on disk).
     pub changed: BTreeSet<String>,
     /// Union of every layer's deleted files.
@@ -295,17 +294,15 @@ impl Context {
         let mut stores = Vec::new();
         let mut store_changes = Vec::new();
         let mut store_errors = Vec::new();
-        let loaded = Manifest::load_checked(&scip_dir);
-        let manifest_unreadable = loaded.is_err();
-        let manifest = loaded.unwrap_or_else(|error| {
-            store_errors.push(error.to_string());
-            Manifest::default()
-        });
+        let (manifest, manifest_error) = match Manifest::load_checked(&scip_dir) {
+            Ok(manifest) => (manifest, None),
+            Err(error) => (Manifest::default(), Some(error.to_string())),
+        };
         let mut store_counts = HashMap::new();
         for entry in manifest.runs.values() {
             *store_counts.entry(entry.store.clone()).or_insert(0usize) += 1;
         }
-        for (key, entry) in &manifest.runs {
+        for (key, entry) in manifest.runs {
             if entry.store.is_empty() {
                 continue;
             }
@@ -325,7 +322,7 @@ impl Context {
             if !plain_name || !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
                 continue;
             }
-            match ScipStore::open(&path, entry.clone()) {
+            match ScipStore::open(&path, entry) {
                 Ok(store) => {
                     // No scope: a store has documents outside its root (what the root imports),
                     // and its snapshot stamps every file of the repository.
@@ -395,8 +392,7 @@ impl Context {
             stores,
             store_changes,
             store_errors,
-            manifest,
-            manifest_unreadable,
+            manifest_error,
             changed,
             deleted,
             not_indexed_files,
@@ -933,7 +929,7 @@ impl Context {
                 crate::paths::run_index_command(crate::paths::indexing_here(), "ragon-code index")
             ));
         }
-        for error in &self.store_errors {
+        for error in self.manifest_error.iter().chain(&self.store_errors) {
             answer
                 .notes
                 .push(format!("exact layer unavailable: {error}"));
@@ -1946,10 +1942,18 @@ impl Context {
                 }
             ));
         }
-        let manifest = &self.manifest;
-        if manifest.runs.is_empty() && !self.manifest_unreadable {
-            lines.push("exact: no SCIP index yet".to_string());
-        }
+        let manifest = match Manifest::load_checked(&self.repo.scip_dir()) {
+            Ok(manifest) => {
+                if manifest.runs.is_empty() {
+                    lines.push("exact: no SCIP index yet".to_string());
+                }
+                manifest
+            }
+            Err(error) => {
+                lines.push(format!("exact: unreadable: {error}"));
+                Manifest::default()
+            }
+        };
         for (key, entry) in &manifest.runs {
             let commit = entry
                 .commit
