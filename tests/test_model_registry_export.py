@@ -12,7 +12,7 @@ from dreamference.hardware.model_matrix_registry import (
 )
 from dreamference.hardware.registry_export import SCHEMA_VERSION, RegistryExport
 
-# What a DGX Spark's launch has instead of the shared recipe's values; the export must not have them.
+# The DGX Spark launch overrides carried alongside the shared defaults.
 SPARK = {"kv_pages": False, "flat_sessions": 3, "flat_batch": 3}
 
 
@@ -35,7 +35,7 @@ def test_the_default_recipe_and_hashes_are_the_registrys():
         want = json.loads(
             json.dumps(ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, engine))
         )
-        assert {**recipe, **(SPARK if engine == ENGINE_RAGON else {})} == want
+        assert ModelMatrixRegistry.for_platform(recipe.copy()) == want
     assert model["default_engine"] == ModelMatrixRegistry.engines(DEFAULT_MODEL_ALIAS)[0]
     assert model["pinned_revision"] == ModelMatrixRegistry.pinned_revision(DEFAULT_MODEL_ALIAS)
     assert model["release_sources"]
@@ -43,20 +43,19 @@ def test_the_default_recipe_and_hashes_are_the_registrys():
         assert source == ModelMatrixRegistry.get_release_source(repo)
 
 
-
-@pytest.mark.xfail(strict=True, reason="bug #5384: the export drops the Spark launch override")
 def test_the_export_includes_the_spark_launch_override():
     recipe = json.loads(RegistryExport.export_json())["model"]["engines"][ENGINE_RAGON]
     assert recipe.get("platform_overrides", {}).get(PLATFORM_GB10) == SPARK
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
-def test_the_export_is_every_platforms_and_has_no_platforms_own_values(monkeypatch, platform):
+def test_the_export_keeps_the_shared_defaults_on_every_platform(monkeypatch, platform):
     monkeypatch.setenv(PLATFORM_ENV, platform)
     assert RegistryExport.fixture_path().read_text(encoding="utf-8") == RegistryExport.export_json()
     recipe = RegistryExport.export()["model"]["engines"][ENGINE_RAGON]
     assert (recipe["kv_pages"], recipe["flat_sessions"], recipe["flat_batch"]) == (True, 4, 4)
-    assert not {"structured_output", "platform_overrides"} & set(recipe)
+    assert (recipe["sessions"], recipe["batch"]) == (10, 8)
+    assert "structured_output" not in recipe
 
 
 def test_the_windows_nodes_model_folders_are_what_sync_model_sends():

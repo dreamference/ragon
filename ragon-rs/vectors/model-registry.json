@@ -42,6 +42,13 @@
         "kv_pages": true,
         "kv_pool_mb": 32768,
         "max_model_len": 196608,
+        "platform_overrides": {
+          "gb10": {
+            "flat_batch": 3,
+            "flat_sessions": 3,
+            "kv_pages": false
+          }
+        },
         "reasoning_parser": "qwen3",
         "revision": "52d1adc5f38aa5ebf099c29ed7025ba34cfbb854",
         "sessions": 10,
