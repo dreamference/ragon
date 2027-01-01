@@ -17,10 +17,13 @@ read_label() {
   label=
   held=$(mktemp -d)
   mkfifo "$held/full"
+  # The read/write bootstrap descriptor lets us open both ends without blocking.
   exec 3<>"$held/full"
+  exec 4<"$held/full" 5>"$held/full"
+  exec 3>&-
   rm -r "$held"
-  timeout 5 head -c 65536 /dev/zero >&3 || die "cannot hold $name to read its AppArmor label"
-  "$name" --help >&3 2>&1 &
+  timeout 5 head -c 65536 /dev/zero >&5 || die "cannot hold $name to read its AppArmor label"
+  "$name" --help >&5 2>&1 4<&- 5>&- &
   pid=$!
   # Its own name and asleep: past exec, so the label is the program's and no longer this shell's.
   for ((i = 0; i < 100; i++)); do
@@ -31,9 +34,15 @@ read_label() {
     fi
     sleep 0.05
   done
-  # An image profile may refuse the signal; waiting for the held program would then never end.
-  if kill "$pid" 2>/dev/null; then wait "$pid" 2>/dev/null || true; fi
-  exec 3>&-
+  # With no reader, the held write fails even if the image profile refuses SIGTERM.
+  exec 4<&- 5>&-
+  kill "$pid" 2>/dev/null || true
+  for ((i = 0; i < 100; i++)); do
+    [[ -e /proc/$pid ]] || break
+    sleep 0.05
+  done
+  ((i < 100)) || die "$name did not exit after its AppArmor label was read"
+  wait "$pid" 2>/dev/null || true
   [[ -n $label ]] || die "cannot read which AppArmor profile confines $name"
 }
 

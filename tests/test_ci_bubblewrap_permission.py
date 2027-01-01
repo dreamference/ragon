@@ -276,9 +276,6 @@ def _image(tmp_path: Path, program: str, label: str, *, starts: bool) -> None:
 
 
 @linux_only
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #4452: the probe keeps a FIFO reader"
-)
 def test_the_probe_exits_when_sigterm_is_refused(tmp_path: Path) -> None:
     _image(tmp_path, "bwrap", "bwrap (enforce)\n", starts=True)
     workflow, job, name, _ = STEPS[0]
@@ -291,8 +288,9 @@ def test_the_probe_exits_when_sigterm_is_refused(tmp_path: Path) -> None:
     try:
         assert not Path(f"/proc/{pid}").exists(), "the help probe stayed blocked after the step"
     finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
+        if Path(f"/proc/{pid}").exists():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
 
 
 @linux_only
