@@ -48,17 +48,13 @@ def _supports_gnu_base64() -> bool:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
-            timeout=5,
+            # The probe starts a tool on the caller's PATH, which may be a shell wrapper.
+            timeout=30,
         )
     return probe.returncode == 0 and probe.stdout == base64.b64encode(content)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="uses a POSIX base64 stand-in")
-@pytest.mark.xfail(
-    strict=True,
-    raises=subprocess.TimeoutExpired,
-    reason="bug #5209: a slow BSD base64 probe times out before it can refuse the arguments",
-)
 def test_base64_probe_can_report_bsd_refusal_after_slow_startup(
     tmp_path, monkeypatch, charge_child_startup
 ):
