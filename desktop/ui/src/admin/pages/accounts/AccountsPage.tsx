@@ -35,6 +35,7 @@ import {
   stopTargetRequest,
   limitsDraft,
   savedLimits,
+  typeLimit,
   unsavedLimitEdits,
   userLimitsRequest,
   type AccountEntry,
@@ -375,6 +376,8 @@ export function AccountsPage({
 
   const [resetChannel, setResetChannel] = useState("");
   const [limitEdits, setLimitEdits] = useState<LimitEdits>({ username: initialSelectedUser ?? "" });
+  /** The save of a person's limits the node has not answered yet. */
+  const savingLimits = useRef<Request["inputs"]>(undefined);
   const [groupName, setGroupName] = useState("");
   const [groupEdits, setGroupEdits] = useState<GroupEdits>({ ticks: {} });
   const [stopKind, setStopKind] = useState<"device" | "session">("device");
@@ -432,6 +435,12 @@ export function AccountsPage({
     setLimitEdits(prev => unsavedLimitEdits(prev, account.username, saved));
   }
 
+  /** The node did not take the save: a limit typed back to its saved value meanwhile is no edit. */
+  function forgetUnchangedLimits(name: unknown) {
+    const account = snapshot?.users.find(u => u.username === name);
+    if (account) setLimitEdits(prev => unsavedLimitEdits(prev, account.username, account.limits));
+  }
+
   async function execute(item: Pending, proof?: string) {
     const asked = required;
     const currentSelected = selectedUser;
@@ -439,6 +448,7 @@ export function AccountsPage({
     setRequired(false);
     setRefused(undefined);
     setBusy(true);
+    if (item.request.action === "node.user.limits") savingLimits.current = item.request.inputs;
     try {
       await runAccountsMutation(transport, node.id, item, proof, {
         wasRequired: asked,
@@ -459,7 +469,10 @@ export function AccountsPage({
           setMessage(summary);
           setProblem("");
           if (item.request.action === "node.group.set") setGroupEdits({ ticks: {} });
-          if (item.request.action === "node.user.limits") acknowledgeLimits(item.request.inputs);
+          if (item.request.action === "node.user.limits") {
+            savingLimits.current = undefined;
+            acknowledgeLimits(item.request.inputs);
+          }
           if (clearSelectedUser) {
             selectPerson(null);
           }
@@ -489,6 +502,8 @@ export function AccountsPage({
         },
       });
     } finally {
+      if (savingLimits.current) forgetUnchangedLimits(savingLimits.current.name);
+      savingLimits.current = undefined;
       setBusy(false);
     }
   }
@@ -594,6 +609,10 @@ export function AccountsPage({
         ? text.unlimited
         : String(selectedAccount.effectiveLimits.tokensPerDay);
       const limits = limitsDraft(selectedAccount.limits, limitEdits);
+      const changeLimit = (limit: keyof typeof selectedAccount.limits, raw: string) => {
+        const saving = savingLimits.current;
+        setLimitEdits(prev => typeLimit(prev, limit, raw, selectedAccount.limits, saving));
+      };
       const chats = selectedAccount.channels.map(ch => ch.kind).join(", ") || text.noneValue;
       const hasDevicesOrSessions = selectedAccount.devices.length > 0 || selectedAccount.sessions.length > 0;
       const targetOptions = stopKind === "device"
@@ -654,10 +673,10 @@ export function AccountsPage({
           }}>
             <label>{text.maxSessions} <input {...askAnchor("accounts", "node.user.limits.sessions")} type="number" min={0} max={64} value={limits.sessions}
               data-admin-control="accounts.person-max-sessions"
-              onChange={e => { const sessions = e.target.value; setLimitEdits(prev => ({ ...prev, sessions })); }} /></label>
+              onChange={e => changeLimit("sessions", e.target.value)} /></label>
             <label>{text.maxTokens} <input {...askAnchor("accounts", "node.user.limits.tokensPerDay")} type="number" min={0} max={100_000_000} value={limits.tokensPerDay}
               data-admin-control="accounts.person-max-tokens"
-              onChange={e => { const tokensPerDay = e.target.value; setLimitEdits(prev => ({ ...prev, tokensPerDay })); }} /></label>
+              onChange={e => changeLimit("tokensPerDay", e.target.value)} /></label>
             <button disabled={busy} data-admin-control="accounts.person-save-limits">{text.saveLimits}</button>
           </form>
         </section>}

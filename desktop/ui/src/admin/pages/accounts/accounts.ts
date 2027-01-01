@@ -366,6 +366,16 @@ export function unsavedLimitEdits(edits: LimitEdits, username: string, saved: Li
   return { username, sessions: left(edits.sessions, saved.sessions), tokensPerDay: left(edits.tokensPerDay, saved.tokensPerDay) };
 }
 
+/**
+ * The edits after typing in one limit. One put back to its saved value is no edit any more, so the next read shows
+ * what the node has; while a save of that limit is running the saved value is open, and what is typed stays.
+ */
+export function typeLimit(edits: LimitEdits, limit: keyof LimitPair, raw: string, saved: LimitPair, saving?: Inputs): LimitEdits {
+  const typed = { ...edits, [limit]: raw };
+  if (saving?.name === edits.username && limit in saving) return typed;
+  return { ...typed, [limit]: unsavedLimitEdits(typed, edits.username, saved)[limit] };
+}
+
 /** Sends only the limits that were changed: one left out stays as it is, null clears it. */
 export function userLimitsRequest(
   node: string,
