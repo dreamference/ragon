@@ -88,6 +88,30 @@ def test_ct19_accepts_a_registered_role_with_a_clock_case(tree: Path) -> None:
         ("tests/test_issuer.py", "", "clock test missing"),
         ("tests/test_issuer.py", "@pytest.mark.skip\n" + PROOF, "clock test missing"),
         ("tests/test_issuer.py", "@pytest.mark.xfail(strict=True)\n" + PROOF, "clock test missing"),
+        pytest.param(
+            "tests/test_issuer.py",
+            "import pytest\npytestmark = pytest.mark.skip\n" + PROOF,
+            "clock test missing",
+            id="module-skip-mark",
+        ),
+        pytest.param(
+            "tests/test_issuer.py",
+            "import pytest\nneeds = pytest.mark.skipif(True, reason='fixture')\n@needs\n" + PROOF,
+            "clock test missing",
+            id="named-skipif-mark",
+        ),
+        pytest.param(
+            "tests/test_issuer.py",
+            "import pytest\n" + PROOF.replace("assert True", "pytest.importorskip('absent_fixture')"),
+            "clock test missing",
+            id="importorskip-in-test",
+        ),
+        pytest.param(
+            "tests/test_issuer.py",
+            "import pytest\npytest.skip('fixture', allow_module_level=True)\n" + PROOF,
+            "clock test missing",
+            id="module-level-skip",
+        ),
         (ROWS + "C-05.toml", ROW.replace("the fixture timer", "nobody"), "no renewer"),
         (
             ROWS + "C-05.toml",

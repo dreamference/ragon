@@ -1,14 +1,18 @@
 """Prove the shared clock through a timer command and a real chain reader."""
 
+import os
 import subprocess
 import sys
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
 
 import pytest
 from certificate_clock import CertificateClock
 from certificate_clock import certificate_clock as certificate_clock
+from cryptography import x509
+
+from tests.test_cluster_certificates import Authority
 
 TIMER: Final = """
 import subprocess
@@ -87,18 +91,77 @@ def test_clock_refuses_the_old_chain_then_accepts_the_timers_replacement(
 
 
 def test_the_copied_helper_sees_jumps_and_recovery_in_one_environment(
-    certificate_clock: CertificateClock,
+    certificate_clock: CertificateClock, tmp_path: Path
 ) -> None:
     env = certificate_clock.helper_env()
     initial = certificate_clock.now
-    for offset in (-365, 365, 0):
+    for attempt, offset in enumerate((0, -365, 365, 0)):
         certificate_clock.set(initial + timedelta(days=offset))
-        result = subprocess.check_output(["date", "+%s"], env=env, text=True)
-        assert int(result) == certificate_clock.epoch
-        result = subprocess.check_output(
-            ["date", "-u", "-d", "1 day ago", "+%Y%m%d%H%M%SZ"],
+        authority = Authority(tmp_path / f"authority-{attempt}")
+        result = subprocess.run(
+            [*authority.helper, "cluster-ca", "init"],
             env=env,
+            capture_output=True,
             text=True,
+            check=False,
+            timeout=60,
         )
-        yesterday = certificate_clock.now.astimezone(UTC) - timedelta(days=1)
-        assert result.strip() == yesterday.strftime("%Y%m%d%H%M%SZ")
+        assert result.returncode == 0, result.stderr
+        certificate = x509.load_pem_x509_certificate((authority.ca / "ca.pem").read_bytes())
+        assert certificate.not_valid_before_utc == certificate_clock.now - timedelta(days=1)
+        assert certificate.not_valid_after_utc == certificate_clock.now + timedelta(days=3650)
+
+
+def test_process_env_supplies_the_moving_timestamp_to_a_stand_in(
+    certificate_clock: CertificateClock, tmp_path: Path
+) -> None:
+    library = tmp_path / "libfaketime.so"
+    library.touch()
+    original = os.environ.copy()
+    env = certificate_clock.process_env(library)
+    assert env.pop("LD_PRELOAD") == str(library.resolve())
+    assert env["TZ"] == "UTC"
+    assert env["FAKETIME_NO_CACHE"] == "1"
+    assert env["FAKETIME_DONT_FAKE_MONOTONIC"] == "1"
+    assert os.environ == original
+
+    # The stand-in reads the same timestamp contract without loading a native library.
+    command = [
+        sys.executable,
+        "-c",
+        "import os; from pathlib import Path; "
+        "print(Path(os.environ['FAKETIME_TIMESTAMP_FILE']).read_text())",
+    ]
+    for days in (0, 3, -6):
+        certificate_clock.advance(timedelta(days=days))
+        stamp = subprocess.check_output(command, env=env, text=True).strip()
+        assert stamp == certificate_clock.now.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def test_a_timer_that_ignores_the_clock_issues_an_already_expired_chain(
+    certificate_clock: CertificateClock, tmp_path: Path
+) -> None:
+    certificate_clock.set(datetime.now(UTC).replace(microsecond=0) + timedelta(days=3))
+    script = tmp_path / "wall_timer.py"
+    script.write_text(
+        TIMER.replace(
+            'now = datetime.fromtimestamp(int(subprocess.check_output(["date", "+%s"])), UTC)',
+            "now = datetime.now(UTC)",
+        ),
+        encoding="utf-8",
+    )
+    subprocess.run(
+        [sys.executable, str(script), str(tmp_path), "30", "2"],
+        env=certificate_clock.helper_env(),
+        check=True,
+    )
+    leaf = tmp_path / "leaf.pem"
+    authority = tmp_path / "authority.pem"
+    refused = subprocess.run(
+        ["openssl", "verify", *certificate_clock.verify_time, "-CAfile", authority, leaf],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert refused.returncode != 0
+    assert "error 10 at 0 depth lookup: certificate has expired" in refused.stderr
