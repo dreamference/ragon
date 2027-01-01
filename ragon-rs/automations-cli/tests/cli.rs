@@ -2308,8 +2308,10 @@ fn run_admits_manual_run_against_standalone_serve_without_ragon_web() {
     wait_for("the scheduler did not take the run", || h.store().load_run("local-job", run_id).is_ok());
     wait_for("the request stays behind", || waiting() == 0);
     assert_eq!(h.store().list_runs(Some("local-job"), None).unwrap().len(), 1);
-    let said = std::fs::read_to_string(said).unwrap();
-    assert!(said.contains(run_id), "the scheduler did not say that it took the run: {said}");
+    // The line comes after the tick that removed the request.
+    wait_for("the scheduler did not say that it took the run", || {
+        std::fs::read_to_string(&said).unwrap().contains(run_id)
+    });
 }
 
 #[test]
