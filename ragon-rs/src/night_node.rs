@@ -621,8 +621,17 @@ fn run_once(places: &Places, ragon: &Path, node: &Handed, level: &dyn Fn() -> Re
         .find(|at| *at > now)
         .map_or(remaining, |at| at.signed_duration_since(now));
     let deadline = sample + remaining.to_std().unwrap_or_default();
+    run_until(places, node, level, deadline, night_run::Options::new(ragon.to_path_buf()))
+}
+
+fn run_until(
+    places: &Places,
+    node: &Handed,
+    level: &dyn Fn() -> Result<bool, String>,
+    deadline: Instant,
+    mut options: night_run::Options,
+) -> Vec<String> {
     let host = node.host.as_str();
-    let mut options = night_run::Options::new(ragon.to_path_buf());
     options.remote = Some(night_run::Remote { airgapped: node.airgapped, ..remote(places, host) });
     options.window_deadline = Some(deadline);
     options.judge = night_run::server_judge(host, &places.queue.join("logs"), options.window_deadline);

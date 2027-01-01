@@ -111,6 +111,8 @@ pub struct Options {
     pub remote: Option<Remote>,
     /// End of the current unattended window. Explicit runs have no window deadline.
     pub(crate) window_deadline: Option<Instant>,
+    #[cfg(test)]
+    pub(crate) exec_fixture: Option<Box<dyn Fn(&Path) -> Command>>,
 }
 
 /// How a run of tasks from other machines differs from a run of the user's own.
@@ -140,6 +142,8 @@ impl Options {
             host: None,
             remote: None,
             window_deadline: None,
+            #[cfg(test)]
+            exec_fixture: None,
         }
     }
 
@@ -798,6 +802,10 @@ fn exec(
         Some(thread) => command.args(["resume", thread, prompt]),
         None => command.arg(prompt),
     };
+    #[cfg(test)]
+    if let Some(fixture) = &options.exec_fixture {
+        command = fixture(last);
+    }
     command.current_dir(worktree).envs(env.iter().map(|(key, value)| (*key, value)));
     let Ok(out) = OpenOptions::new().create(true).append(true).open(log) else {
         return End::Spawn(format!("could not open {}", log.display()));
