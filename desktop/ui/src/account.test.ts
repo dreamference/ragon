@@ -445,6 +445,18 @@ describe("company-account sign-in", () => {
     expect(draw(state({ reachable: true, accounts: true, company: true }, "de"))).toContain("Mit dem Firmenkonto anmelden");
   });
 
+  it.fails("asks the person to enter the company code in their browser (bug #6961)", () => {
+    for (const text of [{}, TABLES.en]) {
+      const account = state({ company: true, text });
+      const html = renderToStaticMarkup(createElement(AccountGate, {
+        state: account, view: { kind: "signIn" }, submit: vi.fn() as unknown as Submit,
+        onSignedIn() {}, onRetry() {}, onDismiss() {}, company: { start: vi.fn(), cancel: vi.fn() },
+        initialCompany: { ...COMPANY_IDLE, code: "ABCD-EFGH" },
+      }));
+      expect(html).toContain("Enter this code on the page that opened in your browser: ABCD-EFGH");
+    }
+  });
+
   it("while waiting it shows the code, the wait and Cancel, in the user's language", () => {
     const fr = state({ reachable: true, accounts: true, company: true }, "fr");
     const html = renderToStaticMarkup(createElement(AccountGate, { state: fr, view: { kind: "signIn" }, submit: vi.fn() as unknown as Submit, onSignedIn() {}, onRetry() {}, onDismiss() {}, company: { start: vi.fn(), cancel: vi.fn() }, initialCompany: { ...COMPANY_IDLE, code: "ABCD-EFGH" } }));
