@@ -2097,7 +2097,6 @@ fn changed_and_recreated_documents_keep_private_permissions() {
 }
 
 #[test]
-#[ignore = "bug #5482"]
 fn undo_restores_or_explains_read_only_protection() {
     let fx = Fixture::new();
     let deleted = fx.folder.join("deleted.txt");
@@ -2118,7 +2117,7 @@ fn undo_restores_or_explains_read_only_protection() {
     let changed_read_only = fs::metadata(&changed).unwrap().permissions().readonly();
     assert!(
         change_code == 0 || change_err.contains("There is no saved change to undo."),
-        "unexpected result for a read-only-only change: {change_err}"
+        "unexpected result after changing only read-only protection: {change_err}"
     );
 
     #[cfg(windows)]

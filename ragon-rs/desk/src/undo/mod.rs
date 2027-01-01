@@ -1352,12 +1352,15 @@ pub(crate) fn run_cli_with_io(
             {
                 target = UndoTarget::Task(Some(env_task.to_string()));
             }
-            let outcome = match store.undo(target) {
-                Ok(o) => o,
-                Err(err) => {
-                    let _ = writeln!(stderr, "{err}");
-                    return 1;
-                }
+            let outcome = store.undo(target);
+            if let Err(err) = &outcome {
+                let _ = writeln!(stderr, "{err}");
+            }
+            if matches!(outcome, Ok(_) | Err(UndoError::NoDifferentSnapshot)) {
+                let _ = writeln!(stderr, "Note: Read-only protection is not stored for Undo.");
+            }
+            let Ok(outcome) = outcome else {
+                return 1;
             };
             for f in &outcome.saved_present.oversized {
                 let _ = writeln!(
