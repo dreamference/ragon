@@ -5,20 +5,23 @@
 # scope=shared
 # kit=none
 # Runs the named tests of the advisor's hook crate for one issue, without names all of the crate's; each must pass.
-# Usage: runs/advisor-crate.sh ISSUE [TEST...]   (called by runs/6172.sh, runs/6174.sh and runs/6178.sh)
+# Usage: runs/advisor-crate.sh ISSUE [TEST...]   (called by the run scripts of the issues)
 # Needs python 3.11, cargo, git and the pinned codex checkout, or CODEX_MANIFEST naming its codex-rs/Cargo.toml.
 set -uo pipefail
 issue=${1:-unknown} head=unknown fixture='' result=FAIL
 # Every end has a receipt, also one before the tests; only tests that all passed make it a PASS.
 finish() {
+    trap 'result=FAIL' HUP INT TERM
     trap - EXIT
     if [[ -n $fixture ]]; then rm -rf -- "$fixture" || result=FAIL; fi
+    trap '' HUP INT TERM
     printf 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none\n' "$issue" "$result" "${RUN_PLATFORM:-linux}" "$head"
     # Without a number, exit in a trap repeats the status from before it.
     if [[ $result == PASS ]]; then exit 0; fi
     exit 1
 }
 trap finish EXIT
+trap 'result=FAIL; exit 1' HUP INT TERM
 [[ $# -ge 1 ]] || { echo "Usage: runs/advisor-crate.sh ISSUE [TEST...]" >&2; exit 1; }
 shift
 cd "$(dirname "$0")/.." || exit 1
