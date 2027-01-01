@@ -1554,6 +1554,7 @@ def test_two_member_routes_with_the_same_id_fail_closed_after_restart(monkeypatc
 # ---- review-2 of A19/A4: once-only values in typed fields, member start bindings ---------------
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6983: timestamp collision")
 def test_queued_result_scrubs_every_once_value_in_typed_fields(monkeypatch, tmp_path):
     from dreamference.admin.jobs import AdminJobs
     from dreamference.config.config_path_resolver import ConfigPathResolver
@@ -1562,6 +1563,10 @@ def test_queued_result_scrubs_every_once_value_in_typed_fields(monkeypatch, tmp_
         ConfigPathResolver, "user_path", classmethod(lambda cls: tmp_path / "config.toml")
     )
     node_id, states, _ = _fake_job_units(monkeypatch, Path.home())
+    # Exercise a record timestamp that contains the short numeric fixture value.
+    monkeypatch.setattr(
+        "dreamference.admin.jobs.time", SimpleNamespace(time_ns=lambda: 1_798_777_731_014_337_076)
+    )
     code, ratio = 482913, 2718.2818
     elements = ["alpha_element_secret_1", "beta_element_secret_2"]
 
