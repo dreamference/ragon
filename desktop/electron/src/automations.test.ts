@@ -1317,6 +1317,46 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  it.fails("#5938 Windows fallback refuses edits without the store lock", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    try {
+      const folder = path.join(codexHome, "automations", "locked-edit");
+      fs.mkdirSync(folder, { recursive: true });
+      const file = path.join(folder, "automation.toml");
+      const original = [
+        "version = 1",
+        'id = "locked-edit"',
+        'kind = "cron"',
+        'name = "Original"',
+        'prompt = "Inspect the project."',
+        'status = "PAUSED"',
+        'rrule = "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"',
+        "cwds = []",
+        "created_at = 1700000000000",
+        "updated_at = 1700000000000",
+        "",
+      ].join("\n");
+      fs.writeFileSync(file, original);
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+      const route = "/api/automations/locked-edit";
+      const outcomes = await Promise.allSettled([
+        Promise.resolve().then(() => localAutomationsRequest(codexHome, home, "PATCH", route, { name: "Direct edit" })),
+        automationsRequest(codexHome, home, "PATCH", route, { name: "IPC edit" }),
+      ]);
+      expect({ outcomes, text: fs.readFileSync(file, "utf8") }).toEqual({
+        outcomes: [
+          { status: "rejected", reason: expect.objectContaining({ status: 503 }) },
+          { status: "rejected", reason: expect.objectContaining({ status: 503 }) },
+        ],
+        text: original,
+      });
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      cleanup();
+    }
+  });
+
   it("serializes POSIX .lock via fcntl.flock without requiring flock CLI and fails closed with zero writes when held (B2)", async () => {
     if (process.platform === "win32") return;
     const { home, codexHome, cleanup } = tempHome();
