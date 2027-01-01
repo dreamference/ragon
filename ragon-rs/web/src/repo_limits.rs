@@ -67,7 +67,7 @@ pub enum RepoVerdict {
 enum Stage {
     Running,
     Steered { at_ms: u64, reason: String },
-    Interrupted,
+    Interrupted { at_ms: u64, reason: String },
 }
 
 /// Per-turn bound tracker for one `chat-work` turn.
@@ -124,11 +124,11 @@ impl RepoWatch {
         self.commands.insert(item_id.to_string(), self.last_now_ms);
     }
 
-    /// Notes that a `commandExecution` item started at `now_ms`.
+    /// Notes that a `commandExecution` item started at `now_ms`; told of again, it keeps its first start.
     pub fn on_command_started_at(&mut self, item_id: &str, now_ms: u64) {
         self.last_now_ms = self.last_now_ms.max(now_ms);
         if !self.finished.contains(item_id) {
-            self.commands.insert(item_id.to_string(), now_ms);
+            self.commands.entry(item_id.to_string()).or_insert(now_ms);
         }
     }
 
@@ -139,7 +139,7 @@ impl RepoWatch {
     }
 
     /// Evaluates the turn's bounds at `now_ms`. Each verdict (`Steer`, then `Interrupt`) is
-    /// returned at most once; after `Interrupt`, `check` always returns `None`.
+    /// returned at most once; after `Interrupt`, `check` returns `None` until `repeat_interrupt`.
     pub fn check(&mut self, now_ms: u64) -> Option<RepoVerdict> {
         self.last_now_ms = self.last_now_ms.max(now_ms);
         match &self.stage {
@@ -150,14 +150,22 @@ impl RepoWatch {
             }
             Stage::Steered { at_ms, reason } => {
                 if now_ms.saturating_sub(*at_ms) >= self.limits.grace_ms {
-                    let reason = reason.clone();
-                    self.stage = Stage::Interrupted;
+                    let (at_ms, reason) = (*at_ms, reason.clone());
+                    self.stage = Stage::Interrupted { at_ms, reason: reason.clone() };
                     Some(RepoVerdict::Interrupt(reason))
                 } else {
                     None
                 }
             }
-            Stage::Interrupted => None,
+            Stage::Interrupted { .. } => None,
+        }
+    }
+
+    /// Makes the next `check` return `Interrupt` again: the connection that was to send it is gone, and
+    /// nothing tells whether it did. A second interrupt of the same turn does no harm.
+    pub fn repeat_interrupt(&mut self) {
+        if let Stage::Interrupted { at_ms, reason } = &self.stage {
+            self.stage = Stage::Steered { at_ms: *at_ms, reason: reason.clone() };
         }
     }
 

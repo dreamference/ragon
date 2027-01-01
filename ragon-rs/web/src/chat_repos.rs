@@ -1207,6 +1207,7 @@ impl ChatRepos {
                     repo: record.repo.clone(),
                     owner_tab: tab,
                     unfollowed: false,
+                    unreached: 0,
                     watch,
                 },
             );
@@ -1230,7 +1231,7 @@ impl ChatRepos {
         out
     }
 
-    /// Updates the turn watch when `tab` is its owner and a tool/command item starts; returns `true` if updated.
+    /// Updates the turn watch when a tool/command item starts; returns `true` if `tab` is its owner.
     pub fn on_item_started_for_tab(
         &self,
         tab: u64,
@@ -1252,7 +1253,10 @@ impl ChatRepos {
             None
         };
         let Some(entry) = entry else { return false };
-        if entry.owner_tab != tab {
+        let owner = entry.owner_tab == tab;
+        // Whichever page saw it start: the owner may close before it reads this itself. An item without
+        // an id cannot be told from one the owner counted, nor a turn without one from another.
+        if !owner && (item_id.is_empty() || (thread_id.is_none() && turn_id.is_none())) {
             return false;
         }
         if crate::repo_limits::is_tool(kind) {
@@ -1261,7 +1265,7 @@ impl ChatRepos {
         if kind == "commandExecution" && !item_id.is_empty() {
             entry.watch.on_command_started_at(item_id, now_ms);
         }
-        true
+        owner
     }
 
     /// Updates the turn watch when `tab` is its owner and a command item completes; returns `true` if updated.
@@ -1351,21 +1355,21 @@ impl ChatRepos {
     /// connected to the same thread, or keeps it for the server to follow (`NO_TAB`): the turn
     /// runs on in the app-server, and its bounds with it.
     pub fn forget_tab(&self, tab: u64) {
-        let other_tabs: Vec<(u64, std::collections::HashSet<String>)> = {
-            let mut tabs = self.tab_threads.lock().unwrap_or_else(|p| p.into_inner());
-            tabs.remove(&tab);
-            let mut list: Vec<_> = tabs.iter().map(|(&id, set)| (id, set.clone())).collect();
-            list.sort_by_key(|(id, _)| *id);
-            list
-        };
+        // Held until the watches are handed over: a successor that closes meanwhile waits here, and then
+        // finds the watch it was given. Nothing takes these two locks the other way round.
+        let mut tabs = self.tab_threads.lock().unwrap_or_else(|p| p.into_inner());
+        tabs.remove(&tab);
         let mut watches = self.watches.lock().unwrap_or_else(|p| p.into_inner());
         for entry in watches.values_mut() {
             if entry.owner_tab == tab {
-                entry.owner_tab = other_tabs
+                entry.owner_tab = tabs
                     .iter()
-                    .find(|(_, set)| set.contains(&entry.thread_id))
-                    .map_or(NO_TAB, |(next_tab, _)| *next_tab);
+                    .filter(|(_, set)| set.contains(&entry.thread_id))
+                    .map(|(&next_tab, _)| next_tab)
+                    .min()
+                    .unwrap_or(NO_TAB);
                 entry.unfollowed |= entry.owner_tab == NO_TAB;
+                entry.watch.repeat_interrupt();
             }
         }
     }
@@ -1410,6 +1414,19 @@ impl ChatRepos {
                 (follower, entry.thread_id.clone(), entry.turn_id.clone())
             })
             .collect()
+    }
+
+    /// Notes whether a follower of `turn` found anything listening; ends the watch, and returns `true`, once
+    /// `UNREACHED_SWEEPS` in a row found nothing: the app-server is gone, and its turns with it.
+    fn note_reached(&self, turn: &str, listening: bool) -> bool {
+        let mut watches = self.watches.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(entry) = watches.get_mut(turn) else { return false };
+        entry.unreached = if listening { 0 } else { entry.unreached + 1 };
+        let gone = entry.unreached >= UNREACHED_SWEEPS;
+        if gone {
+            watches.remove(turn);
+        }
+        gone
     }
 
     fn owns_a_watch(&self, tab: u64) -> bool {
@@ -5889,6 +5906,10 @@ const RESET_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// The `owner_tab` of a turn watch whose last tab closed, until the sweep claims it.
 const NO_TAB: u64 = u64::MAX;
 
+/// How many sweeps in a row must find nothing listening before a turn counts as ended with its app-server:
+/// one refused connection can be a full queue (Windows) or an endpoint file being written.
+const UNREACHED_SWEEPS: u32 = 3;
+
 /// How often the server checks that every Full Access grant still stands (`sweep_full_access`).
 pub const FULL_ACCESS_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -5993,8 +6014,9 @@ async fn initialize_own(upstream: &mut crate::app_server::Upstream, name: &str) 
 }
 
 /// Holds the bounds of `turn` after its last tab closed, over a connection of the server's own,
-/// until the turn ends. With nothing listening, or no such thread, no turn runs and the watch goes;
-/// a follower that loses its connection, or gets no answer, leaves it for the next sweep.
+/// until the turn ends. The watch goes only when the app-server says that the turn does not run or that
+/// its thread is not loaded, or when nothing listens sweep after sweep (`UNREACHED_SWEEPS`); a follower
+/// that fails to connect, loses its connection, or gets an error or no answer leaves it for the next sweep.
 async fn follow_orphaned_turn(server: Arc<Server>, follower: crate::relay::Shared, thread: String, turn: String) {
     follow_turn(&server, &follower, &thread, &turn).await;
     // As a closing tab: to a page that follows the thread by now, or back to the sweep.
@@ -6007,11 +6029,15 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     use futures::StreamExt;
     use tokio_tungstenite::tungstenite::Message;
 
-    // Nothing listening (none is started for this): no thread is loaded, so no turn runs.
-    let Ok(mut upstream) = server.app_server.connect_once().await else {
-        server.chat_repos.remove_turn_watch(Some(turn), thread);
-        return Some(());
+    // None is started for this.
+    let mut upstream = match server.app_server.connect_once().await {
+        Ok(upstream) => upstream,
+        Err(err) => {
+            let absent = matches!(err.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound);
+            return server.chat_repos.note_reached(turn, !absent).then_some(());
+        }
     };
+    server.chat_repos.note_reached(turn, true);
     let mut next_id = initialize_own(&mut upstream, "ragon-web-bounds").await?;
     // What the app-server says while it is being asked is applied after the list, never dropped.
     let mut missed = Vec::new();
@@ -6023,20 +6049,31 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     // Asked after the resume, so a turn that ends from here on is reported by a notification.
     let list = json!({ "threadId": thread, "limit": 1, "sortDirection": "desc" });
     let turns = ask_keeping(&mut upstream, &mut next_id, "thread/turns/list", list, &mut missed).await?;
-    // An answer without the turns is a refusal: the app-server has no such thread.
-    let latest = turns.pointer("/result/data").and_then(|data| data.get(0));
-    let running = latest.is_some_and(|latest| {
-        latest.get("id").and_then(Value::as_str) == Some(turn)
-            && latest.get("status").and_then(Value::as_str) == Some("inProgress")
-    });
+    let is_turn = |found: &&Value| found.get("id").and_then(Value::as_str) == Some(turn);
+    let live = resumed.pointer("/result/initialTurnsPage/data/0").filter(is_turn);
+    let running = match turns.pointer("/result/data").and_then(Value::as_array) {
+        // The turn may run and not be stored yet: then only the resume has it.
+        Some(listed) => listed
+            .first()
+            .filter(is_turn)
+            .or(live)
+            .is_some_and(|found| found.get("status").and_then(Value::as_str) == Some("inProgress")),
+        // A refusal says nothing of the turn. A thread that is not loaded runs none.
+        None => {
+            let loaded = ask_keeping(&mut upstream, &mut next_id, "thread/loaded/list", json!({}), &mut missed).await?;
+            if loaded.pointer("/result/data")?.as_array()?.iter().any(|id| id.as_str() == Some(thread)) {
+                return None;
+            }
+            false
+        }
+    };
     if !running {
         server.chat_repos.remove_turn_watch(Some(turn), thread);
         return Some(());
     }
+    // Without the resume no notification comes: the next sweep asks again.
+    resumed.get("result")?;
     follower.running_turns.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.to_string(), turn.to_string());
-    let live = resumed
-        .pointer("/result/initialTurnsPage/data/0")
-        .filter(|live| live.get("id").and_then(Value::as_str) == Some(turn));
     if let Some(items) = live.and_then(|live| live.get("items")).and_then(Value::as_array) {
         server.chat_repos.reconcile_turn_items(turn, items);
     }
