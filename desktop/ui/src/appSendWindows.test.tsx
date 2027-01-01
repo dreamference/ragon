@@ -29,6 +29,8 @@ let reservation: Promise<unknown> | null;
 let up: boolean;
 /** An answer of the app's queue that the page gets only when `go` is called: the queue has given it (`given`) before. */
 let late: { type: string; given: boolean; wait: Promise<void>; go: () => void } | null;
+/** Which answers about what comes back are lost: for a message of this `done`, before or after the queue had it. */
+let lost: { done: boolean; handled: boolean; times: number } | null;
 
 const say = (channel: string, payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel, payload } }));
 /** What the server says goes through the real routing, to the page if it is for it. */
@@ -63,6 +65,11 @@ const holdAnswer = (type: string) => {
 };
 
 async function first(message: Sent): Promise<unknown> {
+  if (lost && lost.times > 0 && message.type === "send-queue/restore" && message.done === lost.done) {
+    lost.times--;
+    if (lost.handled) await hub.sends.handle(page.id, message as unknown as SendQueueMessage, async () => page.has);
+    throw new Error("the answer was lost");
+  }
   if (late && !late.given && message.type === late.type) {
     const { wait } = late;
     const reply = await hub.sends.handle(page.id, message as unknown as SendQueueMessage, async () => page.has);
@@ -110,7 +117,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: unknown) => (String(url).endsWith("/ragon/v1/setup")
     ? new Response(JSON.stringify({ accounts: false, local: true })) : new Response("{}", { status: 404 })));
   dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-send-windows-")));
-  [arrived, reservation, up, late] = [[], null, true, null];
+  [arrived, reservation, up, late, lost] = [[], null, true, null, null];
   installMain(dir, other, first);
   if (hub.sends) hub.sends.changed = tellWindows;
 });
@@ -284,7 +291,7 @@ it.each(["send-queue/settle", "send-queue/take", "send-queue/restore"])(
     expect([hub.sends.busy, hub.state("1").returned === true]).toEqual([false, false]);
   });
 
-it.each(["send-queue/settle", "send-queue/take"])(
+it.each(["send-queue/settle", "send-queue/take", "send-queue/restore"])(
   "a message goes only to the window that has the composer when the page before reads %s (#7013)", async (type) => {
     const go = await comesBackLate(type);
     await otherWindow("3", true);
@@ -299,6 +306,93 @@ it.each(["send-queue/settle", "send-queue/take"])(
     hub.pageGone("3");
     expect(hub.sends.busy).toBe(false);
   });
+
+it("a message the page had put back goes with the composer when that went before the page heard of it (#7013)", async () => {
+  const go = await comesBackLate("send-queue/restore");
+  await act(async () => { hub.open("3", "full"); hub.show("3", CHAT, true); });
+  await go();
+  await pause();
+  expect([box()?.value ?? "", host.textContent!.includes("before this message was sent")]).toEqual(["", false]);
+  // The message is once in the composer when that comes back.
+  await act(async () => { hub.show("1", CHAT, true); tellWindows(); });
+  await until(() => box()?.value);
+  await pause();
+  expect([box().value, hub.sends.busy]).toEqual(["first", false]);
+});
+
+it("the page before keeps its own words and files when a message leaves it with the composer (#7013)", async () => {
+  await open("1");
+  await send("first", "first.png");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), "typed since");
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const held = holdAnswer("send-queue/restore");
+  await act(async () => fromServer({ id: arrived[0].id, error: { code: -1, message: "before this message was sent" } }));
+  await until(() => held.given);
+  await act(async () => { hub.open("3", "full"); hub.show("3", CHAT, true); });
+  await act(async () => held.go());
+  await pause();
+  await act(async () => { hub.show("3", null); hub.show("1", CHAT, true); hub.sends.changed = () => {}; say("windows", { ...hub.state("1"), returned: undefined }); });
+  await until(() => box()?.value);
+  expect([box().value, chips()]).toEqual(["typed since", []]);
+  await act(async () => tellWindows());
+  await until(() => !hub.sends.busy && chips().length);
+  await pause();
+  expect([box().value, chips()]).toEqual(["first\n\ntyped since", ["first.png"]]);
+});
+
+it.each([
+  ["the answer whether it may put it back is lost", { done: false, handled: true }],
+  ["its question whether it may put it back is lost", { done: false, handled: false }],
+  ["the answer that it has it is lost", { done: true, handled: true }],
+  ["its word that it has it is lost", { done: true, handled: false }],
+])("a message is in the composer once, in the same page, when %s (#7013)", async (_, which) => {
+  await open("1");
+  await send("first", "first.png");
+  lost = { ...which, times: 1 };
+  await act(async () => fromServer({ id: arrived[0].id, error: { code: -1, message: "before this message was sent" } }));
+  await until(() => lost!.times === 0 && box().value && !hub.sends.busy);
+  await pause();
+  expect([box().value, chips()]).toEqual(["first", ["first.png"]]);
+  expect(host.textContent).toContain("before this message was sent");
+  // It has it for good.
+  hub.pageGone("1");
+  expect([hub.sends.busy, hub.state("1").returned === true]).toEqual([false, false]);
+});
+
+/** A message with a picture of window 2 comes to window 1, whose page cannot make the picture's preview the first `times` times. */
+async function pageFails(times: number) {
+  hub.open("2", "full");
+  hub.show("2", CHAT);
+  void putFrom("2", "first", { files: [{ name: "first.png", kind: "image", mime: "image/png", path: null, data: "eA==" }] });
+  await open("1");
+  const made = vi.spyOn(URL, "createObjectURL");
+  for (let time = 0; time < times; time++) made.mockImplementationOnce(() => { throw new Error("no room for the picture"); });
+  await act(async () => { hub.show("1", CHAT, true); hub.close("2"); tellWindows(); });
+  return made;
+}
+
+it("a message is in the composer once, in the same page, when that page failed to put it back before (#7013)", async () => {
+  const made = await pageFails(1);
+  await until(() => box().value && !hub.sends.busy);
+  await pause();
+  expect([box().value, chips(), made.mock.calls.length]).toEqual(["first", ["first.png"], 2]);
+  made.mockRestore();
+});
+
+it("a page that always fails to put a message back stops and says so, and the app keeps the message (#7013)", async () => {
+  const made = await pageFails(20);
+  await until(() => host.textContent!.includes("no room for the picture") && made.mock.calls.length >= 3);
+  await pause();
+  const tries = made.mock.calls.length;
+  await act(async () => tellWindows());
+  await pause();
+  expect([tries, made.mock.calls.length, box().value]).toEqual([3, 3, ""]);
+  made.mockRestore();
+  hub.pageGone("1");
+  expect(hub.state("1").returned).toBe(true);
+});
 
 it("another account's message is not shown, and a new chat's is listed (#6311)", async () => {
   hub.open("2", "full");

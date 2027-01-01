@@ -242,8 +242,8 @@ const offered = {
     return say<ReturnedMessage[]>("1", { type: "send-queue/take" });
   },
 };
-/** The page says that it puts these back now, and then that it has: what it may, and what counted. */
-const restore = (window: string, back: ReturnedMessage[], done = false) =>
+/** The page says that it puts these back now, and then that it has, or (null) could not: what it may, what counted, what is offered anew. */
+const restore = (window: string, back: ReturnedMessage[], done: boolean | null = false) =>
   say<string[]>(window, { type: "send-queue/restore", ids: back.map(({ id }) => id), page: back[0].page, done });
 const changes = [["its page is loaded again", "1", () => hub.pageGone("1")], ["another window takes the composer", "2", takeOver]] as const;
 
@@ -283,14 +283,82 @@ it("gives a message again to the page that was refused it, when the composer is 
   expect(hub.sends.busy).toBe(false);
 });
 
-it("lets a page put a message back once, and no other window while it does (#7013)", async () => {
+it("lets a page put a message back once (#7013)", async () => {
   const back = await offered["the answer to its own message"]();
   expect(await restore("1", back, true)).toEqual([]);
   expect([await restore("1", back), await restore("1", back)]).toEqual([["A"], []]);
-  takeOver();
-  expect([told("2"), await take("2"), await restore("2", back)]).toEqual([false, [], []]);
   expect(await restore("1", back, true)).toEqual(["A"]);
-  expect(told("2")).toBe(false);
+  expect([told("1"), hub.sends.busy]).toEqual([false, false]);
+});
+
+it.each([["before", true], ["after", false]] as const)(
+  "gives a message to the window that takes the composer while the page before puts it back, %s that one says it has (#7013)", async (_, first) => {
+    const late = await offered["the answer to its own message"]();
+    expect(await restore("1", late)).toEqual(["A"]);
+    takeOver();
+    expect([told("1"), told("2"), hub.sends.busy]).toEqual([false, true, true]);
+    if (first) expect(await take("2")).toEqual([["A", "refused"]]);
+    expect(await restore("1", late, true)).toEqual([]);
+    if (!first) expect(await take("2")).toEqual([["A", "refused"]]);
+    expect([await take("1"), await take("2"), hub.sends.busy]).toEqual([[], [], false]);
+  });
+
+it("leaves a message with the page that puts it back when its chat is in no window then (#7013)", async () => {
+  const late = await offered["the answer to its own message"]();
+  expect(await restore("1", late)).toEqual(["A"]);
+  hub.show("2", null);
+  hub.show("1", null);
+  expect(await restore("1", late, true)).toEqual(["A"]);
+  expect(hub.sends.busy).toBe(false);
+});
+
+it.each([["was allowed to", [false]], ["was not answered whether it may", []]] as const)(
+  "offers a message anew to a page that is still there, %s and could not put it back (#7013)", async (_, steps) => {
+    const changed = vi.fn();
+    hub.sends.changed = changed;
+    const late = await offered["the answer to its own message"]();
+    for (const done of steps) expect(await restore("1", late, done)).toEqual(["A"]);
+    changed.mockClear();
+    expect([told("1"), await restore("1", late, null), told("1")]).toEqual([false, ["A"], true]);
+    expect(changed).toHaveBeenCalled();
+    expect(await restore("1", late, true)).toEqual([]);
+    expect(await take("1")).toEqual([["A", "refused"]]);
+  });
+
+it("answers a page again that did not hear that it has the message now, and no other one (#7013)", async () => {
+  const late = await offered["the answer to its own message"]();
+  await restore("1", late);
+  expect([await restore("1", late, true), await restore("1", late, true), await restore("1", late, null)]).toEqual([["A"], ["A"], []]);
+  expect([await restore("2", late, true), told("1"), hub.sends.busy]).toEqual([[], false, false]);
+  hub.pageGone("1");
+  expect(await restore("1", late, true)).toEqual([]);
+});
+
+it("offers a message to a page three times, and keeps it for the next one then (#7013)", async () => {
+  let back = await offered["the answer to its own message"]();
+  for (let time = 1; time <= 3; time++) {
+    expect(await restore("1", back)).toEqual(["A"]);
+    await restore("1", back, null);
+    expect([told("1"), hub.sends.busy]).toEqual([time < 3, true]);
+    back = await say<ReturnedMessage[]>("1", { type: "send-queue/take" });
+    expect(back.length).toBe(time < 3 ? 1 : 0);
+  }
+  takeOver();
+  expect(told("2")).toBe(true);
+  hub.show("2", null);
+  hub.pageGone("1");
+  hub.show("1", CHAT, true);
+  expect(await take("1")).toEqual([["A", "refused"]]);
+});
+
+it("does not take a message from the window that has the composer when the page before could not put it back (#7013)", async () => {
+  const late = await offered["the answer to its own message"]();
+  await restore("1", late);
+  takeOver();
+  const back = await say<ReturnedMessage[]>("2", { type: "send-queue/take" });
+  expect(await restore("2", back)).toEqual(["A"]);
+  expect(await restore("1", late, null)).toEqual([]);
+  expect(await restore("2", back, true)).toEqual(["A"]);
 });
 
 it("settles by the server's answer alone what the page before had on its way (#6311)", async () => {
