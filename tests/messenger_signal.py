@@ -3,7 +3,11 @@
 The bridge, `ragon signal setup`, `ragon pair signal`, the web server and the accounts are the built
 ones on `messenger_node`'s node. Only what a test cannot have is a stand-in here: the Signal network
 behind signal-cli, and the system's programs (`sudo`, `systemctl`, `curl` ...), whose files and units
-stay under one scratch folder.
+stay under one scratch folder. Setup itself finds that folder's `/var/lib` and `/run` where the real
+ones are, through bwrap, so a bridge of this machine or another test's setup is never seen.
+
+A message of the bridge counts only in the one chat it belongs to. One with another or a further
+recipient, or an edit that names another chat, fails the wait that is on and the end of the block.
 
     with messenger_node.running(claim, tmp_path) as node, SignalHost(node) as host:
         phone = host.phone("+15550100001")
@@ -37,6 +41,18 @@ BRIDGE = "/usr/local/lib/ragon/ragon-signal"
 OWNED = re.compile(r"/(var/lib|run|opt|etc/systemd|usr/local/lib)/")
 ASKED_BY_SETUP = ["curl", "hostname", "id", "qrencode", "sha256sum", "sudo", "tar", "tesseract"]
 OWN_DEVICE = 4
+# What setup reads of a machine; all but the first two are there only once a bridge was installed.
+SEEN_BY_SETUP = ["/var/lib", "/run", "/etc/systemd/system", "/opt/ragon", "/usr/local/lib/ragon"]
+# How a message of the bridge can name where it goes.
+DESTINATIONS = {
+    "noteToSelf",
+    "recipient",
+    "recipients",
+    "groupId",
+    "groupIds",
+    "username",
+    "usernames",
+}
 
 
 def built_bridge(ragon):
@@ -59,7 +75,8 @@ class Phone:
         self.waiting = []  # envelopes for the bridge while no signal-cli runs
         self.daemon = None  # the connection of the running signal-cli
         self.daemons = 0
-        self.sent = {}  # id -> [recipient, text], an edit replaces the text
+        self.sent = {}  # id -> text, an edit replaces it
+        self.strays = []  # messages and edits that went anywhere but to this chat alone
         self.answers = []  # what a test has seen answered so far
         self.requests = []  # every call of the bridge: (method, parameters)
 
@@ -84,7 +101,7 @@ class Phone:
 
     def chat(self):
         """What the person's chat shows now, oldest first."""
-        return [text for to, text in self.sent.values() if to == self.person]
+        return list(self.sent.values())
 
     def wait_for(self, text, *, seconds=30):
         """Until the chat shows a message that is `text`; a bridge's word of a failure ends it."""
@@ -94,6 +111,7 @@ class Phone:
         deadline = time.monotonic() + seconds
         with self.host.changed:
             while not condition():
+                assert not self.strays, f"not to this chat alone: {self.strays!r}"
                 said = " ".join(self.chat()).lower()
                 left = deadline - time.monotonic()
                 if left <= 0 or any(refusal in said for refusal in REFUSALS):
@@ -109,13 +127,14 @@ class Phone:
             return [known]
         if method != "send":
             return {}
-        if "editTimestamp" in parameters:
-            self.sent[parameters["editTimestamp"]][1] = parameters["message"]
-            return {"timestamp": next(self.host.numbers)}
-        recipient = parameters.get("recipient")
-        to = self.person if parameters.get("noteToSelf") and self.linked else recipient
+        here = {"noteToSelf": True} if self.linked else {"recipient": [self.person]}
         number = next(self.host.numbers)
-        self.sent[number] = [to[0] if isinstance(to, list) else to, parameters["message"]]
+        edited = parameters.get("editTimestamp", number)
+        known = edited == number or edited in self.sent
+        if known and {to: parameters[to] for to in DESTINATIONS & set(parameters)} == here:
+            self.sent[edited] = parameters["message"]
+        else:
+            self.strays.append(parameters)
         return {"timestamp": number}
 
 
@@ -135,7 +154,7 @@ class SignalHost(socketserver.ThreadingTCPServer):
 
     def __enter__(self):
         programs, kit = self.folder / "programs", self.folder / "kit"
-        for folder in (programs, kit):
+        for folder in (programs, kit, *(self.root / seen[1:] for seen in SEEN_BY_SETUP[:3])):
             folder.mkdir(parents=True)
         (self.folder / "signal-port").write_text(str(self.server_address[1]))
         # Nothing but these is on PATH, so no program of the real machine can start.
@@ -157,12 +176,15 @@ class SignalHost(socketserver.ThreadingTCPServer):
         Thread(target=self.serve_forever, daemon=True).start()
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, kind, *_):
         for unit in list(self.units):
             self.stop(unit)
         self.shutdown()
         self.server_close()
         print(self.logs())
+        if kind is None:
+            strays = [stray for phone in self.phones.values() for stray in phone.strays]
+            assert not strays, f"not to the chat of the question alone: {strays!r}"
 
     @staticmethod
     def program(path):
@@ -188,10 +210,22 @@ class SignalHost(socketserver.ThreadingTCPServer):
 
     def setup(self, *arguments):
         """`ragon signal setup` on a terminal of the node's user."""
-        for known in Path("/var/lib").glob("ragon-signal*"):
-            pytest.fail(f"this machine has a Signal bridge of its own ({known}); run it elsewhere")
         env = {**self.node.env, "PATH": str(self.folder / "programs")}
-        return Terminal([self.folder / "kit/ragon", "signal", "setup", *arguments], env)
+        return Terminal(self.apart([self.folder / "kit/ragon", "signal", "setup", *arguments]), env)
+
+    def apart(self, command):
+        """`command`, which then finds this scratch machine's folders and accounts, not the real ones."""
+        accounts = self.folder / "passwd"
+        lines = Path("/etc/passwd").read_text().splitlines(keepends=True)
+        accounts.write_text("".join(each for each in lines if not each.startswith("ragon-signal")))
+        words = ["/usr/bin/bwrap", "--die-with-parent", "--dev-bind", "/", "/"]
+        words += ["--ro-bind", str(accounts), "/etc/passwd"]
+        for seen in SEEN_BY_SETUP:
+            if Path(seen).is_dir():
+                scratch = self.root / seen[1:]
+                scratch.mkdir(parents=True, exist_ok=True)
+                words += ["--bind", str(scratch), seen]
+        return [*words, "--", *map(str, command)]
 
     def account(self, config):
         """The phone whose account the signal-cli folder `config` holds."""
@@ -261,10 +295,12 @@ class SignalHost(socketserver.ThreadingTCPServer):
             place.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(self.bridge, place)
         elif verb == "rm":
-            for path in map(self.rooted, arguments[1:]):
-                if path.startswith(str(self.root)):
-                    shutil.rmtree(path, ignore_errors=True)
-                    Path(path).unlink(missing_ok=True)
+            # The real program, so that an option it does not know leaves everything where it is.
+            words = [self.rooted(word) for word in arguments]
+            paths = [word for word in words[1:] if not word.startswith("-")]
+            assert all(Path(path).is_relative_to(self.root) for path in paths), paths
+            done = subprocess.run(words, capture_output=True, text=True, timeout=30)
+            return done.stdout + done.stderr, done.returncode
         return "", 0
 
     def enable(self, unit):
@@ -353,11 +389,12 @@ class Terminal:
     def __enter__(self):
         return self
 
-    def __exit__(self, *_):
-        if self.process.poll() is None:
+    def __exit__(self, kind, *_):
+        if left := self.process.poll() is None:
             self.process.kill()
         self.process.wait(timeout=5)
         os.close(self.screen)
+        assert kind or not left, "the command was left before it had ended"
 
     def read(self, seconds):
         """Reads what comes next; False once the command has ended."""

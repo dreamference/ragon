@@ -3,7 +3,7 @@
 The built bridge, launcher, web server, accounts service and app-server; the Signal network, the
 system's programs and the model are stand-ins (`messenger_signal`, `messenger_node`). Run with
 RAGON_MESSENGER_BIN pointing to a built release executable that has its `ragon-signal` beside it.
-Trackers #6859 and #6874.
+Tracker #6859; of #6874 only the sidecar command itself, see there.
 """
 
 import base64
@@ -54,7 +54,6 @@ def ask(node, phone, askers):
     phone.say(question)
     expected = (MARK if phone.linked else "") + node.reply_to(question)
     answered(phone, expected)
-    assert {to for to, _ in phone.sent.values()} == {phone.person}
     assert node.model_read(question)
     assert askers[messenger_node.QUESTION_ID.search(question)[0]] == USER
 
@@ -64,6 +63,16 @@ def answered(phone, expected):
     phone.wait_for(expected)
     phone.answers.append(expected)
     assert phone.chat()[-len(phone.answers) :] == phone.answers
+
+
+def nothing_left(host):
+    """A refused setup started no unit and took back what it had made on the machine."""
+    assert not any("enable" in call for call in host.calls), "a refused setup started a unit"
+    assert ["sudo", "systemctl", "disable", "--now", "ragon-signal.service"] in host.calls
+    assert ["sudo", "userdel", "ragon-signal"] in host.calls, "the system account is still there"
+    assert not (host.root / "var/lib/ragon-signal").exists(), "the Signal keys are still there"
+    left = [path for path in host.root.rglob("*") if not path.is_dir()]
+    assert left == [], "a refused setup left files of the bridge"
 
 
 def bindings(node):
@@ -99,10 +108,7 @@ def test_setup_binds_a_linked_bridge_that_answers_in_note_to_self(claim, tmp_pat
                 continue
             assert code == 1
             assert "The password is wrong." in said
-            assert not any("enable" in call for call in host.calls), (
-                "a refused setup started a unit"
-            )
-            assert not (host.root / "var/lib/ragon-signal").exists()
+            nothing_left(host)
 
         assert bindings(node) == [("signal", OWN)]
         wait_for_link(host)
@@ -122,7 +128,9 @@ def test_setup_registers_a_number_whose_owner_gets_the_models_answer(claim, tmp_
             phone.say(terminal.wait_for("The first account to send it").strip())
             phone.wait(lambda: phone.chat()[:1], "the bridge did not take its owner's code")
             assert phone.chat()[0].startswith("Paired.")
-            # Setup itself would see this in the machine's own /run, which is not the scratch one.
+            code, said = terminal.end()
+            assert code == 0, said
+            assert "✅ Paired." in said
 
         assert bindings(node) == [("signal", OWN)]
         wait_for_link(host)
@@ -212,10 +220,14 @@ def test_two_named_bridges_answer_each_from_the_account_of_its_own_user(claim, t
         assert bindings(other) == [("signal", SECOND)]
 
 
-def test_the_signal_sidecar_waits_for_its_setup_then_answers_and_starts_again(
+def test_the_sidecar_command_on_linux_waits_for_its_settings_then_answers_and_starts_again(
     claim, tmp_path, askers
 ):
-    """The supervisor's entry point, which a Windows node runs; only its setup is Windows' own."""
+    """`ragon-signal sidecar` by itself on Linux, with settings that this test writes.
+
+    Windows is where a node runs it, and nothing of that is shown here: not the supervisor, the native
+    setup, the service's and the operator's profiles or the private folder. That is runs/6874.ps1.
+    """
 
     def status():
         try:
