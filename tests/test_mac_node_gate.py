@@ -690,6 +690,27 @@ def test_client_g3_pairs_with_the_ragon_cli_not_ragon_admin(tmp_path: Path) -> N
     assert "node pair failed" in proc.stdout
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5324: an SSH transport failure passes the wrong-key check")
+def test_client_g3_rejects_an_ssh_transport_failure(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    for tool in ("RAGON", "SSH_KEYGEN"):
+        Path(env[tool]).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    Path(env["SSH"]).write_text(
+        "#!/bin/sh\necho 'ssh: Could not resolve hostname gate-box' >&2\nexit 255\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["bash", str(TWIN), "--node", "gate-box", "--checks", "G3"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert (proc.returncode, proc.stdout.split("\t")[:2]) == (1, ["G3", "fail"])
+
+
 def _administrator(
     tmp_path: Path,
     *,
