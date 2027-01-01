@@ -707,7 +707,7 @@ describe("Settings asks only for what the host has", () => {
     expect(main().querySelector("details code")?.textContent).toBe("ragon signal setup");
   });
 
-  it.fails.each([
+  it.each([
     ["web", undefined],
     ["IDE", "ide"],
   ] as const)("%s does not show the desktop test notification button (bug #6433)", async (_name, windowType) => {

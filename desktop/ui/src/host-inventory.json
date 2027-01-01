@@ -709,6 +709,13 @@
   },
   {
    "file": "SettingsDialog.tsx",
+   "in": "NotificationsBlock",
+   "text": "{bridge.host() === \"electron\" ? (",
+   "decision": "keep",
+   "note": "Only the desktop app can send a test notification."
+  },
+  {
+   "file": "SettingsDialog.tsx",
    "in": "Personalization",
    "text": "const kept = bridge.host() === \"electron\";",
    "decision": "keep",

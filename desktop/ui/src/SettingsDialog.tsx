@@ -700,9 +700,11 @@ function NotificationsBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "
         checked={prefs.notifyApprovals} onChange={(value) => onChange({ notifyApprovals: value })} />
       <SwitchRow title={t("questionNotifications")} note={t("questionNotificationsNote")}
         checked={prefs.notifyQuestions ?? prefs.notifyApprovals} onChange={(value) => onChange({ notifyQuestions: value })} />
-      <SettingRow title={t("testNotification")} note={t("testNotificationNote")}>
-        <button onClick={() => void bridge.testNotification()}>{t("testNotification")}</button>
-      </SettingRow>
+      {bridge.host() === "electron" ? (
+        <SettingRow title={t("testNotification")} note={t("testNotificationNote")}>
+          <button onClick={() => void bridge.testNotification()}>{t("testNotification")}</button>
+        </SettingRow>
+      ) : null}
     </SettingCard>
   );
 }
