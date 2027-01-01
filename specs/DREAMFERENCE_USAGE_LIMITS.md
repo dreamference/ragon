@@ -183,7 +183,7 @@ An admin may set "At the limit: stop" on a group. It then holds for every member
 | Route | Answer |
 |---|---|
 | `/v1/responses`, `/v1/chat/completions`, `/v1/completions` | 429, `{"error": {"type": "usage_limit_reached", "code": "usage_limit_reached", "message", "resets_at"}}`, `resets_at` in Unix seconds; Codex reads this type as a used-up limit and does not repeat the request |
-| the WebSocket of `/v1/responses` | the same answer before the connection is upgraded; after that `{"type": "error", "error": {…}}` with the same `error` (including `usage_limit_reached` and `resets_at`). The client shows the reset time and does not repeat the request. The connection stays open |
+| the WebSocket of `/v1/responses` | the same answer before the connection is upgraded; after that `{"type": "error", "status": 429, "error": {…}}` with the same `error` (including `usage_limit_reached` and `resets_at`). The client shows the reset time and does not repeat the request. The connection stays open |
 | `/v1/messages` | 429, `rate_limit_error`, with the same message |
 
 HTTP replies carry `Retry-After` with the seconds to the reset and `x-should-retry: false`. Signing in, reading old conversations and the own usage page keep working.

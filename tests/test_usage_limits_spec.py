@@ -4,8 +4,6 @@ import json
 import re
 from pathlib import Path
 
-import pytest
-
 SPEC = Path(__file__).resolve().parents[1] / "specs" / "DREAMFERENCE_USAGE_LIMITS.md"
 
 
@@ -19,7 +17,6 @@ def test_hard_stop_distinguishes_http_headers_from_websocket_frames():
     assert "does not repeat" in frame
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5102: the WebSocket frame has no status")
 def test_websocket_refusal_frame_has_the_status_the_client_needs():
     """Codex maps an error frame to a used-up limit only when the frame has an error status."""
     text = SPEC.read_text(encoding="utf-8")
