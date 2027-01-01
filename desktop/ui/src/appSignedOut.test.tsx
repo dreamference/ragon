@@ -573,7 +573,8 @@ describe("the window while nobody is signed in (#4314)", () => {
       };
       const out = await leaving(() => press("Enter", {}, composer()));
       expect(out).toContain("thread/start");
-      expect(sent.filter((message) => JSON.stringify(message).includes("notes.txt"))).toEqual([]);
+      // The app's own queue has it from Enter on (send-queue.ts); nothing else gets it.
+      expect(sent.filter((message) => !message.type.startsWith("send-queue/") && JSON.stringify(message).includes("notes.txt"))).toEqual([]);
       expect(left()).toEqual(["thread/start"]);
     });
 

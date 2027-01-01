@@ -25,6 +25,21 @@ describe("whose the kept messages are (#3795)", () => {
   const ANN = "ann", BOB = "bob";
   const known = () => { const keeping = new Keeping(); keeping.read(ANN); return keeping; };
 
+  it("another window, which counts its own tenures, has the same account's, and nobody else's (#6311)", () => {
+    const one = new Keeping();
+    const before = one.accountOf(one.now);
+    for (const key of [BOB, ANN]) one.read(key);
+    const sent = one.accountOf(one.now);
+    const two = known();
+    expect(two.tenureOf(sent)).not.toBe(one.now);
+    expect([sent, before].map((account) => two.whose(two.tenureOf(account)))).toEqual(["here", "here"]);
+    expect([BOB, ""].map((account) => two.whose(two.tenureOf(account)))).toEqual(["gone", "gone"]);
+    two.read("");
+    expect(two.whose(two.tenureOf(sent))).toBe("away");
+    one.read("");
+    expect(two.whose(two.tenureOf(one.accountOf(one.now)))).toBe("here");
+  });
+
   it("the first account has what was written before it was read, also after a sign-in", () => {
     const keeping = new Keeping();
     const before = keeping.now;

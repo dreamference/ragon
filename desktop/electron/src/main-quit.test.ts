@@ -216,6 +216,35 @@ it("stays running while a popped-out chat window is open and quits when it close
   expect(desktop.quit).toHaveBeenCalledOnce();
 });
 
+it.each([true, false])("the last window closes when what was sent from it has gone, and is there again when it has not: %s (#6311)", async (goes) => {
+  const full = windowFixture(1);
+  desktop.openWork.mockReturnValue(full);
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+  await main({ work: null, audit: null });
+  const say = (message: object) => desktop.handled.get(CHANNEL_FROM_VIEW)!({ sender: { id: 1 } }, message);
+  await say({ type: "send-queue/put", message: { id: "m", chat: "thread-1", account: null, incognito: false, message: true, words: "words", files: [], about: null } });
+  full.close();
+  expect([full.isDestroyed(), full.isVisible()]).toEqual([false, false]);
+  await say({ type: "send-queue/settle", id: "m", ...(goes ? {} : { error: "refused" }) });
+  await vi.advanceTimersByTimeAsync(0);
+  expect([full.isDestroyed(), full.isVisible()]).toEqual(goes ? [true, false] : [false, true]);
+  full.close();
+  expect(full.isDestroyed()).toBe(true);
+});
+
+it("the last window does not wait for ever for an answer (#6311)", async () => {
+  const full = windowFixture(1);
+  desktop.openWork.mockReturnValue(full);
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+  await main({ work: null, audit: null });
+  await desktop.handled.get(CHANNEL_FROM_VIEW)!({ sender: { id: 1 } }, { type: "send-queue/put", message: { id: "m", chat: "thread-1", account: null, incognito: false, message: true, words: "words", files: [], about: null } });
+  full.close();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect([full.isDestroyed(), full.isVisible()]).toEqual([false, true]);
+  full.close();
+  expect(full.isDestroyed()).toBe(true);
+});
+
 it("keeps the last full window in the tray when enabled (#5656)", async () => {
   const full = windowFixture(1);
   const pet = windowFixture(2);
