@@ -1,5 +1,6 @@
 """The README links the published site and describes the default DGX Spark launch."""
 
+import json
 import re
 from pathlib import Path
 
@@ -52,3 +53,13 @@ def test_dgx_spark_conversations_match_the_default_launch(monkeypatch: pytest.Mo
     )
     assert f"**{default} conversations at once by default**" in bullet
     assert "DREAMFERENCE_RAGON_PAGING=1" in bullet and f"{paged} paged conversations" in bullet
+
+    fit = json.loads((ROOT / "release" / "fit-table.json").read_text(encoding="utf-8"))
+    (cell,) = [
+        row["conversations"]
+        for row in fit["rows"]
+        if (row.get("conversations") or {})
+        .get("source", "")
+        .endswith("nvidia-gb10-conversations.md")
+    ]
+    assert (cell["default_without_paging"], cell["value"]) == (default, paged)
