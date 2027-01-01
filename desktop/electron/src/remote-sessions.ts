@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import WebSocket from "ws";
 import { pinnedHttps } from "./admin-forward";
-import { replaceFileSync } from "./durable";
+import { replaceFileSync, syncAboveSync } from "./durable";
 import { primarySocket } from "./primary-trust";
 import { authorityAt, storedSignIn, tokenClaims } from "./stored-sign-in";
 import type { Requester } from "../../shared/login";
@@ -247,6 +247,7 @@ export class RemoteSessions {
         const stored = readPairings(pairings);
         const paired = this.paired(stored, auth.scope);
         try {
+          syncAboveSync(home);
           replaceFileSync(pairings, JSON.stringify({
             ...stored, [auth.scope]: { ...paired, [result.server_id]: result.client_token },
           }), { mode: 0o600 });

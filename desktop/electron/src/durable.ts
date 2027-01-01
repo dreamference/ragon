@@ -4,6 +4,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 /** A staging file's name says which process writes it. */
@@ -33,58 +34,107 @@ export function abandoned(file: string): boolean {
 const folderAccess = () => process.platform === "win32" ? "r+" : "r";
 
 /**
- * Some file systems cannot sync a folder, or refuse to open it: the file itself is saved then, and
- * that is all there is to have. A disk that fails is an error, as the new name may be lost.
+ * How a file system says that it cannot sync a folder (EISDIR is Windows' "invalid function"): the file
+ * itself is saved then, and that is all there is to have. Any other failure, also to open the folder, is
+ * an error, as the new name may be lost.
  */
-function unlessDiskFails(error: unknown): void {
-  if (["EIO", "ENOSPC", "EDQUOT"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+const CANNOT_SYNC_FOLDERS = ["EINVAL", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EISDIR"];
+
+function unlessUnsupported(error: unknown): void {
+  if (!CANNOT_SYNC_FOLDERS.includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
 }
 
 /** Puts the names in `folder` on the disk. */
 export function syncFolderSync(folder: string): void {
+  const descriptor = fs.openSync(folder, folderAccess());
   try {
-    const descriptor = fs.openSync(folder, folderAccess());
-    try {
-      fs.fsyncSync(descriptor);
-    } finally {
-      fs.closeSync(descriptor);
-    }
+    fs.fsyncSync(descriptor);
   } catch (error) {
-    unlessDiskFails(error);
+    unlessUnsupported(error);
+  } finally {
+    fs.closeSync(descriptor);
   }
 }
 
 export async function syncFolder(folder: string): Promise<void> {
+  const handle = await fs.promises.open(folder, folderAccess());
   try {
-    const handle = await fs.promises.open(folder, folderAccess());
-    try {
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
+    await handle.sync();
   } catch (error) {
-    unlessDiskFails(error);
+    unlessUnsupported(error);
+  } finally {
+    await handle.close();
   }
 }
 
-/** The folders that hold a new name once `mkdir` made `first` and everything below it down to `folder`. */
-function above(folder: string, first: string | undefined): string[] {
+const refused = (error: unknown) => ["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "");
+
+/** The folders above `folder`, the nearest first: up to the user's home, which was there before any app, or to the top. */
+function above(folder: string, home: string | null): { inHome: boolean; holders: string[] } {
+  const way = home === null ? ".." : path.relative(home, folder);
+  const inHome = way !== ".." && !way.startsWith(`..${path.sep}`) && !path.isAbsolute(way);
   const holders: string[] = [];
-  if (first === undefined) return holders;
-  for (let at = path.resolve(folder); at !== path.dirname(at); at = path.dirname(at)) {
-    holders.push(path.dirname(at));
-    if (path.toNamespacedPath(at) === path.toNamespacedPath(first)) break;
+  for (let at = folder; at !== path.dirname(at) && !(inHome && path.relative(home!, at) === ""); at = path.dirname(at)) holders.push(path.dirname(at));
+  return { inHome, holders };
+}
+
+/**
+ * Puts the names that lead to `folder` on the disk, whoever made them: another app, or an earlier run
+ * that was killed or failed before it could, leaves no sign of it. Ends below a folder this user may
+ * not write to, as no app of the user's made a name there. Windows tells that only when the folder is opened.
+ */
+export function syncAboveSync(folder: string): void {
+  let home: string | null = null;
+  try {
+    home = fs.realpathSync(os.homedir());
+  } catch {
+    // Without a home the way goes to the top.
   }
-  return holders;
+  const { inHome, holders } = above(fs.realpathSync(folder), home);
+  for (const holder of holders) {
+    try {
+      fs.accessSync(holder, fs.constants.W_OK);
+    } catch (error) {
+      if (refused(error)) return;
+      throw error;
+    }
+    try {
+      syncFolderSync(holder);
+    } catch (error) {
+      if (process.platform === "win32" && !inHome && refused(error)) return;
+      throw error;
+    }
+  }
+}
+
+export async function syncAbove(folder: string): Promise<void> {
+  const home = await fs.promises.realpath(os.homedir()).catch(() => null);
+  const { inHome, holders } = above(await fs.promises.realpath(folder), home);
+  for (const holder of holders) {
+    try {
+      await fs.promises.access(holder, fs.constants.W_OK);
+    } catch (error) {
+      if (refused(error)) return;
+      throw error;
+    }
+    try {
+      await syncFolder(holder);
+    } catch (error) {
+      if (process.platform === "win32" && !inHome && refused(error)) return;
+      throw error;
+    }
+  }
 }
 
 /** Makes `folder` and those above it that are missing, and puts their names on the disk. */
 export function makeFolderSync(folder: string, mode?: number): void {
-  for (const holder of above(folder, fs.mkdirSync(folder, { recursive: true, mode }))) syncFolderSync(holder);
+  fs.mkdirSync(folder, { recursive: true, mode });
+  syncAboveSync(folder);
 }
 
 export async function makeFolder(folder: string): Promise<void> {
-  for (const holder of above(folder, await fs.promises.mkdir(folder, { recursive: true }))) await syncFolder(holder);
+  await fs.promises.mkdir(folder, { recursive: true });
+  await syncAbove(folder);
 }
 
 /** The file that writing to `file` in place writes: where its links lead, also when nothing is there yet. */

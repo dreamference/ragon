@@ -8,7 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { publish, syncFolderSync } from "./durable";
+import { publish, syncAbove, syncFolderSync } from "./durable";
 
 /** The files shown, in order, with what each is for. */
 export const MEMORY_FILES = [
@@ -58,6 +58,7 @@ export async function writeMemoryFile(codexHome: string, name: unknown, text: un
   const full = path.join(root, name);
   const stat = await fs.promises.lstat(full).catch(() => null);
   if (!stat || !stat.isFile()) throw new Error("that memory file is not there any more");
+  await syncAbove(root);
   const temp = `${full}.ragon-${randomUUID()}.tmp`;
   const handle = await fs.promises.open(temp, "wx", 0o600);
   let published = false;

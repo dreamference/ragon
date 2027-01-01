@@ -11,7 +11,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import { validThreadId } from "./ask";
-import { abandoned, makeFolderSync, replaceFileSync } from "./durable";
+import { abandoned, makeFolderSync, replaceFileSync, syncAboveSync } from "./durable";
 
 /** The folder of the copies, under `$CODEX_HOME`. */
 export const HISTORY_DIR = "ask-history";
@@ -108,6 +108,7 @@ export function writeRecall(home: string, thread: unknown, updatedAt: unknown, m
   if (typeof thread !== "string" || !validThreadId(thread)) throw new Error("not a thread id");
   if (typeof markdown !== "string") throw new Error("the copy is text");
   const text = Buffer.byteLength(markdown) > MAX_BYTES ? `${new StringDecoder("utf8").write(Buffer.from(markdown).subarray(0, MAX_BYTES))}\n\n(The rest of this question is not kept.)\n` : markdown;
+  syncAboveSync(historyDir(home));
   replaceFileSync(path.join(historyDir(home), `${thread}.md`), text, { mode: 0o600, through: true });
   writeIndex(home, { ...recallIndex(home), [thread]: typeof updatedAt === "number" && Number.isFinite(updatedAt) ? updatedAt : 0 });
 }
