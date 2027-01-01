@@ -18,7 +18,7 @@ trap 'exit 1' INT TERM HUP
 
 work=$(mktemp -d) || exit 1
 # Compile the production modules with the standalone supervisor without building Codex.
-mkdir -p "$work/proof/src" || exit 1
+mkdir -p "$work/proof/src" "$work/proof/tests" || exit 1
 (cd "$repo" && tar --exclude=target -cf - ragon-rs) | tar -xf - -C "$work" || exit 1
 rm "$work/ragon-rs/Cargo.toml" || exit 1
 cat > "$work/proof/Cargo.toml" <<'TOML'
@@ -41,10 +41,27 @@ cat > "$work/proof/src/lib.rs" <<'RS'
 pub mod mac_engine;
 #[path = "../../ragon-rs/src/metal_recipe.rs"]
 pub mod metal_recipe;
+#[cfg(not(test))]
 #[path = "../../ragon-rs/src/vision.rs"]
 pub mod vision;
 RS
+# Link the production catalog as a library and test the Mac payload on its own.
+cat > "$work/proof/tests/catalog.rs" <<'RS'
+use mac_picture_input_proof::vision::{image_input_from_info, input_modalities};
+use serde_json::json;
+
+#[test]
+fn metal_advertises_pictures_only_when_the_engine_reports_support() {
+    for (info, expected) in [
+        (json!({"backend": "metal"}), json!(["text"])),
+        (json!({"backend": "metal", "has_image_understanding": false}), json!(["text"])),
+        (json!({"backend": "metal", "has_image_understanding": true}), json!(["text", "image"])),
+    ] {
+        assert_eq!(input_modalities(image_input_from_info(&info)), Some(expected));
+    }
+}
+RS
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$work/target"}
-cargo test -j "${CARGO_BUILD_JOBS:-6}" --manifest-path "$work/proof/Cargo.toml" --lib || exit 1
+cargo test -j "${CARGO_BUILD_JOBS:-6}" --manifest-path "$work/proof/Cargo.toml" --lib --test catalog || exit 1
 cargo test -j "${CARGO_BUILD_JOBS:-6}" --manifest-path "$work/ragon-rs/supervisor/Cargo.toml" --lib mac_pictures || exit 1
 result=PASS
