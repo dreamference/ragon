@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 use crate::collections::{secret_paths, Collection};
 use crate::config::{self, Settings};
 use crate::embed::Embed;
-use crate::index::{self, Background, Env, FileIndexed, Outcome};
+use crate::index::{self, Background, Env, FileIndexed};
 use crate::search::{Filters, Searcher};
 use crate::store;
 
@@ -549,7 +549,7 @@ impl PdfSearch {
         let _ = std::fs::remove_dir_all(&work);
         store::create_private_dir(&work)?;
         let copy = work.join("source.pdf");
-        // A URL is remembered once its index exists, so a failed one is downloaded again.
+        // Remember a URL once its indexed text is available.
         let mut remember: Option<String> = None;
         let result = (|| -> Result<String> {
             let (name, label) = match &source {
@@ -579,7 +579,7 @@ impl PdfSearch {
                 let mut env_settings = settings.clone();
                 env_settings.extract_timeout_s = settings.pdf_timeout_s;
                 let env = env_for(&env_settings)?;
-                if !copy.is_file() && !index_ready(&name) {
+                if !copy.is_file() && !index_ready(&name)? {
                     // A remembered URL whose entry lost its text: fetch again next time.
                     self.urls.retain(|_, (n, _)| *n != name);
                     bail!("{REMOVED}");
@@ -602,11 +602,9 @@ impl PdfSearch {
                         self.running.push((name.clone(), background))
                     }
                     FileIndexed::Ready(None) => {}
-                    FileIndexed::Stopped(Outcome::Failed(why)) => {
-                        if !copy.is_file() {
-                            self.urls.retain(|_, (n, _)| *n != name);
-                        }
-                        bail!("failed: {why}")
+                    FileIndexed::MissingText => {
+                        self.urls.retain(|_, (n, _)| *n != name);
+                        bail!("failed: {REMOVED}");
                     }
                     FileIndexed::Stopped(other) => bail!("{}", other.status()),
                 }
@@ -634,24 +632,25 @@ pub(crate) const REMOVED: &str =
     "this PDF's index was removed from the cache: ask again to download it once more";
 
 /// Whether an entry's text is in its database.
-fn index_ready(name: &str) -> bool {
+fn index_ready(name: &str) -> Result<bool> {
     text_in(&config::db_path(name))
 }
 
-fn text_in(db: &Path) -> bool {
-    match store::open_ro(db) {
+fn text_in(db: &Path) -> Result<bool> {
+    let conn = match store::open_ro(db) {
         // `index_file` rolls it back under the entry's lock, or says that it is busy.
-        Err(e) => e.is::<store::Interrupted>() || e.is::<store::Busy>(),
-        Ok(conn) => conn.is_some_and(|conn| {
-            conn.query_row(
-                "SELECT count(*) FROM documents WHERE status = 'ok'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-                > 0
-        }),
-    }
+        Err(e) if e.is::<store::Interrupted>() || e.is::<store::Busy>() => return Ok(true),
+        other => other?,
+    };
+    let Some(conn) = conn else {
+        return Ok(false);
+    };
+    let count = conn.query_row(
+        "SELECT count(*) FROM documents WHERE status = 'ok'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )?;
+    Ok(count > 0)
 }
 
 /// The answer: a header on the document, the passages as `docs_search` renders them, and how to
@@ -972,7 +971,10 @@ mod recovery_tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("docs/c.db");
         store::tests::interrupted_index(&db);
-        assert!(text_in(&db), "index_file has to see it to recover it");
+        assert!(
+            text_in(&db).unwrap(),
+            "index_file has to see it to recover it"
+        );
     }
 
     #[test]
@@ -980,6 +982,9 @@ mod recovery_tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("docs/c.db");
         let _writer = store::tests::busy_index(&db);
-        assert!(text_in(&db), "index_file has to see it to say it is busy");
+        assert!(
+            text_in(&db).unwrap(),
+            "index_file has to see it to say it is busy"
+        );
     }
 }

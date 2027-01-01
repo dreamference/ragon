@@ -1634,7 +1634,10 @@ fn a_remembered_pdf_reports_lookup_errors_without_refetching() {
     let fetch = fake_fetch(&home);
     let _own = OwnEnv::set(&[
         ("HOME", home.as_os_str()),
-        ("DREAMFERENCE_CONFIG_PATH", home.join("no-config").as_os_str()),
+        (
+            "DREAMFERENCE_CONFIG_PATH",
+            home.join("no-config").as_os_str(),
+        ),
         ("XDG_RUNTIME_DIR", home.join("run").as_os_str()),
         ("DREAMFERENCE_RAGON_AIRGAPPED", "off".as_ref()),
         ("RAGON_FETCH_BIN", fetch.as_os_str()),
@@ -1667,8 +1670,20 @@ fn a_remembered_pdf_reports_lookup_errors_without_refetching() {
     let args = serde_json::json!({ "source": url, "query": "paper" });
     let settings = Settings::default();
     let mut pdf = pdf_search::PdfSearch::default();
-    let mut ask = || pdf.call(&args, &home, std::process::id(), &[], &settings, &env_for, None);
-    assert!(ask().unwrap().starts_with("PDF: https://example.org/paper.pdf"));
+    let mut ask = || {
+        pdf.call(
+            &args,
+            &home,
+            std::process::id(),
+            &[],
+            &settings,
+            &env_for,
+            None,
+        )
+    };
+    assert!(ask()
+        .unwrap()
+        .starts_with("PDF: https://example.org/paper.pdf"));
     std::fs::remove_file(source).unwrap();
 
     let conn = store::open_rw(&db).unwrap();
@@ -4838,12 +4853,7 @@ fn an_interrupted_entry_without_text_or_copy_asks_for_the_pdf_again() {
         Duration::ZERO,
     )
     .unwrap();
-    match indexed {
-        index::FileIndexed::Stopped(Outcome::Failed(why)) => {
-            assert!(why.contains("ask again"), "{why}")
-        }
-        _ => panic!("not stopped with the reason"),
-    }
+    assert!(matches!(indexed, index::FileIndexed::MissingText));
 }
 
 /// A long-lived searcher sees a journal that changed neither the size nor the time of the file.
@@ -4989,7 +4999,10 @@ fn a_failed_embed_worker_preserves_the_remembered_pdf() {
     let fetch = fake_fetch(&home);
     let _own = OwnEnv::set(&[
         ("HOME", home.as_os_str()),
-        ("DREAMFERENCE_CONFIG_PATH", home.join("no-config").as_os_str()),
+        (
+            "DREAMFERENCE_CONFIG_PATH",
+            home.join("no-config").as_os_str(),
+        ),
         ("XDG_RUNTIME_DIR", home.join("run").as_os_str()),
         ("DREAMFERENCE_RAGON_AIRGAPPED", "off".as_ref()),
         ("RAGON_FETCH_BIN", fetch.as_os_str()),
@@ -4997,7 +5010,8 @@ fn a_failed_embed_worker_preserves_the_remembered_pdf() {
     let url = "https://example.org/paper.pdf";
     let source = home.join("web/paper.pdf");
     std::fs::write(&source, pdf(&["A cached paper."])).unwrap();
-    let sha = ragon_docs::pdf_search::copy_checked(&source, &home.join("copy.pdf"), 1 << 20).unwrap();
+    let sha =
+        ragon_docs::pdf_search::copy_checked(&source, &home.join("copy.pdf"), 1 << 20).unwrap();
     let db = ragon_docs::config::db_path(&ragon_docs::pdf_search::entry_name(&sha));
     let conn = ragon_docs::store::open_rw(&db).unwrap();
     conn.execute(
@@ -5030,7 +5044,17 @@ fn a_failed_embed_worker_preserves_the_remembered_pdf() {
     let args = serde_json::json!({ "source": url, "query": "paper" });
     let settings = Settings::default();
     let mut pdf = ragon_docs::pdf_search::PdfSearch::default();
-    let mut ask = || pdf.call(&args, &home, std::process::id(), &[], &settings, &env_for, None);
+    let mut ask = || {
+        pdf.call(
+            &args,
+            &home,
+            std::process::id(),
+            &[],
+            &settings,
+            &env_for,
+            None,
+        )
+    };
     assert!(ask().unwrap().starts_with("PDF: "));
     std::fs::remove_file(source).unwrap();
 
@@ -5123,9 +5147,10 @@ fn search_releases_a_collection_before_waiting_for_the_next() {
     let writer = ragon_docs::store::open_rw(&second).unwrap();
     let mut searcher = Searcher::default();
     searcher
-        .refresh(&["first", "second"].map(|name| {
-            ragon_docs::collections::Collection::new(name, home.clone())
-        }))
+        .refresh(
+            &["first", "second"]
+                .map(|name| ragon_docs::collections::Collection::new(name, home.clone())),
+        )
         .unwrap();
     writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
     PROBE.with(|slot| slot.replace(Some(probe)));
@@ -5135,7 +5160,9 @@ fn search_releases_a_collection_before_waiting_for_the_next() {
             PROBE.with(|slot| {
                 let probe = slot.borrow_mut().take().unwrap();
                 EXCLUSIVE.with(|status| {
-                    status.set(Some(probe.execute_batch("BEGIN EXCLUSIVE; ROLLBACK;").is_ok()));
+                    status.set(Some(
+                        probe.execute_batch("BEGIN EXCLUSIVE; ROLLBACK;").is_ok(),
+                    ));
                 });
             });
             false

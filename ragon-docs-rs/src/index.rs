@@ -1537,6 +1537,8 @@ pub enum FileIndexed {
     /// The text is in the database; the embedding is complete, or still running in the
     /// background worker returned.
     Ready(Option<Background>),
+    /// The entry has no searchable text and there is no source copy to rebuild it from.
+    MissingText,
     /// Nothing usable: deferred or failed, and why.
     Stopped(Outcome),
 }
@@ -1552,8 +1554,10 @@ fn single_document(db: &Path) -> Result<Option<(i64, String, i64)>> {
         [],
         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
     );
-    let Ok((id, status)) = row else {
-        return Ok(None);
+    let (id, status) = match row {
+        Ok(row) => row,
+        Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+        Err(error) => return Err(error.into()),
     };
     let missing: i64 = conn.query_row(
         "SELECT count(*) FROM chunks WHERE vector IS NULL",
@@ -1632,9 +1636,7 @@ pub fn index_file(
     let text_ready = matches!(&existing, Some((_, status, _)) if status == "ok");
     if !text_ready && !file.is_file() {
         // A remembered entry that lost its text, and no copy to read it from.
-        return Ok(FileIndexed::Stopped(Outcome::Failed(
-            crate::pdf_search::REMOVED.into(),
-        )));
+        return Ok(FileIndexed::MissingText);
     }
     let scratch = dir.join(format!("run-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -2108,7 +2110,10 @@ mod tests {
         conn.execute_batch("ALTER TABLE documents RENAME TO saved_documents;")
             .unwrap();
         drop(conn);
-        assert!(single_document(&db).unwrap_err().to_string().contains("no such table"));
+        assert!(single_document(&db)
+            .unwrap_err()
+            .to_string()
+            .contains("no such table"));
     }
 
     const LOCK_LINE: &str = "1: FLOCK  ADVISORY  WRITE 1234 fd:01:5678 0 EOF\n";

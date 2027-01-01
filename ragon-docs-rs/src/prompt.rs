@@ -15,17 +15,22 @@ const LIST_CHARS: usize = 100;
 /// One collection's line item: `documents (412 files)`, or `(being indexed)` before its first run.
 fn item(collection: &Collection) -> String {
     let path = crate::config::db_path(&collection.name);
-    let count = store::open_ro(&path).ok().flatten().and_then(|conn| {
-        conn.query_row(
-            "SELECT count(*) FROM documents WHERE status = 'ok'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .ok()
+    let count = store::open_ro(&path).and_then(|conn| {
+        conn.map(|conn| {
+            conn.query_row(
+                "SELECT count(*) FROM documents WHERE status = 'ok'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .transpose()
+        .map_err(Into::into)
     });
+    let name = &collection.name;
     match count {
-        Some(n) if n > 0 => format!("{} ({n} files)", collection.name),
-        Some(_) | None => format!("{} (being indexed)", collection.name),
+        Ok(Some(n)) if n > 0 => format!("{name} ({n} files)"),
+        Ok(_) => format!("{name} (being indexed)"),
+        Err(_) => format!("{name} (index unreadable)"),
     }
 }
 

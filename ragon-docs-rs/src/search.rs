@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use anyhow::Result;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::collections::Collection;
@@ -269,65 +269,13 @@ impl Searcher {
                 .filter(|(name, _)| filters.collection.as_ref().is_none_or(|c| c == name))
                 .map(|(_, why)| why.clone()),
         );
-        let mut chosen: Vec<usize> = (0..self.opened.len())
-            .filter(|i| {
-                filters
-                    .collection
-                    .as_ref()
-                    .is_none_or(|c| *c == self.opened[*i].collection.name)
-            })
-            .collect();
-        // Held from here to the last query. A collection that cannot be read now (a journal left
-        // since it was opened changes nothing in the stamp) does not stop the others.
-        chosen.retain(|i| {
-            let opened = &self.opened[*i];
-            let path = crate::config::db_path(&opened.collection.name);
-            match store::begin_read(&opened.conn, &path) {
-                Ok(_) => true,
-                Err(e) => {
-                    answer.notes.push(format!("{e:#}"));
-                    false
-                }
-            }
+        let chosen = self.opened.iter_mut().enumerate().filter(|(_, opened)| {
+            filters
+                .collection
+                .as_ref()
+                .is_none_or(|c| *c == opened.collection.name)
         });
-        let result = self.search_held(&chosen, query, k, filters, embedder, bm25_weight, answer);
-        for opened in &self.opened {
-            store::end_read(&opened.conn);
-        }
-        result
-    }
-
-    /// [`Searcher::search`] in the collections `chosen`, which are held for reading.
-    #[allow(clippy::too_many_arguments)]
-    fn search_held(
-        &mut self,
-        chosen: &[usize],
-        query: &str,
-        k: usize,
-        filters: &Filters,
-        embedder: Option<&dyn Embed>,
-        bm25_weight: f64,
-        mut answer: Answer,
-    ) -> Result<Answer> {
         let (words, runs) = query_terms(query);
-        if chosen.is_empty() {
-            if answer.notes.is_empty() {
-                answer.notes.push(match &filters.collection {
-                    Some(name) => format!("no indexed collection named `{name}`"),
-                    None => "no collection has been indexed yet".to_string(),
-                });
-            }
-            return Ok(answer);
-        }
-        let allowed: HashMap<usize, Option<HashSet<i64>>> = chosen
-            .iter()
-            .map(|i| Ok((*i, allowed_docs(&self.opened[*i].conn, filters)?)))
-            .collect::<Result<_>>()?;
-        let keep = |i: usize, doc: i64| allowed[&i].as_ref().is_none_or(|set| set.contains(&doc));
-
-        // Keyword lists, merged across collections by BM25 score (lower is better in SQLite).
-        let mut lexical: Vec<(Key, f64)> = Vec::new();
-        let mut trigram: Vec<(Key, f64)> = Vec::new();
         let words_query = words
             .iter()
             .map(|w| format!("\"{w}\""))
@@ -338,26 +286,97 @@ impl Searcher {
             .map(|g| format!("\"{}\"", g.replace('"', "\"\"")))
             .collect::<Vec<_>>()
             .join(" OR ");
-        for &i in chosen {
-            let conn = &self.opened[i].conn;
-            let eligible = allowed[&i]
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?;
-            if !words_query.is_empty() {
-                lexical.extend(
-                    bm25(conn, "chunks_fts", &words_query, eligible.as_deref())?
-                        .into_iter()
-                        .map(|(id, score)| ((i, id), score)),
-                );
+        let mut chosen = chosen.peekable();
+        // Keep the model call outside every database transaction.
+        let query_vector = if chosen.peek().is_some() {
+            embedder
+                .map(|e| e.embed(&format!("{QUERY_PREFIX}{query}")))
+                .transpose()?
+        } else {
+            None
+        };
+        let mut searched = false;
+        let mut lexical = Vec::new();
+        let mut trigram = Vec::new();
+        let mut dense = Vec::new();
+        let mut rows = HashMap::new();
+        let mut missing = 0i64;
+        for (i, opened) in chosen {
+            let path = crate::config::db_path(&opened.collection.name);
+            if let Err(e) = store::begin_read(&opened.conn, &path) {
+                answer.notes.push(format!("{e:#}"));
+                continue;
             }
-            if !grams_query.is_empty() {
-                trigram.extend(
-                    bm25(conn, "chunks_cjk", &grams_query, eligible.as_deref())?
+
+            // Rank and read candidates from the same snapshot. Nothing from this collection
+            // stays locked while another collection is opened or while their ranks are fused.
+            let result = (|| -> Result<()> {
+                let conn = &opened.conn;
+                let allowed = allowed_docs(conn, filters)?;
+                let keep = |doc| allowed.as_ref().is_none_or(|set| set.contains(&doc));
+                let eligible = allowed.as_ref().map(serde_json::to_string).transpose()?;
+                let keywords = |table, query: &str| -> Result<Vec<_>> {
+                    if query.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    Ok(bm25(conn, table, query, eligible.as_deref())?
                         .into_iter()
-                        .map(|(id, score)| ((i, id), score)),
-                );
+                        .map(|(id, score)| ((i, id), score))
+                        .collect())
+                };
+                let words = keywords("chunks_fts", &words_query)?;
+                let grams = keywords("chunks_cjk", &grams_query)?;
+                let mut vectors = Vec::new();
+                if let Some(q) = &query_vector {
+                    if opened.vectors.is_none() {
+                        opened.vectors = Some(load_vectors(conn, q.len())?);
+                    }
+                    let docs = chunk_docs_if(conn, allowed.is_some())?;
+                    for (id, v) in opened.vectors.as_ref().unwrap() {
+                        if docs.get(id).is_some_and(|doc| !keep(*doc)) {
+                            continue;
+                        }
+                        let score: f32 = v.iter().zip(q).map(|(a, b)| a * b).sum();
+                        vectors.push(((i, *id), score));
+                    }
+                    vectors
+                        .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                    vectors.truncate(DEPTH);
+                    missing += conn.query_row(
+                        "SELECT count(*) FROM chunks WHERE vector IS NULL",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )?;
+                }
+                let ids: HashSet<_> = words
+                    .iter()
+                    .chain(&grams)
+                    .map(|&((_, id), _)| id)
+                    .chain(vectors.iter().map(|&((_, id), _)| id))
+                    .collect();
+                for id in ids {
+                    if let Some(row) = candidate(conn, id)? {
+                        rows.insert((i, id), row);
+                    }
+                }
+                lexical.extend(words);
+                trigram.extend(grams);
+                dense.extend(vectors);
+                Ok(())
+            })();
+            store::end_read(&opened.conn);
+            result?;
+            searched = true;
+        }
+
+        if !searched {
+            if answer.notes.is_empty() {
+                answer.notes.push(match &filters.collection {
+                    Some(name) => format!("no indexed collection named `{name}`"),
+                    None => "no collection has been indexed yet".to_string(),
+                });
             }
+            return Ok(answer);
         }
         lexical.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
         trigram.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -372,58 +391,48 @@ impl Searcher {
                 .collect(),
         };
 
-        // Dense list, merged across collections by cosine.
-        let mut dense: Vec<(Key, f32)> = Vec::new();
-        match embedder {
-            Some(embedder) => {
-                let q = embedder.embed(&format!("{QUERY_PREFIX}{query}"))?;
-                let mut missing = 0i64;
-                for &i in chosen {
-                    let opened = &mut self.opened[i];
-                    if opened.vectors.is_none() {
-                        opened.vectors = Some(load_vectors(&opened.conn, q.len())?);
-                    }
-                    let docs = chunk_docs_if(&opened.conn, allowed[&i].is_some())?;
-                    for (id, v) in opened.vectors.as_ref().unwrap() {
-                        if let Some(doc) = docs.get(id) {
-                            if !keep(i, *doc) {
-                                continue;
-                            }
-                        }
-                        let score: f32 = v.iter().zip(&q).map(|(a, b)| a * b).sum();
-                        dense.push(((i, *id), score));
-                    }
-                    missing += opened.conn.query_row("SELECT count(*) FROM chunks WHERE vector IS NULL", [], |r| r.get::<_, i64>(0))?;
-                }
-                if missing > 0 {
-                    answer.notes.push(format!("{missing} chunks are not embedded yet: they are found by keyword only"));
-                }
-            }
-            None => answer.notes.push("search by meaning is unavailable (the embedding model is not installed); keyword search only".to_string()),
+        if query_vector.is_none() {
+            answer.notes.push("search by meaning is unavailable (the embedding model is not installed); keyword search only".to_string());
+        } else if missing > 0 {
+            answer.notes.push(format!(
+                "{missing} chunks are not embedded yet: they are found by keyword only"
+            ));
         }
         dense.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         let dense: Vec<Key> = dense.into_iter().take(DEPTH).map(|(k, _)| k).collect();
 
         let fused = rrf(&[(&dense[..], 1.0), (&keyword[..], bm25_weight)], DEPTH);
-        answer.hits = self.hits(&fused, k, &words)?;
+        answer.hits = self.hits(&fused, k, &words, rows);
         Ok(answer)
     }
 
     /// Turns fused keys into results, adjacent chunks of one document merged.
-    fn hits(&self, fused: &[(Key, f64)], k: usize, words: &[String]) -> Result<Vec<Hit>> {
+    fn hits(
+        &self,
+        fused: &[(Key, f64)],
+        k: usize,
+        words: &[String],
+        mut rows: HashMap<Key, Candidate>,
+    ) -> Vec<Hit> {
         let mut out: Vec<(Hit, i64, i64, usize)> = Vec::new(); // hit, doc, ord range end, collection
-        for ((i, id), score) in fused {
+        for &((i, id), score) in fused {
             // Merging looks only at what ranks before the k-th result.
             if out.len() >= k {
                 break;
             }
-            let opened = &self.opened[*i];
-            let row = opened.conn.query_row(
-                "SELECT c.doc_id, c.ord, c.loc, c.page_first, c.line_first, c.line_last, c.text, d.path, c.heading FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE c.id = ? AND d.status IN ('ok', 'refreshing')",
-                [id],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<u32>>(3)?, r.get::<_, Option<u32>>(4)?, r.get::<_, Option<u32>>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?)),
-            );
-            let Ok((doc, ord, loc, page, line_first, line_last, text, rel, heading)) = row else {
+            let opened = &self.opened[i];
+            let Some(Candidate {
+                doc,
+                ord,
+                loc,
+                page,
+                line_first,
+                line_last,
+                text,
+                rel,
+                heading,
+            }) = rows.remove(&(i, id))
+            else {
                 continue;
             };
             // Adjacent to a result already taken: joined to it.
@@ -431,7 +440,7 @@ impl Searcher {
             if let Some(entry) = out.iter_mut().find(|(h, d, last, c)| {
                 merge
                     && h.chunk_ids.len() < MERGE_MAX
-                    && *c == *i
+                    && *c == i
                     && *d == doc
                     && (ord == *last + 1 || ord + 1 == first_ord(h, *last))
                     && crate::chunk::same_message(&h.loc, &loc)
@@ -448,7 +457,7 @@ impl Searcher {
                     hit.line_first = line_first.or(hit.line_first);
                     hit.page = page.or(hit.page);
                 }
-                hit.chunk_ids.push(*id);
+                hit.chunk_ids.push(id);
                 continue;
             }
             if out.len() >= k {
@@ -465,15 +474,49 @@ impl Searcher {
                 page,
                 line_first,
                 line_last,
-                score: *score,
+                score,
                 snippet: snippet(&text, words),
                 text,
-                chunk_ids: vec![*id],
+                chunk_ids: vec![id],
             };
-            out.push((hit, doc, ord, *i));
+            out.push((hit, doc, ord, i));
         }
-        Ok(out.into_iter().map(|(h, ..)| h).collect())
+        out.into_iter().map(|(h, ..)| h).collect()
     }
+}
+
+struct Candidate {
+    doc: i64,
+    ord: i64,
+    loc: String,
+    page: Option<u32>,
+    line_first: Option<u32>,
+    line_last: Option<u32>,
+    text: String,
+    rel: String,
+    heading: String,
+}
+
+fn candidate(conn: &Connection, id: i64) -> Result<Option<Candidate>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT c.doc_id, c.ord, c.loc, c.page_first, c.line_first, c.line_last, c.text, d.path, c.heading
+         FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE c.id = ?",
+    )?;
+    Ok(stmt
+        .query_row([id], |r| {
+            Ok(Candidate {
+                doc: r.get(0)?,
+                ord: r.get(1)?,
+                loc: r.get(2)?,
+                page: r.get(3)?,
+                line_first: r.get(4)?,
+                line_last: r.get(5)?,
+                text: r.get(6)?,
+                rel: r.get(7)?,
+                heading: r.get(8)?,
+            })
+        })
+        .optional()?)
 }
 
 /// The ord of a hit's first chunk, given its last and how many chunks it holds.

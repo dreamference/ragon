@@ -27,4 +27,10 @@ prove --lib locate::tests::a_writer_that_dies_after_the_look_does_not_hide_the_f
 prove --lib store::tests::a_database_that_stays_locked_is_reported_as_busy
 prove --lib pdf_search::recovery_tests::a_busy_entry_is_not_taken_for_one_removed_from_the_cache
 prove --test index a_collection_interrupted_after_the_look_is_named_and_the_others_are_searched
+prove --lib index::tests::a_failed_one_document_lookup_is_not_a_missing_document
+prove --test index a_remembered_pdf_reports_lookup_errors_without_refetching
+prove --test index a_failed_embed_worker_preserves_the_remembered_pdf
+prove --test index the_prompt_distinguishes_an_unreadable_index_from_a_pending_index
+prove --test index search_embeds_before_locking_a_collection
+prove --test index search_releases_a_collection_before_waiting_for_the_next
 finish_run
