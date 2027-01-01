@@ -119,6 +119,7 @@ port=22
 [[ "$1" == -P ]] && { port=$2; shift 2; }
 [[ $port == "${SSHD_PORT:-22}" ]] || { echo "connect to host second.local port $port: refused" >&2; exit 1; }
 [[ "$1" == -rp && "$2" == worker@second.local:* ]] || exit 2
+[[ "${FAILS:-}" != copy ]] || { echo "lost connection" >&2; exit 1; }
 cp -rp "$FLEET"/second/${2#worker@second.local:} "$3"
 """
 # The only thing asked of the other machine is that it goes off.
@@ -126,8 +127,14 @@ SSH = """#!/bin/bash
 port=22
 [[ "$1" == -p ]] && { port=$2; shift 2; }
 [[ $port == "${SSHD_PORT:-22}" ]] || { echo "connect to host second.local port $port: refused" >&2; exit 255; }
+[[ "${FAILS:-}" != shutdown ]] || { echo "sudo: a password is required" >&2; exit 1; }
 [[ "$*" == "-t worker@second.local sudo shutdown -h now" ]] && touch "$FLEET/second-is-off"
 """
+# Says that the last command was reached; the test then runs the real one.
+RAGON_ADMIN = """#!/bin/bash
+[[ "$*" == "forge promote" ]] && touch "$FLEET/promote-was-run"
+"""
+NO_WAIT = "#!/bin/bash\n"
 
 
 @pytest.fixture
@@ -161,7 +168,8 @@ def moved(three, monkeypatch):
     )
     three.at("first")
     ForgeSettings.update_state(role="mirror", record_node=three.ids["second"], record_name="second")
-    for name, script in (("scp", SCP), ("ssh", SSH)):
+    stand_ins = {"scp": SCP, "ssh": SSH, "ragon-admin": RAGON_ADMIN, "sleep": NO_WAIT}
+    for name, script in stand_ins.items():
         program = three.root / "programs" / name
         program.parent.mkdir(exist_ok=True)
         program.write_text(script, encoding="utf-8")
@@ -191,6 +199,13 @@ def commands_in(said):
     return [line.strip() for line in said.splitlines() if line.startswith("   ")]
 
 
+def paste(commands):
+    """Run a message's commands as a terminal does that they are pasted into."""
+    return subprocess.run(
+        ["bash", "-c", "\n".join(commands)], capture_output=True, text=True, check=False
+    )
+
+
 def test_a_forge_that_0_9_12_moved_is_handed_over_by_the_commands_every_refusal_names(
     moved, monkeypatch, capsys
 ):
@@ -217,9 +232,9 @@ def test_a_forge_that_0_9_12_moved_is_handed_over_by_the_commands_every_refusal_
     named = {where: commands_in(text) for where, text in said.items()}
     commands = named["promote on the primary"]
     assert commands and named == dict.fromkeys(said, commands)
-    for command in commands[:-1]:
-        subprocess.run(["bash", "-c", command], check=True)
-    assert (fleet.root / "second-is-off").exists()
+    ran = paste(commands)
+    assert ran.returncode == 0, ran.stderr
+    assert (fleet.root / "second-is-off").exists() and (fleet.root / "promote-was-run").exists()
     assert commands[-1] == "ragon-admin forge promote"
     capsys.readouterr()
     asked = confirm(monkeypatch)
@@ -273,7 +288,7 @@ def test_the_hand_over_restores_the_set_of_the_node_the_forge_was_moved_to(
     assert "no backup set of second" in said and len(commands_in(said)) == 3
     assert ForgeSettings.role() == "mirror", "the primary's own old set is not the moved forge"
 
-    subprocess.run(["bash", "-c", commands_in(said)[0]], check=True)
+    assert paste([commands_in(said)[0].removesuffix(" &&")]).returncode == 0
     (fleet.root / "second-is-off").unlink()
     assert ForgeMove.promote(None, yes=True) == 1, "the node the set came from still answers"
     capsys.readouterr()
@@ -294,13 +309,63 @@ def test_the_hand_over_uses_the_ssh_port_that_the_node_is_paired_on(moved, monke
     assert ForgeMove.promote(None, yes=True) == 1
     commands = commands_in(capsys.readouterr().out)
     assert len(commands) == 3
-    for command in commands[:-1]:
-        ran = subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=False)
-        assert ran.returncode == 0, f"{command}: {ran.stderr}"
+    ran = paste(commands)
+    assert ran.returncode == 0 and not ran.stderr, ran.stderr
+    assert (fleet.root / "promote-was-run").exists()
     confirm(monkeypatch)
     assert run_forge("promote") == 0, capsys.readouterr().out
     heads = ForgeBackup.repository_refs(ForgeSettings.data_dir() / "git" / "repositories")
     assert heads is not None and heads["owner/demo"]["refs/heads/main"] == sha
+
+
+@pytest.mark.parametrize("step", ["copy", "shutdown"])
+def test_the_hand_over_stops_at_the_step_that_fails(moved, monkeypatch, capsys, step):
+    """An older complete set of the same node is here, which a `promote` would restore."""
+    fleet, _ = moved
+    fleet.at("second")
+    older = ForgeBackup.latest()
+    fleet.at("first")
+    shutil.copytree(older, ForgeBackup.received_dir() / older.name)
+    assert ForgeMove.promote(None, yes=True) == 1
+    commands = commands_in(capsys.readouterr().out)
+    monkeypatch.setenv("FAILS", step)
+    paste(commands)
+    confirm(monkeypatch)
+    if (fleet.root / "promote-was-run").exists():
+        run_forge("promote")
+    assert ForgeSettings.role() == "mirror", "an older set was restored"
+    assert not (fleet.root / "second-is-off").exists(), "the node with the newest set went off"
+    assert not (fleet.root / "promote-was-run").exists()
+
+
+@pytest.mark.parametrize("command", ["promote", "on"])
+def test_a_node_that_answers_on_its_paired_ssh_port_alone_is_not_off(
+    moved, monkeypatch, capsys, command
+):
+    fleet, _ = moved
+    fleet.at("second")
+    newest = ForgeBackup.latest()
+    fleet.at("first")
+    shutil.copytree(newest, ForgeBackup.received_dir() / newest.name)
+    # The pairing remembers an address; only the one that the network says now is asked.
+    paired = [{**NodePairing.paired()[0], "address": "192.0.2.99", "ssh_port": 2222}]
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: paired))
+    asked = []
+
+    def connect(address, timeout=None, **_):
+        asked.append(address)
+        if address == ("192.0.2.8", 2222):
+            return SimpleNamespace(close=int)
+        raise TimeoutError("no route")
+
+    monkeypatch.setattr("socket.create_connection", connect)
+    if command == "promote":
+        assert ForgeMove.promote(None, yes=True) == 1
+    else:
+        assert ForgeService.on(show_password=False) == 1
+    assert "second" in (said := capsys.readouterr().out) and "still answers" in said
+    assert ForgeSettings.role() == "mirror"
+    assert {host for host, _ in asked} == {"192.0.2.8"}
 
 
 def test_the_node_the_forge_was_moved_to_says_where_another_ssh_port_is_named(moved, capsys):
