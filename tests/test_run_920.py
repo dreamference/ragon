@@ -69,7 +69,6 @@ def engine(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="reads the engine's process under /proc")
-@pytest.mark.xfail(strict=True, reason="bug #920: any NVIDIA card in the box made it linux-rtx")
 @pytest.mark.parametrize(
     ("on_amd", "on_nvidia", "code", "expected"),
     [
@@ -132,7 +131,6 @@ def run_sh(tmp_path, engine, on_amd, on_nvidia):
     not PWSH and not os.environ.get("RAGON_REQUIRE_PWSH"),
     reason="pwsh is not installed (CI sets RAGON_REQUIRE_PWSH=1)",
 )
-@pytest.mark.xfail(strict=True, reason="bug #920: Windows has no run script")
 @pytest.mark.parametrize(
     ("module", "expected"),
     [

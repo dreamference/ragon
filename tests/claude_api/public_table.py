@@ -21,6 +21,8 @@ from typing import Final
 ROOT: Final = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tests" / name) for name in ("fixtures", "claude_api")]
 
+import picture_recipe  # noqa: E402
+
 from conformance import FIXTURES, RULES, Row, Rule, load_rows, load_rules  # noqa: E402
 
 PAGE: Final = ROOT / "docs" / "reference" / "claude-api.md"
@@ -121,6 +123,7 @@ def native_proof(directory: Path = NODE_RUNS) -> dict[Key, list[str]]:
                 "the token count is the engine's (100 prompts)",
             }
             or any(checks.values())
+            or not picture_recipe.fits(platform, report.get("images"))
         ):
             raise ValueError(
                 f"{path.name}: incomplete, failed or mismatched native conformance run"

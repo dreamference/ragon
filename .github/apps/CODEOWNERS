@@ -2199,6 +2199,8 @@
 /runs/4700.sh @dreamference/release
 /runs/5136.sh @dreamference/release
 /runs/920.sh @dreamference/nodes
+/runs/920.py @dreamference/nodes
+/runs/920.ps1 @dreamference/nodes
 /tests/test_run_920.py @dreamference/nodes
 /runs/4253.sh @dreamference/nodes
 /runs/463.sh                                     @dreamference/web

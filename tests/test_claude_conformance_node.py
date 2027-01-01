@@ -15,6 +15,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tests" / name) for name in ("fixtures", "claude_api")]
+import picture_recipe  # noqa: E402
 import public_table  # noqa: E402
 from recorded_engine import chunks, completion  # noqa: E402
 from test_model_gate_claude import KEY as SUITES_KEY  # noqa: E402
@@ -29,7 +30,7 @@ from dreamference.vllm_server.model_gate_tls import CA_CERT, STAGED_DIR, ModelGa
 
 KEY = "sk-ragon-of-this-node"  # a real node does not know the suite's own
 COMMAND = ROOT / "scripts" / "claude_conformance_node.py"
-NO_IMAGES = "the model of this node takes no images, and the node refuses them as it should"
+NO_IMAGES = "no pictures by recipe, and the node refuses them as it should"
 
 
 def act(body, stops=True, count=0):
@@ -133,7 +134,8 @@ def test_a_node_that_does_what_the_table_says_passes(gate, tmp_path, monkeypatch
 def test_a_node_without_image_input_that_refuses_images_passes(gate, tmp_path):
     gate.engine.server.vision = False
     path = tmp_path / "macos.json"
-    code, said = command(gate.port, "--out", str(path), "--platform", "macos")
+    small_mac = ("--platform", "macos", "--memory-gb", "36")  # its recipe has no image input
+    code, said = command(gate.port, "--out", str(path), *small_mac)
     assert code == 0, said
     report = json.loads(path.read_text())
     assert "disagree" not in report["rows"] and report["disagreements"] == []
@@ -156,7 +158,6 @@ def test_a_platform_that_has_image_input_fails_without_it(gate, tmp_path):
     assert "does not take images" in said and " 0 disagree" not in said
 
 
-@pytest.mark.xfail(strict=True, reason="bug #920: the node's own word decided whether images count")
 def test_a_mac_whose_recipe_takes_images_fails_when_its_engine_refuses_them(gate, tmp_path):
     gate.engine.server.vision = False
     code, said = command(gate.port, "--out", str(tmp_path / "x"), "--platform", "macos")
@@ -164,7 +165,6 @@ def test_a_mac_whose_recipe_takes_images_fails_when_its_engine_refuses_them(gate
     assert "does not take images" in said and " 0 disagree" not in said
 
 
-@pytest.mark.xfail(strict=True, reason="bug #920: a run without --platform took the node's word")
 def test_a_run_that_names_no_platform_asks_for_images(gate):
     gate.engine.server.vision = False
     code, said = command(gate.port)
@@ -172,7 +172,14 @@ def test_a_run_that_names_no_platform_asks_for_images(gate):
     assert "does not take images" in said and " 0 disagree" not in said
 
 
-@pytest.mark.xfail(strict=True, reason="bug #920: the receipt did not say what the recipe asks")
+def test_the_recipe_says_which_platform_takes_images():
+    asked = {platform: picture_recipe.takes_images(platform) for platform in public_table.PLATFORMS}
+    without = {platform for platform, images in asked.items() if not images}
+    assert without == {"linux-amd", "windows-amd"}, "the HIP build has no vision tower"
+    macs = {memory: picture_recipe.takes_images("macos", memory) for memory in (16, 36, 48, 128)}
+    assert macs == {16: False, 36: False, 48: True, 128: True}
+
+
 def test_a_recipe_without_images_is_named_in_the_receipt(gate, tmp_path):
     gate.engine.server.vision = False
     path = tmp_path / "linux-amd.json"
@@ -183,7 +190,6 @@ def test_a_recipe_without_images_is_named_in_the_receipt(gate, tmp_path):
     assert images == {"recipe": False, "node": False, "memory_gb": None}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #920: missing model data was read as 'no images'")
 @pytest.mark.parametrize("data", [None, "no"], ids=["missing", "malformed"])
 def test_a_node_that_does_not_say_whether_it_takes_images_fails(gate, tmp_path, data):
     gate.engine.server.vision = data
@@ -192,14 +198,12 @@ def test_a_node_that_does_not_say_whether_it_takes_images_fails(gate, tmp_path, 
     assert "does not say whether its model takes images" in said
 
 
-@pytest.mark.xfail(strict=True, reason="bug #920: a node that does not run its recipe passed")
 def test_a_node_that_takes_images_against_its_recipe_fails(gate, tmp_path):
     code, said = command(gate.port, "--out", str(tmp_path / "x"), "--platform", "linux-amd")
     assert code == 1, said
     assert "The recipe takes no images, but the node says its model takes them." in said
 
 
-@pytest.mark.xfail(strict=True, reason="bug #920: the importer took a receipt without the check")
 @pytest.mark.parametrize(
     "images",
     [
@@ -243,13 +247,13 @@ def test_a_node_that_refuses_the_images_it_says_it_takes_fails(gate, monkeypatch
     assert "does not take images" in said and " 0 disagree" not in said
 
 
-def test_a_node_that_takes_the_images_it_says_it_does_not_take_fails(gate, monkeypatch):
+def test_a_node_that_takes_the_images_it_says_it_does_not_take_fails(gate, monkeypatch, tmp_path):
     gate.engine.server.vision = False
     shows = classmethod(lambda cls, chat: False)
     monkeypatch.setattr(model_gate_claude.ModelGateClaude, "shows_images", shows)
-    code, said = command(gate.port)
+    code, said = command(gate.port, "--out", str(tmp_path / "x"), "--platform", "linux-amd")
     assert code == 1
-    assert "though its model list says it takes no images" in said
+    assert "though its recipe takes no images" in said
 
 
 def test_a_model_that_does_not_do_as_asked_fails(gate):

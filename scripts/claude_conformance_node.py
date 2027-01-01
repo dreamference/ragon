@@ -9,7 +9,8 @@ verifies on its way back, and the token count is the engine's own. Nothing on th
 A row whose effect cannot be seen from outside, whose answer a healthy node does not give on demand
 (an engine failure, a benchmark run), or for which the node would fetch an image from the web, is
 counted as "not seen here", with its reason. It is never counted as agreeing; the stub run covers it.
-So is an image that a node refuses as CL-20 asks because its model takes none, by its own model list.
+So is an image that a node refuses as CL-20 asks, where the recipe of the platform (--platform) has no
+image input. Everywhere else, and without --platform, a node that takes no images disagrees.
 
     RAGON_API_KEY=... claude_conformance_node.py [--url URL] [--ca FILE] [--counts N] [--out FILE]
 
@@ -34,6 +35,7 @@ from urllib.parse import urlsplit
 
 TESTS: Final = Path(__file__).resolve().parents[1] / "tests"
 sys.path[:0] = [str(TESTS / "fixtures"), str(TESTS / "claude_api")]
+import picture_recipe  # noqa: E402
 import public_table  # noqa: E402
 
 import conformance  # noqa: E402
@@ -58,13 +60,12 @@ UNSEEN: Final = "not seen here"
 EFFECT: Final = "whether the engine got the field cannot be seen from outside"
 WEB: Final = "the node would fetch an image from the web for it"
 UNPROVOKED: Final = "a healthy node does not give this answer on demand"
-NO_IMAGES: Final = "the model of this node takes no images, and the node refuses them as it should"
+NO_IMAGES: Final = "no pictures by recipe, and the node refuses them as it should"
 IMAGE: Final = '"type": "image"'
 IMAGE_REFUSED: Final = re.compile(  # CL-20, as the suite puts an error no rule expects
     r"(refused without a rule|400 invalid_request_error): "
     r"The model this node serves on .+ does not take images\."
 )
-WITH_IMAGES: Final = frozenset({"dgx-spark"})  # where a node that takes none is at fault
 # What only a failing engine, a benchmark run or a long silence brings about.
 FAILURES: Final = frozenset(
     ("403", "429", "500", "503", "504", "529", "permission_error", "rate_limit_error")
@@ -96,7 +97,8 @@ class NodeConformance(conformance.Conformance):
         self.key = key
         self.context = context
         self.model = MODEL
-        self.takes_images = True
+        self.takes_images = True  # by the recipe, never by the node's own word
+        self.says_images: bool | None = None
         self.sent = 0
         self.reasons: Counter[str] = Counter()
         self.start()
@@ -114,8 +116,12 @@ class NodeConformance(conformance.Conformance):
         if status != 200 or not isinstance(listed, dict) or not listed["data"]:
             raise SetupError(f"The node lists no model (HTTP {status}).")
         self.model = str(listed["data"][0]["id"])
-        said = conformance.look(listed["data"][:1], "capabilities.image_input.supported")
-        self.takes_images = said != "no"
+        listed_as = conformance.look(listed["data"][:1], "capabilities.image_input.supported")
+        # The model list says no also for an engine that does not say, so that one is asked too.
+        _, _, info = self.send("GET", "/model_info", None, SIGNED)
+        sees = info.get("has_image_understanding") if isinstance(info, dict) else None
+        if isinstance(sees, bool) and listed_as == ("present" if sees else "no"):
+            self.says_images = sees
         status, _, answer = self.send("POST", "/v1/messages", ASK, SIGNED)
         if status in (401, 403):
             raise SetupError("The node refuses the key.")
@@ -183,13 +189,23 @@ class NodeConformance(conformance.Conformance):
                 self.reasons[NO_IMAGES] += 1
                 return UNSEEN
             if row.target == "partly" and seen != "refused":
-                return f"{seen}, though its model list says it takes no images"
+                return f"{seen}, though its recipe takes no images"
         if seen == UNSEEN:
             self.reasons[EFFECT] += 1
         elif seen == "absent" and rule.problem(row, seen) and self.unprovoked(row):
             self.reasons[UNPROVOKED] += 1
             return UNSEEN
         return seen
+
+    def images_problem(self) -> str:
+        """What is wrong with what the node says of its image input; empty when it fits the recipe."""
+        if self.says_images is None:
+            return "The node does not say whether its model takes images."
+        if self.says_images is self.takes_images:
+            return ""
+        if self.takes_images:
+            return "The recipe takes images, but the node says its model takes none."
+        return "The recipe takes no images, but the node says its model takes them."
 
     def unprovoked(self, row: Row) -> bool:
         """Whether a missing answer is one the node had no occasion for.
@@ -425,10 +441,20 @@ def key_of(file: Path) -> str:
         raise SetupError(f"Set RAGON_API_KEY, or give --key-file: {file} cannot be read.") from None
 
 
-def run(suite: NodeConformance, counts: int, platform: str | None = None) -> dict[str, Any]:
+def recipe_of(platform: str | None, memory_gb: int | None) -> bool:
+    """Whether the node must take images: always, but where its platform's recipe says it does not."""
+    try:
+        return platform is None or picture_recipe.takes_images(platform, memory_gb)
+    except ImportError as error:
+        raise SetupError(f"--platform needs the packages of this checkout: {error}") from None
+
+
+def run(
+    suite: NodeConformance, counts: int, platform: str | None = None, memory_gb: int | None = None
+) -> dict[str, Any]:
     """Puts every row and check to the node; the report as a record."""
     begun = time.monotonic()
-    suite.takes_images |= platform in WITH_IMAGES
+    suite.takes_images = recipe_of(platform, memory_gb)
     rules = conformance.load_rules()
     verdicts: dict[tuple[str, ...], tuple[str, str, bool]] = {}
     tally: Counter[str] = Counter()
@@ -452,7 +478,10 @@ def run(suite: NodeConformance, counts: int, platform: str | None = None) -> dic
     checks = suite.checks(counts)
     report: dict[str, Any] = {
         "rows": dict(tally),
-        "disagreements": sorted({problem for _, problem, _ in verdicts.values() if problem}),
+        "disagreements": sorted(
+            {problem for _, problem, _ in verdicts.values() if problem}
+            | {problem for problem in [suite.images_problem()] if problem}
+        ),
         UNSEEN: dict(suite.reasons),
         "checks": checks,
         "requests": suite.sent,
@@ -464,6 +493,11 @@ def run(suite: NodeConformance, counts: int, platform: str | None = None) -> dic
             model=suite.model,
             inventory_sha256=public_table.inventory_digest(),
             observed_fields=sorted(observed - unobserved),
+            images={
+                "recipe": suite.takes_images,
+                "node": suite.says_images,
+                "memory_gb": memory_gb,
+            },
         )
     return report
 
@@ -485,12 +519,17 @@ def main(argv: list[str] | None = None) -> int:
         choices=public_table.PLATFORMS,
         help="record observed fields for the native proof column",
     )
+    parser.add_argument(
+        "--memory-gb", type=int, help="a Mac node's memory, which picks its recipe (default: 128)"
+    )
     args = parser.parse_args(argv)
     if args.platform and not args.out:
         parser.error("--platform requires --out for the native proof record")
+    if args.memory_gb is not None and args.platform != "macos":
+        parser.error("--memory-gb picks the recipe of --platform macos only")
     try:
         suite = NodeConformance(args.url, key_of(args.key_file), tls_of(args.url, args.ca))
-        report = run(suite, args.counts, args.platform)
+        report = run(suite, args.counts, args.platform, args.memory_gb)
     except SetupError as error:
         print(error, file=sys.stderr)
         return 2
@@ -510,7 +549,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     for reason, count in report[UNSEEN].items():
         print(f"{UNSEEN}: {reason} ({count} kinds of rows)")
-    return 1 if rows.get("disagree") or any(report["checks"].values()) else 0
+    return 1 if report["disagreements"] or any(report["checks"].values()) else 0
 
 
 if __name__ == "__main__":
