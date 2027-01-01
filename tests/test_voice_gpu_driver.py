@@ -92,22 +92,44 @@ int main(int, char **argv) {
 """
 
 
-@pytest.fixture(scope="module")
-def exe(tmp_path_factory):
+def build_driver(work, *extra_sources):
     compiler = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
     if not compiler:
         pytest.skip("no C++ compiler")
-    work = tmp_path_factory.mktemp("voice_driver")
     (work / "ggml-backend.h").write_text(GGML)
     (work / "whisper.h").write_text(WHISPER)
     (work / "driver.cpp").write_text(DRIVER)
     out = work / "driver"
     command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-pthread", f"-I{work}", f"-I{VOICE}"]
     command += ['-DCPU_MODULE="cpu"', '-DVULKAN_MODULE="vulkan"', "-o", str(out)]
-    command += [str(work / "driver.cpp"), str(VOICE / "inference.cpp")]
+    command += [str(work / "driver.cpp"), str(VOICE / "inference.cpp"), *map(str, extra_sources)]
     build = subprocess.run(command, capture_output=True, text=True)
     assert build.returncode == 0, build.stderr
     return out
+
+
+@pytest.fixture(scope="module")
+def exe(tmp_path_factory):
+    return build_driver(tmp_path_factory.mktemp("voice_driver"))
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5246: the voice fixture omits NOMINMAX")
+def test_voice_fixture_compiles_with_windows_minmax(tmp_path):
+    probe = tmp_path / "windows_minmax.cpp"
+    probe.write_text(
+        """#include <algorithm>
+#ifdef _WIN32
+#include <windows.h>
+#elif !defined(NOMINMAX)
+#define max(a, b) (((a) > (b)) ? (a) : (b))
+#endif
+static_assert(std::max(0, -1) == 0);
+""",
+        encoding="utf-8",
+    )
+    exe = build_driver(tmp_path, probe)
+    result = first_use(exe, RADEON, "32.0.32015.10000")
+    assert (result.returncode, result.stdout) == (0, "hello vulkan")
 
 
 def first_use(exe, device, version, system="windows", driver="clean"):
