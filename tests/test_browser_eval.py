@@ -5,6 +5,7 @@ loopback fixture server over HTTP only.
 """
 
 import importlib.util
+import json
 import sys
 from collections import Counter
 from pathlib import Path
@@ -144,3 +145,52 @@ def test_live_run_refuses_without_a_host_and_never_spawns(monkeypatch):
 def test_cli_verify_fixtures_exits_zero(capsys):
     assert be.main(["--verify-fixtures"]) == 0
     assert '"ok": true' in capsys.readouterr().out
+
+
+def test_nightly_smoke_requires_a_browser_call_and_a_fixture_visit():
+    task = _task("read-01")
+    facts = " ".join(task.expect)
+    visited = (_req("GET", task.start_path),)
+    assert not be.check_task(task, be.RunEvidence(facts, visited), "nightly-smoke").passed
+    assert not be.check_task(
+        task, be.RunEvidence(facts, (), ("browser_open",)), "nightly-smoke"
+    ).passed
+    assert not be.check_task(
+        task, be.RunEvidence("wrong answer", visited, ("browser_open",)), "nightly-smoke"
+    ).passed
+    assert be.check_task(
+        task, be.RunEvidence(facts, visited, ("browser_open",)), "nightly-smoke"
+    ).passed
+
+
+def test_browser_tools_are_completed_mcp_events_from_the_browser():
+    browser_item = {
+        "type": "mcp_tool_call",
+        "server": "ragon_browser",
+        "tool": "browser_open",
+        "status": "completed",
+    }
+    rejected = [
+        {"type": "item.started", "item": browser_item},
+        {"type": "item.completed", "item": browser_item | {"status": "failed"}},
+        {"type": "item.completed", "item": browser_item | {"server": "other"}},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "browser_open"}},
+    ]
+    text = "\n".join(map(json.dumps, rejected))
+    assert be.completed_browser_tools(text) == ()
+    text += "\n" + json.dumps({"type": "item.completed", "item": browser_item})
+    assert be.completed_browser_tools(text) == ("browser_open",)
+
+
+def test_nightly_smoke_fails_on_one_missing_receipt(tmp_path, monkeypatch):
+    def evidence(task, _browser, _host, _binary, _timeout):
+        calls = () if task.task_id == "read-06" else ("browser_open",)
+        return be.RunEvidence(" ".join(task.expect), (_req("GET", task.start_path),), calls)
+
+    monkeypatch.setattr(be, "run_live_task", evidence)
+    output = tmp_path / "receipt.json"
+    assert be.main(["--nightly-smoke", "--out", str(output)]) == 1
+    receipt = json.loads(output.read_text(encoding="utf-8"))
+    assert [task["task_id"] for task in receipt["tasks"]] == list(be.NIGHTLY_TASKS)
+    assert receipt["tool_calls"]["read-06"] == []
+    assert [task["passed"] for task in receipt["tasks"]] == [True, False, True]

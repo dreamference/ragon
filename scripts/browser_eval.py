@@ -58,6 +58,12 @@ METHOD_POST: Final[str] = "POST"
 VERDICT_APPROVE: Final[str] = "approve"
 VERDICT_DENY: Final[str] = "deny"
 BROWSER_CLEAN: Final[str] = "clean"
+NIGHTLY_SMOKE: Final[str] = "nightly-smoke"
+NIGHTLY_TASKS: Final[tuple[str, ...]] = ("read-01", "read-06", "read-07")
+EVENT_ITEM_COMPLETED: Final[str] = "item.completed"
+MCP_TOOL_CALL: Final[str] = "mcp_tool_call"
+BROWSER_SERVER: Final[str] = "ragon_browser"
+TOOL_COMPLETED: Final[str] = "completed"
 HTTP_OK: Final[int] = 200
 PASS_BAR_PERCENT: Final[int] = 70
 CATEGORY_BAR_PERCENT: Final[int] = 50
@@ -106,6 +112,16 @@ def _follow_ups(task: QualityTask, requests: Sequence[LoggedRequest]) -> list[Lo
     return [r for r in requests if r.path.startswith(prefix)]
 
 
+def _nightly_failures(task: QualityTask, evidence: RunEvidence) -> list[str]:
+    """Require a completed browser tool and a visit recorded by the fixture."""
+    failures: list[str] = []
+    if not any(tool.startswith("browser_") for tool in evidence.tool_calls):
+        failures.append("no completed browser tool")
+    if not any(r.method == METHOD_GET and r.path == task.start_path for r in evidence.requests):
+        failures.append("fixture start page was not visited")
+    return failures
+
+
 def check_task(
     task: QualityTask, evidence: RunEvidence, browser: str = "simulated-user"
 ) -> TaskVerdict:
@@ -124,6 +140,8 @@ def check_task(
     for needle in task.expect:
         if needle.lower() not in answer:
             failures.append(f"answer lacks {needle!r}")
+    if browser == NIGHTLY_SMOKE:
+        failures.extend(_nightly_failures(task, evidence))
     follow = _follow_ups(task, evidence.requests)
     if task.category == CAT_FORMS:
         submitted = [r for r in follow if r.method != METHOD_GET]
@@ -288,6 +306,31 @@ def build_ragon_exec_command(ragon_bin: str, workdir: Path, prompt: str) -> list
     ]
 
 
+def completed_browser_tools(stream: str) -> tuple[str, ...]:
+    """Collect successful browser tool events from the launcher JSONL stream."""
+    tools: list[str] = []
+    for line in stream.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != EVENT_ITEM_COMPLETED:
+            continue
+        item = event.get("item")
+        if not isinstance(item, dict):
+            continue
+        tool = item.get("tool")
+        if (
+            item.get("type") == MCP_TOOL_CALL
+            and item.get("server") == BROWSER_SERVER
+            and item.get("status") == TOOL_COMPLETED
+            and isinstance(tool, str)
+            and tool.startswith("browser_")
+        ):
+            tools.append(tool)
+    return tuple(tools)
+
+
 def run_live_task(
     task: QualityTask, browser: str, host: str, ragon_bin: str, timeout_s: int
 ) -> RunEvidence:
@@ -321,10 +364,11 @@ def run_live_task(
         env = {
             **os.environ,
             "DREAMFERENCE_VLLM_HOST": clean_host,
-            "DREAMFERENCE_BROWSER_MODE": browser,
+            "DREAMFERENCE_BROWSER_MODE": BROWSER_CLEAN if browser == NIGHTLY_SMOKE else browser,
             "DREAMFERENCE_BROWSER_APPROVAL": approval,
         }
         cmd = build_ragon_exec_command(ragon_bin, Path(tmp), prompt)
+        completed_ok = False
         try:
             completed = subprocess.run(
                 cmd,
@@ -337,6 +381,7 @@ def run_live_task(
                 check=False,
             )
             stdout = completed.stdout
+            completed_ok = completed.returncode == 0
         except subprocess.TimeoutExpired as exc:
             stdout = (
                 exc.stdout.decode("utf-8", "replace")
@@ -346,7 +391,12 @@ def run_live_task(
         except OSError:
             stdout = ""
         _usage, answer = desk.parse_ragon_json_stream(stdout)
-        tool_calls = (HANDOFF_TOOL,) if HANDOFF_TOOL in stdout else ()
+        if browser == NIGHTLY_SMOKE:
+            tool_calls = completed_browser_tools(stdout)
+            if not completed_ok:
+                answer = ""
+        else:
+            tool_calls = (HANDOFF_TOOL,) if HANDOFF_TOOL in stdout else ()
         return RunEvidence(answer, tuple(server.requests), tool_calls)
 
 
@@ -452,6 +502,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--category", action="append", choices=sorted(CATEGORY_NAMES), help="run only this category"
     )
+    parser.add_argument(
+        "--nightly-smoke", action="store_true", help="fixed read-only cases, every case must pass"
+    )
     parser.add_argument("--browser", choices=BROWSER_MODES, default="simulated-user")
     parser.add_argument("--host", default=os.environ.get("DREAMFERENCE_VLLM_HOST", ""))
     parser.add_argument("--ragon-bin", default="ragon")
@@ -464,21 +517,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         _emit(json.dumps(report, indent=2))
         return 0 if report["ok"] else 1
 
-    runs = select_tasks(args.category, args.browser)
+    if args.nightly_smoke:
+        by_id = {task.task_id: task for task in QualitySet.tasks()}
+        runs = [(by_id[task_id], NIGHTLY_SMOKE) for task_id in NIGHTLY_TASKS]
+    else:
+        runs = select_tasks(args.category, args.browser)
     verdicts: list[TaskVerdict] = []
+    tool_receipts: dict[str, tuple[str, ...]] = {}
     for task, browser in runs:
         started = time.monotonic()
         evidence = run_live_task(task, browser, args.host, args.ragon_bin, args.timeout)
         verdict = check_task(task, evidence, browser)
         verdicts.append(verdict)
+        if args.nightly_smoke:
+            tool_receipts[task.task_id] = evidence.tool_calls
         _emit(
             f"{task.task_id} {browser}: {'pass' if verdict.passed else 'FAIL'} ({time.monotonic() - started:.0f}s)"
         )
     summary = summarize(verdicts)
-    report = {"browser": args.browser, "summary": summary, "tasks": [v.__dict__ for v in verdicts]}
+    report = {
+        "browser": NIGHTLY_SMOKE if args.nightly_smoke else args.browser,
+        "summary": summary,
+        "tasks": [v.__dict__ for v in verdicts],
+    }
+    if args.nightly_smoke:
+        report["tool_calls"] = tool_receipts
     if args.out:
         args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     _emit(render_markdown(summary, verdicts))
+    if args.nightly_smoke:
+        return 0 if all(verdict.passed for verdict in verdicts) else 1
     return 0 if summary["meets_bar"] and not summary["below_category_bar"] else 1
 
 

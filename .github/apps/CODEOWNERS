@@ -3832,3 +3832,9 @@
 /runs/6885.sh @dreamference/quality
 /runs/7152.sh @dreamference/quality
 /runs/4675.ps1                                  @dreamference/quality
+/runs/7149.sh @dreamference/agent
+/tests/test_release_browser_coverage.py @dreamference/release
+/runs/7154.sh @dreamference/agent
+/runs/7155.sh @dreamference/quality
+/runs/7157.sh @dreamference/release
+/runs/7156.sh @dreamference/quality
