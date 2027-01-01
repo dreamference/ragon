@@ -1422,6 +1422,7 @@
         "inputs": {
           "group": "name",
           "members": "list:pick:node.user.list?",
+          "expectedMembers": "text:17501?",
           "sessions": "int:0..64?",
           "tokensPerDay": "int:0..100000000?"
         },

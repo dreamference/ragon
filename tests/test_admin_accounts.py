@@ -644,6 +644,31 @@ def test_group_edit_clears_only_the_fields_sent_empty(primary_env) -> None:
         assert listed == [{"name": "research", **saved}]
 
 
+def test_group_membership_edit_refuses_a_stale_snapshot(primary_env) -> None:
+    group = {"group": "research"}
+    assert primary_env.run("node.group.set", {**group, "members": ["ana"]})["ok"]
+    undo = {**group, "members": [], "expectedMembers": '["ana"]', "sessions": 3}
+    assert primary_env.run("node.group.set", {**group, "members": ["ana", "root"]})["ok"]
+
+    refused = primary_env.run("node.group.set", undo)
+    assert refused["ok"] is False
+    assert refused["summary"] == "Group membership changed. Reload and try again."
+    listed = primary_env.run("node.group.list")["fields"]["groups"]
+    assert listed == [
+        {
+            "name": "research",
+            "members": ["ana", "root"],
+            "sessions": None,
+            "tokensPerDay": None,
+        }
+    ]
+
+    assert primary_env.run(
+        "node.group.set", {**undo, "members": ["root"], "expectedMembers": '["ana","root"]'}
+    )["ok"]
+    assert primary_env.run("node.group.list")["fields"]["groups"][0]["members"] == ["root"]
+
+
 def test_user_session_limit_edit_keeps_the_daily_limit(primary_env) -> None:
     assert primary_env.run("node.user.limits", {"name": "ana", "tokensPerDay": 50000})["ok"]
     answer = primary_env.run("node.user.limits", {"name": "ana", "sessions": 4})
