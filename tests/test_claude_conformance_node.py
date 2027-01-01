@@ -4,9 +4,11 @@
 """
 
 import hashlib
+import importlib.util
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -369,3 +371,35 @@ def test_a_run_that_cannot_start_says_why_in_one_line(gate, tmp_path):
     assert (code, said.count("\n")) == (2, 1) and "does not answer" in said
     code, said = command(1, "--url", "http://192.0.2.1:8000")
     assert (code, said.count("\n")) == (2, 1) and "https" in said
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5219: every rule is compared with every row")
+def test_the_command_finds_each_rows_rule_without_asking_every_rule(monkeypatch):
+    spec = importlib.util.spec_from_file_location("conformance_command", COMMAND)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    rows, rules = conformance.load_rows()[::50], conformance.load_rules()
+    wanted = {
+        (row.place, row.kind, row.plain, row.target): next(
+            (rule for rule in rules if rule.match(row)), None
+        )
+        for row in rows
+    }
+    compared, used = [], {}
+
+    def fullmatch(pattern, text):
+        compared.append(pattern)
+        return re.fullmatch(pattern, text)
+
+    def verdict(rule, row):
+        used[row.place, row.kind, row.plain, row.target] = rule
+        return script.UNSEEN
+
+    suite = SimpleNamespace(
+        verdict=verdict, checks=lambda counts: {}, images_problem=str, reasons={}, sent=0, model=""
+    )
+    monkeypatch.setattr(conformance, "load_rows", lambda: rows)
+    monkeypatch.setattr(conformance, "re", SimpleNamespace(**{**vars(re), "fullmatch": fullmatch}))
+    script.run(suite, 0)
+    assert used == wanted
+    assert len(compared) < len(rows) * len(rules) / 2
