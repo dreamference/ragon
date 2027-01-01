@@ -113,6 +113,18 @@ impl Settings {
         toml::to_string(&table).unwrap_or_default()
     }
 
+    /// Makes one change to the file: reads it, lets `edit` change it, writes it. Nothing is written
+    /// when `edit` fails.
+    pub fn change<T>(codex_home: &Path, edit: impl FnOnce(&mut Settings) -> Result<T, String>) -> Result<T, String> {
+        let mut settings = Self::load(codex_home);
+        let before = settings.clone();
+        let done = edit(&mut settings)?;
+        if settings != before {
+            settings.save(codex_home).map_err(|error| error.to_string())?;
+        }
+        Ok(done)
+    }
+
     /// Replaces the file whole (write, then rename), like every other file the launcher keeps.
     /// Through a link the file it leads to is written; a link that leads nowhere is an error.
     /// A file that is not TOML read as the defaults, so it is left for the user to fix.

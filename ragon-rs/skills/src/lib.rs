@@ -137,7 +137,7 @@ pub struct Started {
 /// (skills added or changed outside `ragon skill add`) are neither printed nor marked as told
 /// then, so an unattended run does not swallow them.
 pub fn start(machine: &Machine, interactive: bool, stamp: &str) -> Started {
-    let mut settings = Settings::load(&machine.codex_home);
+    let settings = Settings::load(&machine.codex_home);
     let materialised = builtin::materialise(&machine.codex_home);
     let plan = catalog::plan(machine, &settings);
     let mut started = Started {
@@ -175,16 +175,17 @@ pub fn start(machine: &Machine, interactive: bool, stamp: &str) -> Started {
     started.lines.extend(budget_lines(&plan).into_iter().filter(|line| interactive || !line.contains(NEARLY_FULL)));
 
     if interactive {
-        let before = settings.announced.clone();
-        let changed = changed_outside(&plan, &mut settings);
+        let mut told = settings.clone();
+        let changed = changed_outside(&plan, &mut told);
         if changed > 0 {
             started.lines.push(format!(
                 "Skills: {} added or changed outside ragon skill add (ragon skill list)",
                 if changed == 1 { "1 skill was".to_string() } else { format!("{changed} skills were") }
             ));
         }
-        if settings.announced != before
-            && let Err(error) = settings.save(&machine.codex_home)
+        // Made again on what the file holds by now: another command may have changed it meanwhile.
+        if told.announced != settings.announced
+            && let Err(error) = Settings::change(&machine.codex_home, |settings| Ok(changed_outside(&plan, settings)))
         {
             started.lines.push(format!("Skills: could not write {}: {error}", settings::FILE_NAME));
         }
@@ -276,8 +277,11 @@ fn changed_outside(plan: &Plan, settings: &mut Settings) -> usize {
 /// `ragon skill enable <name>`: offer a skill whatever the preflight, its manual-only mark or a
 /// collision says. Returns what to print.
 pub fn enable(machine: &Machine, wanted: &str) -> Result<Vec<String>, String> {
-    let mut settings = Settings::load(&machine.codex_home);
-    let plan = catalog::plan(machine, &settings);
+    Settings::change(&machine.codex_home, |settings| enable_in(settings, machine, wanted))
+}
+
+fn enable_in(settings: &mut Settings, machine: &Machine, wanted: &str) -> Result<Vec<String>, String> {
+    let plan = catalog::plan(machine, settings);
     let found = plan.find(wanted).ok_or_else(|| format!("{wanted}: no such skill (ragon skill list --all)"))?;
     if found.status == Status::Offered {
         return Ok(vec![format!("{} is already offered.", found.skill.name)]);
@@ -286,7 +290,7 @@ pub fn enable(machine: &Machine, wanted: &str) -> Result<Vec<String>, String> {
     let key = key_for(&plan, found);
     settings.disabled.retain(|item| item != &key && item != &found.skill.name);
     let dir = found.skill.dir.to_string_lossy().into_owned();
-    let plan = catalog::plan(machine, &settings);
+    let plan = catalog::plan(machine, settings);
     let entry = plan.find(&dir).ok_or_else(|| format!("{wanted}: no such skill"))?;
     let mut lines = Vec::new();
     match &entry.status {
@@ -305,11 +309,10 @@ pub fn enable(machine: &Machine, wanted: &str) -> Result<Vec<String>, String> {
         }
     }
     // The budget counts a skill only once it is offered: plan again with the decision made.
-    let decided = catalog::plan(machine, &settings);
+    let decided = catalog::plan(machine, settings);
     if decided.find(&dir).is_some_and(|entry| entry.status == Status::OverBudget) {
         return Err(over_budget(&entry.skill.name));
     }
-    settings.save(&machine.codex_home).map_err(|error| error.to_string())?;
     lines.insert(0, format!("{} will be offered from the next ragon start.", entry.skill.name));
     Ok(lines)
 }
@@ -320,14 +323,14 @@ fn over_budget(name: &str) -> String {
 
 /// `ragon skill disable <name>`: never offer a skill.
 pub fn disable(machine: &Machine, wanted: &str) -> Result<Vec<String>, String> {
-    let mut settings = Settings::load(&machine.codex_home);
-    let plan = catalog::plan(machine, &settings);
-    let entry = plan.find(wanted).ok_or_else(|| format!("{wanted}: no such skill (ragon skill list --all)"))?;
-    let key = key_for(&plan, entry);
-    settings.enabled.retain(|item| item != &key && item != &entry.skill.name);
-    settings.disabled.insert(key);
-    settings.save(&machine.codex_home).map_err(|error| error.to_string())?;
-    Ok(vec![format!("{} will not be offered from the next ragon start.", entry.skill.name)])
+    Settings::change(&machine.codex_home, |settings| {
+        let plan = catalog::plan(machine, settings);
+        let entry = plan.find(wanted).ok_or_else(|| format!("{wanted}: no such skill (ragon skill list --all)"))?;
+        let key = key_for(&plan, entry);
+        settings.enabled.retain(|item| item != &key && item != &entry.skill.name);
+        settings.disabled.insert(key);
+        Ok(vec![format!("{} will not be offered from the next ragon start.", entry.skill.name)])
+    })
 }
 
 /// The key a decision about `entry` is stored under: its name, or the path of its folder when
@@ -351,15 +354,16 @@ pub fn set_source(machine: &Machine, agent: &str, on: bool) -> Result<Vec<String
     if agents.is_empty() {
         return Err(format!("{agent}: not a source"));
     }
-    let mut settings = Settings::load(&machine.codex_home);
-    for agent in &agents {
-        if on {
-            settings.sources_off.remove(agent.id);
-        } else {
-            settings.sources_off.insert(agent.id.to_string());
+    Settings::change(&machine.codex_home, |settings| {
+        for agent in &agents {
+            if on {
+                settings.sources_off.remove(agent.id);
+            } else {
+                settings.sources_off.insert(agent.id.to_string());
+            }
         }
-    }
-    settings.save(&machine.codex_home).map_err(|error| error.to_string())?;
+        Ok(())
+    })?;
     let agent = agents[0];
     if agent.scope == catalog::Scope::Repository {
         return Ok(vec![if on {

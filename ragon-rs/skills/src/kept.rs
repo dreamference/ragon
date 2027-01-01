@@ -42,8 +42,16 @@ impl Kept {
         if !self.linked {
             return crate::write_atomically(&self.target, contents);
         }
-        let (staging, file) = crate::open_staging(&self.target, 0o600)?;
-        replace_keeping_access(&self.target, &staging, file, contents)
+        #[cfg(windows)]
+        {
+            let (staging, backup, file) = reserve(&self.target)?;
+            replace_with_backup(&self.target, &staging, &backup, file, contents, replace_file)
+        }
+        #[cfg(not(windows))]
+        {
+            let (staging, file) = crate::open_staging(&self.target, 0o600)?;
+            replace_keeping_access(&self.target, &staging, file, contents)
+        }
     }
 }
 
@@ -60,16 +68,36 @@ fn replace_keeping_access(target: &Path, staging: &Path, mut new: std::fs::File,
     })
 }
 
-#[cfg(windows)]
-fn replace_keeping_access(target: &Path, staging: &Path, mut new: std::fs::File, contents: &[u8]) -> io::Result<()> {
+/// The new file and the name the old one gets while it is replaced.
+#[cfg(any(windows, test))]
+fn reserve(target: &Path) -> io::Result<(PathBuf, PathBuf, std::fs::File)> {
+    let (staging, file) = crate::open_staging(target, 0o600)?;
     let backup = staging.with_extension("old");
+    Ok((staging, backup, file))
+}
+
+/// Writes the new file, then `replace` (target, staging, backup) puts it in the old one's place.
+#[cfg(any(windows, test))]
+fn replace_with_backup(
+    target: &Path,
+    staging: &Path,
+    backup: &Path,
+    mut new: std::fs::File,
+    contents: &[u8],
+    replace: impl FnOnce(&Path, &Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let written = new.write_all(contents);
     drop(new);
     written
-        .and_then(|()| replace_file(target, staging, &backup))
-        .map_err(|error| after_failure(target, staging, &backup, error))?;
-    let _ = std::fs::remove_file(&backup);
+        .and_then(|()| replace(target, staging, backup))
+        .map_err(|error| after_failure(target, staging, backup, error, put_back))?;
+    let _ = std::fs::remove_file(backup);
     Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn put_back(backup: &Path, target: &Path) -> io::Result<()> {
+    std::fs::rename(backup, target)
 }
 
 /// `ReplaceFileW` gives the new file the replaced one's access list and attributes.
@@ -101,9 +129,15 @@ fn replace_file(target: &Path, staging: &Path, backup: &Path) -> io::Result<()> 
 /// Puts the old file back when it only has the backup name, and removes the new one. Where that is
 /// not possible both stay, and the error names them.
 #[cfg(any(windows, test))]
-fn after_failure(target: &Path, staging: &Path, backup: &Path, error: io::Error) -> io::Error {
+fn after_failure(
+    target: &Path,
+    staging: &Path,
+    backup: &Path,
+    error: io::Error,
+    put_back: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Error {
     if backup.exists() && !target.exists() {
-        let _ = std::fs::rename(backup, target);
+        let _ = put_back(backup, target);
     }
     if target.exists() && !backup.exists() {
         let _ = std::fs::remove_file(staging);
@@ -342,7 +376,7 @@ mod recovery_tests {
     #[test]
     fn a_half_done_replacement_puts_the_old_file_back() {
         let (target, staging, backup) = half_replaced("kept-half-done");
-        let error = after_failure(&target, &staging, &backup, failure());
+        let error = after_failure(&target, &staging, &backup, failure(), put_back);
         assert_eq!(std::fs::read_to_string(&target).ok().as_deref(), Some("old"), "the old file is gone");
         assert!(!staging.exists() && !backup.exists());
         assert_eq!(error.to_string(), "the replacement failed");
@@ -352,7 +386,7 @@ mod recovery_tests {
     fn a_half_done_replacement_keeps_both_when_another_file_took_the_name() {
         let (target, staging, backup) = half_replaced("kept-name-taken");
         std::fs::write(&target, "another writer").unwrap();
-        let error = after_failure(&target, &staging, &backup, failure()).to_string();
+        let error = after_failure(&target, &staging, &backup, failure(), put_back).to_string();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "another writer");
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(&staging).ok().as_deref(), Some("new"), "the new text is gone");
@@ -365,7 +399,7 @@ mod recovery_tests {
     fn a_replacement_that_moved_nothing_leaves_only_the_old_file() {
         let (target, staging, backup) = half_replaced("kept-nothing-moved");
         std::fs::rename(&backup, &target).unwrap();
-        after_failure(&target, &staging, &backup, failure());
+        after_failure(&target, &staging, &backup, failure(), put_back);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
         assert!(!staging.exists());
     }
