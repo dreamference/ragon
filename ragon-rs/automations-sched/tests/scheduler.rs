@@ -2923,6 +2923,32 @@ fn a_stale_queue_entry_whose_record_is_damaged_does_not_run_again() {
     }
 }
 
+// Bug #2682: the same with a record that is whole but cannot be read for a while; then the run is closed as interrupted.
+#[cfg(unix)]
+#[test]
+fn a_stale_queue_entry_whose_record_cannot_be_read_does_not_run_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.running = 1;
+    rig.tick(T0 + HOUR + 10_000);
+    let stale = std::fs::read(rig.queue_file()).unwrap();
+    rig.machine.running = 0;
+    rig.tick(T0 + HOUR + 20_000);
+    assert_eq!(rig.machine.started.len(), 1);
+    let run_id = rig.machine.started[0].clone();
+    let record = rig.store.run_record_path("watch", &run_id);
+    let mode = |bits| std::fs::set_permissions(&record, std::fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o000);
+    std::fs::write(rig.queue_file(), stale).unwrap();
+    restart_with_room(&mut rig, T0 + HOUR + 30_000);
+    assert_eq!(rig.machine.started, [run_id.as_str()]);
+    mode(0o600);
+    rig.tick(T0 + HOUR + 80_000);
+    let closed = rig.store.find_run(&run_id).unwrap();
+    assert_eq!((closed.state, closed.error.as_deref()), (RunState::Failed, Some("interrupted")));
+}
+
 // Bug #2682: as above for an entry of a release that gave a due run its id only when it started.
 #[test]
 fn a_stale_queue_entry_without_an_id_does_not_run_beside_a_damaged_record() {
