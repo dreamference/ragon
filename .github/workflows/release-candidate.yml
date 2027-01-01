@@ -84,6 +84,7 @@ jobs:
       - name: Seal the release files
         env:
           GH_TOKEN: ${{ github.token }}
+          WITHOUT_INTEL_APP: ${{ vars.RELEASE_0912_WITHOUT_INTEL_APP == 'true' }}
         run: bash scripts/stage_candidate.sh
       - name: Check the staged downloads against the local manifest
         env:
