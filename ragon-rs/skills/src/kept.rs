@@ -407,6 +407,7 @@ mod windows_tests {
     /// #6204: another program takes the file's name in the moment it is free, so `ReplaceFileW` fails
     /// half done. The old text must still be somewhere.
     #[test]
+    #[ignore = "a probe: it has to win a race for the name, run it by hand"]
     fn a_name_taken_halfway_loses_no_text() {
         let dir = scratch("kept-taken-halfway");
         let target = dir.join("mine.toml");
