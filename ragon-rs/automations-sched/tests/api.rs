@@ -2740,3 +2740,159 @@ fn the_first_identity_takes_over_once_and_only_from_a_stopped_scheduler() {
     start("box-c");
     assert_eq!((owner("before"), owner("copied")), ("box-a".to_owned(), "local".to_owned()));
 }
+
+/// A machine whose automations were made before it had a node identity, and the identity it gets.
+struct BeforeIdentity {
+    dir: TempDir,
+    store: AutomationStore,
+}
+
+impl BeforeIdentity {
+    fn new(ids: &[&str]) -> Self {
+        let dir = TempDir::new().unwrap();
+        let store = AutomationStore::new(dir.path().join(".ragon"));
+        let made = Self { dir, store };
+        for id in ids {
+            made.add(id);
+        }
+        made
+    }
+
+    fn api(&self, machine: &str) -> Api {
+        Api::new(self.store.clone(), machine, Arc::new(Control::default()), Arc::new(|| {}), Arc::new(|| false))
+    }
+
+    fn add(&self, id: &str) {
+        assert_eq!(ask(&self.api("local"), "POST", "/api/automations", standalone(id)).status, 201);
+        assert_eq!(self.owner(id), "local");
+    }
+
+    fn owner(&self, id: &str) -> String {
+        self.store.load(id).unwrap().sidecar.node.unwrap()
+    }
+
+    fn assign(&self, identity: &str) {
+        let folder = self.dir.path().join(".config/dreamference");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("node-id"), identity).unwrap();
+    }
+
+    /// The first tick of a scheduler of this name.
+    fn start(&self, name: &str) {
+        use ragon_automations_sched::engine::{Scheduler, Settings};
+        let mut machine = ragon_automations_sched::host::HostMachine::new(self.dir.path(), self.store.codex_home());
+        let mut scheduler = Scheduler::new(self.store.clone(), Settings::new(name, "UTC"));
+        scheduler.tick(&mut machine, &Control::default(), NOW).unwrap();
+    }
+
+    /// Runs `work` while the test holds the store's writer lock, and `meanwhile` once `work` has read
+    /// what it reads before the lock.
+    fn while_it_waits_for_the_store(&self, work: impl FnOnce() + Send, meanwhile: impl FnOnce()) {
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.store.lock_path()).unwrap();
+        lock.lock().unwrap();
+        std::thread::scope(|scope| {
+            let working = scope.spawn(work);
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            assert!(!working.is_finished(), "nothing waited for the store's lock");
+            meanwhile();
+            lock.unlock().unwrap();
+        });
+    }
+
+    fn write_sidecar(&self, id: &str, text: &str) {
+        std::fs::write(self.store.sidecar_toml_path(id), text).unwrap();
+    }
+}
+
+#[test]
+fn a_change_made_while_the_first_identity_takes_over_is_kept() {
+    let machine = BeforeIdentity::new(&["edited", "given-away", "plain"]);
+    machine.assign("box-a");
+    machine.while_it_waits_for_the_store(
+        || machine.start("box-a"),
+        || {
+            machine.write_sidecar("edited", "node = \"local\"\nrun_in = \"local\"\n");
+            machine.write_sidecar("given-away", "node = \"box-b\"\n");
+        },
+    );
+    let edited = machine.store.load("edited").unwrap().sidecar;
+    assert_eq!(edited.run_in, Some(ragon_automations::RunMode::Local), "the edit was lost");
+    assert_eq!(edited.node.as_deref(), Some("box-a"));
+    assert_eq!(machine.owner("given-away"), "box-b");
+    assert_eq!(machine.owner("plain"), "box-a");
+}
+
+#[test]
+fn a_writer_from_before_the_first_identity_does_not_give_the_automation_back() {
+    let machine = BeforeIdentity::new(&["patched", "saved"]);
+    let old_api = machine.api("local");
+    let old_sidecar = machine.store.load("saved").unwrap().sidecar;
+
+    // The old process read the entry, and the take-over is done before it writes.
+    machine.while_it_waits_for_the_store(
+        || {
+            let answer = ask(&old_api, "PATCH", "/api/automations/patched", json!({"sidecar": {"run_in": "local"}}));
+            assert_eq!(answer.status, 200, "{:?}", answer.body);
+        },
+        || machine.write_sidecar("patched", "node = \"box-a\"\n"),
+    );
+    let patched = machine.store.load("patched").unwrap().sidecar;
+    assert_eq!(patched.node.as_deref(), Some("box-a"), "the old name came back");
+    assert_eq!(patched.run_in, Some(ragon_automations::RunMode::Local), "the change was lost");
+
+    // `ragon automations edit` writes the sidecar it read before the editor was opened.
+    machine.assign("box-a");
+    machine.start("box-a");
+    machine.store.save_sidecar("saved", &old_sidecar).unwrap();
+    assert_eq!(machine.owner("saved"), "box-a");
+}
+
+#[test]
+fn an_automation_that_could_not_be_read_is_taken_over_at_a_later_start() {
+    let machine = BeforeIdentity::new(&["broken", "fine"]);
+    let settings = std::fs::read_to_string(machine.store.sidecar_toml_path("broken")).unwrap();
+    machine.write_sidecar("broken", "node = ");
+    machine.assign("box-a");
+    machine.start("box-a");
+    assert_eq!(machine.owner("fine"), "box-a");
+
+    machine.write_sidecar("broken", &settings);
+    machine.add("copied-later");
+    machine.start("box-c");
+    assert_eq!(machine.owner("broken"), "local", "only the first identity takes it over");
+    machine.start("box-a");
+    assert_eq!(machine.owner("broken"), "box-a");
+    assert_eq!(machine.owner("copied-later"), "local", "it was not there at the first identity");
+}
+
+#[test]
+fn a_name_set_for_one_start_is_not_the_first_identity() {
+    use ragon_automations_sched::host::machine_name;
+    use ragon_automations_sched::serve::prepare_on;
+
+    const HOME: &str = "RAGON_TEST_ONE_START_HOME";
+    if let Some(home) = std::env::var_os(HOME).map(std::path::PathBuf::from) {
+        let codex_home = home.join(".ragon");
+        drop(prepare_on("linux", codex_home.clone(), home.clone(), Arc::new(|| false)));
+        let mut machine = ragon_automations_sched::host::HostMachine::new(&home, &codex_home);
+        let settings = ragon_automations_sched::engine::Settings::new(machine_name(&home), "UTC");
+        assert_eq!(settings.machine, "for-one-start");
+        ragon_automations_sched::engine::Scheduler::new(AutomationStore::new(&codex_home), settings)
+            .tick(&mut machine, &Control::default(), NOW)
+            .unwrap();
+        return;
+    }
+
+    let machine = BeforeIdentity::new(&["mine"]);
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_name_set_for_one_start_is_not_the_first_identity", "--nocapture"])
+        .env("RAGON_AUTOMATIONS_NODE", "for-one-start")
+        .env(HOME, machine.dir.path())
+        .output()
+        .unwrap();
+    assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stderr));
+
+    machine.assign("box-a");
+    machine.start("box-a");
+    assert_eq!(machine.owner("mine"), "box-a");
+}

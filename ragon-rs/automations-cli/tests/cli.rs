@@ -2291,3 +2291,32 @@ fn run_admits_manual_run_against_standalone_serve_without_ragon_web() {
     let said = std::fs::read_to_string(said).unwrap();
     assert!(said.contains(run_id), "the scheduler did not say that it took the run: {said}");
 }
+
+#[test]
+fn the_command_line_manages_an_automation_from_before_the_first_identity() {
+    let mut h = Harness::new();
+    h.env.machine = "local".into();
+    let added = h.run(&[
+        "add", "--id", "local-job", "--name", "Local job", "--rrule", "FREQ=YEARLY", "--cwd", ".", "--prompt", "fixture only",
+    ]);
+    assert_eq!(added.exit_code, 0, "{}", added.stderr);
+
+    // Its settings cannot be read at the first start with the identity, and can at the next one.
+    std::fs::create_dir_all(h.env.home.join(".config/dreamference")).unwrap();
+    std::fs::write(h.env.home.join(".config/dreamference/node-id"), "box-a\n").unwrap();
+    let sidecar = h.store().sidecar_toml_path("local-job");
+    let settings = std::fs::read_to_string(&sidecar).unwrap();
+    for text in ["node = ", settings.as_str()] {
+        std::fs::write(&sidecar, text).unwrap();
+        drop(ragon_automations_sched::serve::prepare_on(
+            "linux",
+            h.env.codex_home.clone(),
+            h.env.home.clone(),
+            std::sync::Arc::new(|| false),
+        ));
+    }
+
+    h.env.machine = ragon_automations_sched::host::machine_name(&h.env.home);
+    let paused = h.run(&["pause", "local-job"]);
+    assert_eq!(paused.exit_code, 0, "{}", paused.stderr);
+}
