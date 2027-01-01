@@ -13,7 +13,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -213,10 +213,8 @@ class AdminAccounts:
                 "node.user.sessions": self._session_picks(store, users),
                 "node.user.channels": self._channel_picks(store.db, users),
             }
-            try:
+            with suppress(OSError, AccountsError):
                 out["node.group.list"] = self._group_names()
-            except (OSError, AccountsError):
-                pass
             try:
                 keys = store.regular_key_inventory()
                 out["node.user.keys"] = [f"{row['user_id']}:{row['key_ref']}" for row in keys]
