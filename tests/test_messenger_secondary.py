@@ -142,7 +142,6 @@ def test_every_other_messenger_is_refused_on_a_secondary(claim, tmp_path):
             secondary.refuses(f"chat {command}")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6932: ragon-signal does not read the node's role")
 def test_a_signal_service_left_on_a_secondary_does_not_connect(claim, tmp_path):
     with (
         messenger_node.running(claim, tmp_path) as node,
