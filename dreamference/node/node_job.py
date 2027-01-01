@@ -954,7 +954,7 @@ class NodeJob:
                     name
                     for name in dirs
                     if not (
-                        Path(root, name).lstat().st_file_attributes
+                        getattr(Path(root, name).lstat(), "st_file_attributes", 0)
                         & stat.FILE_ATTRIBUTE_REPARSE_POINT
                     )
                 ]
