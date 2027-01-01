@@ -208,16 +208,14 @@ describe.skipIf(!ragon)("the browser mention with several app-servers in one hom
     // Each server is process 1 of its own namespace, as in two containers that share a home (#4384).
     const home = process.env.CODEX_HOME!;
     const start = (instance: string, ...flags: string[]): Promise<() => Promise<void>> => new Promise((resolve, reject) => {
-      let ended = () => {};
-      const end = new Promise<void>((done) => { ended = done; });
       const child = new ChildProcess(
         { file: "unshare", args: [...NAMESPACE, ragon!, ...flags, "app-server"], env: { ...process.env, CODEX_RAGON_APP_SERVER_INSTANCE: instance } },
         {
           line: (line) => {
-            if (line.startsWith("{") && (JSON.parse(line) as Answer).id === 1) resolve(async () => { child.stop(); await end; });
+            if (line.startsWith("{") && (JSON.parse(line) as Answer).id === 1) resolve(() => child.stop());
           },
           stderr: () => {},
-          exit: (code) => { ended(); reject(new Error(`the server in a namespace ended (${code})`)); },
+          exit: (code) => reject(new Error(`the server in a namespace ended (${code})`)),
         },
       );
       closing.push(() => child.stop());

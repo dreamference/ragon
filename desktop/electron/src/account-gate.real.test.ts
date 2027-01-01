@@ -138,10 +138,7 @@ describe.skipIf(PYTHON === "" || process.platform !== "linux")("first account an
 
   afterEach(async () => {
     try {
-      if (server?.running) {
-        server.stop();
-        await expect.poll(() => server?.running).toBe(false);
-      }
+      await server?.stop();
     } finally {
       if (gate?.pid && gate.exitCode === null && gate.signalCode === null) {
         const exited = once(gate, "close");
