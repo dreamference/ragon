@@ -817,3 +817,42 @@ def test_a_fault_found_while_a_renewal_runs_is_kept(rig: Rig) -> None:
     report = rig.certificate.report(NAME)
     assert report is not None and report.caa_notice
     assert "does not have the two CAA records yet" in "\n".join(report.lines)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: the first state is written over a status")
+def test_a_fault_found_right_after_the_first_installation_is_kept(rig: Rig, monkeypatch) -> None:
+    def look() -> None:
+        rig.certificate.look_at_caa(NAME)
+        rig.certificate.notice_sent(NAME, caa=True)
+
+    status = threading.Thread(target=look)
+    put = rig.store.install
+
+    def install(name: str, key_pem: bytes, chain_pem: bytes, *, staging: bool) -> None:
+        """A status command sees the first certificate before its state is written."""
+        put(name, key_pem, chain_pem, staging=staging)
+        rig.caa = [[]]
+        status.start()
+        status.join(0.5)
+
+    monkeypatch.setattr(rig.store, "install", install)
+    rig.certificate.obtain(NAME)
+    status.join()
+    record = rig.store.state(NAME, staging=False) or {}
+    assert record["caa_fault"] and record["caa_notice"] == int(rig.now)
+    assert record["not_after"] and record["issued_at"] == int(rig.now)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7188: the installation's time is kept as the look's")
+def test_the_first_state_keeps_the_time_of_the_good_look(rig: Rig) -> None:
+    looked = int(rig.now)
+    fetch = rig.authority.fetch
+
+    def slow(name: str, token: str) -> str | None:
+        rig.now += 600
+        return fetch(name, token)
+
+    rig.authority.fetch = slow
+    rig.certificate.obtain(NAME)
+    record = rig.store.state(NAME, staging=False) or {}
+    assert record["caa_ok"] == looked and record["issued_at"] == int(rig.now) > looked
