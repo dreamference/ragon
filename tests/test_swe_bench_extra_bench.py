@@ -7,6 +7,11 @@ import subprocess
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
+from dreamference.node.service_key import KEY_VARIABLE, ServiceKey
+from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
+
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "swe_bench_extra_bench.py"
 NOTES = REPO / "docs" / "dev" / "swe-bench-second-benchmarks.md"
@@ -19,6 +24,22 @@ def _harness() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5238")
+def test_the_extra_benchmark_container_start_names_the_key_without_its_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ServiceKey, "read", lambda: "fixture-value")
+    monkeypatch.setattr(SweBenchDocker, "ensure_network", lambda name: "172.30.0.1")
+    monkeypatch.setattr(SweBenchDocker, "image_path", lambda image: "/usr/bin:/bin")
+    agent = _harness().RagonAgent(tmp_path, 60)
+
+    args, env = agent.container_args("fixture-image", tmp_path)
+
+    assert KEY_VARIABLE in args
+    assert all("fixture-value" not in arg for arg in args)
+    assert env[KEY_VARIABLE] == "fixture-value"
 
 
 def _fake_proc(root: Path) -> None:

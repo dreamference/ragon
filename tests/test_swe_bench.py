@@ -33,6 +33,7 @@ from dreamference.night_shift.refine_prompt import (
     STUDY_SECTIONS_V2,
     RefinePrompt,
 )
+from dreamference.node.service_key import KEY_VARIABLE, ServiceKey
 from dreamference.swe_bench import (
     SweBenchCodeIndex,
     SweBenchCommand,
@@ -1578,6 +1579,35 @@ def test_the_container_is_capped_isolated_and_runs_as_the_user(bench):
     assert ["rm", "-f", SweBenchInstanceRun.container_name("r1", "acme__widget-1")] in bench[
         "docker"
     ].calls
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5238")
+def test_the_container_start_names_the_key_without_its_value(monkeypatch):
+    monkeypatch.setattr(ServiceKey, "read", lambda: "fixture-value")
+    monkeypatch.delenv(KEY_VARIABLE, raising=False)
+    calls = []
+
+    def docker(command, **kwargs):
+        calls.append((command, kwargs.get("env")))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    instance = SweBenchInstanceRun(
+        SweBenchRunStore("key-test"),
+        row("acme__widget-1"),
+        f"{REPOSITORY}:acme-widget-1",
+        "model",
+        swe_bench_settings.SweBenchSettings(),
+        Path("/opt/runtime"),
+        "http://model.test:8000",
+        time.time() + 600,
+    )
+    assert instance._start_container() is None
+    command, env = next((command, env) for command, env in calls if command[:2] == ["docker", "run"])
+    assert KEY_VARIABLE in command
+    assert all("fixture-value" not in arg for arg in command)
+    assert env is not None and env[KEY_VARIABLE] == "fixture-value"
+    assert KEY_VARIABLE not in os.environ
 
 
 def test_swe_bench_instance_run_start_container_keeps_only_the_tail_of_dockers_stderr(
