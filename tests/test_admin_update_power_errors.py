@@ -28,21 +28,32 @@ THIRD = "33333333-3333-4333-8333-333333333333"
 NIGHT_SHIFT = "⚠️  Night Shift migration did not complete: ragon-admin night migrate exited with 1."
 NOTICE = "⚠️  ragon-admin node upgrade exited with exit status: 1"
 CHAT, SIGNAL = "ragon-chat.service", "ragon-signal.service"
+NAMED_SIGNAL = "ragon-signal@.service"
+USER_UNITS = ".config/systemd/user"
 REFRESH = "ragon signal setup --refresh"
-# Like systemd: a unit without a file cannot be restarted. In a process of its own, as no test may
-# change a unit from this one.
+# Like systemd: a unit without a file cannot be restarted, and one that is installed is enabled only
+# with its link. In a process of its own, as no test may change a unit from this one.
 SYSTEMCTL = """#!/bin/sh
 for unit; do :; done
 case "$*" in
-  "is-enabled --quiet "*) [ -e "$HOME/system/$unit" ]; exit;;
-  "--user restart "*) [ -e "$HOME/.config/systemd/user/$unit" ] && echo "$unit" >> "$HOME/restarted" && exit 0
-    echo "Failed to restart $unit: Unit $unit not found." >&2; exit 5;;
+  "is-enabled --quiet "*) [ -e "$HOME/system/multi-user.target.wants/$unit" ]; exit;;
+  "--user restart "*)
+    [ -e "$HOME/removed-now" ] && rm "$HOME/.config/systemd/user/$unit"
+    missing=$unit
+    if [ -e "$HOME/.config/systemd/user/$unit" ] || [ -e "$HOME/.local/share/systemd/user/$unit" ]; then
+      [ -e "$HOME/needs" ] || { echo "$unit" >> "$HOME/restarted"; exit 0; }
+      missing=$(cat "$HOME/needs")
+    fi
+    echo "Failed to restart $unit: Unit $missing not found." >&2; exit 5;;
 esac
 exit 1
 """
 RESTART_BRIDGES = """
 import json
+from pathlib import Path
 from dreamference.admin.runner import AdminRunner
+from dreamference.audit.egress_audit import EgressAudit
+EgressAudit.SYSTEMD_SYSTEM_DIR = str(Path.home() / "system")
 call = {"action": "update.restart", "inputs": {"which": "bridges"}}
 print(json.dumps(AdminRunner.run(call, platform="linux", airgapped=False)))
 """
@@ -447,12 +458,18 @@ def test_update_run_answers_with_every_warning(
         assert answer["summary"].count(warning) == 1, answer["summary"]
 
 
-def _restart_bridges(home: Path, *units: str) -> tuple[dict[str, Any], list[str]]:
+def _restart_bridges(
+    home: Path, *units: str, chat_units: str = USER_UNITS, signal_on: bool = True
+) -> tuple[dict[str, Any], list[str]]:
     """Admin's restart of the bridges on a node with `units`: its answer, and what was restarted."""
     for unit in units:
-        folder = home / ("system" if unit == SIGNAL else ".config/systemd/user")
-        folder.mkdir(parents=True)
+        folder = home / (chat_units if unit == CHAT else "system")
+        folder.mkdir(parents=True, exist_ok=True)
         (folder / unit).touch()
+        if unit != CHAT and signal_on:
+            links = folder / "multi-user.target.wants"
+            links.mkdir()
+            (links / unit.replace("@.", "@work.")).touch()
     tools = home / "tools"
     tools.mkdir()
     (tools / "systemctl").write_text(SYSTEMCTL, encoding="utf-8")
@@ -492,3 +509,50 @@ def test_restarting_the_bridges_without_signal_does_not_name_it(home: Path) -> N
     answer, restarted = _restart_bridges(home, CHAT)
     assert restarted == [CHAT]
     assert answer["summary"] == f"Restarted bridges ({CHAT})."
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the bridges are systemd units")
+@pytest.mark.xfail(strict=True, reason="bug #6966: reads enablement and one folder")
+@pytest.mark.parametrize("unit", [SIGNAL, NAMED_SIGNAL])
+def test_restarting_the_bridges_names_a_signal_that_was_stopped(unit: str, home: Path) -> None:
+    """`ragon signal stop` disables the unit; the installation stays and is renewed like any other."""
+    answer, _ = _restart_bridges(home, unit, signal_on=False)
+    assert answer["ok"] is True, answer
+    assert REFRESH in answer["summary"], answer
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the bridges are systemd units")
+@pytest.mark.xfail(strict=True, reason="bug #6966: reads enablement and one folder")
+def test_restarting_the_bridges_names_signal_on_a_secondary_too(home: Path) -> None:
+    settings = home / ".config" / "dreamference" / "node-advertise.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"auth": None, "primary": PEER}), encoding="utf-8")
+    answer, _ = _restart_bridges(home, SIGNAL)
+    assert answer["ok"] is True, answer
+    assert REFRESH in answer["summary"], answer
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the bridges are systemd units")
+@pytest.mark.xfail(strict=True, reason="bug #6966: reads enablement and one folder")
+def test_restarting_the_bridges_finds_a_chat_service_wherever_systemd_does(home: Path) -> None:
+    answer, restarted = _restart_bridges(home, CHAT, chat_units=".local/share/systemd/user")
+    assert restarted == [CHAT] == answer["fields"]["units"], answer
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the bridges are systemd units")
+@pytest.mark.xfail(strict=True, reason="bug #6966: reads enablement and one folder")
+def test_restarting_the_bridges_as_the_chat_service_is_removed(home: Path) -> None:
+    (home / "removed-now").touch()
+    answer, restarted = _restart_bridges(home, CHAT)
+    assert answer["ok"] is True, answer
+    assert restarted == [] == answer["fields"]["units"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the bridges are systemd units")
+def test_restarting_the_bridges_still_fails_for_a_chat_service_that_cannot_start(
+    home: Path,
+) -> None:
+    (home / "needs").write_text("other.service", encoding="utf-8")
+    answer, _ = _restart_bridges(home, CHAT)
+    assert answer["ok"] is False, answer
+    assert "Unit other.service not found." in answer["summary"]
