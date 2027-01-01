@@ -364,6 +364,8 @@ jobs:
   python-node-wheel:
     name: Python node wheel (${{ matrix.arch }}, ${{ matrix.python }})
     needs: python-dist
+    # Without its own condition this job is skipped with release-note-row, two jobs up.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
