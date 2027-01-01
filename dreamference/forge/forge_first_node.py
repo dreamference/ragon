@@ -31,10 +31,19 @@ BECAME_RECORD: Final[str] = "became_record_at"
 HAND_OVER: Final[str] = (
     "💡 An earlier version had moved the forge to {host}. If it was not handed over yet, hand it over "
     "with its newest backup: run these on the primary node, in this order. {host} can be turned on "
-    "again after the last one. If the name {host}.local is not found, write its address instead.\n"
-    "   mkdir -p -m 700 {received} && scp -rp '{account}{host}.local:{dumps}/forge-*' {received}/\n"
-    "   ssh -t {account}{host}.local sudo shutdown -h now\n"
+    "again after the last one. If the name {host}.local is not found, write its address instead. "
+    "They need your own SSH login on {host}, as the pairing's key runs no such command, and the right "
+    "to use sudo there. Do not run `ragon-admin forge on` before the last one: it would start the "
+    "primary's old copy.{other_port}\n"
+    "   mkdir -p -m 700 {received} && "
+    "scp {scp_port}-rp '{account}{host}.local:{dumps}/forge-*' {received}/\n"
+    "   ssh {ssh_port}-t {account}{host}.local sudo shutdown -h now\n"
     "   ragon-admin forge promote"
+)
+# Only the primary's pairing record holds the port.
+OTHER_PORT: Final[str] = (
+    " If the primary is paired with {host} on another SSH port than 22, take the commands from "
+    "`ragon-admin forge status` on the primary: they name the port."
 )
 
 
@@ -106,8 +115,8 @@ class ForgeFirstNode:
         """Tell which paired node an earlier version moved this primary's forge to.
 
         Returns:
-            dict[str, str]: Its `node` id, host `name` and the `user` it is paired with; empty when
-            this node is no primary or its forge was not moved.
+            dict[str, str]: Its `node` id, host `name`, and the `user` and SSH `port` it is paired
+            with; empty when this node is no primary or its forge was not moved.
         """
         from dreamference.node.node_pairing import NodePairing
         from dreamference.node.node_primary_only import NodePrimaryOnly
@@ -120,7 +129,8 @@ class ForgeFirstNode:
             if record["node"] == state.get("record_node"):
                 name = state.get("record_name") or record.get("name") or record["node"]
                 user = str(record.get("user") or "")
-                return {"node": record["node"], "name": str(name), "user": user}
+                port = str(record.get("ssh_port") or SSH_PORT)
+                return {"node": record["node"], "name": str(name), "user": user, "port": port}
         return {}
 
     @classmethod
@@ -143,15 +153,16 @@ class ForgeFirstNode:
         """Name the commands that hand a forge which an earlier version moved to the primary.
 
         Returns:
-            str: The lines, the same on both nodes, or "" when no forge was moved.
+            str: The lines, or "" when no forge was moved. The commands are the same on both nodes,
+            but for an SSH port other than 22: that one only the primary knows.
         """
         from dreamference.forge.forge_backup import ForgeBackup
         from dreamference.forge.forge_service import ForgeService
 
         if cls.was_moved_here():
-            host, user = ForgeService.host_name(), getpass.getuser()
+            host, user, port = ForgeService.host_name(), getpass.getuser(), ""
         elif moved := cls.moved_to():
-            host, user = moved["name"], moved["user"]
+            host, user, port = moved["name"], moved["user"], moved["port"]
         else:
             return ""
         # The operator pastes the line, so a name that a shell would read otherwise is left out.
@@ -161,7 +172,16 @@ class ForgeFirstNode:
             folder.relative_to(home)
             for folder in (ForgeBackup.local_dir(), ForgeBackup.received_dir())
         )
-        return HAND_OVER.format(host=host, account=account, dumps=dumps, received=f"~/{received}")
+        named = re.fullmatch(r"[0-9]+", port) and port != str(SSH_PORT)
+        return HAND_OVER.format(
+            host=host,
+            account=account,
+            dumps=dumps,
+            received=f"~/{received}",
+            other_port="" if port else OTHER_PORT.format(host=host),
+            scp_port=f"-P {port} " if named else "",
+            ssh_port=f"-p {port} " if named else "",
+        )
 
     @classmethod
     def look(cls, known: list[str]) -> tuple[str, str]:
