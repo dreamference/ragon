@@ -8,6 +8,10 @@ import { AutomationForm, type AutomationFormProps } from "./AutomationForm";
 import { resolveAutomationPermissions } from "./automations";
 import { sampleAutomation } from "./automationsamples";
 import * as bridge from "./bridge";
+import * as rrule from "./rrule";
+
+// Wrapped so that the calls can be counted; every function stays the real one.
+vi.mock("./rrule", { spy: true });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -92,6 +96,25 @@ describe("a new automation", () => {
 });
 
 describe("an automation that is there", () => {
+  it("bug #6788: typing beside the rule does not work out its next runs again, a new rule does", () => {
+    let now = Date.parse("2026-06-01T08:00:00Z");
+    vi.spyOn(Date, "now").mockImplementation(() => (now += 1000));
+    const preview = vi.spyOn(rrule, "previewRrule");
+    const editing = sampleAutomation({ id: "pulse" });
+    editing.file = { ...editing.file!, kind: "heartbeat", created_at: now, rrule: "FREQ=MINUTELY;BYHOUR=9" };
+    show({ editing, nowMs: undefined });
+    const before = preview.mock.calls.length;
+    expect(before).toBeGreaterThan(0);
+    type("Automation name", "Pulse");
+    type("Automation prompt", "Look again.");
+    expect(preview.mock.calls.length).toBe(before);
+    now = Date.parse("2026-06-03T08:00:00Z");
+    type("RRULE", "FREQ=MINUTELY;BYHOUR=10");
+    expect(preview.mock.calls.length).toBeGreaterThan(before);
+    expect(box.textContent).toContain("2026-06-03T10:00:00Z");
+    expect(box.textContent).not.toContain("2026-06-01T10:00:00Z");
+  });
+
   it("keeps its rule, goes to its owner, and an emptied model is cleared (#1264)", async () => {
     const editing = sampleAutomation({ id: "deps", owner: "node-b", foreign: true });
     editing.file = { ...editing.file!, model: "small", rrule: "FREQ=DAILY;BYHOUR=5" };

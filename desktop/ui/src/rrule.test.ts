@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import vectorDoc from "../../../ragon-rs/vectors/automations/rrule_vectors.json";
-import { buildPresetRrule, describeRrule, parseRrule, previewRrule } from "./rrule";
+import { buildPresetRrule, describeRrule, formatUtcIso, localToUtcMs, parseRrule, previewRrule } from "./rrule";
 
 describe("shared RFC 5545 RRULE vectors (§6.1)", () => {
   for (const vec of vectorDoc.vectors) {
@@ -146,6 +146,54 @@ describe("an old heartbeat with a filtered minutely rule (#6788)", () => {
       "2026-12-01T00:18:00Z",
     ]);
   });
+
+  const berlin = (createdAt: string, after: string) =>
+    previewRrule({
+      rrule: `FREQ=MINUTELY;INTERVAL=4;BYHOUR=${Array.from({ length: 24 }, (_, hour) => hour).join(",")}`,
+      timezone: "Europe/Berlin",
+      createdAtMs: Date.parse(createdAt),
+      afterMs: Date.parse(after),
+      limit: 3,
+      floorMinutes: 5,
+    }).occurrencesUtc;
+
+  it("bug #6788: the replay of an old heartbeat asks for the zone's offset per day, not per slot", () => {
+    const original = Intl.DateTimeFormat.prototype.formatToParts;
+    let calls = 0;
+    Intl.DateTimeFormat.prototype.formatToParts = function (date) {
+      calls += 1;
+      return original.call(this, date);
+    };
+    try {
+      expect(berlin("2026-01-01T00:04:00Z", "2028-07-01T00:00:00Z")).toHaveLength(3);
+    } finally {
+      Intl.DateTimeFormat.prototype.formatToParts = original;
+    }
+    // 912 days of 360 slots. Two questions a day, and three a slot on the days beside an offset change.
+    expect(calls).toBeLessThan(20_000);
+  }, 60_000);
+
+  it("bug #6788: the replay keeps the runner's phase across an offset change", () => {
+    // The repeated hour is run once, so the eight-minute spacing starts again at 03:00 local time.
+    const created = "2026-10-01T00:04:00Z";
+    const after = Date.parse("2027-04-01T00:00:00Z");
+    const local = Date.parse("2026-10-01T02:04:00Z"); // the same instant on the clock in Berlin
+    const expected: string[] = [];
+    let last = -Infinity;
+    for (let civil = local; expected.length < 3; civil += 4 * 60_000) {
+      const slot = new Date(civil);
+      const ts = localToUtcMs({
+        year: slot.getUTCFullYear(), month: slot.getUTCMonth() + 1, day: slot.getUTCDate(),
+        hour: slot.getUTCHours(), minute: slot.getUTCMinutes(), second: 0,
+      }, "Europe/Berlin");
+      if (ts - last < 5 * 60_000) continue;
+      last = ts;
+      if (ts > after) expected.push(formatUtcIso(ts));
+    }
+    // Without the offset change it would be 00:04, 00:12 and 00:20.
+    expect(expected).toEqual(["2027-04-01T00:08:00Z", "2027-04-01T00:16:00Z", "2027-04-01T00:24:00Z"]);
+    expect(berlin(created, "2027-04-01T00:00:00Z")).toEqual(expected);
+  }, 60_000);
 
   // The runner walks from the anchor: the five-minute spacing starts again on Monday at 00:00.
   it("bug #6788: keeps the spacing of the run of slots it is in", () => {
