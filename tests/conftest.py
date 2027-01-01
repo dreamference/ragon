@@ -3300,7 +3300,11 @@ def _private_runtime_folder(request, monkeypatch):
     # `ragon web serve` finds the app-server's socket in XDG_RUNTIME_DIR, not under HOME. On a
     # machine whose user has Ragon running, a page under test showed that user's own chats, and a
     # turn sent from it would have run there. The folder is short: a socket's path has a limit.
-    if not request.path.name.endswith("_browser.py"):
+    name = request.path.name
+    if not name.endswith("_browser.py") and name not in {
+        "test_first_sign_in_terminal.py",
+        "test_first_sign_in_by_address.py",
+    }:
         yield
         return
     with tempfile.TemporaryDirectory(prefix="rg-", ignore_cleanup_errors=True) as folder:
