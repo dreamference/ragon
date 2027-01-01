@@ -1920,8 +1920,108 @@ async fn a_restarted_agent_that_finds_no_hub_finishes_the_archive() {
     }
 }
 
+/// Lets the stand-in's `archive` take the thread's spawned descendants along, as Codex's does.
+#[cfg(unix)]
+fn archives_descendants(ragon: &Path, home: &Path) {
+    let script = std::fs::read_to_string(ragon).unwrap();
+    let family = format!(
+        "if [ \"$1\" = archive ]; then\n\
+           take() {{ for f in $(grep -rl \"\\\"parent_thread_id\\\":\\\"$1\\\"\" '{home}/sessions'); do\n\
+             c=$(basename \"$f\" .jsonl); mv \"$f\" '{home}/archived_sessions/'; take \"${{c#rollout-????-??-??T??-??-??-}}\"; done; }}\n\
+           take \"$2\"\nfi\nexit 0",
+        home = home.display()
+    );
+    assert!(script.contains("exit 0"));
+    std::fs::write(ragon, script.replace("exit 0", &family)).unwrap();
+}
+
+/// Bug #6725: a turn that reaches a subagent while its parent's `archive` command runs was not
+/// verified, so the subagent's file does not move: in the first attempt and in a retry.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_subagent_that_changed_during_the_archive_stays_live() {
+    let child = "01501d9e-35a4-7942-99ae-c3151dc10002";
+    for retry in [false, true] {
+        let tag = format!("archive-changed-member-{retry}");
+        let (scratch, _hub, home, ragon, client) = if retry {
+            stopped_during_archive(&tag, 1, Some(child)).await
+        } else {
+            let scratch = scratch(&tag);
+            let hub = hub(&scratch.dir, true).await;
+            let (home, ragon) = device(&scratch.dir, &hub, "writer");
+            write(&rollout_path(&home, THREAD), &meta_line(THREAD, "cli", "/w"));
+            write(&rollout_path(&home, child), &child_meta(child, THREAD));
+            let client = client(&hub, &home);
+            agent(&home, &ragon, Settings::default()).cycle_with_clock(&client, || DAY).await;
+            deleted_elsewhere(&hub, THREAD).await;
+            (scratch, hub, home, ragon, client)
+        };
+        let live = rollout_path(&home, child);
+        let turn = scratch.dir.join("turn");
+        write(&turn, &said("AgentMessage", "never sent"));
+        let script = std::fs::read_to_string(&ragon).unwrap();
+        let appends = format!("if [ \"$1 $2\" = 'archive {THREAD}' ]; then cat '{}' >> '{}'; fi\nexit 0", turn.display(), live.display());
+        std::fs::write(&ragon, script.replace("exit 0", &appends)).unwrap();
+
+        let mut writer = agent(&home, &ragon, Settings::default());
+        let report = writer.cycle_with_clock(&client, || DAY).await;
+        assert!(archived_path(&home).is_file(), "retry {retry}: {:?}", report.errors);
+        assert!(live.is_file(), "retry {retry}: turns that were never sent were archived");
+        let asked = calls(&scratch.dir.join("writer-bin"));
+        assert!(!asked.contains(&format!("archive {child}")), "retry {retry}: {asked:?}");
+        assert!(writer.state.kept.contains_key(THREAD), "retry {retry}: {:?}", report.errors);
+        for _ in 0..3 {
+            let report = writer.cycle_with_clock(&client, || 9 * DAY).await;
+            assert!(report.published.is_empty(), "retry {retry}: {:?}", report.published);
+        }
+        assert!(live.is_file() && archived_path(&home).is_file(), "retry {retry}");
+    }
+}
+
+/// Bug #6725: the seven days start when every file was first seen archived and unchanged, not when
+/// the command returned: here the folders cannot be read whole right after it, for over a week.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_grace_starts_at_the_first_verified_archive() {
+    for retry in [false, true] {
+        let tag = format!("archive-grace-start-{retry}");
+        let (_scratch, _hub, home, ragon, client) = if retry {
+            stopped_during_archive(&tag, 1, None).await
+        } else {
+            let scratch = scratch(&tag);
+            let hub = hub(&scratch.dir, true).await;
+            let (home, ragon) = device(&scratch.dir, &hub, "writer");
+            write(&rollout_path(&home, THREAD), &meta_line(THREAD, "cli", "/w"));
+            let client = client(&hub, &home);
+            agent(&home, &ragon, Settings::default()).cycle_with_clock(&client, || DAY).await;
+            deleted_elsewhere(&hub, THREAD).await;
+            (scratch, hub, home, ragon, client)
+        };
+        // Another conversation's first line is half written when the command returns.
+        let partial = rollout_path(&home, EXEC);
+        let script = std::fs::read_to_string(&ragon).unwrap();
+        let unreadable = format!("if [ \"$1\" = archive ]; then printf '{{' > '{}'; fi\nexit 0", partial.display());
+        std::fs::write(&ragon, script.replace("exit 0", &unreadable)).unwrap();
+        let started = || serde_json::to_value(agent(&home, &ragon, Settings::default()).state).unwrap()["archives"][THREAD]["archived_at"].clone();
+
+        let report = agent(&home, &ragon, Settings::default()).cycle_with_clock(&client, || DAY).await;
+        assert!(archived_path(&home).is_file(), "retry {retry}: {:?}", report.errors);
+        assert!(report.errors.iter().any(|err| err.contains("incomplete")), "retry {retry}: {:?}", report.errors);
+        assert!(started().is_null(), "retry {retry}: the seven days started before the archive was verified");
+        write(&partial, &meta_line(EXEC, "cli", "/w"));
+        let report = agent(&home, &ragon, Settings::default()).cycle_with_clock(&client, || 9 * DAY).await;
+        assert!(archived_path(&home).is_file(), "retry {retry}: deleted at the first verification");
+        assert_eq!(started(), 9 * DAY, "retry {retry}: {:?}", report.errors);
+        agent(&home, &ragon, Settings::default()).cycle_with_clock(&client, || 16 * DAY - 1).await;
+        assert!(archived_path(&home).is_file(), "retry {retry}: deleted before seven days");
+        let report = agent(&home, &ragon, Settings::default()).cycle_with_clock(&client, || 16 * DAY).await;
+        assert!(!archived_path(&home).exists(), "retry {retry}: {:?}", report.errors);
+    }
+}
+
 /// Bug #6725: a retry archives the family it verified. A subagent that appears while the files are
-/// being read was not verified, so it is not archived.
+/// being read was not verified, so it is not archived, and neither is its parent: Codex would take
+/// the subagent along.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_retry_archives_only_the_family_it_verified() {
@@ -1942,6 +2042,7 @@ async fn a_retry_archives_only_the_family_it_verified() {
     let child = "01501d9e-35a4-7942-99ae-c3151dc10002";
     let (late, prepared) = (rollout_path(&home, child), scratch.dir.join("late-member"));
     write(&prepared, &format!("{}{}", child_meta(child, THREAD), said("UserMessage", "sub")));
+    archives_descendants(&ragon, &home);
     let mut writer = agent(&home, &ragon, Settings::default());
     let appears = std::thread::spawn({
         let late = late.clone();
@@ -1970,8 +2071,8 @@ async fn a_retry_archives_only_the_family_it_verified() {
     assert!(appears.join().unwrap(), "the rollout was never seen being read: {:?}", report.errors);
     assert_eq!(
         calls(&scratch.dir.join("writer-bin")),
-        [format!("archive {THREAD}"), format!("archive {THREAD}")],
-        "a subagent that was not verified was archived"
+        [format!("archive {THREAD}")],
+        "a family with a subagent that was not verified was archived"
     );
     assert!(late.is_file(), "{:?}", report.errors);
     assert!(writer.state.kept.contains_key(THREAD), "the changed family is kept: {:?}", report.errors);
