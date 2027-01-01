@@ -45,6 +45,21 @@ function Get-MissingRunTools([string]$ScriptPath) {
     }
 }
 
+function Write-FixtureHandleEvidence([string]$Folder, [string]$Evidence) {
+    Write-Host ('Fixture handle lookup: handle64.exe -nobanner "{0}"' -f $Folder)
+    try {
+        $handle = Get-Command -Name handle64.exe, handle.exe -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        $agreed = Get-ItemPropertyValue -Path 'HKCU:\Software\Sysinternals\Handle' -Name EulaAccepted -ErrorAction SilentlyContinue
+        if ($handle -and $agreed -eq 1) {
+            Invoke-Logged 'fixture-handles.log' $handle.Source @('-nobanner', $Folder)
+            Write-Host "Fixture handle output: $(Join-Path $Evidence 'fixture-handles.log')"
+        }
+    } catch {
+        Write-Host "Fixture handle lookup failed: $_"
+    }
+}
+
 function Invoke-IssueRun([string]$Issue, [string]$Receipt, [scriptblock]$Proof) {
     $fixture = $null
     $result = 'FAIL'
@@ -101,6 +116,7 @@ function Invoke-IssueRun([string]$Issue, [string]$Receipt, [scriptblock]$Proof) 
                     if ($attempt -lt 15) { Start-Sleep -Seconds 1; continue }
                     $result = 'FAIL'
                     Write-Host "Fixture cleanup failed: $_"
+                    Write-FixtureHandleEvidence $fixture $evidence
                     break
                 }
             }

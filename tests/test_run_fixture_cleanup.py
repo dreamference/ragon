@@ -16,9 +16,6 @@ HEAD = "a" * 40
 @pytest.mark.skipif(
     sys.platform != "win32" or not PWSH, reason="requires native Windows PowerShell"
 )
-@pytest.mark.xfail(
-    strict=True, raises=pytest.fail.Exception, reason="bug #6535: missing handle evidence"
-)
 def test_locked_editor_fixture_reports_handle_lookup(tmp_path: Path) -> None:
     script = tmp_path / "hold-editor.ps1"
     script.write_text(
