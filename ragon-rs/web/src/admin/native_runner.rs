@@ -2358,6 +2358,18 @@ fn job_owner_in_index(index: &[Value], job_id: &str) -> Option<String> {
         .and_then(|e| e.get("node").and_then(Value::as_str).map(str::to_string))
 }
 
+/// Whether a receipt of this node names a job that no start finished: its row is written last and its
+/// process comes after that, so an open or missing record with neither is one that was cut off or is
+/// still being written. `None` when the index cannot be read.
+fn never_started(home: &Path, job_id: &str) -> Option<bool> {
+    let dir = jobs_dir(home);
+    let ended = read_json_file(&dir.join(format!("{job_id}.json"))).is_some_and(|record| !is_open(&record));
+    if ended || dir.join(format!("{job_id}.pid")).exists() {
+        return Some(false);
+    }
+    Some(job_owner_in_index(&index_to_change(home)?, job_id).is_none())
+}
+
 fn job_op(home: &Path, op: &str, request: &Value) -> Value {
     match op {
         "job.claimed" => job_claimed(home, request),
@@ -2487,6 +2499,14 @@ fn job_receipt(home: &Path, request: &Value, reserve: bool) -> Value {
             {
                 return refused(BUSY_UNREADABLE_MSG, "ownership");
             }
+            // A member's job is named without a row too: `job.repair` puts the row back.
+            if read_node_id(home).as_deref() == Some(node) {
+                match never_started(home, job_id) {
+                    None => return refused(BUSY_UNREADABLE_MSG, "ownership"),
+                    Some(true) => return json!({ "ok": true, "node": node, "job": Value::Null }),
+                    Some(false) => {}
+                }
+            }
             return json!({ "ok": true, "job": job_id, "node": node, "action": action });
         }
         return json!({ "ok": true, "node": node, "job": Value::Null });
@@ -2597,7 +2617,8 @@ fn job_unknown_op(home: &Path, request: &Value) -> Value {
     json!({ "ok": true, "node": node, "job": id, "entry": updated })
 }
 
-/// The answer to a start whose request ID is already bound: to its job, or to something else.
+/// The answer to a start whose request ID is already bound: to its job, or to something else. None for
+/// a job that was never started, so a reader without the hold is never told of one that may be taken back.
 fn started_before(home: &Path, receipts: &Map<String, Value>, key: &str, node: &str, action: &str) -> Option<Value> {
     let existing = receipts.get(key)?;
     let ex_node = existing.get("node").and_then(Value::as_str).unwrap_or("");
@@ -2607,6 +2628,11 @@ fn started_before(home: &Path, receipts: &Map<String, Value>, key: &str, node: &
     }
     let jid = existing.get("job").and_then(Value::as_str)?;
     let rec = read_json_file(&jobs_dir(home).join(format!("{jid}.json")))?;
+    match never_started(home, jid) {
+        None => return Some(refused(BUSY_UNREADABLE_MSG, "ownership")),
+        Some(true) => return None,
+        Some(false) => {}
+    }
     Some(json!({ "ok": true, "job": jid, "record": scrub_job_record(rec) }))
 }
 
@@ -2705,7 +2731,12 @@ fn job_start_with(home: &Path, request: &Value, write: impl Fn(&Path, &Value) ->
     let Some(mut index) = index_to_change(home) else {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
     };
-    let job_id = format!("{:016x}", rand::random::<u64>());
+    // A start that was cut off left its record: this one takes its place.
+    let cut_off = req_key
+        .as_ref()
+        .and_then(|key| receipts.get(key)?.get("job")?.as_str())
+        .filter(|id| valid_hex_len(id, 16) && jobs_dir(home).join(format!("{id}.json")).exists());
+    let job_id = cut_off.map_or_else(|| format!("{:016x}", rand::random::<u64>()), str::to_string);
     let record = json!({
         "id": job_id,
         "node": node,
@@ -2933,7 +2964,10 @@ fn job_status_op(home: &Path, request: &Value) -> Value {
         }
         return json!({ "ok": true, "local": true, "record": scrub_job_record(rec) });
     }
-    if let Some(entry) = load_index(home)
+    let Some(index) = index_to_change(home) else {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    };
+    if let Some(entry) = index
         .into_iter()
         .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
     {
