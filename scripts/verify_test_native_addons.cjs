@@ -5,6 +5,7 @@ const path = require("node:path");
 const { createRequire } = require("node:module");
 const { spawnSync } = require("node:child_process");
 
+const LOAD_CONFIRMED = "P7-NATIVE-ADDON-LOADED";
 const buildDependencies = ["node-gyp", "prebuild-install", "node-pre-gyp", "@mapbox/node-pre-gyp"];
 
 function inside(parent, child) {
@@ -34,8 +35,8 @@ function probe(root, expected, parent, identifier) {
   let loaded = false;
   const dlopen = process.dlopen;
   process.dlopen = function (module, filename, ...args) {
-    if (!inside(root, fs.realpathSync(filename))) {
-      throw new Error("Native addon is outside the installed project");
+    if (path.extname(filename) !== ".node" || !inside(root, fs.realpathSync(filename))) {
+      throw new Error("Expected an installed .node file inside the project");
     }
     const result = dlopen.call(this, module, filename, ...args);
     loaded = true;
@@ -46,6 +47,7 @@ function probe(root, expected, parent, identifier) {
   if (!loaded) {
     throw new Error("The package entry point selected no loadable .node file");
   }
+  process.stdout.write(LOAD_CONFIRMED + "\n");
 }
 
 function verify(root, platform) {
@@ -73,8 +75,9 @@ function verify(root, platform) {
       "--permission", "--allow-addons", "--allow-fs-read=" + root,
       __filename, "probe", root, directory, parent, identifier,
     ], { encoding: "utf8", timeout: 30000, killSignal: "SIGKILL" });
-    if (result.status !== 0) {
-      process.stderr.write(result.stderr || String(result.error ?? result.signal) + "\n");
+    if (result.status !== 0 || !result.stdout?.split(/\r?\n/).includes(LOAD_CONFIRMED)) {
+      const problem = result.error ?? result.signal ?? "No native load confirmation";
+      process.stderr.write(result.stderr || String(problem) + "\n");
       process.stderr.write(
         "❌ Source compilation refused on test box (P7): npm package "
         + `'${manifest.name ?? identifier}@${manifest.version ?? entry.version}' `
