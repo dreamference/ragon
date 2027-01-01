@@ -4,9 +4,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const CHECKOUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const CHECKOUT = path.resolve(__dirname, "../..");
 
 /**
  * The Python the scripts of `checkout` run on, 3.11 or newer: the checkout's own, else the one on PATH (ragon-tracker#3026:
