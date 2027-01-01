@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 from types import SimpleNamespace
@@ -167,6 +168,93 @@ def test_a_run_started_over_ssh_hides_the_login_from_the_tests(tmp_path):
             check=True,
         )
         assert shell.stdout == "yes\n"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5589: an inherited sandbox marker skips Codex's tests")
+def test_a_run_started_by_a_sandboxed_agent_hides_the_sandbox_from_the_tests(tmp_path):
+    # Codex's sandbox and network tests return early, as passed, when they inherit either (#5589).
+    markers = {"CODEX_SANDBOX": "seatbelt", "CODEX_SANDBOX_NETWORK_DISABLED": "1"}
+    with patch.dict(os.environ, markers):
+        environment = CodexTestRunner.environment({}, "/tools", 6, str(tmp_path))
+    assert not markers.keys() & environment.keys()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5589: a run inside Seatbelt is not refused")
+@pytest.mark.skipif(os.name == "nt", reason="Windows runs the sandbox crate alone")
+def test_a_run_inside_seatbelt_is_refused_before_the_build(capsys, monkeypatch):
+    # macOS refuses a sandbox inside a sandbox, so every Seatbelt test would fail (#5589).
+    monkeypatch.setenv("CODEX_SANDBOX", "seatbelt")
+    with patch.object(
+        runner_module.DesktopInstaller, "install_rust", return_value=False
+    ) as install_rust:
+        assert CodexTestRunner.run() == 1
+    install_rust.assert_not_called()
+    assert "Seatbelt" in capsys.readouterr().out
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5589: Apple's linker is replaced by lld on a Mac")
+def test_a_mac_links_with_apples_own_linker(tmp_path, monkeypatch):
+    target = "aarch64-apple-darwin"
+    gcc_ld = tmp_path / "toolchains" / f"1.95.0-{target}" / "lib/rustlib" / target / "bin/gcc-ld"
+    gcc_ld.mkdir(parents=True)
+    (gcc_ld / "ld.lld").write_text("", encoding="utf-8")
+    monkeypatch.setattr(runner_module.CodexBrandedBuilder, "host_target", lambda: target)
+    monkeypatch.setenv("RUSTUP_HOME", str(tmp_path))
+    monkeypatch.delenv("RUSTFLAGS", raising=False)
+    assert "RUSTFLAGS" not in CodexTestRunner.environment({}, "/tools", 6, str(tmp_path))
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5589: the Mac's own temporary folder is used")
+@pytest.mark.skipif(os.name == "nt", reason="the root upstream's tests expect is a POSIX path")
+@pytest.mark.parametrize("prefix", ["", "/private"])
+def test_a_macs_own_temporary_folder_gives_way_to_tmp(prefix, monkeypatch):
+    # launchd sets TMPDIR to this for every login: nobody chose it (#5589).
+    mac_root = f"{prefix}/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T"
+    monkeypatch.setattr(tempfile, "tempdir", mac_root)
+    monkeypatch.setattr(
+        runner_module.CodexBrandedBuilder, "host_target", lambda: "aarch64-apple-darwin"
+    )
+    assert CodexTestRunner.unusual_temp_root() is None
+    path = pathlib.Path(CodexTestRunner.make_temp_dir())
+    path.rmdir()
+    assert str(path.parent) == "/tmp"
+
+    # A root someone did choose is still used and named, and so is this one anywhere else.
+    monkeypatch.setattr(tempfile, "tempdir", f"{mac_root}/chosen")
+    assert CodexTestRunner.unusual_temp_root() == f"{mac_root}/chosen"
+    monkeypatch.setattr(tempfile, "tempdir", mac_root)
+    monkeypatch.setattr(
+        runner_module.CodexBrandedBuilder, "host_target", lambda: "aarch64-unknown-linux-gnu"
+    )
+    assert CodexTestRunner.unusual_temp_root() == mac_root
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5589: no cargo-nextest is pinned for a Mac")
+@pytest.mark.skipif(os.name == "nt", reason="the binary in the Windows archive is an .exe")
+@pytest.mark.parametrize("target", ["aarch64-apple-darwin", "x86_64-apple-darwin"])
+def test_a_mac_gets_the_published_universal_nextest(target, tmp_path, monkeypatch):
+    # The digest GitHub publishes for the 0.9.103 asset, stood in for the archive's own.
+    published = "43c77af3ed69c4f404efc55105fdb9d31ac448595780ce08d0f4fe29d7a3b038"
+    urls = []
+
+    def download(url, path):
+        urls.append(url)
+        with tarfile.open(path, "w:gz") as archive:
+            member = tarfile.TarInfo("cargo-nextest")
+            member.size = 4
+            archive.addfile(member, io.BytesIO(b"real"))
+
+    digest = SimpleNamespace(update=lambda chunk: None, hexdigest=lambda: published)
+    monkeypatch.setattr(runner_module, "hashlib", SimpleNamespace(sha256=lambda: digest))
+    monkeypatch.setattr(runner_module, "TOOLS_DIR", str(tmp_path))
+    monkeypatch.setattr(runner_module.CodexBrandedBuilder, "host_target", lambda: target)
+    monkeypatch.setattr(runner_module.CodexBrandedBuilder, "download", download)
+    assert CodexTestRunner.ensure_nextest() == str(tmp_path)
+    assert urls == [
+        "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.103/"
+        "cargo-nextest-0.9.103-universal-apple-darwin.tar.gz"
+    ]
+    assert (tmp_path / "cargo-nextest").read_bytes() == b"real"
 
 
 def test_the_tests_start_on_the_base_whatever_the_users_default_adapter(tmp_path):
