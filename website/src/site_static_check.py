@@ -109,7 +109,9 @@ VOID_TAGS: Final[frozenset[str]] = frozenset(
     }
 )
 UNSEEN_ATTRS: Final[frozenset[str]] = frozenset({"hidden"})
-UNSEEN_STYLE: Final[re.Pattern[str]] = re.compile(r"display:none|visibility:hidden")
+UNSEEN_STYLE: Final[re.Pattern[str]] = re.compile(
+    r"(?:^|;)(?:display:none|visibility:hidden)(?:!important)?(?=;|$)"
+)
 HEADING_TAG: Final[re.Pattern[str]] = re.compile(r"h[1-6]")
 LINE_TAGS: Final[frozenset[str]] = frozenset(
     {

@@ -335,22 +335,58 @@ def _links_to_source(text: str) -> bool:
     return bool(WEB_LINK.search(LINK.sub("", text)))
 
 
-def _has_source(line: str, header: str, language: str) -> bool:
+def _table_cells(line: str, header: str) -> list[tuple[str, str]]:
+    """Pair each cell with its column heading."""
+    return [
+        (_words(LINK.sub(r"\1", name)), cell)
+        for name, cell in zip(CELL_BORDER.split(header), CELL_BORDER.split(line), strict=False)
+    ]
+
+
+def _figure_cell(cell: str, model_context: str) -> bool:
+    """Check a cell for a figure, excluding benchmark edition numbers."""
+    return _shows_hosted_result(f"|{BENCHMARK_EDITION.sub('', cell)}|", model_context)
+
+
+def _table_has_sources(
+    line: str,
+    cells: list[tuple[str, str]],
+    model_columns: list[tuple[str, str]],
+    titles: set[str],
+) -> bool:
+    """Check links in the cells that give hosted results, or in the row's source column."""
+    row_source = any(name.lower() in titles and WEB_LINK.search(cell) for name, cell in cells)
+    if model_columns:
+        # A source cell can identify one otherwise unlinked figure.
+        missing = sum(
+            _figure_cell(cell, model) and not _links_to_source(cell) for model, cell in model_columns
+        )
+        return missing <= int(row_source)
+    if row_source:
+        return True
+    result_columns = [cell for name, cell in cells if name.lower() in {"result", "score"}]
+    figures = [
+        cell
+        for cell in (result_columns or [cell for name, cell in cells if name.lower() not in titles])
+        if _figure_cell(cell, line)
+    ]
+    return len(figures) == 1 and _links_to_source(figures[0])
+
+
+def _has_source(
+    line: str,
+    cells: list[tuple[str, str]],
+    model_columns: list[tuple[str, str]],
+    language: str,
+) -> bool:
     """Whether the hosted figure of a line, or of a table row under its header, has its source link.
 
     In a table the link stands in the source column or in the figure's own cell; in running text, in the
     figure's sentence or in one that starts with the source word right after it.
     """
     titles = {SOURCE_COLUMNS["en"].lower(), SOURCE_COLUMNS.get(language, "Source").lower()}
-    if header:
-        names = [_words(LINK.sub(r"\1", name)).lower() for name in CELL_BORDER.split(header)]
-        for column, cell in enumerate(CELL_BORDER.split(line)):
-            if column < len(names) and names[column] in titles and WEB_LINK.search(cell):
-                return True
-            figure = BENCHMARK_EDITION.sub("", cell)
-            if _shows_hosted_result(f"|{figure}|", line + header) and _links_to_source(cell):
-                return True
-        return False
+    if cells:
+        return _table_has_sources(line, cells, model_columns, titles)
     words = "|".join(re.escape(title) for title in titles)
     sentences = re.split(
         rf"(?:(?<=[.!?؟।۔])\s+|(?<=[。！？])\s*)(?!(?i:[\[*_]*(?:{words})\b))", line
@@ -397,12 +433,18 @@ def hosted_figure_problems(name: str, text: str, language: str = "en") -> list[s
         if title:
             heading, given = title.group(1), False
         header = (header or line) if row else ""
-        if _shows_hosted_result(line, header):
+        cells = _table_cells(line, header) if header else []
+        model_columns = [(name, cell) for name, cell in cells if HOSTED_MODEL.search(name)]
+        if model_columns:
+            has_result = any(_figure_cell(cell, model) for model, cell in model_columns)
+        else:
+            has_result = _shows_hosted_result(line, header)
+        if has_result:
             covered, given = covered or given, False
             bare = not covered
             model = HOSTED_MODEL.search(line) or HOSTED_MODEL.search(header)
             where = f'{name}: block "{heading}": {model.group(0) if model else ""}'
-            if not _has_source(line, header, language):
+            if not _has_source(line, cells, model_columns, language):
                 problems.append(f"{where} has no source link")
             if not BENCHMARK_EDITION.search(line + header):
                 problems.append(f"{where} names no benchmark edition")
@@ -484,19 +526,22 @@ def check_bundle(folder: Path, *, rendered_english: str | None = None) -> List[s
         return problems
     if rendered_english is None:
         rendered_english = (folder / "en.md").read_text(encoding="utf-8")
-    english = _text_lines(rendered_english)
-    if not english:
+    english = rendered_english.splitlines()
+    if not any(line.strip() for line in english):
         return problems + ["en.md is empty"]
     problems.extend(_check_row("en", english, english))
     for code in LANGUAGES[1:]:
         if code in present:
-            lines = _text_lines((folder / f"{code}.md").read_text(encoding="utf-8"))
+            lines = (folder / f"{code}.md").read_text(encoding="utf-8").splitlines()
             problems.extend(_check_row(code, lines, english))
     return problems
 
 
-def _check_row(code: str, lines: list[str], english: list[str]) -> list[str]:
+def _check_row(code: str, content: list[str], english: list[str]) -> list[str]:
     """Apply the row checks, including source-side checks for English."""
+    text = "\n".join(content)
+    lines = _text_lines(text)
+    english = [line for line in english if line.strip()]
     if not lines:
         return [f"{code}.md is empty"]
     problems: list[str] = []
@@ -524,7 +569,7 @@ def _check_row(code: str, lines: list[str], english: list[str]) -> list[str]:
             problems.append(f"{prefix}: placeholders differ from English")
         if prose.split() == source.split() and _has_prose(source):
             problems.append(f"{prefix}: untranslated")
-    return problems + hosted_figure_problems(f"{code}.md", "\n".join(lines), code)
+    return problems + hosted_figure_problems(f"{code}.md", text, code)
 
 
 def _has_prose(line: str) -> bool:
@@ -579,8 +624,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             code, english_path, row_path = args.check_row
             if code not in LANGUAGES:
                 parser.error(f"unknown locale {code}")
-            english = _text_lines(Path(english_path).read_text(encoding="utf-8"))
-            row = _text_lines(Path(row_path).read_text(encoding="utf-8"))
+            english = Path(english_path).read_text(encoding="utf-8").splitlines()
+            row = Path(row_path).read_text(encoding="utf-8").splitlines()
             problems = _check_row(code, row, english)
             if code != "en":
                 problems = _check_row("en", english, english) + problems

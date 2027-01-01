@@ -192,7 +192,6 @@ def test_a_link_that_is_not_the_figures_source_does_not_count(
     assert "disclosure" not in said and "edition" not in said
 
 
-@pytest.mark.xfail(strict=True, reason="issue #5571: a different cell supplies the source")
 @pytest.mark.parametrize(
     ("head", "row"),
     [
@@ -219,18 +218,23 @@ def test_each_hosted_column_can_link_its_own_figure(publication: Publication) ->
     head = ("Benchmark", "GPT-5", "Claude Opus 4")
     row = (EDITION, ("62.5 %", SOURCE[1]), ("60.5 %", ELSEWHERE))
     assert publication.check(("A block", [row], DISCLOSURE, head)) == 0
+    our_row = (EDITION, ("61.5 %", ELSEWHERE), "—")
+    assert publication.check(("A block", [our_row], "", ("Benchmark", "Ragon", "GPT-5"))) == 0
 
 
-@pytest.mark.xfail(strict=True, reason="issue #5571: a visible container is skipped")
 @pytest.mark.parametrize("kind", ["docs", "site"])
 def test_backface_visibility_does_not_hide_front_facing_figures(
     tmp_path: Path, kind: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     block = _html("Visible comparison", [HOSTED], "")
     page = Publication(kind, tmp_path)
-    assert page.check(raw=f'<div style="color: red; backface-visibility: hidden">{block}</div>') == 1
+    assert (
+        page.check(raw=f'<div style="color: red; backface-visibility: hidden">{block}</div>') == 1
+    )
     assert "disclosure" in "".join(capsys.readouterr())
-    assert page.check(raw=f'<div style="color: red; visibility: hidden !important">{block}</div>') == 0
+    assert (
+        page.check(raw=f'<div style="color: red; visibility: hidden !important">{block}</div>') == 0
+    )
 
 
 def test_a_source_on_the_figure_itself_counts(publication: Publication) -> None:
@@ -382,7 +386,6 @@ def test_translated_notes_with_the_disclosure_pass(tmp_path: Path) -> None:
     assert _translated_row(tmp_path, GERMAN) == 0
 
 
-@pytest.mark.xfail(strict=True, reason="issue #5571: notes checks merge consecutive tables")
 @pytest.mark.parametrize("entry", ["row", "bundle"])
 def test_notes_checks_preserve_the_boundary_between_tables(
     tmp_path: Path, entry: str, capsys: pytest.CaptureFixture[str]
