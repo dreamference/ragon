@@ -23,8 +23,10 @@ from pathlib import Path, PurePosixPath
 from threading import Barrier, Thread
 from types import SimpleNamespace
 from typing import ClassVar
+from urllib.parse import urlsplit
 
 import pytest
+from test_night_shift_judge_through_gate import authenticated_gate
 
 from dreamference.bash_not_found_error import BashNotFoundError
 from dreamference.git_bash import GitBash
@@ -44,6 +46,7 @@ from dreamference.night_shift import (
 from dreamference.night_shift.night_shift_idle_window import NightShiftIdleWindow
 from dreamference.night_shift.night_shift_task_run import NUDGE
 from dreamference.night_shift.refine_prompt import FIX_RULES_V2, STUDY_SECTIONS_V2, RefinePrompt
+from dreamference.node.service_key import KEY_VARIABLE, ServiceKey
 
 FAKE_RAGON = textwrap.dedent("""\
     #!{python}
@@ -363,22 +366,54 @@ def night_release_repo(tmp_path, monkeypatch):
     assert git(repo, "config", "user.name", "Night Test").returncode == 0
     assert git(repo, "commit", "--allow-empty", "-qm", "base").returncode == 0
     base = git(repo, "rev-parse", "HEAD").stdout.strip()
-    # Supply the build host's admission inputs without permitting systemd changes. The scheduler,
-    # HTTP model/metrics probes, worktree, launcher, sandboxed test and Git commit are real.
+    return repo, base, codex_home / "night"
+
+
+@pytest.fixture
+def night_release_without_systemd(monkeypatch):
+    # The original release case is also run on hosts without a user systemd instance.
     monkeypatch.setattr(NightShiftHost, "host_safety_ok", lambda: True)
     monkeypatch.setattr(NightShiftHost, "mem_available_bytes", lambda: 40 * 1024**3)
     monkeypatch.setattr(NightShiftHost, "heavy_jobs", list)
     monkeypatch.setattr(NightShiftTaskRun, "USE_SCOPE", False)
-    return repo, base, codex_home / "night"
+
+
+@pytest.fixture
+def night_release_endpoint(request, night_release_model, tmp_path, monkeypatch):
+    """Put the existing release model behind the real accounts gate when requested."""
+    model_host, requests = night_release_model
+    mode = request.param
+    monkeypatch.delenv(KEY_VARIABLE, raising=False)
+    if mode == "open":
+        yield model_host, requests, True
+        return
+
+    port = urlsplit(model_host).port
+    assert port is not None
+    node_id = "15a1ad31-ef4c-4c62-9da2-a09971104fa6"
+    with authenticated_gate(tmp_path, ("127.0.0.1", port), node_id=node_id) as gate:
+        monkeypatch.setenv("RAGON_CLUSTER_FINGERPRINT", gate["fingerprint"])
+        assert ServiceKey.provision(gate["store"], node_id)
+        if mode == "missing-key":
+            ServiceKey.path().unlink()
+        yield gate["url"], requests, mode == "with-key"
 
 
 @pytest.mark.installed_binary
 @pytest.mark.skipif(sys.platform != "linux", reason="Night Shift uses bubblewrap on Linux")
+@pytest.mark.parametrize(
+    "night_release_endpoint", ["open", "with-key", "missing-key"], indirect=True
+)
 def test_one_night_runs_the_release_agent_in_bubblewrap(
-    night_release_binary, night_release_model, night_release_repo, monkeypatch, record_property
+    night_release_binary,
+    night_release_endpoint,
+    night_release_repo,
+    night_release_without_systemd,
+    monkeypatch,
+    record_property,
 ):
     binary = night_release_binary
-    model_host, requests = night_release_model
+    model_host, requests, accepted = night_release_endpoint
     repo, base, night = night_release_repo
     monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", model_host)
     task = "Record the sandbox mount namespace in sandbox-namespace.txt"
@@ -423,6 +458,14 @@ def test_one_night_runs_the_release_agent_in_bubblewrap(
         log.read_text(encoding="utf-8", errors="replace")[-4000:]
         for log in (night / "logs").glob("*")
     )
+    if not accepted:
+        assert finished["status"] == "failed", (finished, logs)
+        # The real gate refuses the model request before it reaches the stand-in.
+        assert "401" in logs and ("invalid_api_key" in logs or "Sign in with ragon" in logs), logs
+        assert not requests.exists()
+        assert git(repo, "rev-parse", "HEAD").stdout.strip() == base
+        return
+
     assert finished["status"] == "done", (finished, logs)
     assert finished["session"]
     branch = queued["branch"]

@@ -10,6 +10,7 @@ a stand-in (it is the model).
 import asyncio
 import json
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -18,6 +19,7 @@ from test_model_gate import stop_gate
 from dreamference.night_shift import ChooserCandidate, NightShiftChooser
 from dreamference.node.service_key import KEY_VARIABLE, ServiceKey
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 ANSWER = "A fixes it, B does not.\nRATING_A: 9\nRATING_B: 2"
 
@@ -49,39 +51,75 @@ class JsonEngine(BaseHTTPRequestHandler):
         self.reply({"choices": [{"message": {"content": ANSWER}}]})
 
 
-@pytest.fixture
-def gate(tmp_path, monkeypatch):
+@contextmanager
+def authenticated_gate(tmp_path, upstream, *, node_id=None):
+    """Run the real gate and account store in front of a supplied loopback model."""
     from dreamference.accounts import AccountsService, AccountsStore
 
+    store = AccountsStore(tmp_path / "a" / "accounts.db", primary_name="box", audit_sink=[].append)
+    with AccountsService.server(AccountsService.build(store), port=0) as accounts:
+        state = tmp_path / "gate"
+        state.mkdir()
+        (state / "auth.json").write_text(json.dumps({"enforce": True}), encoding="utf-8")
+        tls = None
+        fingerprint = None
+        if node_id:
+            tls = ModelGateTls.ensure(state / "tls", ["127.0.0.1"])
+            fingerprint = ModelGateTls.fingerprint((tls / "ca.pem").read_bytes())
+            identity = {
+                "node_id": node_id,
+                "primary_id": node_id,
+                "name": store.primary_name,
+                "primary_name": store.primary_name,
+                "issuer": AccountsService.issuer(store.primary_name),
+                "accounts": True,
+            }
+            (state / "node.json").write_text(json.dumps(identity), encoding="utf-8")
+        loop = asyncio.new_event_loop()
+        service = ModelGateService(
+            ("127.0.0.1", 0),
+            upstream,
+            str(state),
+            accounts=("127.0.0.1", accounts.server_address[1]),
+            tls_dir=str(tls) if tls else None,
+        )
+        port = loop.run_until_complete(service.start())
+        gate_thread = threading.Thread(target=loop.run_forever, daemon=True)
+        gate_thread.start()
+        accounts_thread = threading.Thread(target=accounts.serve_forever, daemon=True)
+        accounts_thread.start()
+        try:
+            yield {
+                "url": f"http://127.0.0.1:{port}",
+                "state": state,
+                "service": service,
+                "store": store,
+                "fingerprint": fingerprint,
+            }
+        finally:
+            try:
+                stop_gate(loop, gate_thread, service)
+            finally:
+                accounts.shutdown()
+                accounts_thread.join()
+
+
+@pytest.fixture
+def gate(tmp_path, monkeypatch):
     monkeypatch.setattr(ModelGateService, "log", classmethod(lambda cls, line: None))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv(KEY_VARIABLE, raising=False)
     JsonEngine.paths = []
-    engine = ThreadingHTTPServer(("127.0.0.1", 0), JsonEngine)
-    threading.Thread(target=engine.serve_forever, daemon=True).start()
-    store = AccountsStore(tmp_path / "a" / "accounts.db", primary_name="box", audit_sink=[].append)
-    accounts = AccountsService.server(AccountsService.build(store), port=0)
-    threading.Thread(target=accounts.serve_forever, daemon=True).start()
-    state = tmp_path / "gate"
-    state.mkdir()
-    loop = asyncio.new_event_loop()
-    service = ModelGateService(
-        ("127.0.0.1", 0),
-        ("127.0.0.1", engine.server_address[1]),
-        str(state),
-        accounts=("127.0.0.1", accounts.server_address[1]),
-    )
-    port = loop.run_until_complete(service.start())
-    thread = threading.Thread(target=loop.run_forever, daemon=True)
-    thread.start()
-    assert ServiceKey.provision(store, "node-test-1")
-    (state / "auth.json").write_text(json.dumps({"enforce": True}))
-    service.auth.cache.clear()
-    yield {"url": f"http://127.0.0.1:{port}", "state": state, "service": service}
-    stop_gate(loop, thread, service)
-    for server in (accounts, engine):
-        server.shutdown()
-        server.server_close()
+    with ThreadingHTTPServer(("127.0.0.1", 0), JsonEngine) as engine:
+        thread = threading.Thread(target=engine.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with authenticated_gate(tmp_path, engine.server_address) as live:
+                assert ServiceKey.provision(live["store"], "node-test-1")
+                yield live
+        finally:
+            engine.shutdown()
+            thread.join()
 
 
 def judge(gate_url):
