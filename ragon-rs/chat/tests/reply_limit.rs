@@ -386,7 +386,9 @@ async fn a_matrix_backlog_in_short_pages_is_read_to_its_end_and_in_order() {
     assert_eq!(direct(&read), ["1", "2", "3", "4", "5"]);
     assert_eq!(left, not_private());
     let since: Vec<String> = stand.asked("/sync").iter().map(|query| query["since"].clone()).collect();
-    assert_eq!(since[..5], ["1", "1", "1", "2", "3"], "the cursor moves once, past the whole batch");
+    assert_eq!(since[..4], ["1", "1", "1", "2"], "the cursor moves once, past the whole batch");
+    // Message 5 ends the run, so the request after it may not have been sent yet.
+    assert!(since.get(4).is_none_or(|next| next == "3"), "{since:?}");
 }
 
 #[tokio::test]
