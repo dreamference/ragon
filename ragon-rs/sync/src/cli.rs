@@ -714,6 +714,17 @@ mod tests {
         assert!(text.contains("MemoryMax=256M\n"));
     }
 
+    #[test]
+    #[ignore = "bug #6521: the service treats an unpaired device as a failure"]
+    fn the_unit_treats_an_unpaired_exit_as_success() {
+        let text = unit_text(Path::new("/example/ragon"));
+        assert!(text.lines().any(|line| line == "Restart=on-failure"));
+        assert!(
+            text.lines().any(|line| line == "SuccessExitStatus=3"),
+            "the sync agent's unpaired exit must leave the unit inactive without restarting",
+        );
+    }
+
     #[tokio::test]
     async fn enable_with_no_unit_writes_the_three_files_the_hub_and_host_read_without_installing_a_unit() {
         struct Scratch(PathBuf);
