@@ -288,6 +288,35 @@ describe("the folder a new chat sends the app server (#4393)", { timeout: 60_000
   });
 });
 
+describe("a chat started from a Windows link (#2944)", { timeout: 60_000 }, () => {
+  it.fails("groups a Worktree chat from a forward-slash link with its Local chats (bug #2944)", async () => {
+    const linked = "D:/p/app";
+    const source = "D:\\p\\app";
+    const checkout = "D:\\w\\1a2b\\app";
+    await open({
+      chats: [thread("thread-0", source)], desktop: { "ragon-worktree-mode": "worktree" },
+      main: (message) => {
+        if (message.type === "folder/check") return true;
+        if (message.type === "git/repos") return [source];
+        if (message.type === "git/enclosing") return { root: source, inside: "" };
+        if (message.type === "git/branches") return { current: "main", branches: ["main"] };
+        if (message.type === "worktree/create") return { root: checkout, cwd: checkout, sourceRoot: source, sourceCwd: source, headSha: "", branch: null, included: [] };
+        if (message.type === "worktree/bind" || message.type === "git/status") return null;
+        if (message.type === "worktree/list") return [];
+        return undefined;
+      },
+    });
+    await until(() => groups().includes(source), "the local chat's folder");
+    await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "link", payload: { cwd: linked, prompt: "from the link", thread: null, page: null } } })); });
+    await until(() => host.querySelector<HTMLTextAreaElement>(".composer textarea")?.value === "from the link", "the link's prompt");
+    await until(() => sent.some((message) => message.type === "git/branches"), "the link's folder is chosen");
+    await click(host.querySelector('.composer button[aria-label="Send"]'), "Send");
+    await until(() => requests.some((request) => request.method === "turn/start"), "the message is sent");
+    expect(started).toEqual([checkout]);
+    expect(groups()).toEqual([source]);
+  });
+});
+
 describe("the branches and environments of the folder a new chat starts in (#4359)", { timeout: 60_000 }, () => {
   const file = ".ragon/environment.toml";
   const environment = (name: string) => ({ found: [{ file, folder: ".ragon", name, setup: `echo ${name}`, actions: [{ name: `Run ${name}`, icon: "play", script: `echo ${name}` }] }], problems: [] });
