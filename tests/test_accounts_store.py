@@ -365,3 +365,52 @@ def test_keys_minted_in_one_clock_tick_are_listed_in_mint_order(tmp_path, monkey
     for name in ("zulu", "alpha", "mike"):
         store.mint_key("alice", name)
     assert [key["name"] for key in store.keys(user["user_id"])] == ["zulu", "alpha", "mike"]
+
+
+def test_session_reasons_allow_old_and_new_writers_on_one_database(store):
+    user = store.create_user("test-member", secrets.token_urlsafe(24))
+    existing, _ = store.open_session("test-member", "ragon-web", "Browser")
+    older = sqlite3.connect(store.path)
+    # The v0.9.12 token schema and the SQL its writer uses for issue and revoke.
+    older.execute("DROP TABLE tokens")
+    older.execute(
+        "CREATE TABLE tokens (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL,"
+        " client_id TEXT NOT NULL, machine TEXT NOT NULL, created REAL NOT NULL,"
+        " last_use REAL, revoked REAL)"
+    )
+    insert = (
+        "INSERT INTO tokens (token_hash, user_id, client_id, machine, created)"
+        " VALUES (?, ?, ?, ?, ?)"
+    )
+    revoke = "UPDATE tokens SET revoked = ? WHERE token_hash = ? AND revoked IS NULL"
+    old_refresh = secrets.token_urlsafe(32)
+    old_hash = store._hash(old_refresh)
+    older.execute(insert, (old_hash, user["user_id"], "ragon-web", "Browser", 1))
+    older.execute(insert, (store._hash(existing), user["user_id"], "ragon-web", "Browser", 2))
+    older.execute(revoke, (3, old_hash))
+    older.commit()
+
+    upgraded = AccountsStore(store.path, primary_name="box", audit_sink=[].append)
+    assert upgraded.refresh_token_valid(existing)
+    assert upgraded.session_end_reason(old_refresh) is None
+    newer_refresh, _ = upgraded.open_session("test-member", "ragon-web", "Browser")
+    assert older.execute(
+        "SELECT revoked FROM tokens WHERE token_hash = ?", (upgraded._hash(newer_refresh),)
+    ).fetchone() == (None,)
+    older.execute(revoke, (4, upgraded._hash(newer_refresh)))
+    older.commit()
+    assert not upgraded.refresh_token_valid(newer_refresh)
+    assert upgraded.session_end_reason(newer_refresh) is None
+
+    following = secrets.token_urlsafe(32)
+    following_hash = upgraded._hash(following)
+    older.execute(insert, (following_hash, user["user_id"], "ragon-web", "Browser", 5))
+    older.commit()
+    assert upgraded.refresh_token_valid(following)
+    upgraded.reset_password("test-member")
+    assert older.execute(
+        "SELECT revoked IS NOT NULL FROM tokens WHERE token_hash = ?", (following_hash,)
+    ).fetchone() == (1,)
+    assert upgraded.session_end_reason(following) == "reset"
+    assert upgraded.session_end_reason(newer_refresh) is None
+    older.close()

@@ -1451,3 +1451,141 @@ def test_session_list_includes_bindings_revocable_only_by_the_owner(oauth, store
     assert call(oauth, "DELETE", target, other)[0] == 404
     assert call(oauth, "DELETE", target, owner)[0] == 200
     assert not oauth.bindings.list(uid)
+
+
+SESSION_REASON_PATH = "/oauth/session-reason"
+SESSION_REASON_ABSENT = (404, {"Cache-Control": "no-store"}, {})
+REMOTE_EMPTY_DESCRIPTION = (
+    "An empty password works only on the node itself. Choose a new one there, "
+    "or ask an administrator for a one-time password."
+)
+
+
+@pytest.mark.parametrize("reason", ["reset", "signed_out", "removed", "replaced"])
+def test_session_end_reason_belongs_to_the_refresh_holder(oauth, store, lines, reason):
+    password = secrets.token_urlsafe(24)
+    store.create_user("test-admin", password)
+    account = store.create_user("test-member", password)
+    refresh, _ = store.open_session("test-member", "ragon-web", "public-web")
+    stranger, _ = store.open_session("test-admin", "ragon-web", "public-web")
+    offer_status, _, offered = post_json(
+        oauth, "/oauth/token", {"grant_type": "refresh_token", "refresh_token": refresh}
+    )
+    assert offer_status == 200
+    offer = offered["refresh_token"]
+    assert (
+        post_json(oauth, SESSION_REASON_PATH, {"refresh_token": refresh}) == SESSION_REASON_ABSENT
+    )
+    assert store.refresh_token_valid(refresh)
+    if reason == "reset":
+        store.reset_password("test-member")
+    elif reason == "signed_out":
+        assert post_json(oauth, "/oauth/revoke", {"token": offer})[0] == 200
+    elif reason == "removed":
+        store.remove_user("test-member")
+    else:
+        store.set_password("test-member", secrets.token_urlsafe(24))
+
+    changes, audit = store.db.total_changes, len(lines)
+    for credential in (refresh, offer, refresh):
+        status, headers, body = post_json(oauth, SESSION_REASON_PATH, {"refresh_token": credential})
+        assert (status, headers, body) == (200, {"Cache-Control": "no-store"}, {"reason": reason})
+    for credential in (stranger, secrets.token_urlsafe(32)):
+        assert (
+            post_json(
+                oauth,
+                SESSION_REASON_PATH,
+                {"refresh_token": credential, "user_id": account["user_id"]},
+            )
+            == SESSION_REASON_ABSENT
+        )
+    assert (store.db.total_changes, len(lines)) == (changes, audit)
+    assert store.refresh_token_valid(stranger)
+    assert not store.refresh_token_valid(refresh)
+
+
+def test_session_end_reason_does_not_accept_a_spent_refresh(oauth, store):
+    store.create_user("test-member", secrets.token_urlsafe(24))
+    initial, _ = store.open_session("test-member", "ragon-web", "Browser")
+    refresh = initial
+    for _ in range(2):
+        status, _, answer = post_json(
+            oauth, "/oauth/token", {"grant_type": "refresh_token", "refresh_token": refresh}
+        )
+        assert status == 200
+        refresh = answer["refresh_token"]
+    store.reset_password("test-member")
+    assert (
+        post_json(oauth, SESSION_REASON_PATH, {"refresh_token": initial}) == SESSION_REASON_ABSENT
+    )
+    assert post_json(oauth, SESSION_REASON_PATH, {"refresh_token": refresh})[2] == {
+        "reason": "reset"
+    }
+
+
+@pytest.mark.parametrize("remember", [False, True], ids=["sign-in", "remember"])
+def test_served_empty_password_can_be_replaced_only_for_the_served_account(oauth, store, remember):
+    served = empty_password_account(store, "test-served")
+    other = empty_password_account(store, "test-other")
+    headers = {
+        "content-type": "application/json",
+        "x-ragon-peer": "127.0.0.1",
+        "x-ragon-password-surface": "web",
+    }
+    grant = {
+        "grant_type": "password",
+        "client_id": "ragon-web",
+        "username": "test-served",
+        "password": "",
+        "served_account": served["user_id"],
+    }
+    if remember:
+        grant["browser_home"] = served["user_id"]
+
+    def submit(fields):
+        return oauth.handle("POST", "/oauth/token", headers, json.dumps(fields).encode())
+
+    wrong = {**grant, "username": "test-other"}
+    replacement = secrets.token_urlsafe(24)
+    assert submit({**wrong, "new_password": replacement})[0] == 403
+    assert not store.user_by_name("test-other")["must_change"]
+    assert store.sessions(other["user_id"]) == []
+    status, _, body = submit(grant)
+    assert (status, body.get("error")) == (400, "password_change_required")
+    status, _, body = submit({**grant, "new_password": replacement})
+    assert status == 200
+    assert ("browser_cookie" in body) == remember
+    assert len(store.sessions(served["user_id"])) == 1
+
+
+@pytest.mark.parametrize("surface", ["served", "signin", "public"])
+@pytest.mark.parametrize("forwarded", [False, True], ids=["direct", "forwarded"])
+def test_remote_empty_password_for_every_page_has_one_answer_and_no_state_change(
+    oauth, store, lines, monkeypatch, surface, forwarded
+):
+    account = empty_password_account(store, "test-empty")
+    store.create_user("test-password", secrets.token_urlsafe(24))
+    headers = {"content-type": "application/json"}
+    grant = {"grant_type": "password", "client_id": "ragon-web", "password": ""}
+    if surface == "served":
+        headers.update({"x-ragon-peer": "192.0.2.3", "x-ragon-password-surface": "web"})
+        grant["served_account"] = account["user_id"]
+    else:
+        headers["x-ragon-source"] = "192.0.2.3"
+        if surface == "public":
+            grant["machine"] = "public-web"
+    if forwarded:
+        # Even the secondary's own loopback is remote at this primary.
+        node_key = secrets.token_urlsafe(32)
+        monkeypatch.setattr(oauth.limits, "member_key", lambda key: key == node_key)
+        headers.update({"x-ragon-node-key": node_key, "x-ragon-client-address": "::1"})
+    expected = (
+        400,
+        {},
+        {"error": "invalid_grant", "error_description": REMOTE_EMPTY_DESCRIPTION},
+    )
+    changes, audit = store.db.total_changes, len(lines)
+    for name in ("test-empty", "test-password", "test-unknown"):
+        body = json.dumps({**grant, "username": name}).encode()
+        assert oauth.handle("POST", "/oauth/token", headers, body) == expected
+    assert (store.db.total_changes, len(lines)) == (changes, audit)
