@@ -4031,3 +4031,6 @@
 /runs/7224.sh @dreamference/nodes
 /runs/7216.sh @dreamference/nodes
 /runs/7272.sh @dreamference/desktop
+
+/scripts/real_services.py @dreamference/release
+/tests/test_real_services.py @dreamference/release
