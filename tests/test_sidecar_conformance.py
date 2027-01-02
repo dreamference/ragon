@@ -897,6 +897,7 @@ def test_a_process_that_cannot_be_read_does_not_stop_the_scan_of_port_proxies():
 
 def _run_night(tmp_path, questions, responses, *, offline=None):
     from pathlib import Path
+    from urllib.parse import quote
 
     from test_real_services import plan, serve
 
@@ -911,12 +912,12 @@ def _run_night(tmp_path, questions, responses, *, offline=None):
                 question["engines"] = [
                     {
                         "engine": engine,
-                        "url": f"{base}/{question['question']}-{engine}?key=secret-fixture"
+                        "url": f"{base}/{question['question']}-{quote(engine)}?key=secret-fixture"
                         if offline is None or engine != "alpha"
                         else offline,
                         "plain_url": offline
                         if offline is not None and f"/plain-{engine}" not in direct
-                        else f"{plain}/plain-{engine}",
+                        else f"{plain}/plain-{quote(engine)}",
                     }
                     for engine in engines
                 ]
@@ -1071,20 +1072,20 @@ def test_recorded_search_still_requires_an_answer(monkeypatch):
 def test_night_records_the_healthy_alternative(tmp_path):
     from test_real_services import reply
 
-    refused = reply(403, b'{"unresponsive_engines":[["alpha","captcha"]]}')
+    refused = reply(403, b'{"unresponsive_engines":[["alpha search","captcha"]]}')
     result, receipt = _run_night(
         tmp_path,
-        [("shared", ["alpha", "beta"])],
+        [("shared", ["alpha search", "beta"])],
         {
-            "/shared-alpha?key=secret-fixture": refused,
-            "/plain-alpha": refused,
+            "/shared-alpha%20search?key=secret-fixture": refused,
+            "/plain-alpha%20search": refused,
             "/shared-beta?key=secret-fixture": reply(),
         },
     )
     assert result == 0 and receipt["result"] == "right answer"
     assert receipt["skipped"] == []
     assert [(row["engine"], row["kind"]) for row in receipt["requests"]] == [
-        ("alpha", "outage"),
+        ("alpha search", "outage"),
         ("beta", "right answer"),
     ]
 
@@ -1139,12 +1140,16 @@ def test_night_connection_name_and_timeout_are_corroborated(tmp_path, error, cau
         raise error
 
     output = tmp_path / "receipt.json"
-    assert sc.run_night_search(source, output, send=send) == (
-        "wrong answer" if plain_works else "outage"
-    )
+    if os.environ.get("F4_RUNNER") == "scripts/real_services.py":
+        from scripts import real_services as night
+
+        run = night.run
+    else:
+        run = sc.run_night_search
+    assert run(source, output, send=send) == ("wrong answer" if plain_works else "outage")
     receipt = output.read_text()
     assert "secret-" not in receipt
-    assert [row["cause"] for row in json.loads(receipt)["skipped"]] == (
+    assert [row["cause"] for row in json.loads(receipt).get("skipped", [])] == (
         [] if plain_works else [cause]
     )
     assert calls == [product, direct]
