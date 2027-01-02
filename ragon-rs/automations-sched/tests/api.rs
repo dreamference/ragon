@@ -850,7 +850,9 @@ fn link_dir(target: &std::path::Path, link: &std::path::Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
     #[cfg(windows)]
     {
-        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        // mklink takes a forward slash for the start of a switch.
+        let plain = |path: &std::path::Path| path.to_str().unwrap().replace('/', "\\");
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([plain(link), plain(target)]).output().unwrap();
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     }
 }
@@ -2969,7 +2971,8 @@ async fn a_run_now_is_refused_while_the_scheduler_cannot_take_its_lock() {
     std::fs::create_dir_all(&lock).unwrap();
     let (prepared, api) = ragon_automations_sched::serve::prepare_on(std::env::consts::OS, home.clone(), home.clone(), Arc::new(|| false));
     let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
-    assert_eq!(ask(&api, "POST", "/api/automations", paused("later")).status, 201);
+    let made = ask(&api, "POST", "/api/automations", paused("later"));
+    assert_eq!(made.status, 201, "{:?}", made.body);
     let refused = ask(&api, "POST", "/api/automations/later/run", Value::Null);
     assert_eq!(refused.status, 503, "{:?}", refused.body);
     std::fs::remove_dir(&lock).unwrap();
