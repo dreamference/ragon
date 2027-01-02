@@ -170,7 +170,6 @@ def test_python_lock_rejects_direct_source_references_and_wrong_hashes(
     assert "Source compilation refused" not in tampered.stderr
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5566: colored pip errors hide the package refusal")
 def test_colored_pip_error_names_the_missing_binary(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -18,6 +18,7 @@ PIN = re.compile(
     r"[a-zA-Z0-9][a-zA-Z0-9._-]*(?:\[[a-zA-Z0-9._,-]+\])?"
     r"==[a-zA-Z0-9][a-zA-Z0-9.+!_-]*(?:[ \t]*;[^\r\n]+)?"
 )
+PIP_COLOR = re.compile(r"\x1b\[[0-9;]*m")
 PIP_MISSING = re.compile(
     r"^ERROR: No matching distribution found for ([a-zA-Z0-9._-]+)"
     r"(?:\[[a-zA-Z0-9._,-]+\])?==([a-zA-Z0-9.+!_-]+)(?:\s|$)",
@@ -64,7 +65,7 @@ def run_pip(arguments: list[str], *, locked: bool = False) -> bool:
     sys.stdout.write(completed.stdout)
     sys.stderr.write(completed.stderr)
     if locked and completed.returncode:
-        missing = PIP_MISSING.search(completed.stderr)
+        missing = PIP_MISSING.search(PIP_COLOR.sub("", completed.stderr))
         if missing:
             name, version = missing.groups()
             sys.stderr.write(
