@@ -11,7 +11,7 @@ import tarfile
 import tomllib
 from collections import defaultdict
 from collections.abc import Iterator
-from functools import cache, cached_property
+from functools import cache
 from pathlib import Path
 
 MANIFEST = ".github/build-inputs.toml"
@@ -129,6 +129,13 @@ def words(line):
     ]
 
 
+def once(pairs):
+    """Refuse a record that gives one key twice, where json would keep the last."""
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError
+    return dict(pairs)
+
+
 def logical_lines(data: str, path: Path) -> Iterator[str]:
     """Continue make rules only. Compiler environment values have their own escaping."""
     prefix = ""
@@ -149,6 +156,7 @@ def evidence(path, compiler):
     data = text_file(path)
     need(data.endswith("\n"), path)
     products, inputs, closing, names = set(), {}, set(), set()
+    rules = set()
     for line in logical_lines(data, path):
         if not line.strip():
             continue
@@ -164,12 +172,14 @@ def evidence(path, compiler):
         need(left, path)
         if right:
             products.update(left)
+            rules.add(tuple(right))
             inputs.update(dict.fromkeys(right))
         else:
             closing.update(left)
     need(products and inputs, path)
     if compiler:
-        need(closing == inputs.keys(), path)
+        # rustc repeats one list of sources for every product: its first file is the crate's root.
+        need(closing == inputs.keys() and len(rules) == 1, path)
     return products, inputs, names
 
 
@@ -294,7 +304,9 @@ class Audit:
         self.seen = set()
         self.problems = set()
         self.faults = {}
+        self.owners = defaultdict(set)
         self.compiled = {}
+        self.marks = {}
         self.runs = defaultdict(list)
         self.env_reads = []
 
@@ -362,7 +374,10 @@ class Audit:
             package = manifest_package(parent)
             if package:
                 named = [ident for ident in idents if ident[0] == package.get("name")]
-                return (named[0], parent) if len(named) == 1 else (None, None)
+                version = package.get("version")  # a table when the workspace gives it
+                if len(named) == 1 and (not isinstance(version, str) or version == named[0][1]):
+                    return named[0], parent
+                return None, None
         return (*idents, checkout) if len(idents) == 1 else (None, None)
 
     def allowed(self, path):
@@ -430,30 +445,30 @@ class Audit:
         ident, root = self.owner(actual[0]) if compiler else (None, None)
         if compiler and not ident:
             need(any(not self.allowed(p) for p in actual), path)
-        if ident:
-            if is_script:
-                self.compiled[path.parent] = (ident, root)
-            else:
-                self.seen.add(ident)
+        if is_script:
+            self.owners[path.parent].add((ident, root))
+        elif ident:
+            self.seen.add(ident)
         # Compiling build.rs is a rustc invocation. Cargo's runtime script
         # environment and the script's later rustc-env output do not apply.
         self.env_reads.append((names, (profile, None if is_script else ident), False))
 
-    @cached_property
-    def marks(self):
-        """Map the mark Cargo gave each compiled build script to the crates that carry it."""
-        marks = defaultdict(set)
-        for folder, unit in self.compiled.items():
-            records = folder.parent.parent / ".fingerprint" / folder.name
-            for path in records.glob("build-script-*"):
-                if path.suffix != ".json":
-                    self.fresh(path)
-                    marks[text_file(path).strip()].add(unit)
-        return marks
+    def settle(self, marks):
+        """Give each compile folder its one crate, and each mark that cargo put on one its crate."""
+        for folder, units in self.owners.items():
+            need(len(units) == 1, folder)
+            ((ident, root),) = units
+            need(ident and ident[0] == folder.name.rpartition("-")[0], folder)
+            self.compiled[folder] = (ident, root)
+        for path in marks:
+            self.fresh(path)
+            unit = self.compiled.get(path.parents[2] / "build" / path.parent.name)
+            need(unit and self.marks.setdefault(text_file(path).strip(), unit) == unit, path)
 
     def script_unit(self, folder):
         """Find the crate, by name and version, whose build script ran in this folder."""
         name = folder.name.rpartition("-")[0]
+        need(folder not in self.compiled, folder)  # cargo never runs a script where it compiles one
         if sum(ident[0] == name for ident in self.locked) == 1:
             units = {unit for unit in self.compiled.values() if unit[0][0] == name}
         else:
@@ -463,12 +478,14 @@ class Audit:
             need(len(paths) == 1, folder)
             self.fresh(paths[0])
             try:
-                deps = [dep[3] for dep in json.loads(text_file(paths[0]))["deps"]]
+                deps = json.loads(text_file(paths[0]), object_pairs_hook=once)["deps"]
+                # The record also names other units, such as the runs of scripts it waited for.
+                [number] = [mark for _, unit, _, mark in deps if unit == "build_script_build"]
                 # Cargo stores the mark as the little-endian bytes of this number.
-                deps = [number.to_bytes(8, "little").hex() for number in deps]
+                mark = number.to_bytes(8, "little").hex()
             except (ValueError, LookupError, TypeError, AttributeError, OverflowError):
                 raise Incomplete(paths[0]) from None
-            units = set().union(*(self.marks.get(mark, ()) for mark in deps))
+            units = {self.marks[mark]} if mark in self.marks else set()
         need(len(units) == 1, folder)
         ((ident, root),) = units
         need(ident[0] == name, folder)
@@ -576,7 +593,7 @@ class Audit:
 
     def run(self):
         """Collect all evidence before returning any undeclared inputs."""
-        profiles, triples, outputs = set(), set(), []
+        profiles, triples, outputs, marks = set(), set(), [], []
         count = 0
 
         for base, dirs, files in os.walk(self.target, onerror=failed):
@@ -584,6 +601,8 @@ class Audit:
             need(not any((folder / d).is_symlink() for d in dirs), folder)
             dirs.sort()
             for name in sorted(files):
+                if folder.parent.name == ".fingerprint" and name.startswith("build-script-"):
+                    marks += [folder / name] * (not name.endswith(".json"))
                 if not name.endswith(".d"):
                     continue
                 path = folder / name
@@ -604,6 +623,7 @@ class Audit:
         need(count, self.target)
         need(len(profiles) == 1, "profiles " + " ".join(sorted(profiles)))
         need(len(triples) <= 1, "targets " + " ".join(sorted(triples)))
+        self.settle(marks)
         for folder, profile in outputs:
             self.script(folder, profile)
         scripts = {ident for ident, _ in self.compiled.values()}
