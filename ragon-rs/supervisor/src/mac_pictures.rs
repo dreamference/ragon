@@ -14,7 +14,6 @@ const SETTINGS: &str = ".config/dreamference/node-advertise.json";
 const MIN_MEMORY_GB: u32 = 64;
 const FLAG: &str = "--vision";
 const UPDATE: &str = "This Mac's engine does not support picture input yet. It will start with pictures off.";
-pub const FIELD: &str = "pictureInput";
 pub const HELP: &str = "On a 64 GB Mac the node then holds one conversation at a time instead of two.";
 pub const RESTART: &str = "This change takes effect at the next engine start.";
 pub const UNAVAILABLE: &str = "Picture input requires a Mac with at least 64 GB of memory.";
