@@ -2801,4 +2801,26 @@ mod tests {
         assert!(std::fs::symlink_metadata(home.join(".local/bin/ragon")).is_ok(), "the link stays");
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// #2724: an update that holds `bin/.install.lock` is not under the uninstaller's feet: nothing goes, the lock
+    /// stays, and the next run, with the lock free, finishes.
+    #[cfg(unix)]
+    #[test]
+    fn an_uninstall_waits_for_nothing_and_removes_nothing_while_an_update_holds_the_lock() {
+        use std::os::unix::io::AsRawFd;
+        let (home, bin) = client_home("lock-held");
+        let lock = bin.join(crate::update::DESTINATION_LOCK_FILE);
+        std::fs::write(&lock, "").unwrap();
+        let held = std::fs::File::open(&lock).unwrap();
+        // SAFETY: `held` owns a live descriptor.
+        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        let before = tree(&home);
+        let options = Options { yes: true, ..Options::default() };
+        assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 1, "an update is running");
+        assert_eq!(tree(&home), before, "nothing was removed, and the locked file is where it was");
+        drop(held);
+        assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 0, "the lock is free");
+        assert!(!bin.exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
