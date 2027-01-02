@@ -1383,7 +1383,7 @@ pub fn output_within(mut command: Command, timeout: Duration) -> Option<String> 
 /// A program on `PATH`, or in `/usr/sbin` and `/sbin`, which not every user's `PATH` has (iw). An
 /// entry of `PATH` that names no full folder is read in the working folder, often a project, and does
 /// not count: the rule of `ragon_safegit::programs`, kept here because this file compiles alone.
-fn find_program(name: &str) -> Option<PathBuf> {
+pub fn find_program(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let full = std::env::split_paths(&path)
         .filter(|dir| dir.is_absolute())
