@@ -1,12 +1,12 @@
 # Rust style for our own crates
 
-Three rules for writing Rust here, so that a change is not spent arguing with the borrow checker (tracker #7361). Writers follow them; reviewers check them; `scripts/rust_style_score.py` counts what can be counted.
+Three rules for writing Rust here, so that a change is not spent arguing with the borrow checker (tracker #7361). `scripts/rust_style_score.py` counts what can be counted. **In 0.9.13 these rules are advice only:** they are written down and measured, and nothing of them fails a build, a suite, a review or a landing; they become active checks at the start of 0.9.14.
 
 ## What they cover
 
 "Our crates" are every Cargo package of ours: `ragon-rs/` with the crates under it, `ragon-web-rs/`, `ragon-code-rs/`, `ragon-docs-rs/`, the smaller ones elsewhere in the repository (`contracts/`, `forge/`, `matrix/`, `sidecars/`), and the **new code a patch in `codex-patches/` adds**. The upstream `codex/` tree keeps upstream's style and is never touched; a patch's context lines keep it too.
 
-A new file follows all three rules. In an existing file no count may rise. Nothing is rewritten only for style before 0.9.14.
+From 0.9.14, a new file follows all three rules and in an existing file no count may rise (advisory in 0.9.13). Nothing is rewritten only for style before 0.9.14.
 
 ## 1. No explicit lifetime by default
 
@@ -82,7 +82,13 @@ python3 scripts/rust_style_score.py > rust-style.json   # per crate and per file
 
 It needs Python 3.11 and nothing else. It reads the text (comments and strings skipped), it does not compile: a lifetime written by a macro is not seen, and a type counts as an error type by its name, its `Error` derive or impl, or its use as a `Result`'s error.
 
-`tests/test_rust_style.py` holds the ratchet: `tests/rust_style_baseline.json` records each existing file's counts, no count may rise, and a file that is not in it must be at zero. After removing some, lower the baseline:
+`tests/test_rust_style.py` holds the counter's fixture unit tests and the baseline ratchet (`test_no_rust_style_count_rises_above_the_baseline` against `tests/rust_style_baseline.json`: no existing file's count may rise, and a file missing from it must be at zero). In 0.9.13 the baseline ratchet is **switched off by default** behind the `rust_style_ratchet` marker so that rising counts never fail the default or release suite; run it explicitly when checking a change:
+
+```bash
+pytest -m rust_style_ratchet tests/test_rust_style.py   # or RAGON_RUST_STYLE_RATCHET=1
+```
+
+At the start of 0.9.14 the guard comes off and the ratchet runs in the default suite. After removing counts, lower the baseline:
 
 ```bash
 python3 scripts/rust_style_score.py --write-baseline tests/rust_style_baseline.json > /dev/null

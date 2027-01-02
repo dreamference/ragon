@@ -110,4 +110,5 @@ markers = [
     "sshd_container: the test runs a throwaway OpenSSH sshd in Docker on loopback (tests/test_node_pairing.py); skipped unless RAGON_SSHD_CONTAINER_TESTS=1",
     "remote_container: the test runs a throwaway NetBird overlay in Docker (tests/test_remote_revoke_wire.py); skipped unless RAGON_REMOTE_CONTAINER_TESTS=1",
     "public_door_containers: the test runs the public door's rig in Docker (tests/public_door_rig.py); skipped unless RAGON_PUBLIC_DOOR_RIG=1",
+    "rust_style_ratchet: the Rust style count-rise and new-file baseline check (tests/test_rust_style.py); advisory in 0.9.13, skipped unless RAGON_RUST_STYLE_RATCHET=1 or -m rust_style_ratchet",
 ]
