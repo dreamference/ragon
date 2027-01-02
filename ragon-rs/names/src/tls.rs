@@ -3,6 +3,7 @@
 //! switch that skips certificate or host-name verification: a client built here always verifies,
 //! against the system's roots or against roots the caller hands in.
 
+use ragon_node_locator::find_program;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, NoServerSessionStorage, ParsedCertificate, ResolvesServerCert};
@@ -137,7 +138,9 @@ struct Leaf {
 
 impl Leaf {
     fn read(der: &[u8]) -> Result<Self, String> {
-        let mut child = Command::new("openssl")
+        let program = find_program("openssl")
+            .ok_or("cannot find openssl to inspect the certificate")?;
+        let mut child = Command::new(program)
             .args([
                 "x509",
                 "-inform",
