@@ -931,7 +931,7 @@ def _run_night(tmp_path, questions, responses, *, offline=None):
             [sys.executable, str(root / runner), "--plan", str(source), "--output", str(output)],
             capture_output=True,
             timeout=15,
-            env={**os.environ, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"},
+            env={**os.environ, "NO_PROXY": sc.LOOPBACK, "no_proxy": sc.LOOPBACK},
         )
     raw = output.read_text() if output.exists() else ""
     assert "secret-" not in raw and base not in raw and plain not in raw
