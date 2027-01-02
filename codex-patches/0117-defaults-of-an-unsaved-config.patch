@@ -9,10 +9,10 @@ diff --git a/codex-rs/config/src/lib.rs b/codex-rs/config/src/lib.rs
 diff --git a/codex-rs/config/src/loader/mod.rs b/codex-rs/config/src/loader/mod.rs
 --- a/codex-rs/config/src/loader/mod.rs
 +++ b/codex-rs/config/src/loader/mod.rs
-@@ -520,3 +520,6 @@ async fn load_user_config_layer(
+@@ -522,3 +522,6 @@ async fn load_user_config_layer(
  
--    load_config_toml_for_required_layer(fs, user_file, strict_config, |config_toml| {
-+    load_config_toml_for_required_layer(fs, user_file, strict_config, |mut config_toml| {
+-    load_config_toml_for_required_layer(fs, user_file, selected, strict_config, |config_toml| {
++    load_config_toml_for_required_layer(fs, user_file, selected, strict_config, |mut config_toml| {
 +        if profile.is_none() {
 +            crate::unsaved_defaults::fill(&mut config_toml);
 +        }
