@@ -723,8 +723,7 @@ pub(crate) mod tests {
         let path = dir.path().join("docs/c.db");
         interrupted_index(&path);
         let error = open_ro(&path)
-            .err()
-            .expect("an index left in mid-write is not opened as if it were whole");
+            .expect_err("an index left in mid-write is not opened as if it were whole");
         assert!(format!("{error:#}").contains("interrupted"), "{error:#}");
         // The next writer rolls the journal back, and the index reads again.
         drop(open_rw(&path).unwrap());

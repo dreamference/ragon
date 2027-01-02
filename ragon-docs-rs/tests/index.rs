@@ -4568,7 +4568,7 @@ fn index_fixed(home: &Path, settings: &str, rebuild: bool) {
 }
 
 /// Asks `ready` until it holds, for at most `seconds`.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn wait_for(what: &str, seconds: u64, mut ready: impl FnMut() -> bool) {
     let started = std::time::Instant::now();
     while !ready() {
