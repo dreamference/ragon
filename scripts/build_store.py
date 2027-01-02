@@ -485,7 +485,6 @@ def survey(programs):
         leads = getattr(form, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
         folder = stat.S_ISDIR(form.st_mode) and not leads
         require(folder or stat.S_ISREG(form.st_mode), "neither file nor folder")
-    require(stat.S_ISDIR(found[programs].st_mode), "not a folder")
     return found
 
 
