@@ -16,7 +16,8 @@ if not CodexTestRunner.apply_test_overlay(sys.argv[1]):
 PYTHON
 cd "$fixture/src/codex-rs"
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_CI_TEST_DEBUG=false CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
-for name in tool_list_changed_refreshes_the_active_catalog; do
+for name in tool_list_changed_refreshes_the_active_catalog \
+    a_late_list_of_tools_does_not_replace_a_newer_one; do
     log=$RUN_EVIDENCE/$name.log
     cargo test --profile ci-test -p codex-mcp --lib -- --exact "connection_manager::tests::$name" 2>&1 | tee "$log"
     expect_cargo_pass "$log" "connection_manager::tests::$name"

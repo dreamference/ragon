@@ -42,7 +42,7 @@
 +        if mode in ("changes", "late") and "second" not in tools:
              tools.append("second")
              for _ in range(2):
-@@ -6726,4 +6739,47 @@ async fn call_first(binding: &McpBinding, server: &str) -> anyhow::Result<String
+@@ -6726,4 +6739,46 @@ async fn call_first(binding: &McpBinding, server: &str) -> anyhow::Result<String
  }
  
 +#[cfg(unix)]
@@ -59,7 +59,6 @@
 +// bug #5849: two lists were read at once, and the older answer could be the last one published.
 +#[cfg(unix)]
 +#[tokio::test]
-+#[should_panic(expected = "bug #5849: an older list replaced a newer one")]
 +async fn a_late_list_of_tools_does_not_replace_a_newer_one() {
 +    let home = tempdir().expect("tempdir");
 +    let runtime = stdio_runtime(home.path(), &["late"]).await;

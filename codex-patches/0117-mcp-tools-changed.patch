@@ -1,5 +1,12 @@
 --- a/codex-rs/codex-mcp/src/client_tool_catalog.rs
 +++ b/codex-rs/codex-mcp/src/client_tool_catalog.rs
+@@ -33,5 +33,5 @@ pub(crate) struct ClientToolCatalog {
+     current: RwLock<CatalogState>,
+     /// Serialize fetches without blocking calls against the current catalog.
+-    refresh_lock: Mutex<()>,
++    pub(crate) refresh_lock: Mutex<()>,
+ }
+ 
 @@ -173,4 +173,22 @@ impl ClientToolCatalog {
      }
  
