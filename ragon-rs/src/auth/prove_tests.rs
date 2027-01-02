@@ -779,13 +779,19 @@ fn terminal_replacement(name: &str, one_time: bool, stdin: bool, recreated: bool
     }
     let old = if one_time { "temporary-fixture" } else { "" };
     let mut input = format!("{old}\n{replacement}\nmismatch-fixture\n{replacement}\n{replacement}\n");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let mut out = Vec::new();
     if screen {
+        // A fingerprint without a name only confirms the node. The screen opens for `ragon login` alone.
         args.drain(..2); // --username t-legacy
+        let mut io = Io { input: &mut "".as_bytes(), out: &mut out, tty: true };
+        let bound = runtime.block_on(Login::parse(&args).unwrap().run(&url, home.path(), &mut io)).unwrap().code;
+        assert_eq!(bound, 0);
+        args.clear();
         input = format!("1\nt-legacy\n{input}");
     }
-    let mut out = Vec::new();
     let mut io = Io { input: &mut input.as_bytes(), out: &mut out, tty: !stdin };
-    let exit = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    let exit = runtime
         .block_on(Login::parse(&args).unwrap().run(&url, home.path(), &mut io)).unwrap().code;
     let said = String::from_utf8(out).unwrap();
     let grants = gate.requests.lock().unwrap().iter().filter(|(path, _, _)| path == "/oauth/token").count();
@@ -798,6 +804,7 @@ fn terminal_replacement(name: &str, one_time: bool, stdin: bool, recreated: bool
         assert!(said.contains("terminal without --password-stdin"));
     } else {
         assert_eq!((exit, grants), (i32::from(recreated), 2), "{said}");
+        assert_eq!(said.contains("  1. Sign in to "), screen, "{said}");
         let other = crate::auth::strings::fmt(crate::auth::strings::Key::OtherAccount, &["one"]);
         assert_eq!(said.contains(&other), recreated, "{said}");
         assert_eq!(said.matches("New password: ").count(), 2);
