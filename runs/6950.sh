@@ -23,7 +23,8 @@ cd "$fixture/source/ragon-rs"
 name=whoami_names_the_account_and_node_of_the_chat_that_asks
 log="$RUN_EVIDENCE/accounts.log"
 CARGO_INCREMENTAL=0 cargo test --release -j "${CARGO_BUILD_JOBS:-4}" \
-    --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" -p ragon-chat --test accounts -- --exact "$name" \
+    --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" -p ragon-chat --test accounts -- --test-threads=4 \
     > "$log" 2>&1 || { tail -n 25 "$log"; exit 1; }
-expect_cargo_pass "$log" "$name"
+grep -Fxq "test $name ... ok" "$log"
+grep -Eq '^test result: ok\. ([2-9]|[1-9][0-9]+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' "$log"
 finish_run
