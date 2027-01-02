@@ -3945,17 +3945,22 @@ def test_no_instance_starts_when_the_one_usable_replica_is_gone_after_the_wait(
     two_lanes["opened"].clear()
     capsys.readouterr()
     two_lanes["follows"].add("http://localhost:8000")
-    both, looks = SweBenchRunner.lanes, []
+    both, looks, waits = SweBenchRunner.lanes, [], []
+
+    def admit(cls, *arguments, **kwargs):
+        waits.append(True)
 
     def lanes(cls, *arguments):
-        looks.append(1)
+        waited = bool(waits)
+        looks.append(waited)
         found, notes = both(*arguments)
-        return found[: 2 if len(looks) == 1 else 1], notes
+        return (found[:1] if waited else found), notes
 
+    monkeypatch.setattr(QuietMachine, "admit", classmethod(admit))
     monkeypatch.setattr(SweBenchRunner, "lanes", classmethod(lanes))
 
     assert run(two_lanes, instances=IDS[:2]) == 1
-    assert len(looks) == 2
+    assert waits == [True] and looks == [False, False, True]
     assert _run_files(store) == before and store.directory.exists() == resumed
     assert two_lanes["docker"].calls == calls and two_lanes["opened"] == []
     assert capsys.readouterr().out.count("follows another primary") == 1
@@ -3971,7 +3976,7 @@ def test_only_a_followers_run_is_admitted_before_it_takes_the_lock(
         two_lanes["follows"].add("http://localhost:8000")
     seen = []
 
-    def admit(cls, *arguments):
+    def admit(cls, *arguments, **kwargs):
         locked = NightShiftQueue.runner_holder() is not None
         seen.append((locked, len(two_lanes["docker"].calls) > calls))
         return "the model server is busy"
@@ -4001,7 +4006,7 @@ def test_a_run_recorded_during_a_followers_wait_keeps_its_shard(two_lanes, monke
     two_lanes["follows"].add("http://localhost:8000")
     store, waits = SweBenchRunStore("r1"), []
 
-    def admit(cls, *arguments):
+    def admit(cls, *arguments, **kwargs):
         waits.append(1)
         if len(waits) == 1:
             assert run(two_lanes, instances=IDS[:2], shard="1/2") == 0
