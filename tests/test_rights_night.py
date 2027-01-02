@@ -260,7 +260,11 @@ def test_try_defers_to_real_release_without_deadlock(night):
     run, state, calls, puts, *_ = night
     assert run("check")[0] == 0
     assert {s for _, s, _ in calls} == STATES
-    assert len(calls) == 3 * len(STATES)
+    assert calls == [
+        (workflow, state, 1)
+        for state in ("requested", "pending", "waiting", "queued", "in_progress", "waiting", "queued")
+        for workflow in ("release.yml", "release-promote.yml", "resign-sources.yml")
+    ]
     for subject in ("active", "page", "fail", "ambiguous", "malformed_link"):
         state[subject] = True
         for mode in ("check", "run"):
