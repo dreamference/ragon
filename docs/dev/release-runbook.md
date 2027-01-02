@@ -15,7 +15,8 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
 ## What a full draft is
 
 - `release.yml`, dispatched on main with the exact version and `draft: true`: the same jobs, runners and
-  signing as the release, every asset built, nothing made public.
+  signing as the release, every asset built, nothing made public. It makes no release, not even a draft:
+  what it would have published stays with the run, as its artifact `release-candidate`, for 14 days.
 - The notes in all 20 languages are committed on main before the dispatch: the English text from
   `specs/DREAMFERENCE_RELEASE_<version>.md` and one `docs/releases/<version>/<lang>.md` per other language
   ([release-notes.md](release-notes.md)). The release-note job fails without them.
@@ -35,7 +36,7 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
 - The jobs build every file the release must carry. The first job reads the names from the build workflows
   and runs the release job's asset check over them (`scripts/release_asset_plan.py`), before any build; the
   repository variable `RELEASE_ASSET_PLAN` is `off`, `shadow` (a warning; also when unset) or `live`.
-- `scripts/release_asset_check.py` passes on the draft: every asset of the previous release has its
+- `scripts/release_asset_check.py` passes on the candidate: every asset of the previous release has its
   counterpart, every node engine is there and `SHA256SUMS` covers every file, a program
   through its target's list. `SHA256SUMS` stays at or below 8192 bytes: the Windows installers of 0.9.12 and before hang above it.
 - The Windows pin lists `ragon-advisor-packed.exe` and every DLL it loads beside `ragon-serve.exe`, all from
@@ -47,7 +48,7 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
   program stops in the job `advisor-program`, before any build. A pre-release goes out without it, with a
   warning.
 - A node setup on a fresh Linux account passes on the draft: a new user on a GB10 node (no `~/.cache`,
-  no earlier Ragon), the draft's own `install.sh` and assets with the node role, no `chown` or any other
+  no earlier Ragon), the candidate's own `install.sh` and assets with the node role, no `chown` or any other
   hand fix, and it ends with the node serving (`/v1/models` answers through the model gate). A step done
   by hand is a failure. 0.9.10 shipped without this row and every new node user's first `server start`
   failed: Docker had created `~/.cache/dreamference` as root for a bind mount.
@@ -86,8 +87,31 @@ sum that is not as pinned stops the release with one line.
    passes a file written in the wrong language. Plan three hours for this step.
 3. **T minus 24 h:** the full draft is dispatched on that main. Its asset check and the fresh-account node
    setup are green, or the cause is fixed on main and the draft runs again.
-4. **The tag** is dispatched on the same main as the green draft. If main moved in between, only changes
-   under `docs/`, `specs/`, `tests/` and `website/` may have landed; anything else means a new draft first.
+4. **The desktop Ask proof** runs on that draft's package, and its receipt is set
+   ([below](#the-desktop-ask-proof)).
+5. **The tag** is dispatched on the commit of the green draft. If main moved in between, whatever landed, a new
+   draft and a new proof come first: the receipt names one commit and the run refuses any other.
+
+## The desktop Ask proof
+
+The desktop app's Ask, signed in and without accounts, is tested with the real model, which no hosted runner
+has. So `release.yml` publishes only with a receipt in the repository variable `DESKTOP_ASK_RELEASE_RECEIPT`
+(`scripts/desktop_ask_release_gate.py`). This holds for every version, weekly pre-releases and the automatic
+patch releases included; a draft and a dry run need none.
+
+1. Download the draft run's candidate, `gh run download <run> --name release-candidate`, and take the desktop
+   package for the box's architecture from it: the file `ragon_<version>_<arch>.deb` below `artifacts`. Only a
+   draft run has this artifact, and the release takes its packages from there too.
+2. On a box with the resident engine, in a checkout of the draft's commit with its built kit, set the
+   variables `runs/6896.sh` names (`RUN_HEAD` is the full commit) and run `python3
+   scripts/desktop_ask_release_gate.py record --version <version> --run <run> --deb <file> --out <receipt> --
+   bash runs/6896.sh`. The receipt is written only after the proof has passed, and names the version, the commit,
+   the draft's run and the package's SHA-256.
+3. A release lead sets the variable to that line.
+
+The release then takes both Linux desktop packages from the draft's `release-candidate` instead of its own build,
+because two builds of one commit are not the same file, and compares the proven one with the receipt again right
+before it publishes. A run without that artifact is refused, so the release is dispatched before it expires.
 
 ## Before the tag: `ragon update` on a spare node with bridges
 

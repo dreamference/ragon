@@ -635,6 +635,7 @@
 /scripts/draft_release_notes.py                 @dreamference/release
 /tests/test_draft_release_notes.py              @dreamference/release
 /docs/releases/test-release/notes.json          @dreamference/release
+/scripts/desktop_ask_release_gate.py            @dreamference/release
 /scripts/release_asset_check.py                 @dreamference/release
 /scripts/publish_homebrew.sh                    @dreamference/release
 /tests/test_homebrew_release.py                  @dreamference/release
@@ -2178,6 +2179,8 @@
 /tests/coverage/mutation_sample.json        @dreamference/quality
 /tests/coverage/mutation_security.json      @dreamference/quality
 /desktop/electron/e2e/real-gate-approval.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/windows-sandbox.ts        @dreamference/desktop
+/desktop/electron/src/windows-sandbox.test.ts   @dreamference/desktop
 /desktop/electron/src/real-stub.test.ts         @dreamference/desktop
 /desktop/electron/e2e/private-clipboard.ts      @dreamference/desktop
 /desktop/electron/e2e/app-upgrade.e2e.ts         @dreamference/desktop
@@ -4303,3 +4306,6 @@
 /tests/outside_wall_lab.py @dreamference/quality
 /scripts/outside_wall.py @dreamference/quality
 /runs/7275-f28.sh @dreamference/quality
+
+/runs/6896.ps1 @dreamference/desktop
+/runs/6896.sh @dreamference/desktop

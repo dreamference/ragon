@@ -27,7 +27,7 @@ on:
         type: boolean
         default: false
       draft:
-        description: "Create the release as a draft (publish it by hand afterwards). Off: the run publishes it, with the notes of specs/DREAMFERENCE_RELEASE_<version>.md"
+        description: "A rehearsal: build, sign and check the whole release and keep it as this run's artifact release-candidate; nothing is published. The desktop Ask proof runs on its package. Off: the run publishes the release, with the notes of specs/DREAMFERENCE_RELEASE_<version>.md, and needs that proof"
         type: boolean
         default: false
       generated_notes:
@@ -235,6 +235,14 @@ jobs:
             [[ "$MODE" != "live" ]] || exit "$status"
             echo "::warning::The comparison of the workflow files broke (exit $status). Shadow: the run goes on; live would have stopped it here."
           fi
+      # Tracker #6896: no hosted runner has the model, so the Ask journeys of the desktop app are proven on
+      # a box, on the package of a rehearsal (`draft`) of this commit, and DESKTOP_ASK_RELEASE_RECEIPT names
+      # both. Said here, before any build; the release job takes that package and checks it again.
+      - name: Require the desktop Ask proof of this commit
+        if: ${{ !inputs.draft }}
+        env:
+          DESKTOP_ASK_RELEASE_RECEIPT: ${{ vars.DESKTOP_ASK_RELEASE_RECEIPT }}
+        run: python3 scripts/desktop_ask_release_gate.py check
       - name: Require release CI jobs
         env:
           CANDIDATE: ${{ inputs.prerelease || inputs.draft }}
@@ -485,6 +493,8 @@ jobs:
     needs: [validate, build, mac-clients, advisor-program, suites]
     permissions:
       contents: write
+      # The rehearsal's run and its desktop packages, which the proof ran on.
+      actions: read
       # Build provenance: the OIDC token Sigstore certifies, and the right to store the attestation.
       id-token: write
       attestations: write
@@ -502,6 +512,7 @@ jobs:
         with:
           sparse-checkout: |
             scripts/release_asset_check.py
+            scripts/desktop_ask_release_gate.py
             scripts/messenger_release_gate.py
             scripts/promotion_checksums.py
             scripts/publish_homebrew.sh
@@ -563,6 +574,14 @@ jobs:
             fetch --version "$VERSION" --repo "$GITHUB_REPOSITORY" --out artifacts/ragon-engine-macos-arm64
           python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print("commit=" + p["engine_commit"][:8]); print("minos=" + p["minos"]); print("built_on=" + p["built_on"])' \
             source/.github/release-engine-macos.json >> "$GITHUB_OUTPUT"
+      # Two builds of one commit differ, so the Linux desktop packages that go out are the rehearsal's, the
+      # ones the proof ran on, and not this run's own. Before the first checksum is checked or written.
+      - name: Take the proven desktop packages
+        if: ${{ !inputs.draft }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESKTOP_ASK_RELEASE_RECEIPT: ${{ vars.DESKTOP_ASK_RELEASE_RECEIPT }}
+        run: python3 source/scripts/desktop_ask_release_gate.py take --artifacts artifacts
       # Every build's own checksum file (ragon-<target>.sha256sums and the like, written where the
       # build ran, the self-hosted Windows runner among them) checked against the files downloaded
       # here, before anything is signed.
@@ -759,6 +778,25 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: attested.sha256
+      # A rehearsal ends here: what it would have published stays with its run, where nobody can publish
+      # it by hand. A draft in the releases list is one click from being public.
+      - name: Keep the rehearsed candidate
+        if: ${{ inputs.draft }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-candidate
+          path: |
+            artifacts
+            SHA256SUMS*
+          if-no-files-found: error
+          retention-days: 14
+      # The last look before publication: this run's commit, whatever the branch has become since, and the
+      # outgoing package itself.
+      - name: Require the desktop Ask proof of the outgoing package
+        if: ${{ !inputs.draft }}
+        env:
+          DESKTOP_ASK_RELEASE_RECEIPT: ${{ vars.DESKTOP_ASK_RELEASE_RECEIPT }}
+        run: python3 source/scripts/desktop_ask_release_gate.py check --artifacts artifacts
       # Any red of the live messenger check blocks a release, and so does no result: the check runs on
       # a box of ours against this commit and hands its last receipt over as a repository variable
       # (docs/dev/messengers.md). A pre-release is what it is run against. Nothing comes between this
@@ -769,6 +807,7 @@ jobs:
           MESSENGER_LIVE_RECEIPT: ${{ vars.MESSENGER_LIVE_RECEIPT }}
         run: python3 source/scripts/messenger_release_gate.py --commit "$GITHUB_SHA"
       - name: Publish GitHub release
+        if: ${{ !inputs.draft }}
         env:
           GH_TOKEN: ${{ github.token }}
           # true when mac-preview signed, notarised and stapled the dmgs (the Apple secrets were set).
@@ -788,7 +827,6 @@ jobs:
           # A pre-release is never Latest: the stable release keeps the label, the download links
           # and /releases/latest, which install.sh and `ragon update` read.
           [[ "${{ inputs.prerelease }}" == "true" ]] && flags+=(--prerelease --latest=false)
-          [[ "${{ inputs.draft }}" == "true" ]] && flags+=(--draft)
           # merge-multiple keeps each artifact's own subdirectories (deb/), so collect the
           # files themselves; handing gh a directory fails the upload after the release is created.
           mapfile -t files < <(find artifacts -type f | sort)

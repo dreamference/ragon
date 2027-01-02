@@ -42,6 +42,9 @@ hand-dispatched dry run on main. `release.yml` still runs the tests itself (`run
    `scripts/qa/`, `mkdocs.yml` and root-level `*.md`. Otherwise skip.
 6. Version: that tag's patch plus one. Minor and major releases stay manual dispatches. The tag
    must be free.
+7. `DESKTOP_ASK_RELEASE_RECEIPT` (repository variable) holds the desktop Ask proof of that version at
+   that head ([the proof](release-runbook.md#the-desktop-ask-proof)). Missing, or of an older commit:
+   skip. So each automatic release waits for a draft of its commit and the proof on that draft's package.
 
 Notes: if `specs/DREAMFERENCE_RELEASE_<version>.md` is on main the release uses it, else it is
 dispatched with `generated_notes=true` (new input of `release.yml`: publish with GitHub's generated
@@ -54,9 +57,9 @@ only after a qualifying night, so releasing main never ships an unqualified pin;
 benchmark entry (`docs/releases/<version>.json`) stays optional and, being under `docs/`, never
 starts a release by itself.
 
-Residual race: `workflow_dispatch` takes a branch, not a commit, so a merge landing between the last
-check and the release's checkout is released although not yet checked; the check-then-dispatch gap
-is seconds. The release's own test gate is the second check.
+Residual race: `workflow_dispatch` takes a branch, not a commit, so a merge can land between the last
+check and the dispatch. The release then runs on a commit the receipt does not name, and refuses it
+before any build and again before it publishes.
 
 ## Switching it on and off
 

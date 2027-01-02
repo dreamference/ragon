@@ -38,4 +38,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ON_GREEN: ${{ vars.RELEASE_ON_GREEN }}
+          # The release would refuse without it, after this trigger had used up its three hours.
+          DESKTOP_ASK_RELEASE_RECEIPT: ${{ vars.DESKTOP_ASK_RELEASE_RECEIPT }}
         run: python3 scripts/release_on_green.py

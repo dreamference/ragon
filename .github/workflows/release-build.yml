@@ -2181,13 +2181,26 @@ jobs:
           RAGON_GATE_APP="$app/MacOS/Ragon" npm run e2e -- --reporter=list real-work-stop-revert.e2e.ts 2>&1 | tee stop-revert.log
           grep -Eq '^ +2 passed([[:space:]]|$)' stop-revert.log
           if grep -Eq '^ +[0-9]+ (skipped|failed|did not run)' stop-revert.log; then exit 1; fi
+      # Tracker #6896: a step of its own. runs/1311.sh and runs/1321.sh find the step above by its name.
+      - name: Run real approvals from the release DMG
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg="$GITHUB_WORKSPACE/release-app/Ragon-$RAGON_VERSION-arm64-preview.dmg"
+          mount="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount" && rmdir "$mount"' EXIT
+          RAGON_GATE_APP="$mount/Ragon.app/Contents/MacOS/Ragon" npm run e2e -- --reporter=list real-gate-approval.e2e.ts 2>&1 | tee approvals.log
+          grep -Eq '^ +3 passed([[:space:]]|$)' approvals.log
+          if grep -Eq '^ +[0-9]+ (skipped|failed|flaky|did not run)' approvals.log; then exit 1; fi
 
   desktop-stop-revert-windows:
     name: Packaged Stop and Revert (Windows)
     needs: [windows]
     if: ${{ inputs.build_windows && !failure() && !cancelled() }}
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       RAGON_REAL_E2E: "1"
       RAGON_REQUIRE_REAL: "1"
@@ -2224,6 +2237,32 @@ jobs:
           npm run e2e -- --reporter=list real-work-stop-revert.e2e.ts 2>&1 | tee stop-revert.log
           grep -Eq '^ +2 passed([[:space:]]|$)' stop-revert.log
           if grep -Eq '^ +[0-9]+ (skipped|failed|did not run)' stop-revert.log; then exit 1; fi
+      # Tracker #6896: the approval specs run their commands in the elevated Windows sandbox. The installed
+      # launcher makes its accounts once for this machine; the specs copy the two files it leaves in this
+      # home. A machine whose setup was interrupted is thrown away, so nothing is repaired here.
+      - name: Set the Windows sandbox up with the installed app
+        shell: pwsh
+        env:
+          CODEX_HOME: ${{ runner.temp }}\ragon-sandbox-home
+        run: |
+          $ragon = Join-Path $env:LOCALAPPDATA "Programs\Ragon\App\resources\ragon.exe"
+          New-Item -ItemType Directory -Force $env:CODEX_HOME | Out-Null
+          $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+          & $ragon sandbox setup --elevated --user $user --codex-home $env:CODEX_HOME
+          if ($LASTEXITCODE -ne 0) { throw "The sandbox setup exited with $LASTEXITCODE" }
+          foreach ($file in ".sandbox\setup_marker.json", ".sandbox-secrets\sandbox_users.json") {
+            if (!(Test-Path -PathType Leaf (Join-Path $env:CODEX_HOME $file))) { throw "The sandbox setup left no $file" }
+          }
+      - name: Run real approvals from the installed app
+        working-directory: desktop/electron
+        shell: bash
+        env:
+          CODEX_HOME: ${{ runner.temp }}\ragon-sandbox-home
+        run: |
+          set -euo pipefail
+          npm run e2e -- --reporter=list real-gate-approval.e2e.ts 2>&1 | tee approvals.log
+          grep -Eq '^ +3 passed([[:space:]]|$)' approvals.log
+          if grep -Eq '^ +[0-9]+ (skipped|failed|flaky|did not run)' approvals.log; then exit 1; fi
 
 
   desktop-remote-awake:

@@ -15,8 +15,9 @@ import { expect, test, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 import { packagedAppExecutable } from "../src/real-ragon";
-import { closeDriven, launchOverCdp, type DrivenApp } from "./debug-port";
+import { closeDriven, launchOverCdp, welcomed, type DrivenApp } from "./debug-port";
 import { messageItem, shellCallItem, startStub, type ShellCallOption, type Stub } from "./real-stub";
+import { withWindowsSandbox } from "./windows-sandbox";
 
 const out = path.join(__dirname, "..", "out");
 const exe = packagedAppExecutable(out);
@@ -52,6 +53,12 @@ async function createAndSelectProject(page: Page, home: string, name: string): P
   return folder;
 }
 
+function writeFileCommand(name: string, text: string): string {
+  return process.platform === "win32"
+    ? `$ErrorActionPreference = 'Stop'; Set-Content -LiteralPath '${name}' -Value '${text}' -NoNewline`
+    : `printf '${text}' > ${name}`;
+}
+
 test.describe("Work command approval and Read only against the real ragon app-server", () => {
   let stub: Stub | null = null;
   let app: DrivenApp | null = null;
@@ -65,22 +72,19 @@ test.describe("Work command approval and Read only against the real ragon app-se
     }
   });
 
-  const launchWorkApp = async (stubUrl: string, extraPrefs: Record<string, unknown> = {}): Promise<DrivenApp> => {
+  const launchWorkApp = async (stubUrl: string): Promise<DrivenApp> => {
     expect(exe, "no packaged app: run `npm run package` first").not.toBeNull();
-    const welcomed = (home: string) => {
-      const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
-      fs.mkdirSync(prefs, { recursive: true });
-      fs.mkdirSync(path.join(home, ".ragon"), { recursive: true });
-      fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true, ...extraPrefs }));
-    };
-    app = await launchOverCdp(exe!, { DREAMFERENCE_VLLM_HOST: stubUrl, RAGON_HIDDEN: "1" }, 90_000, welcomed);
+    app = await launchOverCdp(exe!, { DREAMFERENCE_VLLM_HOST: stubUrl, RAGON_HIDDEN: "1" }, 90_000, (home) => {
+      welcomed(home);
+      withWindowsSandbox(home);
+    });
     return app;
   };
 
   test("approval for a shell write: Deny leaves the file untouched, Approve writes it, and auto-approval is caught", async () => {
     test.setTimeout(240_000);
     let nextCall: ShellCallOption = {
-      command: "printf 'written-by-shell' > target.txt",
+      command: writeFileCommand("target.txt", "written-by-shell"),
       sandboxPermissions: "require_escalated",
       justification: "Write target.txt with approval",
     };
@@ -114,7 +118,7 @@ test.describe("Work command approval and Read only against the real ragon app-se
     // Turn 2: Approve (`Allow once`) runs the shell write and creates target.txt on disk.
     doneText = "done-approve";
     nextCall = {
-      command: "printf 'written-after-approve' > target.txt",
+      command: writeFileCommand("target.txt", "written-after-approve"),
       sandboxPermissions: "require_escalated",
       justification: "Write target.txt after approval",
     };
@@ -140,7 +144,7 @@ test.describe("Work command approval and Read only against the real ragon app-se
       (req) =>
         (asksFor(req, prompt)
           ? shellCallItem(req, {
-              command: "printf 'written-by-shell' > switch.txt",
+              command: writeFileCommand("switch.txt", "written-by-shell"),
               sandboxPermissions: "require_escalated",
               justification: "Write switch.txt with approval",
             })
@@ -181,7 +185,7 @@ test.describe("Work command approval and Read only against the real ragon app-se
     const prompt = "Try writing readonly.txt under Read only";
     stub = await startStub(
       (req) =>
-        (asksFor(req, prompt) ? shellCallItem(req, { command: "printf 'should-be-blocked' > readonly.txt" }) : null) ??
+        (asksFor(req, prompt) ? shellCallItem(req, { command: writeFileCommand("readonly.txt", "should-be-blocked") }) : null) ??
         messageItem("done-readonly"),
     );
 
@@ -214,10 +218,11 @@ test.describe("Work command approval and Read only against the real ragon app-se
     const distinct = [...new Set(outputs.map((item) => JSON.stringify(item.output)))];
     expect(distinct, "the output of the emitted shell call call-1").toHaveLength(1);
     const outputText = distinct[0];
-    // What the sandbox of the system says about a refused write: Seatbelt on macOS, a read-only mount on Linux.
-    const writeRefused = process.platform === "darwin"
-      ? /Process exited with code 1[\s\S]*operation not permitted: readonly\.txt/
-      : /Process exited with code 1[\s\S]*Read-only file system/;
+    const writeRefused = process.platform === "win32"
+      ? /Process exited with code 1[\s\S]*Access to the path [^\r\n]*readonly\.txt[^\r\n]*is denied/i
+      : process.platform === "darwin"
+        ? /Process exited with code 1[\s\S]*operation not permitted: readonly\.txt/
+        : /Process exited with code 1[\s\S]*Read-only file system/;
     expect(outputText, "the shell ran under the sandbox and its write was rejected").toMatch(writeRefused);
     expect(outputText, "not a tool-invocation error").not.toMatch(/unsupported call|failed to parse|unknown tool|invalid arguments|respond to the model/i);
   });

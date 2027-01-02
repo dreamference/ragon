@@ -143,6 +143,8 @@ def test_the_release_job_alone_holds_the_key_and_the_attestation_rights():
     assert set(re.findall(r"secrets\.(\w+)", winget)) == {"WINGET_TOKEN"}
     assert "permissions" not in jobs["winget"]
     assert jobs["release"]["permissions"] == {
+        # The rehearsal's run and packages (tracker #6896); reading only.
+        "actions": "read",
         "contents": "write",
         "id-token": "write",
         "attestations": "write",

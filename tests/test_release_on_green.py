@@ -15,8 +15,7 @@ HEAD = "a" * 40
 NOW = datetime(2020, 10, 29, 12, 0, tzinfo=UTC)
 
 
-@pytest.fixture(scope="module")
-def mod() -> Any:
+def load() -> Any:
     spec = importlib.util.spec_from_file_location(
         "release_on_green", ROOT / "scripts" / "release_on_green.py"
     )
@@ -24,6 +23,11 @@ def mod() -> Any:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture(scope="module")
+def mod() -> Any:
+    return load()
 
 
 class FakeRepo:
@@ -42,6 +46,10 @@ class FakeRepo:
         self.notes_on_main = ""
         self.calls: list[list[str]] = []
         self.head_after = HEAD
+        self.receipt: str | None = (
+            f"DESKTOP_ASK_RELEASE_RECEIPT PASS issue=6896 version=0.9.3 head={HEAD} "
+            f"run=77 arch=amd64 sha256={'0' * 64}"
+        )
 
     def __call__(self, argv: Sequence[str]) -> str:
         self.calls.append(list(argv))
@@ -86,7 +94,7 @@ class FakeRepo:
         return answer
 
     def decide(self, mod: Any, switch: str | None = "true") -> tuple[list[str] | None, str]:
-        return mod.ReleaseOnGreen("o/r", self, NOW).decide(switch)
+        return mod.ReleaseOnGreen("o/r", self, NOW, self.receipt).decide(switch)
 
 
 def run_entry(
@@ -303,14 +311,16 @@ def test_main_dry_prints_and_never_runs_the_dispatch(
     fake = FakeRepo()
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setenv("RELEASE_ON_GREEN", "true")
+    monkeypatch.setenv("DESKTOP_ASK_RELEASE_RECEIPT", str(fake.receipt))
     monkeypatch.setattr(mod, "run", fake)
     monkeypatch.setattr(
         mod.ReleaseOnGreen,
         "__init__",
-        lambda self, repo, runner=fake, now=NOW: (
+        lambda self, repo, runner=fake, now=NOW, receipt=None: (
             setattr(self, "repo", repo),
             setattr(self, "run", runner),
             setattr(self, "now", now),
+            setattr(self, "receipt", receipt),
             None,
         )[-1],
     )

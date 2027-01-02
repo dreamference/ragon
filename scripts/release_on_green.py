@@ -19,6 +19,8 @@ Rules, in this order:
 5. Matters to users: the head differs from the newest release tag in a path outside docs, specs,
    tests, the website, notes and ``.github``.
 6. The version is the newest stable tag with its patch plus one; its tag must be free.
+7. Proven: the repository variable ``DESKTOP_ASK_RELEASE_RECEIPT`` holds the desktop Ask proof of
+   that version at that head (``scripts/desktop_ask_release_gate.py``). The release checks it again.
 
 Release notes: ``specs/DREAMFERENCE_RELEASE_<version>.md`` is used when it exists on main;
 otherwise the release goes out with GitHub's generated notes (``generated_notes``).
@@ -36,7 +38,11 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Final
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import desktop_ask_release_gate as ask_gate
 
 MIN_GAP_HOURS: Final[int] = 3
 DRY_RUN_WORKFLOW: Final[str] = "release-dry-run.yml"
@@ -135,14 +141,22 @@ class SkipError(Exception):
 class ReleaseOnGreen:
     """One evaluation of the rules; ``decide`` returns the dispatch to make or the reason not to."""
 
-    def __init__(self, repo: str, runner: Runner = run, now: datetime | None = None) -> None:
+    def __init__(
+        self,
+        repo: str,
+        runner: Runner = run,
+        now: datetime | None = None,
+        receipt: str | None = None,
+    ) -> None:
         """Set the repository and the seams a test replaces.
 
         Args:
             repo: ``owner/name``.
             runner: Runs a command and returns its output (the ``gh`` and ``git`` calls).
             now: The current time.
+            receipt: The value of the ``DESKTOP_ASK_RELEASE_RECEIPT`` variable.
         """
+        self.receipt = receipt
         self.repo = repo
         self.run = runner
         self.now = now or datetime.now(UTC)
@@ -217,6 +231,10 @@ class ReleaseOnGreen:
         if reason:
             raise SkipError(reason)
         version, last = self.next_version(head)
+        try:
+            ask_gate.read_receipt(self.receipt, version, head)
+        except ask_gate.GateError as error:
+            raise SkipError(f"no desktop Ask proof yet: {error}") from error
         notes = self.run(
             ["git", "ls-tree", "--name-only", head, f"specs/DREAMFERENCE_RELEASE_{version}.md"]
         )
@@ -336,7 +354,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not repo:
         sys.stderr.write("GITHUB_REPOSITORY is not set\n")
         return 1
-    command, reason = ReleaseOnGreen(repo).decide(os.environ.get("RELEASE_ON_GREEN"))
+    release = ReleaseOnGreen(repo, receipt=os.environ.get(ask_gate.RECEIPT_VARIABLE))
+    command, reason = release.decide(os.environ.get("RELEASE_ON_GREEN"))
     if command is None:
         sys.stdout.write(f"skip: {reason}\n")
         return 0
