@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -292,11 +293,19 @@ def test_checks_the_authority_key_against_its_certificate(tmp_path):
 
 
 def test_writer_runs_without_fcntl_or_o_directory(tmp_path, monkeypatch):
+    locks = []
+    if os.name != "nt":
+        def locking(fd, mode, size):
+            locks.append((os.fstat(fd).st_size, mode, size))
+
+        monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(locking=locking, LK_LOCK=1))
     monkeypatch.setitem(sys.modules, "fcntl", None)
     monkeypatch.delattr(model_gate_tls.os, "O_DIRECTORY", raising=False)
     folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
     assert ModelGateTls.stage(folder, tmp_path / "gate")
     assert ModelGateTls.server_context(folder) is not None
+    if os.name != "nt":
+        assert locks == [(0, 1, 1), (0, 1, 1)]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Unix symlink layout")
