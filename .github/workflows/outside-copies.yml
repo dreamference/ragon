@@ -41,8 +41,53 @@ jobs:
           PRIVATE_TOKEN: ${{ secrets.OUTSIDE_COPIES_PRIVATE_TOKEN }}
         run: |
           python3 -P - <<'PY'
-          import hashlib, json, os, shutil, subprocess, sys, tarfile, tempfile, urllib.parse
+          import hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, urllib.parse
           from pathlib import Path
+
+          PLAIN_REPOSITORY = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+
+
+          def plain_repository(value):
+              return (
+                  type(value) is str
+                  and bool(PLAIN_REPOSITORY.fullmatch(value))
+                  and not value.casefold().endswith(".git")
+              )
+
+
+          def unique_object(pairs):
+              keys = [key for key, _ in pairs]
+              if len(keys) != len(set(keys)):
+                  raise ValueError("duplicate key")
+              return dict(pairs)
+
+
+          def verified_private_store(repository, this_repository, env, token):
+              probe = subprocess.run(
+                  ["gh", "api", f"repos/{repository}"],
+                  env=env | {"GH_TOKEN": token},
+                  capture_output=True,
+                  check=False,
+              )
+              if probe.returncode:
+                  return None
+              try:
+                  answer = json.loads(
+                      probe.stdout.decode("utf-8"),
+                      object_pairs_hook=unique_object,
+                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError("invalid constant")),
+                  )
+              except (UnicodeDecodeError, ValueError):
+                  return None
+              if type(answer) is not dict:
+                  return None
+              if answer.get("private") is not True or answer.get("visibility", "private") != "private":
+                  return None
+              target = answer.get("full_name")
+              if not plain_repository(target) or target.casefold() == this_repository.casefold():
+                  return None
+              return target
+
 
           workspace = Path(os.environ["GITHUB_WORKSPACE"])
           sys.path.insert(0, str(workspace / "scripts"))
@@ -51,7 +96,9 @@ jobs:
           env = dict(os.environ)
           token = env.pop("PRIVATE_TOKEN", "")
           repository = env.get("PRIVATE_REPOSITORY", "")
-          keeps_private = bool(token and repository) and repository.casefold() != env["GITHUB_REPOSITORY"].casefold()
+          this_repository = env.get("GITHUB_REPOSITORY", "")
+          if not plain_repository(this_repository):
+              sys.exit("own copy missing, old or damaged: GITHUB_REPOSITORY is not plain owner/name")
 
 
           def tool(*args, **kwargs):
@@ -64,6 +111,21 @@ jobs:
               sys.exit("own copy missing, old or damaged: the list cannot be read\n" + listed.stderr)
           rows = sorted(json.loads(listed.stdout), key=lambda row: row["name"])
           identity = hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+          private_names = [row["name"] for row in rows if not row["redistributable"]]
+          if repository and not plain_repository(repository):
+              for name in private_names or [row["name"] for row in rows] or ["(no name)"]:
+                  oc.refuse_copy(name, "the private repository variable is not plain owner/name")
+              sys.exit(1)
+          if repository and repository.casefold() == this_repository.casefold():
+              for name in private_names or [row["name"] for row in rows] or ["(no name)"]:
+                  oc.refuse_copy(name, "private, and the private repository is this one")
+              sys.exit(1)
+          keeps_private = bool(token and repository)
+          if private_names and not keeps_private:
+              for name in private_names:
+                  oc.refuse_copy(name, "private, and there is no private repository and token to keep it")
+              sys.exit(1)
 
           # The parents of a checked folder may hold no link.
           temp = Path(os.path.realpath(env["RUNNER_TEMP"]))
@@ -114,8 +176,13 @@ jobs:
                       for path in sorted(roots[False].rglob("*")):
                           if path.is_file():
                               out.add(path, path.relative_to(roots[False]).as_posix())
-                  upload = ["gh", "release", "upload", "outside-copies", str(archive), "--repo", repository, "--clobber"]
-                  if subprocess.run(upload, env=env | {"GH_TOKEN": token}, check=False).returncode:
+                  target = verified_private_store(repository, this_repository, env, token)
+                  if not target:
+                      for name in taken[False]:
+                          oc.refuse_copy(name, "the private store is not a separate private repository")
+                      sys.exit(1)
+                  upload = ["gh", "release", "upload", "outside-copies", str(archive), "--repo", target, "--clobber"]
+                  if subprocess.run(upload, env=env | {"GH_TOKEN": token}, capture_output=True, check=False).returncode:
                       for name in taken[False]:
                           oc.refuse_copy(name, "the private store did not take it")
                       sys.exit(1)
