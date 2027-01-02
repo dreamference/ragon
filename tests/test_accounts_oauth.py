@@ -1556,6 +1556,62 @@ def test_served_empty_password_can_be_replaced_only_for_the_served_account(oauth
     assert len(store.sessions(served["user_id"])) == 1
 
 
+@pytest.mark.parametrize("name", ["test-served", "test-other"])
+def test_ordinary_node_web_grant_asks_for_a_new_password(oauth, store, name):
+    empty_password_account(store, "test-served")
+    empty_password_account(store, "test-other")
+    headers = {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-ragon-peer": str(ipaddress.IPv6Address(1)),
+        "x-ragon-password-surface": "web",
+    }
+    grant = {"grant_type": "password", "client_id": "ragon-web", "username": name, "password": ""}
+
+    def submit(fields):
+        return oauth.handle(
+            "POST", "/oauth/token", headers, urllib.parse.urlencode(fields).encode()
+        )
+
+    status, _, body = submit(grant)
+    assert (status, body.get("error")) == (400, "password_change_required")
+    assert not store.user_by_name(name)["must_change"]
+    replacement = secrets.token_urlsafe(24)
+    assert submit({**grant, "new_password": replacement})[0] == 200
+    assert store.verify_password(name, replacement) is not None
+
+
+def test_access_token_revoke_records_signed_out(oauth, store):
+    account = store.create_user("test-member", secrets.token_urlsafe(24))
+    session = oauth.new_session(account, "ragon-web", "Browser")
+    assert post_json(oauth, "/oauth/revoke", {"token": session["access_token"]})[0] == 200
+    assert store.session_end_reason(session["refresh_token"]) == "signed_out"
+
+
+@pytest.mark.parametrize("end_all", [False, True], ids=["one", "all"])
+def test_session_delete_records_signed_out(oauth, store, end_all):
+    account = store.create_user("test-member", secrets.token_urlsafe(24))
+    caller = oauth.new_session(account, "ragon-web", "Browser")
+    refresh, sid = store.open_session("test-member", "ragon-web", "Other")
+    path = "/ragon/v1/users/me/sessions"
+    if not end_all:
+        path = f"{path}/{sid}"
+
+    status, _, body = call(oauth, "DELETE", path, caller["access_token"])
+    assert (status, body) == (200, {"revoked": 2 if end_all else 1})
+    assert store.session_end_reason(refresh) == "signed_out"
+    assert store.session_end_reason(caller["refresh_token"]) == ("signed_out" if end_all else None)
+
+
+def test_remembered_browser_sign_out_records_signed_out(oauth, store):
+    account = store.create_user("test-member", secrets.token_urlsafe(24))
+    refresh, sid = store.open_session("test-member", "ragon-web", "Browser")
+    cookie = store.remember_browser(sid, account["user_id"])
+    path = "/oauth/browser/session"
+    assert call(oauth, "DELETE", path, cookie)[0] == 200
+    assert store.session_end_reason(refresh) == "signed_out"
+    assert call(oauth, "POST", path, cookie)[0] == 401
+
+
 @pytest.mark.parametrize("surface", ["served", "signin", "public"])
 @pytest.mark.parametrize("forwarded", [False, True], ids=["direct", "forwarded"])
 def test_remote_empty_password_for_every_page_has_one_answer_and_no_state_change(
@@ -1565,19 +1621,17 @@ def test_remote_empty_password_for_every_page_has_one_answer_and_no_state_change
     store.create_user("test-password", secrets.token_urlsafe(24))
     headers = {"content-type": "application/json"}
     grant = {"grant_type": "password", "client_id": "ragon-web", "password": ""}
-    if surface == "served":
-        headers.update(
-            {"x-ragon-peer": str(ipaddress.IPv6Address(2)), "x-ragon-password-surface": "web"}
-        )
-        grant["served_account"] = account["user_id"]
+    hop_header = "x-ragon-source" if surface == "public" else "x-ragon-peer"
+    headers[hop_header] = str(ipaddress.IPv6Address(2))
+    if surface == "public":
+        grant["machine"] = "public-web"
     else:
-        headers["x-ragon-source"] = str(ipaddress.IPv6Address(2))
-        if surface == "public":
-            grant["machine"] = "public-web"
+        headers["x-ragon-password-surface"] = "web"
+    if surface == "served":
+        grant["served_account"] = account["user_id"]
     if forwarded:
         # The local relay hop alone would admit a loopback grant. The recognized
         # secondary's loopback in the forwarded address is remote at this primary.
-        hop_header = "x-ragon-peer" if surface == "served" else "x-ragon-source"
         headers[hop_header] = str(ipaddress.IPv6Address(1))
         node_key = secrets.token_urlsafe(32)
         monkeypatch.setattr(oauth.limits, "member_key", lambda key: key == node_key)

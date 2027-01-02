@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 from conftest import own_lan_address, reach_own_lan_address
+from test_accounts_store import blank_password, empty_password_account
 
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
@@ -256,6 +257,33 @@ def test_a_reset_account_must_set_a_new_password_at_its_next_sign_in(world):
     assert loopback(world).sign_in("t-real-reset", one_time)[0] != 200, (
         "the one-time password still works"
     )
+
+
+@needs_node
+@pytest.mark.parametrize("name", ["t-legacy-served", "t-legacy-other"])
+@pytest.mark.parametrize("page", ["signin", "account"])
+def test_node_pages_ask_for_a_new_password_for_empty_accounts(world, page, name):
+    store = world["store"]
+    account(world, "t-legacy-served")
+    blank_password(store, "t-legacy-served")
+    empty_password_account(store, "t-legacy-other")
+    browser = loopback(world)
+
+    def submit(**fields):
+        if page == "signin":
+            path = "/api/admin/v1/access/logins"
+        else:
+            path = "/api/admin/v1/account/token"
+            fields["grant_type"] = "password"
+        return browser.call("POST", path, {"username": name, "password": "", **fields})
+
+    status, data, _, _ = submit()
+    assert status == 400
+    error = json.loads(data)["error"]
+    assert (error["code"] if isinstance(error, dict) else error) == "password_change_required"
+    replacement = password()
+    assert submit(new_password=replacement)[0] == 200
+    assert store.verify_password(name, replacement) is not None
 
 
 @needs_node

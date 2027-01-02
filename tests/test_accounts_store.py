@@ -6,6 +6,7 @@ import secrets
 import sqlite3
 import stat
 import time
+from contextlib import closing
 
 import pytest
 
@@ -414,3 +415,49 @@ def test_session_reasons_allow_old_and_new_writers_on_one_database(store):
     assert upgraded.session_end_reason(following) == "reset"
     assert upgraded.session_end_reason(newer_refresh) is None
     older.close()
+
+
+def test_password_replacement_preserves_a_password_written_during_validation(store, monkeypatch):
+    account = empty_password_account(store, "test-member")
+    concurrent = secrets.token_urlsafe(24)
+    concurrent_hash = store._hasher.hash(concurrent)
+    require = store.policy.require
+
+    def validate_then_write(password, username):
+        require(password, username)
+        with closing(sqlite3.connect(store.path)) as writer, writer:
+            writer.execute(
+                "UPDATE users SET password_hash = ? WHERE user_id = ?",
+                (concurrent_hash, account["user_id"]),
+            )
+
+    monkeypatch.setattr(store.policy, "require", validate_then_write)
+    with pytest.raises(AccountsError, match="The account changed"):
+        store.set_password(
+            "test-member", secrets.token_urlsafe(24), empty_user_id=account["user_id"]
+        )
+    assert store.verify_password("test-member", concurrent) is not None
+
+
+@pytest.mark.parametrize("changed", ["account", "password"])
+def test_empty_password_replacement_requires_the_same_still_empty_account(store, changed):
+    account = empty_password_account(store, "test-member")
+    expected = account["user_id"]
+    if changed == "account":
+        expected = store.create_user("test-other", secrets.token_urlsafe(24))["user_id"]
+        current = ""
+    else:
+        current = secrets.token_urlsafe(24)
+        store.set_password("test-member", current)
+
+    with pytest.raises(AccountsError, match="The account changed"):
+        store.set_password("test-member", secrets.token_urlsafe(24), empty_user_id=expected)
+    assert store.verify_password("test-member", current, may_set=True) is not None
+
+
+def test_open_session_requires_the_expected_account(store):
+    account = store.create_user("test-member", secrets.token_urlsafe(24))
+    other = store.create_user("test-other", secrets.token_urlsafe(24))
+    with pytest.raises(AccountsError, match="The account changed"):
+        store.open_session("test-member", "ragon-web", "Browser", expected_user_id=other["user_id"])
+    assert store.sessions(account["user_id"]) == []
