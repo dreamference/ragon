@@ -1252,16 +1252,14 @@ fn heartbeat_target_thread_envelope_floor_and_no_findings_vectors() {
 
 /// Vectors on which the runner still differs from the preview. It refuses a `DTSTART` line, and it
 /// keeps the seconds of the creation time, which the preview drops.
-const RUNNER_DIFFERS: [&str; 5] = [
+const RUNNER_DIFFERS: [&str; 4] = [
     "rfc5545_daily_count_10",
     "rfc5545_weekly_interval_2_mo_we_fr_until",
-    "hourly_interval_2_expand_byminute_non_aligned_anchor",
     "daily_count_3_created_after_slot_with_seconds",
     "explicit_dtstart_with_tzid",
 ];
 
 #[test]
-#[ignore = "bug #5869: the scheduler still inherits seconds in an hourly BYMINUTE expansion"]
 fn hourly_byminute_expansion_matches_the_preview() {
     // The desktop preview asserts this same vector against expected_utc.
     let doc: serde_json::Value = serde_json::from_str(include_str!(

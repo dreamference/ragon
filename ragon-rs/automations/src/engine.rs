@@ -1464,6 +1464,12 @@ fn generate_occurrences(
             }
         }
         RruleFreq::Hourly => {
+            // BYMINUTE expansion starts each selected minute at :00.
+            let second = if rule.by_minute.is_empty() {
+                default_second
+            } else {
+                0
+            };
             let step_hours = i64::from(rule.interval);
             let base_hour = anchor_naive
                 .date()
@@ -1502,7 +1508,7 @@ fn generate_occurrences(
                         if let Some(dt) = slot_date.date().and_hms_opt(
                             slot_date.hour(),
                             u32::from(m),
-                            u32::from(default_second),
+                            u32::from(second),
                         ) && let Some(ts) = local_to_millis(zone, dt)
                         {
                             candidates.push(ts);
