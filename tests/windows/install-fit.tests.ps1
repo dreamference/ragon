@@ -64,7 +64,7 @@ function Invoke-TestInstall([string]$ExpectedError, [string[]]$ExpectedCalls,
 $Saved = @{}
 foreach ($Name in @("RAGON_FIT_FIXTURES", "RAGON_INSTALL_DIR", "RAGON_NODE_PROGRAM_FILES",
                      "RAGON_NODE_PROGRAM_DATA", "RAGON_NODE_LINK_ROOT", "SystemRoot", "USERPROFILE",
-                     "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432")) {
+                     "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "RAGON_RELEASE_API")) {
     $Saved[$Name] = [Environment]::GetEnvironmentVariable($Name)
 }
 try {
@@ -116,6 +116,8 @@ try {
     $env:RAGON_NODE_LINK_ROOT = $Temp
     $env:USERPROFILE = $Temp
     if (-not $env:SystemRoot) { $env:SystemRoot = $Temp }
+    # Without this the installer reads the public release page, which has no stand-in here.
+    $env:RAGON_RELEASE_API = "https://release.invalid"
     $env:RAGON_FIT_FIXTURES = Join-Path $Fixtures "nvidia-pc-32"
     $Tag = "v9.9.9"
     $Calls = New-Object 'System.Collections.Generic.List[string]'
@@ -151,7 +153,7 @@ try {
         $Messages = Invoke-TestInstall "host preparation reached" ($Check + @("host")) -NoModel
         Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
 
-        $Messages = Invoke-TestInstall "carries no ragon for" $Check -Role client
+        $Messages = Invoke-TestInstall "has no ragon-" $Check -Role client
         Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
 
         # A signed incoming fit check recognizes the pinned files in the node's native model store.
