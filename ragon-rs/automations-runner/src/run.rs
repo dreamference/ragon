@@ -227,21 +227,21 @@ impl Ctx<'_> {
             (self.finish_scope)();
             let saved = self.input.store.finish_quiet_run(&mut self.rec, cleanup);
             match saved {
-            Ok(()) => {
-                let left = self.rec.worktree.is_some() || self.rec.earlier_attempts.iter().any(|a| a.worktree.is_some());
-                if left {
-                    worktree::enforce_cap(self.input.store, DEFAULT_KEEP_WORKTREES);
+                Ok(()) => {
+                    let left = self.rec.worktree.is_some() || self.rec.earlier_attempts.iter().any(|a| a.worktree.is_some());
+                    if left {
+                        worktree::enforce_cap(self.input.store, DEFAULT_KEEP_WORKTREES);
+                    }
+                }
+                // The automation was deleted meanwhile: a skipped run has nothing to tell.
+                Err(AutomationError::NotFound(_)) if state == RunState::Skipped => {}
+                Err(error) => {
+                    self.rec.report_eligible = false;
+                    self.rec.state = RunState::Failed;
+                    self.rec.findings = true;
+                    self.rec.error = Some(format!("{UNSAVED}: {error}"));
                 }
             }
-            // The automation was deleted meanwhile: a skipped run has nothing to tell.
-            Err(AutomationError::NotFound(_)) if state == RunState::Skipped => {}
-            Err(error) => {
-                self.rec.report_eligible = false;
-                self.rec.state = RunState::Failed;
-                self.rec.findings = true;
-                self.rec.error = Some(format!("{UNSAVED}: {error}"));
-            }
-        }
         }
         self.rec
     }
@@ -263,7 +263,11 @@ impl Ctx<'_> {
 /// Publish after all resources owned by the attempt have been released.
 fn publish(store: &AutomationStore, mut record: RunRecord) -> RunRecord {
     match store.save_run(&record) {
-        Ok(()) => {}
+        Ok(()) => {
+            if record.worktree.is_some() || record.earlier_attempts.iter().any(|attempt| attempt.worktree.is_some()) {
+                worktree::enforce_cap(store, DEFAULT_KEEP_WORKTREES);
+            }
+        }
         Err(AutomationError::NotFound(_)) if record.state == RunState::Skipped => {}
         Err(error) => {
             record.report_eligible = false;
