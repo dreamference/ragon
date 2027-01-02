@@ -96,7 +96,9 @@ def test_a_notes_spec_on_main_is_used(mod: Any) -> None:
     assert command and "generated_notes=false" in command
 
 
-@pytest.mark.parametrize("switch", [None, "", "false", "False", "0", "yes"])
+@pytest.mark.parametrize(
+    "switch", [None, "", "false", "False", "0", "yes", "TRUE", "True", " true ", "true\n"]
+)
 def test_only_true_switches_it_on(mod: Any, switch: str | None) -> None:
     repo = FakeRepo()
     command, reason = repo.decide(mod, switch)
