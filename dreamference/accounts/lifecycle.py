@@ -544,7 +544,7 @@ class AccountLifecycle:
         except (OSError, ValueError, AccountsError) as error:
             self.store.audit("purge", username, "erasure", self._cause(error))
             message = (
-                self.text("lifecycle.erasure_settings", uid=uid, blocked=error)
+                self.text("lifecycle.erasure_settings", uid=uid, blocked=str(error))
                 if isinstance(error, GroupsHeldError)
                 else self.pending_message(uid)
             )
