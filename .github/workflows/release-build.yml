@@ -136,7 +136,8 @@ env:
   VERSION: ${{ inputs.version }}
 
 jobs:
-  test:
+  release-note-sources:
+    if: ${{ !inputs.skip_release_notes }}
     runs-on: ubuntu-latest
     outputs:
       committed_locales: ${{ steps.release-note-sources.outputs.committed_locales }}
@@ -155,6 +156,10 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print(f"committed_locales={json.dumps(locales)}", file=output)
           PYTHON
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         if: ${{ inputs.run_tests }}
         with:
@@ -213,10 +218,10 @@ jobs:
         run: python -m pytest tests/ -q -n auto --dist worksteal
 
   release-note-row:
-    needs: test
+    needs: release-note-sources
     if: ${{ !inputs.skip_release_notes }}
     # Set RAGON_RELEASE_NOTES_RUNNER to the provisioned translation runner's label.
-    runs-on: ${{ !inputs.display_version && !inputs.test_release_notes && matrix.locale != 'en' && !contains(fromJSON(needs.test.outputs.committed_locales), matrix.locale) && vars.RAGON_RELEASE_NOTES_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ !inputs.display_version && !inputs.test_release_notes && matrix.locale != 'en' && !contains(fromJSON(needs.release-note-sources.outputs.committed_locales), matrix.locale) && vars.RAGON_RELEASE_NOTES_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -300,7 +305,7 @@ jobs:
           if-no-files-found: error
 
   python-dist:
-    needs: [test, release-note-row]
+    needs: [release-note-row]
     # The row job is skipped for a release with GitHub-generated notes only.
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
@@ -409,7 +414,7 @@ jobs:
     # look for the one that matches the machine). arm64 takes the `ragon` job's binaries; amd64
     # takes the x86-64 Linux client's (ragon-clients, so only with build_clients) and builds on a
     # GitHub-hosted x86-64 runner.
-    needs: [test, ragon, ragon-clients]
+    needs: [ragon, ragon-clients]
     if: ${{ inputs.build_desktop && inputs.build_ragon && !failure() && !cancelled() }}
     name: desktop (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -842,13 +847,11 @@ jobs:
           if-no-files-found: error
 
   # The Messengers end-to-end tests (the bridges against the real web server and accounts service),
-  # a gate of the release build: `ragon` waits for them.
+  # required by the release gate and independent of the program builds.
   messengers-e2e:
-    needs: [test]
     uses: ./.github/workflows/messengers-e2e.yml
 
   ragon:
-    needs: [test, messengers-e2e]
     if: ${{ inputs.build_ragon && !failure() && !cancelled() }}
     runs-on: ${{ inputs.ragon_runner }}
     outputs:
@@ -1936,7 +1939,6 @@ jobs:
   # above cannot reach its upload. The same steps build the same `ragon` here first. `required-jobs` needs
   # this job as it needs that one. Nothing here is packaged or uploaded.
   ragon-crates:
-    needs: [test, messengers-e2e]
     if: ${{ inputs.build_ragon && !failure() && !cancelled() }}
     runs-on: ${{ inputs.ragon_runner }}
     env:
@@ -2069,7 +2071,6 @@ jobs:
   # .vsix with this release's version, built and gated by the same workflow CI runs on the
   # extension's changes; its artifact is ragon-vscode.
   ide-extension:
-    needs: [test]
     if: ${{ inputs.build_ide_extension && !failure() && !cancelled() }}
     uses: ./.github/workflows/ide-extension.yml
     with:
@@ -2079,7 +2080,6 @@ jobs:
   # The Windows client (specs/DREAMFERENCE_RAGON_WINDOWS_ARM.md, Phase 1): the same workflow that
   # runs on pushes to windows/** branches, with this release's version compiled in.
   windows:
-    needs: [test]
     if: ${{ inputs.build_windows && !failure() && !cancelled() }}
     uses: ./.github/workflows/windows.yml
     with:
@@ -2092,7 +2092,6 @@ jobs:
   # The client for machines that are not a GB10 (x86-64 Linux, macOS), built by the same workflow
   # CI runs on clients/** branches; its artifacts are named ragon-client-<target>.
   ragon-clients:
-    needs: [test]
     if: ${{ inputs.build_clients && !failure() && !cancelled() }}
     uses: ./.github/workflows/build-clients.yml
     with:
@@ -2109,7 +2108,6 @@ jobs:
   # which install.sh --role node checks against SHA256SUMS. Needs no secret to build; to be
   # Developer ID signed, the Apple secrets (docs/dev/macos-signing.md).
   mac-engine:
-    needs: [test]
     if: ${{ inputs.build_mac_engine && !failure() && !cancelled() }}
     uses: ./.github/workflows/mac-engine.yml
     with:
@@ -2128,7 +2126,7 @@ jobs:
   # notarised and stapled once the Apple secrets are in the release environment; until then an
   # unsigned preview, signed ad hoc only (docs/dev/macos-signing.md).
   desktop-mac:
-    needs: [test, ragon-clients]
+    needs: [ragon-clients]
     # Not when every dmg is staged from our own Mac (an empty matrix fails the run).
     if: ${{ inputs.build_mac_preview && inputs.build_clients && inputs.dmg_arches != '[]' && !failure() && !cancelled() }}
     # The called workflow declares actions: read (for another run's artifacts); a caller must grant
@@ -2146,7 +2144,7 @@ jobs:
 
   desktop-stop-revert-mac:
     name: Packaged Stop and Revert (macOS)
-    needs: [test, desktop-mac]
+    needs: [desktop-mac]
     # A release can stage both DMGs upstream, in which case desktop-mac is intentionally skipped.
     if: ${{ inputs.build_mac_preview && inputs.build_clients && !failure() && !cancelled() }}
     runs-on: macos-15
@@ -2186,7 +2184,7 @@ jobs:
 
   desktop-stop-revert-windows:
     name: Packaged Stop and Revert (Windows)
-    needs: [test, windows]
+    needs: [windows]
     if: ${{ inputs.build_windows && !failure() && !cancelled() }}
     runs-on: windows-latest
     timeout-minutes: 20
@@ -2234,11 +2232,20 @@ jobs:
   # A reusable workflow may succeed with skipped children. Check the planned jobs, including
   # every matrix leg, against this attempt before either caller can accept the build.
   required-jobs:
-    needs: [test, release-note-row, python-dist, python-node-wheel, desktop, messengers-e2e, ragon, ragon-crates, web-account-e2e, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac, desktop-stop-revert-mac, desktop-stop-revert-windows, desktop-remote-awake]
+    needs: [test, release-note-sources, release-note-row, python-dist, python-node-wheel, desktop, messengers-e2e, ragon, ragon-crates, web-account-e2e, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac, desktop-stop-revert-mac, desktop-stop-revert-windows, desktop-remote-awake]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Require Python tests
+        shell: bash
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          if [[ "$TEST_RESULT" != success ]]; then
+            echo "::error::Required Python tests did not succeed ($TEST_RESULT)"
+            exit 1
+          fi
       - name: Require the packaged Stop and Revert checks
         shell: bash
         env:
