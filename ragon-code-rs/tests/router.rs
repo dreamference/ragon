@@ -662,7 +662,6 @@ fn index_state_damaged_only_does_not_advertise_ready_tools() {
 }
 
 #[test]
-#[should_panic(expected = "#7162 C05: graph read error hid the exact answer")]
 fn index_state_graph_data_error_preserves_exact_definition() {
     let f = fixture();
     let (code, ready) = f.run(&["def", "make_circle"]);
@@ -691,7 +690,6 @@ fn index_state_graph_data_error_preserves_exact_definition() {
 }
 
 #[test]
-#[should_panic(expected = "#7162 C06: damaged manifest reported as absent")]
 fn index_state_status_distinguishes_a_truncated_manifest_from_absence() {
     let f = fixture();
     let (code, ready) = f.run(&["status"]);
