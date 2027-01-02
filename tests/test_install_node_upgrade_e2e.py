@@ -179,3 +179,67 @@ def test_node_from_0912_schedules_certificate_renewal_on_update(
     calls = harness.logged(tmp_path, "admin-calls.log").splitlines()
     assert calls.count("certificates schedule") == 1
     assert calls.index("certificates schedule") < calls.index("node upgrade")
+
+
+def test_piped_sudo_install_schedules_as_the_node_account(tmp_path, release_server, monkeypatch):
+    sudo = harness.FAKE_TOOLS["sudo"]
+    monkeypatch.setitem(
+        harness.FAKE_TOOLS,
+        "id",
+        'if [ -n "${SUDO_USER:-}" ]; then case "$1" in -u) echo 0;; -un) echo root;; esac; exit; fi\n'
+        + harness.FAKE_TOOLS["id"],
+    )
+    monkeypatch.setitem(
+        harness.FAKE_TOOLS,
+        "sudo",
+        """if [ "$1 $2 $3 $4 $5" = "-n -u tester -H --" ]; then
+    echo "$3" > "$HOME/installer-account.log"
+    shift 5
+    unset SUDO_USER SUDO_UID
+    exec "$@"
+fi
+"""
+        + sudo,
+    )
+    result = harness.run_install(
+        tmp_path,
+        release_server(harness.binaries(node_fit=True)),
+        "--role",
+        "node",
+        "--no-model",
+        "--no-advertise",
+        "--no-host-setup",
+        "--no-app",
+        gpu="NVIDIA GB10",
+        piped=True,
+        env_extra={"SUDO_USER": "tester", "SUDO_UID": "1000"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert harness.logged(tmp_path, "installer-account.log").strip() == "tester"
+    assert "certificates schedule" in harness.logged(tmp_path, "admin.log")
+
+
+def test_root_installer_names_manual_renewal_when_user_units_fail(
+    tmp_path, release_server, monkeypatch
+):
+    monkeypatch.setitem(
+        harness.FAKE_TOOLS,
+        "id",
+        'case "$1" in -u) echo 0; exit;; -un) echo root; exit;; esac\n' + harness.FAKE_TOOLS["id"],
+    )
+    result = harness.run_install(
+        tmp_path,
+        release_server(harness.binaries(node_fit=True)),
+        "--role",
+        "node",
+        "--no-model",
+        "--no-advertise",
+        "--no-host-setup",
+        "--no-app",
+        gpu="NVIDIA GB10",
+        env_extra={"FAKE_ADMIN_FAIL": "certificates schedule"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = [line for line in result.stdout.splitlines() if "no daily certificate renewal" in line]
+    assert len(lines) == 1
+    assert "ragon-admin certificates renew" in lines[0]
