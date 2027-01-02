@@ -9,7 +9,7 @@ mod store;
 
 use serde::{Deserialize, Serialize};
 
-pub use lines::{back_line, wait_line};
+pub use lines::{back_line, generic_line, wait_line};
 pub use store::{Pairing, Recovery, WaitStore};
 
 /// A wait reason supplied by the bridge status route.
@@ -20,6 +20,3 @@ pub enum WaitCode {
     SignInAfterReset,
     SignInEnded,
 }
-
-/// The line for an allowed group question or an older bridge without an account-bound key.
-pub const GENERIC_LINE: &str = "I cannot answer at the moment.";

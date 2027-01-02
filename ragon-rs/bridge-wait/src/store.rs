@@ -155,20 +155,24 @@ impl WaitStore {
         pairing: &Pairing,
     ) -> io::Result<Option<Recovery>> {
         let _lock = self.lock()?;
-        let Some(row) = self
-            .read()?
+        let mut record = self.read()?;
+        let Some(index) = record
             .waiting
-            .into_iter()
-            .find(|row| row.belongs_to(conversation_id, pairing))
+            .iter()
+            .position(|row| row.belongs_to(conversation_id, pairing))
         else {
             return Ok(None);
         };
         let delivery_lock = open_lock(&self.state_dir.join("sign-in-wait-delivery.lock"))?;
         match delivery_lock.try_lock() {
-            Ok(()) => Ok(Some(Recovery {
-                row,
-                _delivery_lock: delivery_lock,
-            })),
+            Ok(()) => {
+                // Check that the recovery can be acknowledged before handing it out.
+                self.write(&record)?;
+                Ok(Some(Recovery {
+                    row: record.waiting.swap_remove(index),
+                    _delivery_lock: delivery_lock,
+                }))
+            }
             Err(TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
             Err(TryLockError::Error(error)) => Err(error),
         }

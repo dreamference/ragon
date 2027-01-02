@@ -2,7 +2,7 @@ use std::fs;
 use std::sync::Barrier;
 use std::thread;
 
-use ragon_bridge_wait::{Pairing, WaitCode, WaitStore, back_line, wait_line};
+use ragon_bridge_wait::{Pairing, WaitCode, WaitStore, back_line, generic_line, wait_line};
 
 use WaitCode::{SignInAfterReset, SignInAfterUpdate, SignInEnded};
 
@@ -334,7 +334,7 @@ fn a_group_reservation_counts_the_hour_without_creating_a_back_line() {
     let dir = tempfile::tempdir().unwrap();
     let store = WaitStore::new(dir.path());
     assert_eq!(
-        ragon_bridge_wait::GENERIC_LINE,
+        generic_line("", None, None),
         "I cannot answer at the moment."
     );
     assert!(
@@ -377,8 +377,6 @@ fn japanese_text_is_not_answered_in_chinese() {
 
 #[test]
 fn the_group_line_uses_the_same_language_selection_as_the_wait_lines() {
-    // Exercise the existing group text before the locale-aware function exists.
-    let generic_line = |_, _, _| ragon_bridge_wait::GENERIC_LINE;
     let english = "I cannot answer at the moment.";
     for (locale, expected) in [
         ("en", english),
@@ -389,13 +387,26 @@ fn the_group_line_uses_the_same_language_selection_as_the_wait_lines() {
         ("ko", "지금은 답변할 수 없습니다."),
         ("zh", "我暂时无法回答。"),
     ] {
-        assert_eq!(generic_line("", Some(locale), Some("en")), expected, "{locale}");
+        assert_eq!(
+            generic_line("", Some(locale), Some("en")),
+            expected,
+            "{locale}"
+        );
         assert_eq!(generic_line("", None, Some(locale)), expected, "{locale}");
     }
     assert_eq!(generic_line("", Some("ja"), None), english);
-    assert_eq!(generic_line("질문", Some("zh"), Some("de")), "지금은 답변할 수 없습니다.");
-    assert_eq!(generic_line("問題", Some("ko"), Some("de")), "我暂时无法回答。");
-    assert_eq!(generic_line("東京のホテル", Some("ja"), Some("de")), "Ich kann gerade nicht antworten.");
+    assert_eq!(
+        generic_line("질문", Some("zh"), Some("de")),
+        "지금은 답변할 수 없습니다."
+    );
+    assert_eq!(
+        generic_line("問題", Some("ko"), Some("de")),
+        "我暂时无法回答。"
+    );
+    assert_eq!(
+        generic_line("東京のホテル", Some("ja"), Some("de")),
+        "Ich kann gerade nicht antworten."
+    );
 }
 
 #[test]
