@@ -99,8 +99,9 @@ has. So `release.yml` publishes only with a receipt in the repository variable `
 (`scripts/desktop_ask_release_gate.py`). This holds for every version, weekly pre-releases and the automatic
 patch releases included; a draft and a dry run need none.
 
-1. Download the draft run's desktop package for the box's architecture: `gh run download <run> --pattern
-   'desktop-bundles-*'`, the file `ragon_<version>_<arch>.deb`.
+1. Download the draft run's candidate, `gh run download <run> --name release-candidate`, and take the desktop
+   package for the box's architecture from it: the file `ragon_<version>_<arch>.deb` below `artifacts`. Only a
+   draft run has this artifact, and the release takes its packages from there too.
 2. On a box with the resident engine, in a checkout of the draft's commit with its built kit, set the
    variables `runs/6896.sh` names (`RUN_HEAD` is the full commit) and run `python3
    scripts/desktop_ask_release_gate.py record --version <version> --run <run> --deb <file> --out <receipt> --
@@ -108,9 +109,9 @@ patch releases included; a draft and a dry run need none.
    the draft's run and the package's SHA-256.
 3. A release lead sets the variable to that line.
 
-The release then takes both Linux desktop packages from the draft's run instead of its own build, because two
-builds of one commit are not the same file, and compares the proven one with the receipt again right before it
-publishes. It needs the draft's artifacts, so it is dispatched before they expire.
+The release then takes both Linux desktop packages from the draft's `release-candidate` instead of its own build,
+because two builds of one commit are not the same file, and compares the proven one with the receipt again right
+before it publishes. A run without that artifact is refused, so the release is dispatched before it expires.
 
 ## Before the tag: `ragon update` on a spare node with bridges
 
