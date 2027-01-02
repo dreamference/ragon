@@ -163,7 +163,7 @@ The formatting commit touches nearly every file, so it is made **when no other b
 4. **`GmailSearchService.serve`** (37): routing table plus one handler per endpoint.
 5. **`ContainerDiagnostics.get_diagnostics_line`** (30), then `DreamferenceConfig.__init__` (224 lines: the 4-tier resolution is one rule applied per field; make it a table of fields and one resolver).
 
-**Phase 4: types.** mypy package by package, from the pure ones out: `config/` → `hardware/` → `context_engine/` → `node/` → `night_shift/` → `vllm_server/` → `runner/` → `mcp_server/` → `chat/` → `cli/`. Each package reaches `strict` before the next starts.
+**Phase 4: types.** mypy package by package, from the pure ones out: `config/` → `hardware/` → `context_engine/` → `node/` → `night_shift/` → `vllm_server/` → `runner/` → `mcp_server/` → `chat/` → `cli/`. Each package reaches `strict` before the next starts. §12 extends this to every Python and JavaScript file.
 
 ---
 
@@ -268,6 +268,55 @@ Complexity above 25: `run_cli` **224**, `SweBenchRunner.run` 40, `GmailSearchSer
 The files with the most findings: `cli/dreamference_cli_controller.py` 463, `vllm_server/vllm_server_manager.py` 259, `runner/codex_branded_builder.py` 210, `chat/gmail_search_service.py` 205, `swe_bench/swe_bench_report.py` 191, `swe_bench/swe_bench_runner.py` 189, `audit/egress_audit.py` 187, `chat/image_search_service.py` 165. By the decomposition rules alone: the CLI controller 56, `swe_bench_runner.py` 25, `swe_bench_instance_run.py` 21, `gmail_search_service.py` 20, `vllm_server_manager.py` 16.
 
 mypy 2.4.0: **136 errors in 40 files** (89 in 29 at Phase 0): `swe_bench` 35, `cli` 25, `vllm_server` 25, `node` 17, `chat` 13, `night_shift` 9, `runner` 7, `hardware` 2, `audit`, `config` and `mcp_server` 1 each; `context_engine` none. By code: `arg-type` 50, `union-attr` 28, `assignment` 20, `attr-defined` 10. `config/` has gained one since Phase 0, so Phase 4 starts with `context_engine/`, or with that one fix.
+
+---
+
+## 12. Strict typing, moved to gradually
+
+The owner, 2027-01-02: "I want to move to this gradually without distrupt8ng the release. Build a strategy and implement" (tracker #7359 for the product, #7360 for the score). The end state is every Python file under mypy `strict` and every JavaScript file checked by a `strict` TypeScript project. No file changes behaviour on the way.
+
+### 12.1 Five steps
+
+1. **Measure.** The score (§12.3) and a second baseline, `tests/typing_strict_baseline.json`: the strict-mode error count of every Python file.
+2. **Stop the bleeding.** A new Python file passes strict; a new JavaScript file is TypeScript; an existing file's strict count does not rise (§12.2). No existing file is rewritten for typing.
+3. **Convert**, one package per change in the order of §12.4, each with no behaviour change and the whole suite green. A package at zero is locked with a `[[tool.mypy.overrides]]` `strict = true` entry. Plain JavaScript moves to TypeScript or into a project with `checkJs`, smallest first.
+4. **Ride along.** A repair that touches a function annotates that function (writers and reviewers), so the score rises with ordinary work.
+5. **Outside:** the Rust crates and the C++ engine. The coordinator's Python tools follow steps 1 to 4 in their own repository.
+
+**0.9.13 gets steps 1 and 2 only.** Steps 3 and 4 start with 0.9.14.
+
+### 12.2 The rule for new and existing files
+
+A Python file is **new** when git tracks it and `tests/typing_strict_baseline.json` does not name it; a renamed or moved file is therefore new. A new file has **no** error under
+
+    mypy --strict --platform=linux --no-namespace-packages
+
+with `[tool.mypy]`'s settings and the pinned mypy. A file the baseline names may not have **more** errors than it records. `tests/test_typing_strict.py` checks both. The baseline is recorded again with `scripts/typing_score.py --no-typescript --write-baseline`, which refuses to raise a count without `--allow-raise`; a commit that passes it says why. The default-mode ratchet (`tests/test_typing.py`) stays as it is.
+
+A new JavaScript file is TypeScript. Where the page or the tool loads the file with no build step, it is JavaScript that starts with `// @ts-check` and belongs to a `tsconfig.json` with `strict` and `checkJs`. This half is a review rule: no test enforces it yet.
+
+### 12.3 The score
+
+`scripts/typing_score.py` prints JSON on stdout and one line on stderr. It calls no model and no network, reads the files git tracks, and gives the same bytes for the same tree and the same installed tools. Every number is a count; each score is rounded down to one decimal, so 100 means nothing is left. A ratio with nothing to count is 1.
+
+**Python** (every tracked `.py` file):
+
+    score = 50 * L + 30 * F + 20 * E
+    L = lines in files with no strict error / all lines
+    F = fully annotated functions / all functions
+    E = 1 - min(1, (uses of Any + "type: ignore" comments) / all functions)
+
+A function is fully annotated when every parameter (the first parameter of a method aside) and the return are annotated; `__init__` with an annotated parameter needs no return. Reported beside the score: files and lines that pass (counts and shares), strict errors, functions, annotated functions, functions with no annotation at all, `Any`, `type: ignore`, and the same per package.
+
+**TypeScript and JavaScript** (every tracked `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs`, `.jsx` file; a file whose first five lines mark it as generated is left out and counted apart), parsed by the repository's own `typescript`:
+
+    score = 80 * L + 20 * E
+    L = lines checked strictly / all lines
+    E = 1 - min(1, (any keywords + @ts-ignore + @ts-expect-error) / all functions with a body)
+
+A line is checked strictly when its file is in the program of a `tsconfig.json` with `strict` on and no strict flag turned off, and, for JavaScript, that project has `checkJs` or the file says `@ts-check`; `@ts-nocheck` takes a file out. Reported beside the score: each project's `strict` and `checkJs`, plain JavaScript lines and the share not under `checkJs`, `any`, ignore comments, and the same per package.
+
+A score of 100 needs no escape hatch at all, not only a clean compiler run.
 
 ---
 
