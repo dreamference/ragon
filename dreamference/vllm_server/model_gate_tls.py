@@ -44,8 +44,9 @@ Disk protocol for the gate and the web writer (spec §5, steps 6 and 7):
   a durable copy before replacing any of those files with aliases. An
   intact flat authority can sign a replacement for a broken leaf. A
   materialized `current` directory is directly readable after a restore.
-  At publication move it to a generation directory before installing the
-  pointer. During that gap readers can recover a whole generation.
+  At publication move materialized current, rollback and temporary pointer
+  directories into the generation directory before replacing them. During
+  the switch gap readers can recover a whole generation.
 * Pin a snapshot path once and read its files together. Follow the
   `previous` chain only through plain generation directories with valid IDs.
   Stop at a missing target, malformed ID or cycle. Skip unusable pairs.
@@ -401,7 +402,16 @@ class ModelGateTls:
                 cls._link(folder / name, Path(CURRENT) / name)
 
     @classmethod
+    def _save_materialized_pointer(cls, pointer: Path) -> Path | None:
+        if not cls._real_directory(pointer):
+            return None
+        restored = pointer.parent / GENERATIONS / uuid.uuid4().hex
+        pointer.replace(restored)
+        return restored
+
+    @classmethod
     def _point_to(cls, pointer: Path, snapshot: Path) -> None:
+        cls._save_materialized_pointer(pointer.with_name(f".{pointer.name}.new"))
         if _WINDOWS:
             cls._write_durable(pointer, f"{snapshot.name}\n".encode("ascii"))
         else:
@@ -411,13 +421,11 @@ class ModelGateTls:
     def _switch(cls, folder: Path, snapshot: Path, previous: Path | None) -> None:
         current = folder / CURRENT
         rollback = folder / ".current.rollback"
-        if cls._real_directory(current):
-            # A directory can't be replaced by a pointer. Save the materialized
-            # copy first. A reader in the gap can still recover the complete copy.
-            restored = current.with_name(GENERATIONS) / uuid.uuid4().hex
-            current.replace(restored)
-            previous = previous or restored
+        # A materialized pointer must be moved aside before a file can replace it.
+        restored = cls._save_materialized_pointer(current)
+        previous = previous or restored
         if previous is not None:
+            cls._save_materialized_pointer(rollback)
             cls._point_to(rollback, previous)
         cls._point_to(current, snapshot)
         try:
