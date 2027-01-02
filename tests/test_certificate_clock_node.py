@@ -433,7 +433,7 @@ def _open_after_missed_run(scheduled_node, monkeypatch, capsys, *, expired=False
             service.server.close()
             await service.server.wait_closed()
 
-    assert asyncio.run(open_gate) is not None
+    assert asyncio.run(open_gate()) is not None
     warning = capsys.readouterr().err
     assert warning.count("ragon-admin certificates renew") == 1
     assert (staged / "server.pem").read_bytes() == old.read_bytes()
