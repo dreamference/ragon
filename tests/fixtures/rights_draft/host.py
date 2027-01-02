@@ -37,6 +37,7 @@ class Transport(http.client.HTTPConnection):
             raise OSError("external transport disabled")
         super().__init__(*allowed, timeout=timeout)
 http.client.HTTPSConnection = Transport
+os.environ.setdefault("RIGHTS_DRAFT_SIDE_EFFECTS", "none")
 script = sys.argv.pop(1)
 sys.path.insert(0, os.path.dirname(script))
 runpy.run_path(script, run_name="__main__")

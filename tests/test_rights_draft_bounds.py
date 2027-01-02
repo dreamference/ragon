@@ -30,7 +30,32 @@ Transport.request = request
 http.client.HTTPSConnection = Transport""",
 )
 STOP_BEFORE_DELETE = STOP_BEFORE_POST.replace('method == "POST"', 'method == "DELETE"')
-assert len({LOOPBACK, OPEN_ROUTE, STOP_BEFORE_POST, STOP_BEFORE_DELETE}) == 4
+# The process dies when it is about to write this phase into a record.
+STOP_BEFORE_PHASE = LOOPBACK.replace(
+    "script = sys.argv.pop(1)",
+    """import json
+usual = os.replace
+def replace(source, target):
+    with open(source) as stream:
+        if json.load(stream).get("phase") == "PHASE":
+            os._exit(73)
+    usual(source, target)
+os.replace = replace
+script = sys.argv.pop(1)""",
+)
+SETTING = "RIGHTS_DRAFT_SIDE_EFFECTS"
+WITHOUT_SETTING = LOOPBACK.replace(f'os.environ.setdefault("{SETTING}", "none")\n', "")
+BOOTSTRAPS = {
+    LOOPBACK,
+    OPEN_ROUTE,
+    STOP_BEFORE_POST,
+    STOP_BEFORE_DELETE,
+    STOP_BEFORE_PHASE,
+    WITHOUT_SETTING,
+}
+assert len(BOOTSTRAPS) == 6
+JOB = {"GITHUB_RUN_ID": "10", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": HEAD}
+ONCE = [["POST", "/releases"], ["DELETE", "/releases/1"]]
 
 
 def use(monkeypatch, bootstrap):
@@ -48,9 +73,24 @@ def answer(lab, monkeypatch, change):  # noqa: F811
     monkeypatch.setattr(lab.host, "dispatch", dispatch)
 
 
-def record_file(lab):  # noqa: F811
-    (path,) = (lab.root / "state").glob("*.json")
+def record_file(lab, run=10):  # noqa: F811
+    paths = (lab.root / "state").glob("*.json")
+    (path,) = (path for path in paths if json.loads(path.read_text())["run_id"] == run)
     return path
+
+
+def stopped(lab, monkeypatch, bootstrap, run=10):  # noqa: F811
+    """Run a try that dies where the bootstrap says, then end its run at the host."""
+    with monkeypatch.context() as patch:
+        use(patch, bootstrap)
+        process = lab.start_try(run)
+        assert process.communicate(timeout=10) == ("", "")
+        assert process.returncode == 73
+    lab.host.update(completed=[run])
+
+
+def post_body(lab):  # noqa: F811
+    return next(body for method, _, _, body in lab.host.load()["calls"] if method == "POST")
 
 
 @pytest.mark.parametrize("command", ["try", "prelude"])
@@ -119,20 +159,16 @@ def test_numbered_repository_link_of_the_host_is_read(lab, monkeypatch):  # noqa
     assert lab.choose(code=1)["cause"] == "ambiguous"
 
 
-def test_stop_between_record_and_create_claims_nothing(lab, monkeypatch):  # noqa: F811
-    use(monkeypatch, STOP_BEFORE_POST)
-    process = lab.start_try(10)
-    assert process.communicate(timeout=10) == ("", "")
-    assert process.returncode == 73
-    assert json.loads(record_file(lab).read_text())["phase"] == "reserved"
-    assert not lab.writes()
-    use(monkeypatch, LOOPBACK)
+def test_stop_between_record_and_create_stays_open(lab, monkeypatch):  # noqa: F811
+    """Nobody can tell from here whether the create left, so no later try makes one."""
+    stopped(lab, monkeypatch, STOP_BEFORE_POST)
+    assert json.loads(record_file(lab).read_text())["phase"] == "sending"
+    lab.host.update(completed=[])
     assert lab.probe(11, code=2)["cause"] == "run-not-ended"
     lab.host.update(completed=[10])
-    assert lab.probe(11, code=2)["cause"] == "not-tried"
+    for run in (11, 12, 10):
+        assert lab.probe(run, code=2)["cause"] == "unsettled"
     assert not lab.writes()
-    lab.probe(12)
-    assert lab.writes() == [["POST", "/releases"], ["DELETE", "/releases/1"]]
 
 
 def test_stop_between_record_and_removal_removes_once(lab, monkeypatch):  # noqa: F811
@@ -222,13 +258,14 @@ def test_second_try_of_one_ref_stops_before_any_request(lab):  # noqa: F811
     assert lab.writes() == [["POST", "/releases"], ["DELETE", "/releases/1"]]
 
 
-def test_plain_denial_is_red_and_leaves_no_record(lab, monkeypatch):  # noqa: F811
+def test_plain_denial_is_red_and_is_not_asked_again(lab, monkeypatch):  # noqa: F811
     denied = {"message": "Resource not accessible by integration", "private": PRIVATE}
     answer(
         lab, monkeypatch, lambda _s, m, _r, _q: (403, denied, "", False) if m == "POST" else None
     )
-    assert lab.probe(code=1) == {"outcome": "red", "cause": "denied"}
-    assert not list((lab.root / "state").glob("*.json"))
+    for _ in range(2):
+        assert lab.probe(code=1) == {"outcome": "red", "cause": "denied"}
+        assert lab.writes() == [["POST", "/releases"]]
 
 
 def test_refused_removal_is_not_counted_later(lab, monkeypatch):  # noqa: F811
@@ -240,7 +277,7 @@ def test_refused_removal_is_not_counted_later(lab, monkeypatch):  # noqa: F811
         )
         assert lab.probe(code=2)["cause"] == "unfinished"
     lab.host.update(releases=[], completed=[10])
-    assert lab.probe(11, code=2)["cause"] == "not-tried"
+    assert lab.probe(11, code=2)["cause"] == "absent"
 
 
 @pytest.mark.parametrize("way", ["direct", "resume"])
@@ -328,3 +365,279 @@ def test_bad_arguments_stop_without_a_request(lab, case):  # noqa: F811
     result = lab.result(lab.command("prelude", *args), 2)
     assert result == {"outcome": "missing", "cause": "invalid-input"}
     assert not lab.host.load()["calls"]
+
+
+def test_finished_try_answers_from_its_record(lab):  # noqa: F811
+    lab.probe()
+    calls = lab.host.load()["calls"]
+    lab.probe()
+    assert lab.host.load()["calls"] == calls
+    assert lab.writes() == ONCE
+    result = lab.probe(target=OTHER, code=2)
+    assert result["cause"] == "record"
+    assert lab.host.load()["calls"] == calls
+    lab.probe(10, attempt=2)
+    assert lab.writes() == [*ONCE, ["POST", "/releases"], ["DELETE", "/releases/2"]]
+
+
+def test_second_answer_of_a_recovery_is_no_proof(lab):  # noqa: F811
+    lab.interrupted()
+    lab.probe(11)
+    calls = lab.host.load()["calls"]
+    for run in (11, 10):
+        assert lab.probe(run, code=2) == {"outcome": "missing", "cause": "recovered"}
+    assert lab.host.load()["calls"] == calls
+    lab.probe(12)
+    assert lab.writes() == [*ONCE, ["POST", "/releases"], ["DELETE", "/releases/2"]]
+
+
+@pytest.mark.parametrize("settled", [False, True])
+def test_create_that_arrives_late_is_still_known(lab, monkeypatch, settled):  # noqa: F811
+    """The first list is empty because the host has not yet applied the create."""
+    with monkeypatch.context() as patch:
+        answer(lab, patch, lambda _s, m, _r, _q: (0, None, "", False) if m == "POST" else None)
+        assert lab.probe(code=2)["cause"] == "unfinished"
+    lab.host.update(completed=[10])
+    assert lab.probe(11, code=2)["cause"] == "unsettled"
+    if settled:
+        args = ("--state-dir", str(lab.root / "state"), "--run-id", "10", "--attempt")
+        assert lab.result(lab.command("settle", *args, "2"), 2)["cause"] == "record"
+        assert lab.result(lab.command("settle", *args, "1"), 0) == {"outcome": "settled"}
+        assert lab.probe(10, code=2)["cause"] == "settled"
+        lab.probe(11)
+        assert len(lab.writes()) == 3
+        return
+    late = dict(post_body(lab), id=1, author={"login": fixture.ACTOR}, assets=[])
+    lab.host.update(releases=[late])
+    lab.probe(11)
+    assert lab.writes() == ONCE
+    assert not lab.host.load()["releases"]
+
+
+@pytest.mark.parametrize(
+    "phase, cause, after",
+    [
+        ("sending", "not-tried", []),
+        ("created", None, ONCE),
+        ("deleting", None, ONCE),
+        ("verified", "absent", ONCE),
+    ],
+)
+def test_stop_before_a_record_writes_once(lab, monkeypatch, phase, cause, after):  # noqa: F811
+    stopped(lab, monkeypatch, STOP_BEFORE_PHASE.replace("PHASE", phase))
+    result = lab.probe(11, code=2 if cause else 0)
+    assert not cause or result["cause"] == cause
+    assert lab.writes() == after
+    assert not lab.host.load()["releases"]
+    lab.probe(12)
+    assert len(lab.writes()) == len(after) + 2
+
+
+def test_removal_by_somebody_else_proves_nothing(lab, monkeypatch):  # noqa: F811
+    stopped(lab, monkeypatch, STOP_BEFORE_DELETE)
+    assert json.loads(record_file(lab).read_text())["phase"] == "deleting"
+    lab.host.update(releases=[])
+    assert lab.probe(11, code=2)["cause"] == "absent"
+    assert lab.writes() == [["POST", "/releases"]]
+
+
+@pytest.mark.parametrize("marker", [{"attempt": True}, {"run_id": 10.0}])
+def test_marker_of_another_type_is_not_ours(lab, marker):  # noqa: F811
+    draft = lab.interrupted()
+    draft["body"] = json.dumps(json.loads(draft["body"]) | marker)
+    lab.host.update(releases=[draft])
+    assert lab.probe(11, code=2)["cause"] == "changed"
+    assert lab.host.load()["releases"] == [draft]
+
+
+@pytest.mark.parametrize("run_id", [10.0, "10"])
+def test_run_of_another_type_has_not_ended(lab, monkeypatch, run_id):  # noqa: F811
+    lab.interrupted()
+    run = {"id": run_id, "status": "completed"}
+    answer(
+        lab,
+        monkeypatch,
+        lambda _s, _m, r, _q: (200, run, "", False) if r == "/actions/runs/10" else None,
+    )
+    assert lab.probe(11, code=2)["cause"] == "run-not-ended"
+    assert lab.writes() == [["POST", "/releases"]]
+
+
+@pytest.mark.parametrize("change", [{"version": 1}, {"attempt": True}, {"draft_id": 1.0}])
+def test_record_of_another_type_or_version_stays(lab, change):  # noqa: F811
+    lab.interrupted()
+    path = record_file(lab)
+    path.write_text(json.dumps(json.loads(path.read_text()) | change))
+    before = path.read_bytes()
+    assert lab.probe(11, code=2)["cause"] == "record"
+    assert path.read_bytes() == before
+    assert lab.writes() == [["POST", "/releases"]]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"version": True},
+        {"latest": 0},
+        {"version_tag_present": 0},
+        {"run_id": 10.0},
+        {"attempt": True},
+    ],
+    ids=str,
+)
+def test_evidence_of_another_type_stops(lab, change):  # noqa: F811
+    lab.env.update(JOB)
+    lab.configure(direct=True, latest=False)
+    lab.choose()
+    lab.evidence.write_text(json.dumps(json.loads(lab.evidence.read_text()) | change))
+    assert lab.choose("recheck", code=2)["cause"] == "evidence"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"GITHUB_RUN_ID": "11"}, {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_SHA": OTHER}],
+    ids=str,
+)
+def test_evidence_of_another_job_stops(lab, change):  # noqa: F811
+    lab.env.update(JOB)
+    lab.host.update(releases=[release()])
+    lab.choose()
+    receipt = json.loads(lab.evidence.read_text())
+    assert (receipt["run_id"], receipt["attempt"], receipt["head"]) == (10, 1, HEAD)
+    lab.choose("recheck")
+    lab.env.update(change)
+    assert lab.choose("recheck", code=1)["cause"] == "way-changed"
+
+
+@pytest.mark.parametrize("case", ["one-missing", "malformed", "none-on-a-runner"])
+def test_unclear_job_stops_without_a_request(lab, case):  # noqa: F811
+    lab.env.update(JOB)
+    if case == "one-missing":
+        del lab.env["GITHUB_SHA"]
+    if case == "malformed":
+        lab.env["GITHUB_RUN_ATTEMPT"] = "01"
+    if case == "none-on-a-runner":
+        for name in JOB:
+            del lab.env[name]
+        lab.env["GITHUB_ACTIONS"] = "true"
+    assert lab.choose(code=2)["cause"] == "invalid-input"
+    assert not lab.host.load()["calls"]
+
+
+@pytest.mark.parametrize("field", ["repository", "candidate", "run_id", "no-run"])
+def test_prelude_keeps_a_receipt_of_somebody_else(lab, field):  # noqa: F811
+    lab.env.update(JOB)
+    lab.configure(direct=True, latest=False)
+    lab.choose()
+    values = {
+        "repository": {"repository": "example/other"},
+        "candidate": {"candidate": "sha256:" + "d" * 64},
+        "run_id": {"run_id": 11},
+        "no-run": {"run_id": None, "attempt": None, "head": None},
+    }
+    lab.evidence.write_text(json.dumps(json.loads(lab.evidence.read_text()) | values[field]))
+    before = lab.evidence.read_bytes()
+    assert lab.choose(code=2)["cause"] == "evidence"
+    assert lab.evidence.read_bytes() == before
+
+
+def test_prelude_replaces_its_own_receipt(lab):  # noqa: F811
+    lab.env.update(JOB)
+    lab.configure(direct=True, latest=False)
+    lab.choose()
+    lab.host.update(fault="list-unavailable")
+    lab.choose(code=2)
+    assert not lab.evidence.exists()
+    lab.host.update(fault="")
+    lab.choose()
+    lab.choose()
+
+
+def test_receipt_that_appears_meanwhile_is_kept(lab, monkeypatch):  # noqa: F811
+    """Another program writes its receipt there after this one looked."""
+    lab.host.update(releases=[release()])
+
+    def change(_state, _method, route, _query):
+        if route.endswith("/assets"):
+            lab.evidence.write_text("another receipt")
+
+    answer(lab, monkeypatch, change)
+    assert lab.choose(code=2)["cause"] == "evidence"
+    assert lab.evidence.read_text() == "another receipt"
+
+
+@pytest.mark.parametrize("command", ["try", "prelude"])
+@pytest.mark.parametrize("change", [{"tag_name": None}, {"tag_name": ""}, {"draft": 0}], ids=str)
+def test_row_that_cannot_be_read_stops(lab, command, change):  # noqa: F811
+    lab.configure(direct=True, latest=False)
+    lab.host.update(releases=[release() | change])
+    result = lab.probe(code=2) if command == "try" else lab.choose(code=2)
+    assert result["cause"] == "unavailable"
+    assert not lab.writes()
+    assert not lab.evidence.exists()
+
+
+def test_direct_start_needs_its_commit_at_the_host(lab):  # noqa: F811
+    lab.configure(direct=True, latest=False, target=OTHER)
+    assert lab.choose(code=2)["cause"] == "target"
+    assert not lab.evidence.exists()
+
+
+@pytest.mark.parametrize("value", [None, "", "None", "true"])
+@pytest.mark.parametrize("leftover", [False, True])
+def test_unknown_side_effects_are_not_tried(lab, monkeypatch, value, leftover):  # noqa: F811
+    if leftover:
+        lab.interrupted()
+    calls = lab.host.load()["calls"]
+    if value is None:
+        use(monkeypatch, WITHOUT_SETTING)
+    else:
+        lab.env[SETTING] = value
+    assert lab.probe(11, code=2) == {"outcome": "missing", "cause": "not-tried"}
+    assert lab.host.load()["calls"] == calls
+
+
+@pytest.mark.parametrize("case", ["changed", "ambiguous", "unsettled"])
+def test_leftover_comes_with_directions(lab, case):  # noqa: F811
+    draft = lab.interrupted()
+    rows = {
+        "changed": [dict(draft, name="kept")],
+        "ambiguous": [draft, dict(draft, id=50)],
+        "unsettled": [],
+    }
+    lab.host.update(releases=rows[case])
+    result = lab.probe(11, code=2)
+    assert result["cause"] == case
+    words = ("draft_id", "nonce", "private", "settle", "Leave alone")
+    assert all(word in result["look"] for word in words)
+    assert json.loads(draft["body"])["nonce"] not in result["look"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"id": 22},
+        {"name": "kept"},
+        {"target_commitish": OTHER},
+        {"published_at": "2027-01-02T00:00:00Z"},
+    ],
+    ids=str,
+)
+def test_detail_that_differs_stops_the_removal(lab, monkeypatch, change):  # noqa: F811
+    draft = lab.interrupted()
+    answer(
+        lab,
+        monkeypatch,
+        lambda _s, m, r, _q: (
+            (200, draft | change, "", False) if (m, r) == ("GET", "/releases/1") else None
+        ),
+    )
+    assert lab.probe(11, code=2)["cause"] == "changed"
+    assert lab.writes() == [["POST", "/releases"]]
+    assert lab.host.load()["releases"] == [draft]
+
+
+def test_list_that_shows_an_id_twice_stops(lab):  # noqa: F811
+    lab.configure(direct=True, latest=False)
+    lab.host.update(releases=[release(tag="v1.2.1"), release(tag="v1.2.2")])
+    assert lab.choose(code=2)["cause"] == "unavailable"
