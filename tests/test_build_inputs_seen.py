@@ -622,7 +622,7 @@ def test_a_registry_crate_may_watch_its_own_file(build: Build) -> None:
 
 
 def swap_for_a_link(path: Path) -> None:
-    same = put(path.parent.parent / "build.rs")
+    same = put(path.parents[2] / "build.rs")
     path.unlink()
     path.symlink_to(same)
 
@@ -881,3 +881,13 @@ def test_a_library_folder_of_the_system_is_declared_by_the_caller(build: Build) 
     red(build, f"file: {system}")
     given = [*build.arguments(), "--toolchain", str(system)]
     assert run(given, build.top) == (0, "", "")
+
+
+def test_a_name_that_holds_the_target_can_be_watched_and_declared(build: Build) -> None:
+    name = f"CC_{TRIPLE}"  # the cc crate prints it, so every crate with C sources does
+    build.says(f"cargo:rerun-if-env-changed={name}")
+    red(build, f"name: {name}")
+    put(build.list, LIST.replace('"PROBE_UNSET"', f'"PROBE_UNSET", "{name}"'))
+    green(build)
+    put(build.list, LIST.replace('"PROBE_UNSET"', '"PROBE_UNSET", "API-TOKEN"'))
+    refused(run(build.arguments(), build.top), "environment")
