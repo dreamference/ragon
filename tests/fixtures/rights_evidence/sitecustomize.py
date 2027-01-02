@@ -40,3 +40,4 @@ def guard(event, args):
 
 
 sys.addaudithook(guard)
+sys.platform = os.environ.get("TEST_PLATFORM", sys.platform)

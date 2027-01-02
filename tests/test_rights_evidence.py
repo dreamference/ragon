@@ -1,5 +1,6 @@
 """K6 command tests using short-lived credentials and a loopback-only service."""
 
+import ast
 import base64
 import ipaddress
 import json
@@ -26,6 +27,7 @@ PRIVATE = "private-fixture-diagnostic"
 SETTINGS = "a" * 64
 TARGET = "example/product"
 ARTIFACT = "rights-try-7-2"
+IDENTITY = "fixture-publisher"
 SLOW_DISK = 60  # one flush to the disk of a busy build host was seen to take 6 seconds
 
 # Each answer has independently required facts, including the exact resource under test.
@@ -133,6 +135,7 @@ def lab(tmp_path, keys):
 
         def respond(self):
             row = self.path.removeprefix("/")
+            right = row.removeprefix("who/")  # the control read of a right uses the token of it
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             calls.append((self.command, row, body, {k.lower(): v for k, v in self.headers.items()}))
             if hold := answers.get("hold"):
@@ -141,7 +144,7 @@ def lab(tmp_path, keys):
             if row == "artifact" and (tmp_path / "trace").exists():
                 answers[row] = (409, {"message": PRIVATE})
             expected_method = "POST" if row == "artifact" else "GET"
-            token = "fixture-" + AUTH.get(row, "GITHUB_TOKEN")
+            token = "fixture-" + AUTH.get(right, "GITHUB_TOKEN")
             if (
                 self.command != expected_method
                 or self.headers.get("Authorization") != "Bearer " + token
@@ -153,7 +156,7 @@ def lab(tmp_path, keys):
             if status == 307:
                 self.send_header("Location", "https://outside.invalid/sink")
             self.end_headers()
-            send(self.wfile, answer, "drip" in answers)
+            send(self.wfile, answer, row in answers.get("drip", ()))
 
         def __getattr__(self, name):
             if name.startswith("do_"):
@@ -187,6 +190,7 @@ def lab(tmp_path, keys):
             "TEST_EGRESS": str(tmp_path / "egress"),
             "TEST_HOST": host,
             "TEST_PORT": str(server.server_port),
+            "TEST_PLATFORM": "linux",
             "RELEASE_SIGNING_KEY": key,
             "JETBRAINS_PRIVATE_KEY": (keys / "alpha.pem").read_text(),
             "JETBRAINS_CERTIFICATE_CHAIN": cert,
@@ -205,8 +209,12 @@ def lab(tmp_path, keys):
             thread.join(timeout=3)
 
 
-def inputs(lab, *rows, run="7", promotion=False, clock=True):
+def inputs(lab, *rows, run="7", promotion=False, clock=True, control=False):
     """Serialize only public inputs, then invoke the command as a subprocess."""
+
+    def who(row):
+        return {"path": "/who/" + row, "field": "login", "expected": IDENTITY}
+
     tmp, keys, env, url, _, _ = lab
     planned = []
     for row in rows:
@@ -234,6 +242,8 @@ def inputs(lab, *rows, run="7", promotion=False, clock=True):
                 credential=AUTH.get(row, "GITHUB_TOKEN"),
                 not_tried="accept",
             )
+            if control:
+                spec["control"] = who(row)
         planned.append(spec)
     plan = {
         "line": "stable",
@@ -244,6 +254,8 @@ def inputs(lab, *rows, run="7", promotion=False, clock=True):
     }
     if promotion:
         plan["artifact_url"] = url + "/artifact"
+        if control:
+            plan["control"] = who("artifact")
     path, receipt = tmp / f"plan-{run}.json", tmp / f"receipt-{run}.json"
     path.write_text(json.dumps(plan))
     argv = [sys.executable, str(SCRIPT), "--plan", str(path), "--receipt", str(receipt)]
@@ -332,13 +344,12 @@ def test_local_fixture(lab, row, case):
                 APPLE_DEVELOPER_ID_P12=archive, WINDOWS_SIGNING_PFX=archive, APPLE_TEAM_ID="beta"
             )
     # No check of ours reads a platform's own signature format, so those rows are never green here.
-    # A tool that fails to sign is a refusal; a wrong identity shows only in the owed native check.
+    # A tool that fails to sign is no denial: only a valid signature by another key is.
     owed = (2, "missing", "native-check-owed")
     ssh = probe == "ssh"
-    public = credential in {"JETBRAINS_CERTIFICATE_CHAIN", "APPLE_TEAM_ID"}
     code, outcome, cause = {
         "right": (0, "green", "verified") if ssh else owed,
-        "wrong": owed if public else (1, "red", "denied"),
+        "wrong": (2, "missing", "tool-failed") if ssh else owed,
         "other-identity": (1, "red", "denied") if ssh else owed,
         "empty": (2, "missing", "missing-input"),
     }[case]
@@ -346,9 +357,11 @@ def test_local_fixture(lab, row, case):
     assert (rows[row]["outcome"], rows[row]["cause"]) == (outcome, cause)
     trace = Path(env["TEST_TRACE"])
     if case == "right":
-        labels = [line.split()[0] for line in trace.read_text().splitlines()]
         # The signer is asked to sign and is never asked whether it signed well.
-        assert labels == [f"sign:{kind}" for kind in SSH_ROWS.get(row, [probe])]
+        labels = [line.split()[0] for line in trace.read_text().splitlines()] if ssh else []
+        assert labels == [f"sign:{kind}" for kind in SSH_ROWS.get(row, [])]
+    if not ssh:
+        assert not trace.exists(), "Linux started a tool whose word proves nothing"
     assert not lab[5]
     assert not list((lab[0] / "scratch").iterdir())
 
@@ -365,7 +378,7 @@ def test_lesser_evidence(lab, row, case):
         "fresh": ("not-tried", "lesser-evidence", 0),
         "missing": ("missing", "missing-evidence", 2),
         "stale": ("missing", "stale-evidence", 2),
-        "wrong-fact": ("red", "denied", 1),
+        "wrong-fact": ("missing", "evidence-differs", 2),
     }[case]
     answer = result(inputs(lab, row), code)[row]
     assert (answer["outcome"], answer["cause"]) == (out, cause)
@@ -419,16 +432,18 @@ def test_first_run_without_history_passes(lab):
 
 def test_upload_try_refused_stops_before_signing(lab):
     lab[4]["artifact"] = (403, {"code": "insufficient_scope", "message": PRIVATE})
-    rows = result(inputs(lab, "sign-release-checksums", promotion=True), 1)
+    lab[4]["who/artifact"] = (200, {"login": IDENTITY})
+    rows = result(inputs(lab, "sign-release-checksums", promotion=True, control=True), 1)
     assert rows["artifact"]["outcome"] == "red"
-    assert [call[:2] for call in lab[5]] == [("POST", "artifact")]
+    assert [call[:2] for call in lab[5]] == [("POST", "artifact"), ("GET", "who/artifact")]
     assert not Path(lab[2]["TEST_TRACE"]).exists()
 
 
 def test_tool_prints_key(lab):
     lab[2]["TEST_NOISY"] = "1"
     row = "sign-release-checksums"
-    assert result(inputs(lab, row), 1)[row]["outcome"] == "red"
+    answer = result(inputs(lab, row), 2)[row]
+    assert (answer["outcome"], answer["cause"]) == ("missing", "tool-failed")
     assert Path(lab[2]["TEST_TRACE"]).is_file()
     assert not list((lab[0] / "scratch").iterdir())
 
@@ -563,7 +578,7 @@ control.recv(1)
         lab[2]["TEST_PAUSE"] = listener.getsockname()
         argv, env, receipt = inputs(lab, row)
         answer = result(([*argv, "--tool-timeout", "1"], env, receipt), 2)[row]
-        assert (answer["outcome"], answer["cause"]) == ("missing", "unavailable")
+        assert (answer["outcome"], answer["cause"]) == ("missing", "tool-failed")
         listener.settimeout(5)
         with closing(listener.accept()[0]) as control:
             control.settimeout(5)
@@ -638,12 +653,13 @@ def test_hard_stop_is_cleaned_by_the_next_run_but_nothing_else(lab):
     }
 
 
+@pytest.mark.parametrize("control", [False, True])
 @pytest.mark.parametrize("encoded", [True, False])
-def test_private_key_in_a_token_slot_is_not_sent(lab, encoded):
+def test_private_key_in_a_token_slot_is_not_sent(lab, encoded, control):
     row, raw = "open-vsx-publish", (lab[1] / "alpha").read_bytes()
     proof(lab, row)
     lab[2]["OVSX_PAT"] = base64.b64encode(raw).decode() if encoded else raw.decode()
-    answer = result(inputs(lab, row), 2)[row]
+    answer = result(inputs(lab, row, control=control), 2)[row]
     assert (answer["outcome"], answer["cause"]) == ("missing", "missing-input")
     assert not lab[5]
 
@@ -658,6 +674,7 @@ def test_password_of_an_unlocked_key_was_not_tried(lab):
         text=True,
     ).stdout
     rows = result(inputs(lab, "jetbrains-key", "jetbrains-password"), 2)
+    assert {row["outcome"] for row in rows.values()} == {"missing"}
     assert rows["jetbrains-key"]["cause"] == "native-check-owed"
     assert rows["jetbrains-password"]["cause"] == "missing-evidence"
 
@@ -695,10 +712,12 @@ def test_a_fact_of_the_wrong_type_is_missing(lab, row, fact, value):
     assert (answer["outcome"], answer["cause"]) == ("missing", "missing-evidence")
 
 
-def test_a_clear_refusal_stays_red_beside_a_wrong_type(lab):
+def test_a_clear_contradiction_is_named_beside_a_wrong_type(lab):
+    """It stops the release as before, but no fact of an answer is a denial by the service."""
     row = "open-vsx-publish"
     proof(lab, row, facts={"namespace": 5, "publisher": False})
-    assert result(inputs(lab, row), 1)[row]["outcome"] == "red"
+    answer = result(inputs(lab, row), 2)[row]
+    assert (answer["outcome"], answer["cause"]) == ("missing", "evidence-differs")
 
 
 @pytest.mark.parametrize(
@@ -783,6 +802,7 @@ elif {honest}:
     ],
 )
 def test_word_of_the_signer_is_no_proof(lab, row, sign, honest):
+    lab[2]["TEST_PLATFORM"] = "darwin"  # the only kind of host that starts a platform's tool
     old = lab[0] / "old"
     old.write_bytes(b"release-rights fixture\n")
     subprocess.run(
@@ -800,6 +820,7 @@ def test_word_of_the_signer_is_no_proof(lab, row, sign, honest):
 @pytest.mark.parametrize("row", ["sign-release-checksums", "windows-certificate"])
 @pytest.mark.parametrize("sign", ["pass", "target.write_text('')", "target.mkdir()"])
 def test_signer_without_a_signature_is_missing(lab, row, sign):
+    lab[2]["TEST_PLATFORM"] = "darwin"
     install(lab, HOSTILE.format(sign=sign, honest=False))
     shutil.copy(lab[0] / "tools/ssh-keygen", lab[0] / "tools/fixture-signer")
     answer = result(inputs(lab, row), 2)[row]
@@ -822,11 +843,13 @@ def second_call(lab):
 )
 def test_one_attempt_uploads_once(lab, answer, code):
     lab[4]["artifact"] = answer
-    result(inputs(lab, "sign-release-checksums", promotion=True), code)
+    lab[4]["who/artifact"] = (200, {"login": IDENTITY})
+    result(inputs(lab, "sign-release-checksums", promotion=True, control=True), code)
+    asked = [("GET", "who/artifact")] if code == 1 else []
     lab[4]["artifact"] = (201, {"id": 29, "name": ARTIFACT})
     rows = result(second_call(lab), 2)
     assert rows["artifact"]["cause"] == "already-attempted"
-    assert [call[:2] for call in lab[5]] == [("POST", "artifact")]
+    assert [call[:2] for call in lab[5]] == [("POST", "artifact"), *asked]
     assert not Path(lab[2]["TEST_TRACE"]).exists()
 
 
@@ -878,7 +901,8 @@ def test_clock_set_back_does_not_renew_a_proof(lab, answered):
     good = lab[4][row]
     if not answered:
         lab[4][row] = (503, {})
-    invocation = inputs(lab, row)
+    lab[4]["who/" + row] = (200, {"login": IDENTITY})
+    invocation = inputs(lab, row, control=True)
     later = at(invocation, "2030-01-03T00:00:01+00:00", "later.json")
     assert result(later, 2)[row]["cause"] == ("stale-evidence" if answered else "unavailable")
     lab[4][row] = good
@@ -912,7 +936,7 @@ def test_refusal_with_a_repeated_key_is_no_refusal(lab, raw):
 def test_answer_that_drips_has_one_deadline(lab, upload):
     """Each byte comes in time; the whole answer does not."""
     row = "sign-release-checksums" if upload else "open-vsx-publish"
-    lab[4]["drip"] = True
+    lab[4]["drip"] = {"artifact", row}
     lab[4]["artifact"] = (201, {"id": 29, "name": ARTIFACT})
     if not upload:
         proof(lab, row)
@@ -933,12 +957,13 @@ def test_answer_that_drips_has_one_deadline(lab, upload):
         "LATER_SLOT",
     ],
 )
-def test_only_a_known_token_slot_is_sent(lab, credential):
+@pytest.mark.parametrize("control", [False, True])
+def test_only_a_known_token_slot_is_sent(lab, credential, control):
     """The value looks like any token; the name of its slot alone keeps it here."""
     row = "apple-notary-submit"
     proof(lab, row)
     lab[2][credential] = "opaque-canary"
-    invocation = change_plan(inputs(lab, row), credential=credential)
+    invocation = change_plan(inputs(lab, row, control=control), credential=credential)
     answer = result(invocation, 2)[row]
     assert (answer["outcome"], answer["cause"]) == ("missing", "no-adapter")
     assert not lab[5]
@@ -955,6 +980,7 @@ def test_ssh_row_takes_only_the_release_key(lab):
 
 @pytest.mark.parametrize("row", ["sign-release-checksums", "windows-certificate"])
 def test_tool_sees_no_variable_it_was_not_given(lab, row):
+    lab[2]["TEST_PLATFORM"] = "darwin"
     lab[2]["PLAIN_NAME"] = "unrelated-canary"
     install(
         lab,
@@ -964,7 +990,7 @@ raise SystemExit(1)
 """,
     )
     shutil.copy(lab[0] / "tools/ssh-keygen", lab[0] / "tools/fixture-signer")
-    result(inputs(lab, row), 1)
+    assert result(inputs(lab, row), 2)[row]["cause"] == "tool-failed"
     assert Path(lab[2]["TEST_TRACE"]).read_text() == "False"
 
 
@@ -1082,3 +1108,198 @@ def test_two_calls_at_once_keep_the_first_receipt(lab):
         assert first.wait(timeout=8) == 2
     assert json.loads(receipt.read_bytes())["run"] == "8"
     assert not list(lab[0].glob("tmp*"))
+
+
+DENIAL = (403, {"errors": [{"code": "DENIED"}]})
+
+
+def refused(lab, kind, denial=DENIAL, who=None, drop=False):
+    """Have a service refuse one right; give the plan, the row, and the two requests it may cost."""
+    row = "tap-formula-write" if kind == "read" else "artifact"
+    lab[4][row] = denial
+    if who:
+        lab[4]["who/" + row] = who
+    rows = [row] if kind == "read" else ["sign-release-checksums"]
+    plan = inputs(lab, *rows, promotion=kind == "upload", control=not drop)
+    return plan, row, [("GET" if kind == "read" else "POST", row), ("GET", "who/" + row)]
+
+
+KINDS = pytest.mark.parametrize("kind", ["read", "upload"])
+
+
+@KINDS
+def test_denial_without_a_control_in_the_plan_is_missing(lab, kind):
+    """An older plan names no control. It is still read, and can never say denied."""
+    plan, row, requests = refused(lab, kind, drop=True)
+    answer = result(plan, 2)[row]
+    assert (answer["outcome"], answer["cause"]) == ("missing", "control-not-proven")
+    assert b"denied" not in plan[2].read_bytes()
+    assert [call[:2] for call in lab[5]] == requests[:1]
+
+
+@KINDS
+def test_denial_with_a_proven_control_is_denied(lab, kind):
+    plan, row, requests = refused(lab, kind, who=(200, {"login": IDENTITY, "message": PRIVATE}))
+    answer = result(plan, 1)[row]
+    assert (answer["outcome"], answer["cause"]) == ("red", "denied")
+    assert [call[:2] for call in lab[5]] == requests
+    first, control = (call[3] for call in lab[5])
+    assert control["authorization"] == first["authorization"] == "Bearer fixture-" + AUTH[row]
+    assert lab[5][1][2] == b"" and "x-artifact-name" not in control
+    assert IDENTITY.encode() not in plan[2].read_bytes()
+
+
+@KINDS
+@pytest.mark.parametrize(
+    ("who", "cause"),
+    [
+        ((401, {"message": PRIVATE}), "credential-not-proven"),
+        ((403, {"code": "insufficient_scope"}), "control-not-proven"),
+        ((307, {"login": IDENTITY}), "control-not-proven"),
+        ((503, {"login": IDENTITY}), "control-not-proven"),
+        ((200, {"login": "another-account"}), "control-not-proven"),
+        ((200, {"login": [IDENTITY]}), "control-not-proven"),
+        ((200, b'{"login": "x", "login": "fixture-publisher"}'), "control-not-proven"),
+        ((200, b"no answer"), "control-not-proven"),
+    ],
+)
+def test_control_that_proves_nothing_is_missing(lab, kind, who, cause):
+    plan, row, requests = refused(lab, kind, who=who)
+    answer = result(plan, 2)[row]
+    assert (answer["outcome"], answer["cause"]) == ("missing", cause)
+    assert [call[:2] for call in lab[5]] == requests
+
+
+@KINDS
+@pytest.mark.parametrize("both", [True, False])
+def test_control_has_only_the_rest_of_the_deadline(lab, kind, both):
+    """Denial and control take about 2 seconds each: one fits into the limit, two do not."""
+    plan, row, requests = refused(lab, kind, who=(200, {"login": IDENTITY}))
+    lab[4]["drip"] = {row, "who/" + row} if both else {"who/" + row}
+    argv, env, receipt = plan
+    answer = result(([*argv, "--tool-timeout", "4" if both else "1"], env, receipt), 2)[row]
+    assert (answer["outcome"], answer["cause"]) == ("missing", "control-not-proven")
+    assert [call[:2] for call in lab[5]] == requests
+
+
+@KINDS
+@pytest.mark.parametrize("who", [(401, {}), (200, {"login": IDENTITY})])
+def test_expired_credential_points_at_the_credential(lab, kind, who):
+    """Also when its service names no code, and when it says so for this one address alone."""
+    plan, row, requests = refused(lab, kind, denial=(401, {"message": PRIVATE}), who=who)
+    argv, env, receipt = plan
+    process = subprocess.run(argv, env=env, capture_output=True, timeout=SLOW_DISK, check=False)
+    assert process.returncode == 2
+    hint = "missing (credential-not-proven): look at the credential, not at the grant\n"
+    assert process.stdout.decode().startswith(f"{row} {hint}")
+    assert json.loads(receipt.read_bytes())["rows"][0]["cause"] == "credential-not-proven"
+    assert [call[:2] for call in lab[5]] == requests
+
+
+@KINDS
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"code": "invalid_token"},
+        {"errors": [{"code": "DENIED"}, {"code": "internal"}]},
+        {"errors": [{"code": ["DENIED"]}]},
+        {"errors": [], "code": "DENIED"},
+    ],
+)
+def test_code_that_is_not_on_the_list_is_no_denial(lab, kind, answer):
+    plan, row, requests = refused(lab, kind, denial=(403, answer), who=(200, {"login": IDENTITY}))
+    record = result(plan, 2)[row]
+    assert (record["outcome"], record["cause"]) == ("missing", "unavailable")
+    assert [call[:2] for call in lab[5]] == requests[:1] * (2 if kind == "read" else 1)
+
+
+def test_upload_has_a_list_of_its_own(lab):
+    """The code of a package write says nothing about an artifact."""
+    denial, who = (403, {"code": "write_package"}), (200, {"login": IDENTITY})
+    plan, row, _ = refused(lab, "upload", denial=denial, who=who)
+    assert result(plan, 2)[row]["cause"] == "unavailable"
+
+
+@KINDS
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"path": "/{row}"},
+        {"path": "//{row}"},
+        {"path": "/other/../{row}"},
+        {"path": "/{row}?again"},
+        {"path": "{row}"},
+        {"field": ""},
+        {"expected": ""},
+        {"expected": True},
+        {"method": "POST"},
+        {},
+    ],
+)
+def test_control_that_cannot_count_refuses_the_plan(lab, kind, change):
+    plan, row, requests = refused(lab, kind, who=(200, {"login": IDENTITY}))
+    argv, env, _ = plan
+    good = json.loads(Path(argv[3]).read_bytes())
+    control = (good if kind == "upload" else good["rows"][0])["control"]
+    control = {
+        **control,
+        **{k: v.replace("{row}", row) if k == "path" else v for k, v in change.items()},
+    }
+    bad = change_plan(plan, control=control if change else None)
+    process = subprocess.run(argv, env=env, capture_output=True, timeout=SLOW_DISK, check=False)
+    assert process.returncode == 2 and not bad[2].exists() and not lab[5]
+    Path(argv[3]).write_text(json.dumps(good))
+    assert result(plan, 1)[row]["outcome"] == "red", "the same plan with a good control is read"
+    assert [call[:2] for call in lab[5]] == requests
+
+
+@pytest.mark.parametrize("row", LOCAL)
+@pytest.mark.parametrize("ending", ["exit 75", "kill -9 $$"])
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+def test_platform_tool_that_fails_is_no_denial(lab, row, ending, system):
+    """The system is a pretence of the fixture: it shows our order of steps, nothing native."""
+    lab[2]["TEST_PLATFORM"] = system
+    tool = lab[0] / "tools/fixture-signer"
+    tool.write_text(f'#!/bin/sh\necho started > "$TEST_TRACE"\n{ending}\n')
+    answer = result(inputs(lab, row), 2)[row]
+    cause = "native-check-owed" if system == "linux" else "tool-failed"
+    assert (answer["outcome"], answer["cause"]) == ("missing", cause)
+    assert Path(lab[2]["TEST_TRACE"]).exists() == (system == "darwin")
+
+
+@pytest.mark.parametrize("row", LOCAL)
+def test_platform_tool_elsewhere_is_only_asked_to_sign(lab, row):
+    lab[2]["TEST_PLATFORM"] = "darwin"
+    answer = result(inputs(lab, row), 2)[row]
+    assert (answer["outcome"], answer["cause"]) == ("missing", "native-check-owed")
+    [line] = Path(lab[2]["TEST_TRACE"]).read_text().splitlines()
+    assert line.startswith(f"sign:{LOCAL[row][0]} ")
+
+
+@pytest.mark.parametrize("ending", ["exit 75", "kill -9 $$"])
+def test_ssh_tool_that_fails_is_no_denial(lab, ending):
+    (lab[0] / "tools/ssh-keygen").write_text(f"#!/bin/sh\n{ending}\n")
+    row = "sign-release-checksums"
+    answer = result(inputs(lab, row), 2)[row]
+    assert (answer["outcome"], answer["cause"]) == ("missing", "tool-failed")
+
+
+def test_one_function_alone_says_denied():
+    """Everywhere else the two names may only be compared with, and the word is not spelled out."""
+    tree = ast.parse(SCRIPT.read_text())
+    [word] = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_word"]
+    allowed = set(ast.walk(word))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            allowed.update(ast.walk(node))
+    said = [
+        node.lineno
+        for node in ast.walk(tree)
+        if node not in allowed
+        and (
+            (isinstance(node, ast.Attribute) and node.attr == "DENIED")
+            or (isinstance(node, ast.Name) and node.id == "RED" and isinstance(node.ctx, ast.Load))
+            or (isinstance(node, ast.Constant) and node.value == "denied")
+        )
+    ]
+    assert not said
