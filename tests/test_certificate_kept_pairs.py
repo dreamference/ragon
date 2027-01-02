@@ -338,6 +338,18 @@ def test_flat_files_without_a_readable_list_are_selected_as_before(house, tmp_pa
     assert ClusterTls.used(tmp_path, NODE_FILE)[0] == tmp_path / NODE_FILE
 
 
+def test_a_list_whose_end_is_cut_off_is_left_to_openssl(house, tmp_path):
+    """It is as unreadable as a damaged one, also when its rows are all there."""
+    house.pair(NODE)
+    (tmp_path / NODE_FILE).write_bytes((house.nodes[NODE].folder / NODE_FILE).read_bytes())
+    text, end, _ = ClusterAuthority.revoke_node(NODE).partition("-----END X509 CRL-----")
+    (tmp_path / TRUST_FILE).write_text(text, "ascii")
+    assert ClusterTls.used(tmp_path, NODE_FILE)[0] == tmp_path / NODE_FILE
+    (tmp_path / TRUST_FILE).write_text(text + end + "\n", "ascii")
+    with pytest.raises(ClusterTlsError, match="revoked"):
+        ClusterTls.used(tmp_path, NODE_FILE)
+
+
 def _handshake(client: ssl.SSLContext, server: ssl.SSLContext, node_id: str) -> str:
     """A real handshake at the time of this machine; empty when both sides accept."""
     up, down = ssl.MemoryBIO(), ssl.MemoryBIO()

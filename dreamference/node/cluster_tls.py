@@ -187,7 +187,9 @@ class ClusterTls:
     def _body(cls, pem: bytes, kind: str) -> bytes:
         """Returns what the outer sequence of the first PEM block of a kind holds."""
         text = pem.partition(f"-----BEGIN {kind}-----".encode("ascii"))[2]
-        text = text.partition(f"-----END {kind}-----".encode("ascii"))[0]
+        text, end, _ = text.partition(f"-----END {kind}-----".encode("ascii"))
+        if not end:
+            raise ValueError(f"no whole {kind}")
         return cls._elements(binascii.a2b_base64(text))[0][1]
 
     @staticmethod
