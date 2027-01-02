@@ -33,6 +33,7 @@ tests=(
     alert_tests::a_refused_key_stays_refused_when_the_answer_cannot_be_written
     alert_tests::a_wait_the_server_asked_for_stays_when_the_answer_cannot_be_written
     alert_tests::a_second_sender_neither_sends_nor_overwrites_the_record
+    alert_tests::a_sender_that_ends_frees_the_record_while_a_child_still_has_its_lock_open
 )
 for test in "${tests[@]}"; do
     CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target} cargo test --manifest-path "$manifest" \
