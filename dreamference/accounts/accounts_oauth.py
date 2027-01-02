@@ -684,9 +684,7 @@ class AccountsOauth:
             fields[BROWSER_HOME] != user["user_id"] or self.is_true(fields.get("create"))
         ):
             return self.oauth_error(HTTPStatus.FORBIDDEN, "wrong_account", SIGNIN_FAILED)
-        if empty and (
-            fields.get("surface") == WEB_SURFACE or SERVED_ACCOUNT in fields or enrolling
-        ):
+        if empty and (SERVED_ACCOUNT in fields or enrolling):
             served = fields.get(SERVED_ACCOUNT, fields.get(BROWSER_HOME))
             if client_id != RESERVED_CLIENT or served != user["user_id"]:
                 return self.oauth_error(HTTPStatus.FORBIDDEN, "wrong_account", SIGNIN_FAILED)
