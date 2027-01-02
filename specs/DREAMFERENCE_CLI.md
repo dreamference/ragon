@@ -103,6 +103,7 @@ These options come before the subcommand (`ragon-admin --agent codex run "…"`)
 | **`matrix …`** | The private Matrix homeserver behind `ragon chat` (off by default) | `start`, `stop`, `status`, `add-user NAME`, `push on\|off`, `remove [--yes]`; see §4.28 |
 | **`adapter …`** | Install and manage LoRA adapters for the served model | `list [--available] [--json]`, `install [NAME] [--repo R] [--third-party] [--hf-token T]`, `remove NAME`, `verify [NAME]`; see §4.29 |
 | **`forge …`** | The node's Forgejo forge: status, on/off, move, promote, backups, keys, the GitHub mirror | `status`, `on`, `off`, `move [NODE] [--back]`, `promote [NODE]`, `backup`, `restore --check`, `key add FILE`, `github-mirror --all-branches\|--off [--account A]`, `password --show`, `import SOURCE NAME …`, `archive NAME BUNDLES…`, `mirrors sync`; see §4.30 |
+| **`certificates renew`** | Check this node's private HTTPS certificate and renew it when due | See §4.32 |
 | **`remote …`** | Reach this node from outside the LAN: a NetBird overlay run here, one rented relay box | `setup DNS_NAME …`, `status`, `remove [--purge] [--yes]`, `code [--bundle-file P] [--ttl D] [--join] …`, `peers`, `revoke PEER`, `certificate {issue,relay,relay-off,renew,off}`; see §4.31 |
 | **`searxng start`** | Start the SearXNG container on `127.0.0.1:8888`, on the network `dreamference-sidecars`; replaces one made on Docker's default bridge ([DOCKER §6](./DREAMFERENCE_DOCKER.md)) and writes its settings | — |
 | **`searxng status`** | Each general search engine's state: ok, failing, suspended until when, not loaded, off; read from SearXNG's logs, nothing searched | — |
@@ -589,6 +590,19 @@ ragon-admin remote certificate {issue [--staging] | relay [--staging] [--name NA
 ```
 
 Reaches the node from outside the LAN over a NetBird overlay whose control plane and private CA run on the node, with one rented relay box configured over SSH (`remote/remote_access.py`, `DREAMFERENCE_RAGON_REMOTE_ACCESS.md`).
+
+### 4.32. `ragon-admin certificates renew`
+
+Checks the node's private HTTPS certificate. It prints whether the certificate is current,
+created, renewed or held because the clock needs checking. A certificate that is current
+stays in place. In air-gapped mode it says so and checks the private certificate locally.
+The command exits 0 when all checks succeed, 1 when any fails, or 2 for invalid usage.
+
+The Linux node installer runs `ragon-admin certificates schedule` as the node user on
+a new install and on an update. This installs the systemd user timer
+`ragon-certificates.timer`, which runs the same renewal command daily and at boot.
+A failed check is recorded in the user journal for `ragon-certificates.service`.
+`ragon uninstall --node` removes both units.
 
 ---
 
