@@ -754,14 +754,13 @@ fn a_setup_changes_nothing_on_a_box_that_was_not_moved() {
     let args = SetupArgs { dns_name: "remote.example.org".into(), yes: true, ..Default::default() };
     let outcome = set_up_here(&args, &dirs, &[], &install, Some("01234567-89ab-cdef-0123-456789abcdef".into()), &mut ssh);
     let (code, why) = outcome.unwrap_err();
-    assert!(code == 1 && why.contains("former service, formername-relay.service. Ask whoever runs the relay box"), "{why}");
+    assert!(code == 1 && why.contains("former service, formername-relay.service, and was not moved: ask the administrator of the relay box"), "{why}");
     assert_eq!(ssh.0.len(), 2, "{:?}", ssh.0);
     assert!(!dirs.record().exists() && !dirs.server.join("config.yaml").exists());
 }
 
 /// The files are copied, then the box's script looks again and refuses.
 #[test]
-#[ignore = "bug #7184: a late refusal leaves the box noted as half set up"]
 fn a_setup_that_is_refused_late_leaves_the_note_as_it_was() {
     use super::super::remove::tests::{held, placed};
     for noted in [None, Some("other-box"), Some("the-box")] {

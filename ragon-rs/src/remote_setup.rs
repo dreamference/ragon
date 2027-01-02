@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ragon_remote_node::box_deploy::{self, BoxFiles, Ssh, SystemSsh};
+use ragon_remote_node::box_deploy::{self, BoxError, BoxFiles, Ssh, SystemSsh};
 use ragon_remote_node::control_plane::{self, CONTROL_PLANE_PORT, OVERLAY_DOMAIN};
 use ragon_remote_node::paths::{RemoteDirs, SERVER_SIDECAR, STATE_SIDECAR};
 use ragon_remote_node::record_fault::{self, Records};
@@ -255,7 +255,7 @@ fn set_up_here(
     if let Some(problem) = setup_run::box_problem(&facts, &run) {
         return Err(fail(1, problem));
     }
-    if let Some(refused) = box_deploy::refusal(&ssh, run.destination(), ssh_runner) {
+    if let Some(refused) = box_deploy::refusal(&ssh, run.destination(), false, ssh_runner) {
         return Err(fail(1, refused));
     }
 
@@ -410,10 +410,16 @@ fn deploy_box(
 }
 
 /// The files on the box and its host key pinned here. The box is noted before anything changes on
-/// it, so `remove` finds it when this fails half way.
+/// it, so `remove` finds it when this fails half way; a box that refused leaves the note as it was.
 fn install_box(dirs: &RemoteDirs, run: &Inputs, facts: &[(String, String)], files: &BoxFiles, ssh_runner: &mut dyn Ssh) -> Result<(), String> {
+    let noted = setup_run::unfinished_boxes(dirs);
     setup_run::note_box(dirs, run)?;
-    box_deploy::deploy(&ssh_program(), run.destination(), files, ssh_runner)?;
+    if let Err(why) = box_deploy::deploy(&ssh_program(), run.destination(), files, ssh_runner) {
+        if let (BoxError::Refused(_), Ok(noted)) = (&why, noted) {
+            setup_run::keep_unfinished(dirs, noted)?;
+        }
+        return Err(why.to_string());
+    }
     tunnel_key::write_known_host(dirs, &run.dns_name, setup_run::box_fact(facts, "host_key")).map(|_| ())
 }
 

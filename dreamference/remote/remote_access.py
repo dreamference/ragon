@@ -29,6 +29,7 @@ from typing import Any, Final
 
 from dreamference.remote.hooks_certificate import JOURNAL as HOOKS_JOURNAL
 from dreamference.remote.remote_box import VERIFIED, RemoteBox
+from dreamference.remote.remote_box_refused_error import RemoteBoxRefusedError
 from dreamference.remote.remote_bundle_options import BundleOptions
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
@@ -191,6 +192,7 @@ class RemoteAccess:
 
     @classmethod
     @RemoteRecordError.said
+    @RemoteBoxRefusedError.said
     def setup(
         cls,
         dns_name: str,
@@ -528,11 +530,12 @@ class RemoteAccess:
             return False
         relay = RemoteRelayCertificate.box_files(dns_name, run["relay"])
         # Noted before anything changes there, so `remove` finds the box when this fails half way.
-        RemoteUnfinishedBox.add(dns_name, run["ssh_to"])
-        if not RemoteBox.deploy(
-            dns_name, facts["arch"], facts["packages"], run["secret"], relay[0], relay[1], tunnel_key,
-            ssh_to=run["ssh_to"], **cls._hooks_kwargs(run),
-        ):  # fmt: skip
+        with RemoteUnfinishedBox.changing(dns_name, run["ssh_to"]):
+            deployed = RemoteBox.deploy(
+                dns_name, facts["arch"], facts["packages"], run["secret"], relay[0], relay[1], tunnel_key,
+                ssh_to=run["ssh_to"], **cls._hooks_kwargs(run),
+            )  # fmt: skip
+        if not deployed:
             return False
         RemoteTunnel.write_known_host(dns_name, facts["host_key"])
         return True
@@ -809,18 +812,19 @@ class RemoteAccess:
         if tunnel_key is None:
             print("❌ ssh-keygen could not make the tunnel's key.")
             return 1
-        RemoteUnfinishedBox.add(dns_name, ssh_to)
-        if not RemoteBox.deploy(
-            dns_name,
-            facts["arch"],
-            facts["packages"],
-            secret,
-            relay[0],
-            relay[1],
-            tunnel_key,
-            ssh_to=ssh_to,
-            **cls._hooks_kwargs(run),
-        ):
+        with RemoteUnfinishedBox.changing(dns_name, ssh_to):
+            deployed = RemoteBox.deploy(
+                dns_name,
+                facts["arch"],
+                facts["packages"],
+                secret,
+                relay[0],
+                relay[1],
+                tunnel_key,
+                ssh_to=ssh_to,
+                **cls._hooks_kwargs(run),
+            )
+        if not deployed:
             return 1
         RemoteTunnel.write_known_host(dns_name, facts["host_key"])
         # A setup that already went further keeps its record: only the box was redeployed. A box
@@ -1154,10 +1158,7 @@ class RemoteAccess:
             if record.get("public_certificate"):
                 failed |= not cls._renew_control_plane(record["dns_name"])
             if record.get("relay_name"):
-                if RemoteRelayCertificate.renew(record):
-                    print("✅ The relay's certificate is current on the box.")
-                else:
-                    failed = True
+                failed |= not cls._renew_relay(record)
         # Takes the lock itself; a name that the record now says was closed in between is no failure.
         if record.get("hooks_name"):
             renewed = RemoteHooks.renew(record)
@@ -1167,6 +1168,25 @@ class RemoteAccess:
                 latest = RemoteSettings.read()
                 failed |= latest is None or bool(latest.get("hooks_name"))
         return 1 if failed else 0
+
+    @staticmethod
+    def _renew_relay(record: dict) -> bool:
+        """Renews the relay's certificate on the box and says how it went.
+
+        Args:
+            record: The remote-access record.
+
+        Returns:
+            bool: True when the box has a current certificate.
+        """
+        try:
+            renewed = RemoteRelayCertificate.renew(record)
+        except RemoteBoxRefusedError as error:
+            print(f"❌ {error}")
+            return False
+        if renewed:
+            print("✅ The relay's certificate is current on the box.")
+        return renewed
 
     @staticmethod
     def _certificate_names(record: dict) -> dict[str, str]:
@@ -1211,6 +1231,7 @@ class RemoteAccess:
 
     @classmethod
     @RemoteRecordError.said
+    @RemoteBoxRefusedError.said
     def certificate_relay(cls, staging: bool = False, name: str | None = None) -> int:
         """Gives the relay a public certificate under a name of its own (spec §15.5).
 
@@ -1292,6 +1313,7 @@ class RemoteAccess:
 
     @classmethod
     @RemoteRecordError.said
+    @RemoteBoxRefusedError.said
     def certificate_relay_off(cls) -> int:
         """Puts the node CA's certificate and the box's name back on the relay.
 
@@ -1777,6 +1799,7 @@ class RemoteAccess:
 
     @classmethod
     @RemoteRecordError.said
+    @RemoteBoxRefusedError.said
     def remove(cls, purge: bool = False, yes: bool = False) -> int:
         """Removes the box's units and files and the tunnel.
 
@@ -1801,8 +1824,10 @@ class RemoteAccess:
         # `hooks on`, `certificate` or a setup may have changed the records since the question: they
         # are read again under the lock, which stays held until everything they name is gone.
         with RemoteHooks.lock():
-            if cls._public_route_stays() or cls._box_refuses(cls._boxes_to_remove()):
+            if cls._public_route_stays():
                 print("Nothing changed.")
+                return 1
+            if cls._box_refuses(cls._boxes_to_remove(), removal=True):
                 return 1
             status, left = cls._remove_parts(purge, yes)
         if left:
@@ -1831,12 +1856,16 @@ class RemoteAccess:
         return list({RemoteUnfinishedBox.destination(box): box for box in boxes}.values())
 
     @staticmethod
-    def _box_refuses(boxes: list[dict[str, Any]]) -> bool:
+    def _box_refuses(boxes: list[dict[str, Any]], *, removal: bool = False) -> bool:
         """Whether a box must not be changed now; prints what to do then."""
         refusals = [
             refused
             for box in boxes
-            if (refused := RemoteBox.refusal(box["dns_name"], ssh_to=box.get("ssh")))
+            if (
+                refused := RemoteBox.refusal(
+                    box["dns_name"], ssh_to=box.get("ssh"), removal=removal
+                )
+            )
         ]
         for refused in refusals:
             print(f"❌ {refused}")
@@ -1895,6 +1924,9 @@ class RemoteAccess:
         Returns:
             tuple[bool, bool]: Whether every box that is known is clean, and whether the note says
             which are not.
+
+        Raises:
+            RemoteBoxRefusedError: A box refused after all; the note and everything here stay.
         """
         boxes = [record] if record else []
         try:

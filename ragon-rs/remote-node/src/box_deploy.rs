@@ -290,6 +290,35 @@ pub fn deploy_files(files: &BoxFiles<'_>) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// Why a change of the box did not happen.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BoxError {
+    /// The box looked first and left itself as it was, for this reason; it still serves as before.
+    Refused(String),
+    /// It could not be reached, or its script did not finish.
+    Failed(String),
+}
+
+impl std::fmt::Display for BoxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (BoxError::Refused(why) | BoxError::Failed(why)) = self;
+        f.write_str(why)
+    }
+}
+
+impl From<String> for BoxError {
+    fn from(why: String) -> BoxError {
+        BoxError::Failed(why)
+    }
+}
+
+impl BoxError {
+    /// Of a script that did not print its mark: what the box refused, else `failed`.
+    fn of(done: &RunOutput, failed: impl FnOnce() -> String) -> BoxError {
+        former_relay::refused(&done.stdout).map_or_else(|| BoxError::Failed(failed()), BoxError::Refused)
+    }
+}
+
 fn tail_of(output: &RunOutput, chars: usize) -> String {
     let text = if output.stderr.trim().is_empty() { output.stdout.trim() } else { output.stderr.trim() };
     let count = text.chars().count();
@@ -303,20 +332,19 @@ fn copy_then_run(
     script: &str,
     mark: &str,
     runner: &mut dyn Ssh,
-) -> Result<(), String> {
+) -> Result<(), BoxError> {
     if let Some(problem) = ssh_destination_problem(destination) {
-        return Err(problem);
+        return Err(problem.into());
     }
     let folder = stage_folder()?;
     let copied = runner.run(&ssh_argv(ssh, destination, &upload_command(&folder)), Some(archive), Duration::from_secs(600));
     if copied.code != 0 {
-        return Err(format!("Could not copy the files to {destination}: {}", tail_of(&copied, 300)));
+        return Err(format!("Could not copy the files to {destination}: {}", tail_of(&copied, 300)).into());
     }
     let script = script.replace(PLACEHOLDER_FOLDER, &shell_quote(&folder));
     let done = runner.run(&ssh_argv(ssh, destination, AS_ROOT), Some(script.as_bytes()), Duration::from_secs(600));
     if done.code != 0 || !done.stdout.contains(mark) {
-        return Err(former_relay::refused(&done.stdout)
-            .unwrap_or_else(|| format!("The box's script on {destination} did not finish:\n{}", tail_of(&done, 800))));
+        return Err(BoxError::of(&done, || format!("The box's script on {destination} did not finish:\n{}", tail_of(&done, 800))));
     }
     Ok(())
 }
@@ -325,7 +353,7 @@ fn copy_then_run(
 const PLACEHOLDER_FOLDER: &str = "@FOLDER@";
 
 /// Deploys the box: the staged files, then the install script as root (`deploy` of the Python).
-pub fn deploy(ssh: &Path, destination: &str, files: &BoxFiles<'_>, runner: &mut dyn Ssh) -> Result<(), String> {
+pub fn deploy(ssh: &Path, destination: &str, files: &BoxFiles<'_>, runner: &mut dyn Ssh) -> Result<(), BoxError> {
     let script = install_script(files.arch, files.packages, PLACEHOLDER_FOLDER)
         .ok_or_else(|| format!("The relay is not pinned for {}.", files.arch))?;
     copy_then_run(ssh, destination, &stage(&deploy_files(files)), &script, READY_MARK, runner)
@@ -340,7 +368,7 @@ pub fn update_relay(
     certificate: &[u8],
     key: &[u8],
     runner: &mut dyn Ssh,
-) -> Result<(), String> {
+) -> Result<(), BoxError> {
     let archive = stage(&[
         ("relay.crt", certificate.to_vec()),
         ("relay.key", key.to_vec()),
@@ -350,23 +378,23 @@ pub fn update_relay(
 }
 
 /// Removes everything the install made, by its manifest.
-pub fn remove(ssh: &Path, destination: &str, runner: &mut dyn Ssh) -> Result<(), String> {
+pub fn remove(ssh: &Path, destination: &str, runner: &mut dyn Ssh) -> Result<(), BoxError> {
     if let Some(problem) = ssh_destination_problem(destination) {
-        return Err(problem);
+        return Err(problem.into());
     }
     let done = runner.run(&ssh_argv(ssh, destination, AS_ROOT), Some(remove_script().as_bytes()), Duration::from_secs(600));
     if done.code != 0 || !done.stdout.contains(REMOVED_MARK) {
-        return Err(former_relay::refused(&done.stdout)
-            .unwrap_or_else(|| format!("Removing from {destination} did not finish:\n{}", tail_of(&done, 600))));
+        return Err(BoxError::of(&done, || format!("Removing from {destination} did not finish:\n{}", tail_of(&done, 600))));
     }
     Ok(())
 }
 
-/// Why the box must not be changed now: the relay still runs under its former service, or its move
-/// by hand is not finished. None otherwise, also when SSH failed (the change itself says so).
-pub fn refusal(ssh: &Path, destination: &str, runner: &mut dyn Ssh) -> Option<String> {
+/// Why the box must not be changed now: the relay was not moved from its former service, or its move
+/// by hand is not finished; before a `removal` also that the move can still go back. None
+/// otherwise, also when SSH failed (the change itself says so).
+pub fn refusal(ssh: &Path, destination: &str, removal: bool, runner: &mut dyn Ssh) -> Option<String> {
     ssh_destination_problem(destination).is_none().then_some(())?;
-    let script = former_relay::look_script();
+    let script = former_relay::look_script(removal);
     let done = runner.run(&ssh_argv(ssh, destination, AS_ROOT), Some(script.as_bytes()), Duration::from_secs(60));
     former_relay::refused(&done.stdout)
 }
@@ -649,7 +677,7 @@ echo ragon-box-ready
 
 const REMOVE: &str = r#"set -u
 @LOOK@
-look || exit 1
+look removal || exit 1
 failed=0
 manifest=/opt/ragon-relay/MANIFEST
 has() { grep -qx "$1" "$manifest" 2>/dev/null; }

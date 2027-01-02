@@ -319,7 +319,7 @@ fn the_relay_that_runs_is_judged_whatever_its_service() {
         let (told, well) = lines(&facts);
         assert_eq!(well, healthy, "{new} {former}");
         assert_eq!(told[1], format!("Box units:  haproxy active, relay {new}, {old} {former}"));
-        assert_eq!(told.iter().any(|line| line.contains("Ask whoever runs the relay box")), advice, "{told:?}");
+        assert_eq!(told.iter().any(|line| line.contains("ask the administrator of the relay box")), advice, "{told:?}");
     }
 }
 

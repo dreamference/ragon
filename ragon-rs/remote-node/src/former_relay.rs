@@ -1,10 +1,10 @@
 //! The relay service of a box set up before the product's rename.
 //!
-//! The product never moves it: whoever runs the box does that by hand, and the way back needs the
-//! old files. So every change of the box looks first, and refuses when the relay still runs there
-//! or a move is not finished. The Python has the same texts
-//! (`dreamference/remote/remote_former_relay.py`), and the fixtures of the tests hold both to one
-//! wording.
+//! The product never moves it: the administrator of the box does that by hand, and the way back
+//! needs the files of both services. So every change of the box looks first, and refuses until such
+//! a move is finished; a removal refuses as long as the move's files are kept. The Python has the
+//! same texts (`dreamference/remote/remote_former_relay.py`), and the fixtures of the tests hold both
+//! to one wording.
 
 /// What a script of the box prints before the sentence that says why it changed nothing.
 const REFUSED_MARK: &str = "ragon-box-refused ";
@@ -55,13 +55,16 @@ WantedBy=multi-user.target'
 }"#;
 
 /// Root's look before a change. It holds the lock of a move by hand until the script ends, so
-/// neither starts while the other is at work.
-const LOOK: &str = r#"ask='Ask whoever runs the relay box'
-refused() { echo "ragon-box-refused $1; nothing on the box was changed."; return 1; }
+/// neither starts while the other is at work. `look removal` is the look before a removal.
+const LOOK: &str = r#"refused() {
+  echo "ragon-box-refused The relay on the box was left as it is because $1:" \
+    "ask the administrator of the relay box $2."
+  return 1
+}
 look() {
-  keep=/var/lib/ragon-relay-move state=
+  keep=/var/lib/ragon-relay-move state= change=${1:-}
   if ! { exec 9</etc/systemd/system && flock -n 9; } 2>/dev/null; then
-    refused 'Another change of the relay on this box is at work. Run this again when it has finished'
+    refused 'another change of it is at work' 'when that is finished'
     return
   fi
   { read -r state <"$keep/state"; } 2>/dev/null || :
@@ -70,19 +73,24 @@ look() {
   esac
   link=/etc/systemd/system/multi-user.target.wants/ragon-relay-move.service
   if [ "$state" = unfinished ] || [ -e "$link" ] || [ -L "$link" ]; then
-    refused "The move of the relay on this box to its new service is not finished. $ask to finish it first"
+    refused 'its move to its new service is not finished' 'to finish it first'
+    return
+  fi
+  if [ "$state:$change" = moved:removal ]; then
+    refused 'it was moved by hand and the way back still needs its files' 'to give up the way back first'
     return
   fi
   set -- $(former_relays)
   if [ $# -gt 1 ]; then
-    refused "This box has more than one former relay service ($*). $ask which one is in use"
+    refused "it has more than one former service ($*)" 'to leave only the one in use'
     return
   fi
   [ $# -eq 1 ] || return 0
-  case $(systemctl is-active "$1"):$(systemctl is-enabled "$1" 2>/dev/null) in
-    inactive:disabled|failed:disabled) return 0;;
+  # A former service that is off was moved only when a finished move says so.
+  case $state:$(systemctl is-active "$1"):$(systemctl is-enabled "$1" 2>/dev/null) in
+    moved:inactive:disabled|moved:failed:disabled) return 0;;
   esac
-  refused "The relay on this box still runs under its former service, $1. $ask to move it first"
+  refused "it was set up under its former service, $1, and was not moved" 'to move it first'
 }"#;
 
 /// The states of haproxy and the relay, one a line, then each former service with its own.
@@ -94,9 +102,10 @@ pub(crate) fn look() -> String {
     format!("{FIND}\n{LOOK}")
 }
 
-/// The root script that only looks.
-pub fn look_script() -> String {
-    format!("set -u\n{}\nlook\n", look())
+/// The root script that only looks; the look before a removal also refuses while a finished move
+/// is kept.
+pub fn look_script(removal: bool) -> String {
+    format!("set -u\n{}\nlook{}\n", look(), if removal { " removal" } else { "" })
 }
 
 /// The command that prints the states [`states`] reads.
@@ -138,7 +147,7 @@ pub fn advice(units: &[(String, String)]) -> Option<String> {
         .collect();
     (!running.is_empty()).then(|| {
         format!(
-            "{} is the relay's former service. Ask whoever runs the relay box to move it; setup, renewal and removal wait for that.",
+            "{} is the relay's former service, and setup, renewal and removal wait until it is moved: ask the administrator of the relay box to move it.",
             running.join(" ")
         )
     })

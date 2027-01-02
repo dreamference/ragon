@@ -3,8 +3,8 @@
 The box's own shell scripts run here, in a folder that stands in for the box: a small `systemctl`
 keeps which services are active, and lets only one relay have the port. The old service is written
 as the setup of October 2026 wrote it, under a made-up name: the code knows it by that text. The
-product never moves such a relay: whoever runs the box does it by hand, and until that is finished
-nothing of the box changes.
+product never moves such a relay: the administrator of the box does it by hand, and until that is
+finished nothing of the box changes.
 """
 
 import fcntl
@@ -21,6 +21,7 @@ from dreamference.admin.runner import AdminRunner
 from dreamference.remote import remote_box
 from dreamference.remote.remote_access import RemoteAccess
 from dreamference.remote.remote_box import RemoteBox
+from dreamference.remote.remote_box_refused_error import RemoteBoxRefusedError
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_former_relay import RemoteFormerRelay
@@ -53,8 +54,7 @@ MANIFEST: Final[str] = "haproxy=installed\nfirewall=ufw\n"
 # What the move by hand leaves: its state, and the unit that puts an unfinished move back at a boot.
 KEEP: Final[str] = "var/lib/ragon-relay-move"
 GUARD_LINK: Final[str] = "etc/systemd/system/multi-user.target.wants/ragon-relay-move.service"
-ASK: Final[str] = "Ask whoever runs the relay box"
-ADMINISTRATOR: Final[str] = "ask the administrator of the relay box"
+ASK: Final[str] = "ask the administrator of the relay box"
 # Where the box's scripts write; each becomes a folder of the stand-in.
 BOX_PATHS: Final[re.Pattern[str]] = re.compile(r"(?<![\w.-])/(?=(?:etc|opt|var/lib)/)")
 SYSTEMCTL: Final[str] = """#!/bin/bash
@@ -107,10 +107,6 @@ ACCOUNTS: Final[dict[str, str]] = {
     "useradd": 'touch "$box/accounts/${!#}"',
     "userdel": 'unlink "$box/accounts/${!#}"',
 }
-
-
-class RemoteBoxRefusedError(Exception):
-    """Stands in for the product's own error, which comes with the repair."""
 
 
 class Box:
@@ -247,6 +243,13 @@ def _remove(_tmp_path: Path) -> bool:
     return RemoteBox.remove(BOX)
 
 
+def _refusal(change: Callable[[], object]) -> str:
+    """What a change says that the box refuses, which is not the answer of a failed one."""
+    with pytest.raises(RemoteBoxRefusedError) as refused:
+        change()
+    return str(refused.value)
+
+
 def _stopped_at_the_box(box: Box) -> None:
     box.add_relay(OLD, active=False)
 
@@ -305,22 +308,20 @@ SITUATIONS: Final[dict[str, tuple[Callable[[Box], None], str]]] = {
 def test_a_box_that_was_not_moved_is_refused_and_unchanged(
     box: Box,
     tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
     situation: str,
     change: Callable[[Path], bool],
 ) -> None:
     arrange, named = SITUATIONS[situation]
     arrange(box)
     before = box.files()
-    assert not change(tmp_path)
+    said = _refusal(lambda: change(tmp_path))
     assert box.files() == before
-    assert named in caplog.text and ASK in caplog.text
-    assert "remote setup" not in caplog.text, "a setup does not move it"
+    assert named in said and "remote setup" not in said, "a setup does not move it"
 
 
 @pytest.mark.parametrize("change", [_deploy, _update, _remove])
 def test_nothing_changes_while_a_move_is_at_work(
-    box: Box, tmp_path: Path, caplog: pytest.LogCaptureFixture, change: Callable[[Path], bool]
+    box: Box, tmp_path: Path, change: Callable[[Path], bool]
 ) -> None:
     """The move by hand holds the lock on systemd's folder from its first change to its last."""
     box.add_relay(NEW)
@@ -328,9 +329,8 @@ def test_nothing_changes_while_a_move_is_at_work(
     held = os.open(box.root / "etc/systemd/system", os.O_RDONLY)
     try:
         fcntl.flock(held, fcntl.LOCK_EX)
-        assert not change(tmp_path)
+        assert "at work" in _refusal(lambda: change(tmp_path))
         assert box.files() == before
-        assert "at work" in caplog.text
     finally:
         os.close(held)
     assert change(tmp_path), "the same command works once the move has ended"
@@ -345,15 +345,6 @@ def test_after_a_move_by_hand_the_old_files_stay(
     assert change(tmp_path)
     assert box.names("active") == ["haproxy", NEW] and OLD not in box.names("enabled")
     assert (box.relay_file("relay.crt"), box.relay_file("relay.key")) == ("NEW CRT", "NEW KEY")
-    assert box.old_files() == before
-
-
-def test_a_removal_after_a_move_by_hand_leaves_the_old_files(box: Box) -> None:
-    box.moved_by_hand()
-    before = box.old_files()
-    assert RemoteBox.remove(BOX)
-    assert box.names("active") == [] and NEW not in box.names("opt")
-    assert NEW_UNIT not in box.names("etc/systemd/system")
     assert box.old_files() == before
 
 
@@ -412,7 +403,10 @@ def test_a_certificate_command_stops_before_it_changes_anything(
     before, kept = box.files(), RemoteSettings.path("remote.json").read_bytes()
     _never(monkeypatch, RemoteRelayCertificate, "obtain", "push", "ensure_addresses")
     _never(monkeypatch, RemoteCertificateAuthority, "issue")
-    assert not command(record)
+    try:
+        assert not command(record)
+    except RemoteBoxRefusedError as error:
+        print(error)
     assert box.files() == before
     assert RemoteSettings.path("remote.json").read_bytes() == kept
     assert OLD_UNIT in capsys.readouterr().out + caplog.text
@@ -440,17 +434,6 @@ def test_a_removal_keeps_the_boxs_record_while_the_old_relay_runs(
 # -- a former service that is off, the way back, late refusals and the sentences ---------------------
 
 
-def _refusal(change: Callable[[], object], caplog: pytest.LogCaptureFixture) -> str:
-    """What a change says that the box refuses."""
-    try:
-        done = change()
-    except RemoteBoxRefusedError as error:
-        return str(error)
-    assert not done, "the box was changed"
-    return caplog.messages[-1]
-
-
-
 def _stopped_and_disabled(box: Box) -> None:
     box.add_relay(OLD, active=False, enabled=False)
 
@@ -460,34 +443,30 @@ def _put_back_and_off(box: Box) -> None:
     box.leave_state("back")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: a former service that is off passes for a moved one")
 @pytest.mark.parametrize("change", [_deploy, _update, _remove])
 @pytest.mark.parametrize("arrange", [_stopped_and_disabled, _put_back_and_off])
 def test_a_former_service_that_is_off_counts_until_a_finished_move_says_so(
     box: Box,
     tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
     arrange: Callable[[Box], None],
     change: Callable[[Path], bool],
 ) -> None:
     arrange(box)
     before = box.files()
-    assert OLD_UNIT in _refusal(lambda: change(tmp_path), caplog)
+    assert OLD_UNIT in _refusal(lambda: change(tmp_path))
     assert box.files() == before
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: a removal takes away what the way back needs")
 def test_a_removal_after_a_finished_move_is_refused_too(
-    box: Box, caplog: pytest.LogCaptureFixture
+    box: Box,
 ) -> None:
     """The way back needs the new relay's service, folder and keys as well as the old ones."""
     box.moved_by_hand()
     before = box.files()
-    assert "way back" in _refusal(lambda: RemoteBox.remove(BOX), caplog)
+    assert "way back" in _refusal(lambda: RemoteBox.remove(BOX))
     assert box.files() == before
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: a removal takes away what the way back needs")
 @pytest.mark.parametrize("purge", [False, True])
 def test_the_remove_command_keeps_everything_after_a_finished_move(
     box: Box,
@@ -527,7 +506,6 @@ def _refuses_late(box: Box, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(box, "run", late)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: a late refusal is handled as a failed clean-up")
 @pytest.mark.parametrize("purge", [False, True])
 def test_a_removal_that_is_refused_late_stops_and_clears_nothing(
     box: Box,
@@ -548,14 +526,12 @@ def test_a_removal_that_is_refused_late_stops_and_clears_nothing(
     assert box.relay_file("relay.key") == f"{NEW} relay.key\n"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: a late refusal is handled as a failed clean-up")
 @pytest.mark.parametrize("noted", [None, BOX, "other.example.org"])
 @pytest.mark.parametrize("stage", ["_stage_box", "_setup_box_only"])
 def test_a_setup_that_is_refused_late_leaves_the_note_as_it_was(
     box: Box,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
     stage: str,
     noted: str | None,
 ) -> None:
@@ -575,7 +551,7 @@ def test_a_setup_that_is_refused_late_leaves_the_note_as_it_was(
     facts = {"root": "yes", "arch": "amd64", "packages": "apt", "host_key": "ssh-ed25519 A"}
     run: dict[str, Any] = {"dns_name": BOX, "ssh_to": None, "facts": facts, "secret": "secret"}
     run |= {"existing": None, "relay": certificate, "overlay_name": "ragon.example.internal"}
-    assert OLD_UNIT in _refusal(lambda: getattr(RemoteAccess, stage)(run) == 0, caplog)
+    assert OLD_UNIT in _refusal(lambda: getattr(RemoteAccess, stage)(run) == 0)
     assert _kept_here() == kept
 
 
@@ -600,7 +576,6 @@ def leaf(record: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.usefixtures("leaf")
-@pytest.mark.xfail(strict=True, reason="bug #7184: a late refusal is handled as a failed clean-up")
 @pytest.mark.parametrize(
     "command",
     [RemoteAccess.certificate_relay, RemoteAccess.certificate_relay_off, RemoteAccess.certificate_renew],
@@ -627,23 +602,21 @@ def test_a_certificate_command_that_is_refused_late_is_no_failed_change(
 def _sentence(former: str) -> str:
     return (
         "The relay on the box was left as it is because it was set up under its former service, "
-        f"{former}, and was not moved: {ADMINISTRATOR} to move it first."
+        f"{former}, and was not moved: {ASK} to move it first."
     )
 
 
 def _one_sentence(text: str) -> bool:
     """One line, one full stop, and the next step in it."""
     ends = re.findall(r"[.!?;](?=\s|$)", text)
-    return ends == ["."] and text.endswith(".") and "\n" not in text and ADMINISTRATOR in text
+    return ends == ["."] and text.endswith(".") and "\n" not in text and ASK in text
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7184: a refusal is not one sentence with the next step")
 @pytest.mark.parametrize("change", [_deploy, _update, _remove])
 @pytest.mark.parametrize("situation", [*SITUATIONS, "at-work"])
 def test_each_refusal_is_one_sentence_with_the_next_step(
     box: Box,
     tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
     situation: str,
     change: Callable[[Path], bool],
 ) -> None:
@@ -653,7 +626,7 @@ def test_each_refusal_is_one_sentence_with_the_next_step(
     try:
         if situation == "at-work":
             fcntl.flock(held, fcntl.LOCK_EX)
-        said = _refusal(lambda: change(tmp_path), caplog)
+        said = _refusal(lambda: change(tmp_path))
         first = RemoteBox.refusal(BOX)
     finally:
         os.close(held)
@@ -797,3 +770,5 @@ def test_the_rust_side_sends_the_box_the_same_words(box: Box) -> None:
     assert box.commands == [(RUST_TEXTS / "unit-states.sh").read_text()]
     assert RemoteBox.update_relay_script(FOLDER) == (RUST_TEXTS / "update-relay.sh").read_text()
     assert RemoteFormerRelay.look_script() == (RUST_TEXTS / "look.sh").read_text()
+    before_a_removal = RemoteFormerRelay.look_script(removal=True)
+    assert before_a_removal == (RUST_TEXTS / "look-removal.sh").read_text()

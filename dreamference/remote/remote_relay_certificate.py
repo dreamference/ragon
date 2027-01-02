@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.remote.remote_box import VERIFIED, RemoteBox
+from dreamference.remote.remote_box_refused_error import RemoteBoxRefusedError
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
@@ -213,16 +214,24 @@ class RemoteRelayCertificate:
 
         Returns:
             bool: True when the relay presents the new certificate on its public port.
+
+        Raises:
+            RemoteBoxRefusedError: The box refused; the record is as it was.
         """
         dns_name = record["dns_name"]
         certificate, key = RemotePublicCertificate.files(relay_name)
         expected = RemotePublicCertificate.fingerprint(certificate)
         updated = {**record, "relay_name": relay_name}
         RemoteSettings.write(updated)
-        if (
-            not RemoteBox.update_relay(
+        try:
+            on_the_box = RemoteBox.update_relay(
                 dns_name, certificate.read_text(), key.read_text(), record.get("ssh")
             )
+        except RemoteBoxRefusedError:
+            RemoteSettings.write(record)
+            raise
+        if (
+            not on_the_box
             or RemoteBox._handshake(relay_name, RELAY_PORT, relay_name, None, expected=expected)
             != VERIFIED
         ):
@@ -235,12 +244,15 @@ class RemoteRelayCertificate:
         return True
 
     @staticmethod
-    def _refused(record: dict[str, Any]) -> bool:
-        """Whether the box must not be changed now (`RemoteBox.refusal`), with the reason logged."""
+    def _look(record: dict[str, Any]) -> None:
+        """Looks whether the box may be changed (`RemoteBox.refusal`) before anything is.
+
+        Raises:
+            RemoteBoxRefusedError: It may not.
+        """
         refused = RemoteBox.refusal(record["dns_name"], ssh_to=record.get("ssh"))
         if refused:
-            LOG.error(f"❌ {refused}")
-        return refused is not None
+            raise RemoteBoxRefusedError(refused)
 
     @classmethod
     def switch(cls, record: dict[str, Any], relay_name: str) -> bool:
@@ -254,9 +266,11 @@ class RemoteRelayCertificate:
             bool: True when the relay presents the certificate and the control plane, restarted, names
             the relay's new address. On a failure after the box changed, the node CA's certificate and
             the old address are put back.
+
+        Raises:
+            RemoteBoxRefusedError: The box refused; nothing was changed and nothing is put back.
         """
-        if cls._refused(record):
-            return False
+        cls._look(record)
         if not cls.push(record, relay_name):
             cls.off(record)
             return False
@@ -286,18 +300,25 @@ class RemoteRelayCertificate:
 
         Returns:
             bool: True when the relay and management are back on the box's name.
+
+        Raises:
+            RemoteBoxRefusedError: The box refused; the record is as it was.
         """
         dns_name = record["dns_name"]
-        if cls._refused(record):
-            return False
+        cls._look(record)
         node_ca = RemoteCertificateAuthority.issue("relay", [dns_name])
         if node_ca is None:
             return False
         restored = {k: v for k, v in record.items() if k not in RECORD_KEYS}
         RemoteSettings.write(restored)
-        if not RemoteBox.update_relay(
-            dns_name, node_ca[0].read_text(), node_ca[1].read_text(), record.get("ssh")
-        ):
+        try:
+            on_the_box = RemoteBox.update_relay(
+                dns_name, node_ca[0].read_text(), node_ca[1].read_text(), record.get("ssh")
+            )
+        except RemoteBoxRefusedError:
+            RemoteSettings.write(record)
+            raise
+        if not on_the_box:
             RemoteSettings.write(record)
             return False
         return cls._point_management(dns_name)
@@ -312,10 +333,12 @@ class RemoteRelayCertificate:
         Returns:
             bool: True when the box holds lego's current certificate afterwards. Only the relay
             restarts, and only for a new certificate.
+
+        Raises:
+            RemoteBoxRefusedError: The box refused; the record is as it was.
         """
         relay_name = RemoteSettings.relay_name(record["dns_name"])
-        if cls._refused(record):
-            return False
+        cls._look(record)
         if not cls.obtain(relay_name):
             return False
         if cls.pushed(record, relay_name):

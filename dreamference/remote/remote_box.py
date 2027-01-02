@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.config.unit_log_directives import UnitLogDirectives
+from dreamference.remote.remote_box_refused_error import RemoteBoxRefusedError
 from dreamference.remote.remote_former_relay import RemoteFormerRelay
 from dreamference.remote.remote_settings import (
     BOX_HOOKS_TUNNEL_PORT,
@@ -517,7 +518,7 @@ class RemoteBox:
             [
                 "set -u",
                 RemoteFormerRelay.LOOK,
-                "look || exit 1",
+                "look removal || exit 1",
                 "failed=0",
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
                 'has() { grep -qx "$1" "$manifest" 2>/dev/null; }',
@@ -580,20 +581,23 @@ class RemoteBox:
     # -- the two operations -----------------------------------------------------------------------
 
     @classmethod
-    def refusal(cls, dns_name: str, ssh_to: str | None = None) -> str | None:
+    def refusal(
+        cls, dns_name: str, ssh_to: str | None = None, *, removal: bool = False
+    ) -> str | None:
         """Looks whether the box may be changed, before anything here or there is.
 
         Args:
             dns_name: The box's public DNS name.
             ssh_to: The user's SSH destination for the box, when not the DNS name.
+            removal: The change is a removal, which a move by hand that can still go back forbids.
 
         Returns:
-            Optional[str]: Why not: the relay still runs under its former service, or its move by
+            Optional[str]: Why not: the relay was not moved from its former service, or its move by
             hand is not finished. None otherwise, also when SSH failed (the change itself says so).
         """
         result = cls._run(
             cls.ssh(ssh_to or dns_name, AS_ROOT),
-            input_bytes=RemoteFormerRelay.look_script().encode(),
+            input_bytes=RemoteFormerRelay.look_script(removal=removal).encode(),
             timeout=60,
         )
         return RemoteFormerRelay.refused(result.stdout)
@@ -612,15 +616,16 @@ class RemoteBox:
 
         Returns:
             bool: True when it did.
+
+        Raises:
+            RemoteBoxRefusedError: The box refused, and nothing of it was changed.
         """
         if done.returncode == 0 and mark in done.stdout:
             return True
         refused = RemoteFormerRelay.refused(done.stdout)
-        LOG.error(
-            f"❌ {refused}"
-            if refused
-            else f"{problem}:\n{(done.stderr or done.stdout).strip()[-tail:]}"
-        )
+        if refused:
+            raise RemoteBoxRefusedError(refused)
+        LOG.error(f"{problem}:\n{(done.stderr or done.stdout).strip()[-tail:]}")
         return False
 
     @classmethod
@@ -652,6 +657,9 @@ class RemoteBox:
 
         Returns:
             bool: True when the box reported itself ready.
+
+        Raises:
+            RemoteBoxRefusedError: The box refused, and nothing of it was changed.
         """
         destination = ssh_to or dns_name
         from dreamference.remote.remote_tunnel import RemoteTunnel
@@ -723,6 +731,9 @@ class RemoteBox:
 
         Returns:
             bool: True when the box reported the relay active again.
+
+        Raises:
+            RemoteBoxRefusedError: The box refused, and nothing of it was changed.
         """
         destination = ssh_to or dns_name
         archive = cls.stage(
@@ -751,8 +762,7 @@ class RemoteBox:
 
         Returns:
             str: Installs the staged certificate, key and unit, restarts the relay unit alone and
-            checks that it is active. It changes nothing while the relay runs under its former
-            service.
+            checks that it is active. It changes nothing when `look` refuses.
         """
         return "\n".join(
             [
@@ -784,6 +794,9 @@ class RemoteBox:
 
         Returns:
             bool: True when the box reported itself clean.
+
+        Raises:
+            RemoteBoxRefusedError: The box refused, and nothing of it was changed.
         """
         result = cls._run(
             cls.ssh(ssh_to or dns_name, AS_ROOT), input_bytes=cls.remove_script().encode()

@@ -41,12 +41,15 @@ WantedBy=multi-user.target'
     [ "$seen" != "$wanted" ] || echo "$name.service"
   done
 }
-ask='Ask whoever runs the relay box'
-refused() { echo "ragon-box-refused $1; nothing on the box was changed."; return 1; }
+refused() {
+  echo "ragon-box-refused The relay on the box was left as it is because $1:" \
+    "ask the administrator of the relay box $2."
+  return 1
+}
 look() {
-  keep=/var/lib/ragon-relay-move state=
+  keep=/var/lib/ragon-relay-move state= change=${1:-}
   if ! { exec 9</etc/systemd/system && flock -n 9; } 2>/dev/null; then
-    refused 'Another change of the relay on this box is at work. Run this again when it has finished'
+    refused 'another change of it is at work' 'when that is finished'
     return
   fi
   { read -r state <"$keep/state"; } 2>/dev/null || :
@@ -55,19 +58,24 @@ look() {
   esac
   link=/etc/systemd/system/multi-user.target.wants/ragon-relay-move.service
   if [ "$state" = unfinished ] || [ -e "$link" ] || [ -L "$link" ]; then
-    refused "The move of the relay on this box to its new service is not finished. $ask to finish it first"
+    refused 'its move to its new service is not finished' 'to finish it first'
+    return
+  fi
+  if [ "$state:$change" = moved:removal ]; then
+    refused 'it was moved by hand and the way back still needs its files' 'to give up the way back first'
     return
   fi
   set -- $(former_relays)
   if [ $# -gt 1 ]; then
-    refused "This box has more than one former relay service ($*). $ask which one is in use"
+    refused "it has more than one former service ($*)" 'to leave only the one in use'
     return
   fi
   [ $# -eq 1 ] || return 0
-  case $(systemctl is-active "$1"):$(systemctl is-enabled "$1" 2>/dev/null) in
-    inactive:disabled|failed:disabled) return 0;;
+  # A former service that is off was moved only when a finished move says so.
+  case $state:$(systemctl is-active "$1"):$(systemctl is-enabled "$1" 2>/dev/null) in
+    moved:inactive:disabled|moved:failed:disabled) return 0;;
   esac
-  refused "The relay on this box still runs under its former service, $1. $ask to move it first"
+  refused "it was set up under its former service, $1, and was not moved" 'to move it first'
 }
 look || { rm -rf /tmp/ragon-remote-stage-00112233445566778899aabbccddeeff; exit 1; }
 stage=$(mktemp -d)

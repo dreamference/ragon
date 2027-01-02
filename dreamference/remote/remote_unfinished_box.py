@@ -5,9 +5,12 @@ on record, `box-unfinished.json` says which it is, in the form that `ragon node 
 `{"boxes": [{"dns_name": …, "ssh": …}]}`. Every caller holds the lock of `RemoteHooks`.
 """
 
+import contextlib
+from collections.abc import Iterator
 from typing import Any, Final
 
 from dreamference.remote import stored_json
+from dreamference.remote.remote_box_refused_error import RemoteBoxRefusedError
 from dreamference.remote.remote_record import RemoteRecord
 from dreamference.remote.remote_record_error import RemoteRecordError
 from dreamference.remote.remote_settings import RemoteSettings
@@ -85,6 +88,30 @@ class RemoteUnfinishedBox:
             RemoteRecordError: The note is there and cannot be used; it may name another box.
         """
         cls.keep([*cls.boxes(), {"dns_name": dns_name, "ssh": ssh_to}])
+
+    @classmethod
+    @contextlib.contextmanager
+    def changing(cls, dns_name: str, ssh_to: str | None) -> Iterator[None]:
+        """Notes a box while setup changes it; a box that refuses leaves the note as it was.
+
+        Args:
+            dns_name: The box's public DNS name.
+            ssh_to: The user's SSH destination for the box, when not the DNS name.
+
+        Yields:
+            None: The change runs here.
+
+        Raises:
+            RemoteBoxRefusedError: The box refused the change.
+            RemoteRecordError: The note is there and cannot be used.
+        """
+        before = cls.boxes()
+        cls.add(dns_name, ssh_to)
+        try:
+            yield
+        except RemoteBoxRefusedError:
+            cls.keep(before)
+            raise
 
     @classmethod
     def settle(cls, record: dict[str, Any]) -> None:

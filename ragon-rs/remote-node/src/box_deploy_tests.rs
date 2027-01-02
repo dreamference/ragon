@@ -37,7 +37,8 @@ fn the_box_texts_are_the_pythons_byte_for_byte() {
     assert_eq!(install_script("arm64", "dnf", F).unwrap(), fixture("install-arm64-dnf.sh"));
     assert_eq!(update_relay_script(F), fixture("update-relay.sh"));
     assert_eq!(remove_script(), fixture("remove.sh"));
-    assert_eq!(former_relay::look_script(), fixture("look.sh"));
+    assert_eq!(former_relay::look_script(false), fixture("look.sh"));
+    assert_eq!(former_relay::look_script(true), fixture("look-removal.sh"));
     assert_eq!(upload_command(F), fixture("upload.sh"));
     assert_eq!(AS_ROOT, fixture("as-root.sh"));
     assert_eq!(authorized_line(KEY), fixture("authorized_keys"));
@@ -172,10 +173,10 @@ fn deploy_copies_to_a_random_folder_then_runs_the_install_as_root() {
 fn deploy_fails_without_the_mark_or_on_a_failed_copy() {
     let ssh = Path::new("ssh");
     let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok(""), ok("installed but no mark")] };
-    assert!(deploy(ssh, "mybox", &files(), &mut fake).unwrap_err().contains("did not finish"));
+    assert!(deploy(ssh, "mybox", &files(), &mut fake).unwrap_err().to_string().contains("did not finish"));
     let mut fake =
         FakeSsh { calls: Vec::new(), answers: vec![RunOutput { code: 1, stdout: String::new(), stderr: "disk full".into() }] };
-    let error = deploy(ssh, "mybox", &files(), &mut fake).unwrap_err();
+    let error = deploy(ssh, "mybox", &files(), &mut fake).unwrap_err().to_string();
     assert!(error.contains("Could not copy") && error.contains("disk full"));
     assert_eq!(fake.calls.len(), 1, "no root script after a failed copy");
     let mut unpinned = files();
@@ -329,8 +330,8 @@ fn a_destination_that_is_an_option_or_an_address_never_reaches_ssh() {
         let mut fake = FakeSsh { calls: Vec::new(), answers: Vec::new() };
         let ssh = Path::new("ssh");
         assert_eq!(probe(ssh, destination, &mut fake)[0].0, "error");
-        assert!(remove(ssh, destination, &mut fake).unwrap_err().contains(why));
-        assert!(update_relay(ssh, destination, "relay.example.org", b"c", b"k", &mut fake).unwrap_err().contains(why));
+        assert!(remove(ssh, destination, &mut fake).unwrap_err().to_string().contains(why));
+        assert!(update_relay(ssh, destination, "relay.example.org", b"c", b"k", &mut fake).unwrap_err().to_string().contains(why));
         assert!(unit_states(ssh, destination, &mut fake).is_none());
         assert!(fake.calls.is_empty(), "{destination}: ssh was run");
     }
@@ -568,26 +569,13 @@ fn a_box_that_was_not_moved_is_refused_and_unchanged() {
                 "update" => update_relay(ssh, "mybox", DNS, b"C", b"K", &mut at),
                 _ => remove(ssh, "mybox", &mut at),
             };
-            let why = done.expect_err(what);
-            assert!(why.contains(sentence) && why.contains("Ask whoever runs the relay box"), "{what}: {why}");
+            let BoxError::Refused(why) = done.expect_err(what) else { panic!("{what}: told as a failed change") };
+            assert!(why.contains(sentence) && why.contains("ask the administrator of the relay box"), "{what}: {why}");
             assert!(!why.contains("remote setup") && !why.contains("did not finish"), "{what}: {why}");
             assert!(at.files() == before, "{what}: {sentence}");
             let _ = fs::remove_dir_all(&at.scratch);
         }
     }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_removal_after_a_move_by_hand_leaves_the_old_files() {
-    let mut at = FormerBox::new();
-    at.moved("moved");
-    let old = |at: &FormerBox| at.files().into_iter().filter(|(path, _)| path.to_string_lossy().contains("formername-relay") || path.to_string_lossy().contains("relay-move")).collect::<Vec<_>>();
-    let before = old(&at);
-    assert_eq!(before.len(), 4);
-    remove(Path::new("ssh"), "mybox", &mut at).unwrap();
-    assert!(old(&at) == before && !at.root.join("opt/ragon-relay").exists());
-    let _ = fs::remove_dir_all(&at.scratch);
 }
 
 /// What the three changes of a box say, each on a box of its own that `lay` made; an Ok is "".
@@ -618,7 +606,6 @@ fn each_change(lay: fn(&FormerBox), held: bool) -> Vec<(&'static str, String, bo
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #7184: a former service that is off passes for a moved one"]
 fn a_former_service_that_is_off_counts_until_a_finished_move_says_so() {
     let put_back: fn(&FormerBox) = |at| {
         at.relay("formername-relay", false);
@@ -635,7 +622,6 @@ fn a_former_service_that_is_off_counts_until_a_finished_move_says_so() {
 /// The way back needs the new relay's service, folder and keys as well as the old ones.
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #7184: a removal takes away what the way back needs"]
 fn after_a_finished_move_only_a_removal_is_refused() {
     for (what, said, same) in each_change(|at| at.moved("moved"), false) {
         if what == "remove" {
@@ -648,7 +634,6 @@ fn after_a_finished_move_only_a_removal_is_refused() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #7184: a refusal is not one sentence with the next step"]
 fn each_refusal_is_one_sentence_with_the_next_step() {
     let situations: [(fn(&FormerBox), bool, &str); 4] = [
         (|at| at.relay("formername-relay", true), false, "formername-relay.service"),

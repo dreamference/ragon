@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine as _;
-use ragon_remote_node::box_deploy::{self, Ssh, SystemSsh};
+use ragon_remote_node::box_deploy::{self, BoxError, Ssh, SystemSsh};
 use ragon_remote_node::paths::{RemoteDirs, SERVER_SIDECAR, STATE_SIDECAR};
 use ragon_remote_node::record_fault;
 use ragon_remote_node::status::TUNNEL_SIDECAR;
@@ -409,7 +409,7 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
     }
     // Every box before the first one is changed: a removal that one refuses leaves all as they are.
     for named in &boxes {
-        if let Some(refused) = box_deploy::refusal(&program, setup_run::destination(named).unwrap_or_default(), ssh) {
+        if let Some(refused) = box_deploy::refusal(&program, setup_run::destination(named).unwrap_or_default(), true, ssh) {
             return Err((1, format!("❌ {refused}")));
         }
     }
@@ -417,6 +417,8 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
     for named in &boxes {
         match box_deploy::remove(&program, setup_run::destination(named).unwrap_or_default(), ssh) {
             Ok(()) => println!("📦 The box's relay and haproxy are removed."),
+            // It looked again before its first change. The box still serves, so all here stays too.
+            Err(BoxError::Refused(why)) => return Err((1, format!("❌ {why}"))),
             Err(why) => {
                 eprintln!("❌ {why}");
                 unclean.push(named.clone());

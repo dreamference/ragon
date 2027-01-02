@@ -248,7 +248,7 @@ def box_may_change(monkeypatch):
 
     The look itself has its own tests in `test_remote_old_relay_service.py`.
     """
-    monkeypatch.setattr(RemoteBox, "refusal", classmethod(lambda cls, name, ssh_to=None: None))
+    monkeypatch.setattr(RemoteBox, "refusal", classmethod(lambda cls, name, ssh_to=None, *, removal=False: None))
 
 
 @pytest.fixture(autouse=True)

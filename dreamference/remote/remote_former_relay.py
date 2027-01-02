@@ -1,11 +1,11 @@
 """The relay service of a box set up before the product's rename.
 
 A setup of October 2026 left the relay under the product's former name: its service, its folder and
-its account. The product never moves it: whoever runs the box does that by hand, and the way back
-needs the old files. So every change of the box looks first, and refuses when the relay still runs
-there or a move is not finished. The code does not know the former name: it knows the service by
-the unit and the MANIFEST that setup wrote, so a relay the box's owner installed is never taken for
-it.
+its account. The product never moves it: the administrator of the box does that by hand, and the
+way back needs the files of both services. So every change of the box looks first, and refuses until
+such a move is finished; a removal refuses as long as the move's files are kept. The code does not
+know the former name: it knows the service by the unit and the MANIFEST that setup wrote, so a relay
+the box's owner installed is never taken for it.
 """
 
 import re
@@ -24,7 +24,7 @@ class RemoteFormerRelay:
     RELAY: Final[str] = "relay"
     RUNS: Final[str] = "active"
     REFUSED_MARK: Final[str] = "ragon-box-refused"
-    ASK: Final[str] = "Ask whoever runs the relay box"
+    ASK: Final[str] = "ask the administrator of the relay box"
     # Prints each former service whose unit and MANIFEST are wholly those of that setup.
     FIND: Final[str] = r"""former_relays() {
   wanted='#
@@ -69,16 +69,19 @@ WantedBy=multi-user.target'
   done
 }"""
     # Root's look before a change. It holds the lock of a move by hand until the script ends, so
-    # neither starts while the other is at work.
+    # neither starts while the other is at work. `look removal` is the look before a removal.
     LOOK: Final[str] = (
         FIND
         + r"""
-ask='Ask whoever runs the relay box'
-refused() { echo "ragon-box-refused $1; nothing on the box was changed."; return 1; }
+refused() {
+  echo "ragon-box-refused The relay on the box was left as it is because $1:" \
+    "ask the administrator of the relay box $2."
+  return 1
+}
 look() {
-  keep=/var/lib/ragon-relay-move state=
+  keep=/var/lib/ragon-relay-move state= change=${1:-}
   if ! { exec 9</etc/systemd/system && flock -n 9; } 2>/dev/null; then
-    refused 'Another change of the relay on this box is at work. Run this again when it has finished'
+    refused 'another change of it is at work' 'when that is finished'
     return
   fi
   { read -r state <"$keep/state"; } 2>/dev/null || :
@@ -87,19 +90,24 @@ look() {
   esac
   link=/etc/systemd/system/multi-user.target.wants/ragon-relay-move.service
   if [ "$state" = unfinished ] || [ -e "$link" ] || [ -L "$link" ]; then
-    refused "The move of the relay on this box to its new service is not finished. $ask to finish it first"
+    refused 'its move to its new service is not finished' 'to finish it first'
+    return
+  fi
+  if [ "$state:$change" = moved:removal ]; then
+    refused 'it was moved by hand and the way back still needs its files' 'to give up the way back first'
     return
   fi
   set -- $(former_relays)
   if [ $# -gt 1 ]; then
-    refused "This box has more than one former relay service ($*). $ask which one is in use"
+    refused "it has more than one former service ($*)" 'to leave only the one in use'
     return
   fi
   [ $# -eq 1 ] || return 0
-  case $(systemctl is-active "$1"):$(systemctl is-enabled "$1" 2>/dev/null) in
-    inactive:disabled|failed:disabled) return 0;;
+  # A former service that is off was moved only when a finished move says so.
+  case $state:$(systemctl is-active "$1"):$(systemctl is-enabled "$1" 2>/dev/null) in
+    moved:inactive:disabled|moved:failed:disabled) return 0;;
   esac
-  refused "The relay on this box still runs under its former service, $1. $ask to move it first"
+  refused "it was set up under its former service, $1, and was not moved" 'to move it first'
 }"""
     )
     # The states of haproxy and the relay, one a line, then each former service with its own.
@@ -111,13 +119,16 @@ for unit in $(former_relays); do echo "$unit $(systemctl is-active "$unit")"; do
     )
 
     @classmethod
-    def look_script(cls) -> str:
+    def look_script(cls, *, removal: bool = False) -> str:
         """The root script that only looks.
+
+        Args:
+            removal: The look before a removal, which also refuses while a finished move is kept.
 
         Returns:
             str: It prints `REFUSED_MARK` and a sentence when the box must not be changed.
         """
-        return f"set -u\n{cls.LOOK}\nlook\n"
+        return f"set -u\n{cls.LOOK}\nlook{' removal' if removal else ''}\n"
 
     @classmethod
     def refused(cls, answer: str) -> str | None:
@@ -185,6 +196,6 @@ for unit in $(former_relays); do echo "$unit $(systemctl is-active "$unit")"; do
         if not running:
             return None
         return (
-            f"{' '.join(running)} is the relay's former service. {cls.ASK} to move it; "
-            "setup, renewal and removal wait for that."
+            f"{' '.join(running)} is the relay's former service, and setup, renewal and removal "
+            f"wait until it is moved: {cls.ASK} to move it."
         )

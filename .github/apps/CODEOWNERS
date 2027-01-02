@@ -1850,6 +1850,7 @@
 /dreamference/remote/remote_public_route_record.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_setup.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_setup.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_box_refused_error.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_unfinished_box.py @dreamference/nodes @dreamference/security
 /tests/test_remote_unfinished_box.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_box_log.py @dreamference/nodes @dreamference/security
