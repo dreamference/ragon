@@ -90,3 +90,19 @@ describe("the authority the primary has to show", () => {
     expect(at("https://127.0.0.1:8000")).toBeNull();
   });
 });
+
+describe("homes written by 0.9.12", () => {
+  const fixtures = new URL("../../../ragon-rs/primary-store/tests/fixtures/", import.meta.url);
+  it.each([
+    ["0.9.12-account", "fixture-account", true],
+    ["0.9.12-key", null, false],
+  ] as const)("reads the bound account or key from %s", (fixture, subject, account) => {
+    const folder = new URL(`${fixture}/`, fixtures);
+    fs.copyFileSync(new URL("auth.json", folder), path.join(home, "auth.json"));
+    fs.copyFileSync(new URL("primary.json", folder), path.join(home, "primary.json"));
+    const stored = storedSignIn(home);
+    expect(stored?.primary.id).toBe("primary");
+    expect(stored?.subject).toBe(subject);
+    expect(stored?.bearer === (account ? "fixture-bearer" : "fixture-key")).toBe(true);
+  });
+});

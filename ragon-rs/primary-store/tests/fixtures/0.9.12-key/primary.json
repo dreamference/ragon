@@ -1,0 +1,8 @@
+{
+  "primary_id": "primary",
+  "primary_name": "Primary",
+  "authority_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "kind": "key",
+  "generation": "fixture-generation",
+  "key_mark": "b92d99b169b304cf7a41ca9535eb896f"
+}

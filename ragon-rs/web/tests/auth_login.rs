@@ -2431,3 +2431,53 @@ async fn the_access_status_route_answers_the_monitors_status_to_the_served_accou
     assert_eq!(body["items"][0]["id"], "monitor", "{body}");
     assert_eq!(std::fs::read_to_string(&asked).unwrap(), "status --json\nhistory\n");
 }
+
+#[test]
+fn the_update_keeps_the_legacy_homes_served_account() {
+    use ragon_primary_store::{AdoptionOutcome, AdoptionProof, adopt_sign_in_update};
+
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../primary-store/tests/fixtures");
+    let recorded = fixtures.join("0.9.12-account");
+    let primary = serde_json::from_slice(&std::fs::read(recorded.join("primary.json")).unwrap()).unwrap();
+    for (name, expected) in [
+        ("0.9.12-account", AdoptionOutcome::AlreadyBound),
+        ("0.9.11.1-single", AdoptionOutcome::Adopted),
+        ("0.9.11.1-two", AdoptionOutcome::Adopted),
+    ] {
+        let home = fresh_dir("updated-home");
+        let _scratch = Scratch(home.clone());
+        for entry in std::fs::read_dir(fixtures.join(name)).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), home.join(entry.file_name())).unwrap();
+        }
+        let result = adopt_sign_in_update(&home, "0.9.13", None, |_| {
+            Ok(AdoptionProof::Local(primary.clone()))
+        }).unwrap();
+        assert_eq!(result, expected, "{name}");
+        assert_eq!(
+            server::served_account_in(&home.join("web-state"), &home).as_deref(),
+            Some("fixture-account"),
+        );
+    }
+}
+
+#[test]
+fn a_web_only_sign_in_from_the_memory_only_store_needs_the_browser_after_restart() {
+    use ragon_web_server::web_login::Identity;
+
+    let login = Login::new(HOST);
+    let account = Identity {
+        user_id: "fixture-account".into(),
+        username: "fixture-account".into(),
+        role: "user".into(),
+        key_name: None,
+        binding_verified: false,
+    };
+    login.set_session_since(login.mark(), "fixture-bearer", "fixture-refresh", account, "fixture-cookie", None).unwrap();
+    assert!(login.browser_presents("fixture-refresh", Some("fixture-cookie")).is_some());
+    drop(login);
+    let state = fresh_dir("memory-only-sign-in");
+    let _scratch = Scratch(state.clone());
+    let restarted = Login::kept_in(HOST, &state);
+    assert!(restarted.browser_presents("fixture-refresh", Some("fixture-cookie")).is_none());
+}

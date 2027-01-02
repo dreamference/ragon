@@ -1,0 +1,7 @@
+{
+  "primary_id": "primary",
+  "primary_name": "Primary",
+  "authority_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "kind": "account",
+  "generation": "fixture-generation"
+}

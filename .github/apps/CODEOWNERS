@@ -4266,3 +4266,5 @@
 /runs/7292.sh @dreamference/release
 /runs/7292.ps1 @dreamference/release
 /runs/7318.sh                                      @dreamference/nodes
+/ragon-rs/primary-store/tests/ @dreamference/security
+/runs/7303-store.sh @dreamference/security
