@@ -1632,6 +1632,7 @@
 /scripts/ci/primary_watchdog_mac.py             @dreamference/nodes
 /scripts/ci/primary_watchdog_windows.ps1        @dreamference/nodes
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
+/.github/workflows/release-programs.yml          @dreamference/release @dreamference/security
 /.github/workflows/desktop-remote-awake.yml     @dreamference/release @dreamference/desktop
 /tests/test_linux_node_update.py                @dreamference/release
 /tests/test_update_secondary_bridges.py         @dreamference/release
@@ -4036,3 +4037,4 @@
 /tests/test_release_programs.py @dreamference/release
 /tests/test_release_check_steps.py @dreamference/release
 /runs/7274-wave-a1.sh @dreamference/release
+/runs/7274-f9.sh @dreamference/release
