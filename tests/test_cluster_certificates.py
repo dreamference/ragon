@@ -136,11 +136,14 @@ def _empty_docker(folder: Path) -> Path:
     program = folder / "docker"
     if not program.exists():
         folder.mkdir(exist_ok=True)
-        program.write_text(
-            '#!/bin/sh\ncase "$1" in ps|images) exit 0 ;; esac\n'
-            "echo 'Error: No such object' >&2\nexit 1\n"
-        )
-        program.chmod(0o755)
+        with tempfile.TemporaryDirectory(dir=folder) as staging:
+            executable = Path(staging) / program.name
+            executable.write_text(
+                '#!/bin/sh\ncase "$1" in ps|images) exit 0 ;; esac\n'
+                "echo 'Error: No such object' >&2\nexit 1\n"
+            )
+            executable.chmod(0o755)
+            executable.replace(program)
     return folder
 
 
@@ -167,7 +170,9 @@ class Node:
             self.pin.parent.mkdir(parents=True)
             shutil.copy(config / "node-id", self.pin.parent)
             command = [program, str(self.kept), "service", str(home)]
-            self.keeper = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+            self.keeper = subprocess.Popen(
+                command, stdout=subprocess.PIPE, text=True, env=self.environment()
+            )
             assert self.keeper.stdout.readline() == "ready\n"
 
     def close(self):
