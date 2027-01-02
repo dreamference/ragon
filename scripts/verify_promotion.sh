@@ -36,7 +36,23 @@ jq -e --arg sha "$CANDIDATE_SHA" --arg tag "$tag" --argjson draft "$draft" \
 gh release download "$tag" -R "$GH_REPO" -D "$directory/assets"
 mv "$directory/assets/SHA256SUMS" "$directory/"
 (cd "$directory" && printf '%s  SHA256SUMS\n' "$PROVEN_SUMS" | sha256sum --strict -c -)
-if [[ $phase != draft ]]; then
+if [[ $RELEASE_VERSION != 0.9.12 ]]; then
+  # Only an unpublished draft can be repaired. Keep the downloaded bytes for comparison.
+  : > "$directory/missing"
+  for name in SHA256SUMS.sig SHA256SUMS.digest SHA256SUMS.digest.sig; do
+    if [[ -f "$directory/assets/$name" ]]; then
+      [[ $1 != draft ]]
+      mv "$directory/assets/$name" "$directory/$name"
+      if [[ $1 == sealed || $1 == published ]]; then
+        cmp "$directory/$name" "$(dirname "${3:?expected known signature}")/$name"
+      fi
+    else
+      [[ $phase != published && $1 != sealed ]]
+      echo "$name" >> "$directory/missing"
+    fi
+  done
+  if [[ $1 == resume && $phase != published && -s $directory/missing ]]; then phase=draft; fi
+elif [[ $phase != draft ]]; then
   mv "$directory/assets/SHA256SUMS.sig" "$directory/"
   if [[ ${1} != resume ]]; then
     cmp "$directory/SHA256SUMS.sig" "${3:?expected known detached signature}"

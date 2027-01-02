@@ -591,6 +591,7 @@ def bash(command, cwd, version, **env):
             "PATH": f"{cwd}:{os.environ['PATH']}",
             "GH_REPO": "dreamference/ragon",
             "RELEASE_VERSION": version,
+            "LEGACY_VERSION": "0.9.12",
             "CANDIDATE_SHA": "b" * 40,
             "GITHUB_SHA": "b" * 40,
             "GITHUB_OUTPUT": str(cwd / "outputs"),
@@ -741,6 +742,9 @@ def test_the_same_verifier_serves_a_version(tmp_path, version, phase):
     (assets / "SHA256SUMS").write_bytes(manifest)
     if phase == "published":
         (assets / "SHA256SUMS.sig").write_bytes(b"detached")
+        if version != "0.9.12":
+            (assets / "SHA256SUMS.digest").write_text(hashlib.sha256(manifest).hexdigest() + "  SHA256SUMS\n")
+            (assets / "SHA256SUMS.digest.sig").write_bytes(b"detached digest")
     draft = phase == "draft"
     listing = {
         "tag_name": tag,
