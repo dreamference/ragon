@@ -248,12 +248,15 @@ def test_every_release_build_digest_has_a_copy(tmp_path):
     listed = listed_copies()
     assert not missing_workflow_pins(workflow, listed)
     modified = tmp_path / "release-build.yml"
-    modified.write_text(
-        workflow.read_text()
-        + "        run: |\n          curl -o new https://example.invalid/new\n"
-        + f'          echo "{SUM}  new" | sha256sum -c -\n'
-    )
-    assert missing_workflow_pins(modified, listed) == {SUM}
+    # Even a new URL reusing another download's digest needs its own inventory row.
+    for digest in (SUM, listed[0]["sha256"]):
+        modified.write_text(
+            workflow.read_text()
+            + "      - name: Fetch another archive\n        run: |\n"
+            + "          curl -o new https://example.invalid/new\n"
+            + f'          echo "{digest}  new" | sha256sum -c -\n'
+        )
+        assert missing_workflow_pins(modified, listed) == {digest}
 
 
 def test_bad_sources_and_unsafe_destinations_refuse_before_fetch(store, server, tmp_path):
