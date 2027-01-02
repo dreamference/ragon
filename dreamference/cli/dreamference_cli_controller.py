@@ -2340,6 +2340,15 @@ class DreamferenceCLIController:
         agent_choices = _AGENT_CHOICES
         subparsers = parser.add_subparsers(dest="command", help="Available subcommands")
 
+        certificates = subparsers.add_parser(
+            _ARG_CERTIFICATES, help="Check and renew this node's own certificates"
+        )
+        certificate_actions = certificates.add_subparsers(
+            dest="certificates_command", required=True
+        )
+        certificate_actions.add_parser("renew", help="Check the certificates and renew what is due")
+        certificate_actions.add_parser("schedule", help="Set up the daily renewal timer on Linux")
+
         # Command: ragon-admin init
         init_parser = subparsers.add_parser(
             "init",
@@ -6210,6 +6219,15 @@ class DreamferenceCLIController:
             if log_startup and not _matrix_start_words(raw_argv):
                 setup_logging("admin")
             raise
+        if args.command == _ARG_CERTIFICATES:
+            if args.certificates_command == "schedule":
+                from dreamference.node.certificate_run_timer import CertificateRunTimer
+
+                sys.exit(0 if CertificateRunTimer.install() else 1)
+            from dreamference.node.certificate_run import CertificateRun
+
+            sys.exit(CertificateRun.renew())
+
         cls._exit_if_secondary_matrix_start(raw_argv if parsed_on_entry else [], args)
         if args.command == _ARG_SERVER and args.server_command == _ARG_START:
             # Before the log makes its files, and the sandbox check below may ask for sudo.
