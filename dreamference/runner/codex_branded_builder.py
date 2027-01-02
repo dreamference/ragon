@@ -619,7 +619,7 @@ class CodexBrandedBuilder:
 
     @classmethod
     def _include_exported_leaf_members(cls, source_dir: str) -> None:
-        """List standalone `ragon-rs` binary crates in the exported workspace's `members`."""
+        """List explicitly exported `ragon-rs` leaf crates in the workspace's `members`."""
         workspace_manifest = Path(source_dir, "codex-rs", "Cargo.toml")
         if not workspace_manifest.is_file():
             return
