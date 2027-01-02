@@ -739,6 +739,11 @@ def test_the_patches_stay_small():
         ("0090-exec-output-schema-bom.patch", 505),
         # #6378: an answer cut at its limit is not finished, whatever its last event is called.
         ("0110-cut-answer-is-incomplete.patch", 1_186),
+        # #6991: bound request-setup retries while credentials are changing.
+        ("0104-bound-auth-setup.patch", 1_046),
+        # #6991: an automatic sign-in renewal at most once a minute for all sign-in managers, for a
+        # clock that is ahead.
+        ("0105-bound-auth-renewal.patch", 3_700),
     ):
         assert sizes.pop(own) <= allowed
     # #6374: the thread name index is changed under a lock shared between processes.
@@ -752,11 +757,6 @@ def test_the_patches_stay_small():
     assert sizes.pop("0095-exec-resume-missing-name.patch") <= 894
     # #6152: keep the unreadable local-image warning restricted to the user-input boundary.
     assert sizes.pop("0101-attached-image-warning.patch") <= 1_388
-    # #6991: bound request-setup retries while credentials are changing.
-    assert sizes.pop("0104-bound-auth-setup.patch") <= 1_046
-    # #6991: an automatic sign-in renewal at most once a minute for all sign-in managers, for a
-    # clock that is ahead.
-    assert sizes.pop("0105-bound-auth-renewal.patch") <= 3_700
     # Raised from 133,294, by what was needed, for growth in 0001 (1,047 bytes, #5854), 0002
     # (1,651 bytes, #5716) and 0029 (221 bytes, #5894); 135,347 after.
     # Raised from 135,348, by what was needed, for 0034's Mac search fallback (832 bytes, #5597);
