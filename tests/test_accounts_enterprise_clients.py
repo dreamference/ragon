@@ -48,6 +48,16 @@ def test_the_setup_page_tells_the_desktop_whether_to_offer_the_company_choice(pr
     assert primary.oauth.setup({})["company"] is False
 
 
+def test_setup_offers_account_creation_only_where_allowed(primary):
+    local = {"x-ragon-local": "1"}
+    assert primary.oauth.setup({})["create_account"] is False
+    assert primary.oauth.setup(local)["create_account"] is True
+    primary.first("admin")
+    assert primary.oauth.setup({})["create_account"] is True
+    primary.state.set_state("mode", "required")
+    assert primary.oauth.setup({})["create_account"] is False
+
+
 def test_a_codex_device_sign_in_completes_through_a_company_session(primary):
     tokens = primary.first("dana")
     status, _, started = as_json(primary, "/api/accounts/deviceauth/usercode", {"client_id": CODEX})
