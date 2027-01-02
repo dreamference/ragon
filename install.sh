@@ -2764,6 +2764,11 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # machine's own model server and never looks for another one on the network
     # (specs/DREAMFERENCE_RAGON_NODE.md §6.1, §9).
     admin node id > /dev/null || true
+    if admin certificates schedule; then
+        step done "node certificates checked daily and at boot"
+    else
+        step failed "node certificates: \`ragon-admin certificates schedule\` says why"
+    fi
     # A machine that was set up before: the one with the accounts is the primary, one that follows a
     # primary works as before and opens no door (4), any other is a primary with no nodes (R56, R57).
     # One that joins or waits for its primary was set up by this release: nothing to take over.
