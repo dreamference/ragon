@@ -23,12 +23,13 @@ const node: NodeInfo = { id: PRIMARY, name: "Primary", state: "online" };
 const session = { reachable: true, accounts: true, local: false, signedIn: true, user: "root", role: "admin", apiKey: false } as Session;
 
 type Limits = { sessions: number | null; tokensPerDay: number | null };
-interface Person { username: string; role: "user" | "admin"; limits: Limits }
+interface Person { userId?: string; username: string; role: "user" | "admin"; limits: Limits }
 interface State {
   people: Person[]; removed: Array<{ name: string; selector: string }>;
   invites: Array<{ id: string; role: "user" | "admin" }>; groups: Array<{ name: string; members: string[] } & Limits>;
   /** The node does not answer reads; it refuses changes; it answers a save of limits or a group only after this. */
   unread?: boolean; refuses?: boolean; held?: Promise<void>;
+  setAside?: Array<{ name: string; userId: string | null; group: string | null } & Limits>;
   /** The next read of the accounts waits for this. */
   reading?: Promise<void>;
   /** The answer to a save of limits or a group is lost, after the node wrote it or before the save reached it; or the
@@ -53,14 +54,14 @@ function server(state: State) {
           users: state.people.map(p => {
             const group = state.groups.find(g => g.members.includes(p.username));
             const effectiveLimits = { sessions: p.limits.sessions ?? group?.sessions ?? null, tokensPerDay: p.limits.tokensPerDay ?? group?.tokensPerDay ?? null };
-            return { username: p.username, role: p.role, created: 1_700_000_000, group: group?.name ?? null, limits: p.limits, effectiveLimits };
+            return { username: p.username, userId: p.userId, role: p.role, created: 1_700_000_000, group: group?.name ?? null, limits: p.limits, effectiveLimits };
           }),
           removed: state.removed.map(r => ({ name: r.name, selector: r.selector, keptUntil: 1_900_000_000 })),
           keys: [], fleetLimits: none,
         };
       }
       if (action === "node.user.invites") return { invites: state.invites.map(i => ({ ...i, expires: 1_900_000_000 })) };
-      if (action === "node.group.list") return { groups: state.groups, fleet: none };
+      if (action === "node.group.list") return { groups: state.groups, fleet: none, setAside: state.setAside };
       return undefined;
     },
     act(action, inputs): Outcome {
@@ -76,7 +77,8 @@ function server(state: State) {
       } else if (action === "node.user.purge") state.removed = state.removed.filter(r => r.selector !== name);
       else if (action === "node.user.invite-revoke") state.invites = state.invites.filter(i => i.id !== inputs.invite);
       else if (action === "node.user.limits") {
-        const { name: _, ...changes } = inputs;
+        const { name: _, userId: _user, setAside, ...changes } = inputs;
+        if (setAside) state.setAside = state.setAside?.filter(entry => entry.name !== name);
         who().limits = { ...who().limits, ...(changes as Partial<{ sessions: number | null; tokensPerDay: number | null }>) };
       }
       else if (action === "node.user.promote") who().role = "admin";
@@ -87,7 +89,7 @@ function server(state: State) {
         if (typeof inputs.expectedMembers === "string" && inputs.expectedMembers !== JSON.stringify([...kept.members].sort())) {
           return { summary: "Group membership changed. Reload and try again.", ok: false };
         }
-        const { expectedMembers: _, ...changes } = inputs;
+        const { expectedMembers: _, memberIds: _ids, ...changes } = inputs;
         const next = { ...kept, ...(changes as Partial<typeof kept>), name: group };
         next.members = [...new Set(next.members)].sort();
         state.groups = [...state.groups.filter(g => g.name !== group), next];
@@ -970,5 +972,66 @@ describe("Admin Accounts page buttons", () => {
       globalThis.fetch = realFetch;
       localStorage.removeItem("ragon.account.token");
     }
+  });
+});
+
+describe("settings belong to the account, not to its name (#6298)", () => {
+  const ids = (ana: string): Person[] => [person("root", "admin"), { ...person("ana"), userId: ana }, { ...person("bob"), userId: "b".repeat(32) }];
+  const ANA = "a".repeat(32);
+  const NEXT = "c".repeat(32);
+  /** Saves another group: the page reads the accounts again after it. */
+  const reread = async (n: Awaited<ReturnType<typeof open>>) => {
+    const form = control("accounts.groups")!.querySelector("form")!;
+    await typeInto(form.querySelector<HTMLInputElement>("input[required]")!, "other");
+    await typeInto(form.querySelector<HTMLInputElement>("input[type=number]")!, "1");
+    await pressAndSettle(n, form.querySelector<HTMLElement>("button"));
+  };
+
+  it("sends the ID of the account with its limits and with the members", async () => {
+    const n = await open({ ...fresh(), people: ids(ANA) });
+    await select("ana");
+    await typeInto(control("accounts.person-max-sessions") as HTMLInputElement, "4");
+    await pressAndSettle(n, control("accounts.person-save-limits"));
+    const form = control("accounts.groups")!.querySelector("form")!;
+    await typeInto(form.querySelector<HTMLInputElement>("input[required]")!, "crew");
+    await act(async () => form.querySelectorAll<HTMLElement>("fieldset input")[1].click());
+    await pressAndSettle(n, form.querySelector<HTMLElement>("button"));
+    expect(n.received).toEqual([
+      { action: "node.user.limits", inputs: { name: "ana", userId: ANA, sessions: 4 } },
+      { action: "node.group.set", inputs: { group: "crew", members: ["ana"], memberIds: [ANA], expectedMembers: "[]" } },
+    ]);
+  });
+
+  it("drops what was typed for an account when its name belongs to another one", async () => {
+    const state: State = { ...fresh(), people: ids(ANA) };
+    const n = await open(state);
+    await select("ana");
+    await typeInto(control("accounts.person-max-sessions") as HTMLInputElement, "4");
+    state.people = ids(NEXT);
+    await reread(n);
+    expect(control("accounts.person-detail")).toBeNull();
+    await select("ana");
+    expect((control("accounts.person-max-sessions") as HTMLInputElement).value).toBe("");
+    expect(n.received.map(r => r.action)).toEqual(["node.group.set"]);
+  });
+
+  it("gives or drops what an older release kept by name only after the admin confirms", async () => {
+    const none = { sessions: null, tokensPerDay: null };
+    const n = await open({ ...fresh(), people: ids(ANA), setAside: [
+      { name: "ana", userId: ANA, group: "crew", ...none, sessions: 2 },
+      { name: "bob", userId: "b".repeat(32), group: null, ...none, tokensPerDay: 50 },
+      { name: "gone", userId: null, group: "crew", ...none },
+    ] });
+    expect(control("accounts.set-aside")!.textContent).toContain("No account has this name now.");
+    expect(control("accounts.set-aside-give.gone")).toBeNull();
+    await press(control("accounts.set-aside-give.ana"));
+    expect(n.received).toEqual([]);
+    await confirm(n);
+    await press(control("accounts.set-aside-drop.bob"));
+    await confirm(n);
+    expect(n.received).toEqual([
+      { action: "node.user.limits", inputs: { name: "ana", userId: ANA, setAside: "give" } },
+      { action: "node.user.limits", inputs: { name: "bob", userId: "b".repeat(32), setAside: "drop" } },
+    ]);
   });
 });

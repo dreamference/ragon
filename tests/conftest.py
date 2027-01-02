@@ -78,6 +78,7 @@ REAL_HOME = os.path.realpath(REAL_HOME_SPELLING)
 CHECKOUT = os.path.realpath(os.fspath(Path(Path(__file__).parent, os.pardir)))
 import dreamference.cli.dreamference_cli_controller  # noqa: E402,F401 - imports every subsystem
 import dreamference.mcp_server  # noqa: E402,F401
+from dreamference.accounts.accounts_service import AccountsService  # noqa: E402
 from dreamference.chat.google_service import GoogleService  # noqa: E402
 from tests.port_claims import claim  # noqa: E402,F401 - shared pytest fixture
 
@@ -282,6 +283,8 @@ def _isolate_services(monkeypatch):
         raise OSError("no accounts service in tests")
 
     monkeypatch.setattr(ForgeOauthClient, "local_json", classmethod(no_accounts_service))
+    # Nor does the first open of an older store look for one on this machine's port.
+    monkeypatch.setattr(AccountsService, "_answers", staticmethod(lambda: False))
 
 
 @pytest.fixture(autouse=True)

@@ -133,9 +133,8 @@ def test_group_totals(store, counters):
     counters.note_sessions("carol", 4)
     tokens(store, "alice", "2026-11-20", "web", 10, 0)
     tokens(store, "bob", "2026-11-20", "web", 20, 0)
-    rows = counters.report(
-        "2026-11-20", "2026-11-20", by="group", groups={"alice": "team", "bob": "team"}
-    )
+    groups = {store.user_by_name(name)["user_id"]: "team" for name in ("alice", "bob")}
+    rows = counters.report("2026-11-20", "2026-11-20", by="group", groups=groups)
     assert rows == [
         {"group": "", "devices": 0, "sessions": 4, "tokens": 0, "api_keys": 0},
         {"group": "team", "devices": 0, "sessions": 5, "tokens": 30, "api_keys": 0},
@@ -198,7 +197,7 @@ def test_routed_tokens_join_the_stores_by_user_id(store, counters):
     }
 
     def shown(by):
-        rows = counters.report("2026-11-20", "2026-11-21", by, {"alice": "g"}, routed)
+        rows = counters.report("2026-11-20", "2026-11-21", by, {ids["alice"]: "g"}, routed)
         return [(row[by], row["tokens"]) for row in rows]
 
     assert shown("user") == [("alice", 15), ("bob", 4)]

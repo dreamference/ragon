@@ -30,10 +30,13 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.accounts.accounts_cutover import AccountsCutover
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_home import HOMES, AccountsHome
 from dreamference.accounts.accounts_store import KEY_STORE_UNAVAILABLE, AccountsStore
 from dreamference.accounts.accounts_thread_move import DATABASES, INDEX_FILES
+from dreamference.accounts.groups import GROUPS_FILE, LIMIT_LABELS, AccountsGroups
+from dreamference.accounts.groups_held_error import GroupsHeldError
 from dreamference.config.file_lock import FileLock
 
 KEEP_SECONDS: Final[int] = 30 * 24 * 3600
@@ -50,7 +53,15 @@ WIPE_IO_SCOPE: Final[ContextVar[Callable[[], AbstractContextManager[None]] | Non
 
 TEXT: Final[dict[str, str]] = {
     "lifecycle.removed": "{name} is disabled. Their keys and devices are revoked. Their data is kept until {date}.",
-    "lifecycle.restored": "{name} is back as it was. Their old keys and sessions stay revoked.",
+    "lifecycle.restored": "{name} is restored. Their previous keys and sessions stay revoked.",
+    "lifecycle.restored_settings": "They are {group}, {limits}.",
+    "lifecycle.restored_group": "in the group {group}",
+    "lifecycle.restored_no_group": "in no group",
+    "lifecycle.restored_limits": "with limits of their own ({limits})",
+    "lifecycle.restored_no_limits": "with no limits of their own",
+    "lifecycle.restored_unknown": (
+        "Their group and limits are unknown now: {cause} They were not changed."
+    ),
     "lifecycle.purged": "Removed the account {name}.",
     "lifecycle.export_sent": "The export link was sent to {name} in {kind}. You do not see it.",
     "lifecycle.export_no_chat": "{name} has no chat bound, so the link cannot reach them.",
@@ -79,6 +90,7 @@ TEXT: Final[dict[str, str]] = {
         "(including backups/move-threads-*). Copies outside the managed homes remain. "
         "Use the migration manifest to identify this account's copies in shared backups."
     ),
+    "lifecycle.erasure_settings": "Account {uid} is disabled. Its erasure is pending. {blocked}",
     "lifecycle.erasure_pending": (
         "Account {uid} is disabled. Phone-data erasure is pending. The service will retry hourly. "
         "For a private home, ask a root operator to stop ragon-web-acct-{short}.service, "
@@ -241,8 +253,14 @@ class AccountLifecycle:
         return scope + " " + self.text("lifecycle.scope_copies", uid=uid)
 
     @staticmethod
-    def pending_message(uid: str) -> str:
-        """Describe the hourly retry and the operator step for an inaccessible private home."""
+    def pending_message(uid: str, groups: AccountsGroups | None = None) -> str:
+        """Describe the hourly retry and the operator step for what the erasure waits for.
+
+        That is the groups file when it is damaged or still names the account, else the private
+        home.
+        """
+        if groups is not None and (blocked := groups.blocked(uid)):
+            return AccountLifecycle.text("lifecycle.erasure_settings", uid=uid, blocked=blocked)
         return AccountLifecycle.text(
             "lifecycle.erasure_pending",
             uid=uid,
@@ -298,7 +316,7 @@ class AccountLifecycle:
             if taken:
                 raise AccountsError(self.text("lifecycle.name_taken", name=row["username"]))
             uid = row["user_id"]
-            self.store.db.execute("UPDATE users SET removed = NULL WHERE user_id = ?", (uid,))
+            self.store.db.execute("UPDATE people SET removed = NULL WHERE user_id = ?", (uid,))
             for kind, identity, created, *since in json.loads(row["bindings"]):
                 if since and since[0] and self.store.suspension_over(since[0], self.clock()):
                     continue
@@ -311,8 +329,37 @@ class AccountLifecycle:
         self._audit("restore", row["username"], admin)
         return {
             "name": row["username"],
-            "message": self.text("lifecycle.restored", name=row["username"]),
+            "message": self.text("lifecycle.restored", name=row["username"])
+            + " "
+            + self._restored_settings(uid),
         }
+
+    @property
+    def groups(self) -> AccountsGroups:
+        """The groups file beside this store."""
+        return AccountsGroups(self.store.path.with_name(GROUPS_FILE))
+
+    def _restored_settings(self, uid: str) -> str:
+        """What the restored account has now. The restore stands, whatever the file says."""
+        try:
+            data = self.groups.read()
+        except AccountsError as error:
+            return self.text("lifecycle.restored_unknown", cause=f"{GROUPS_FILE}: {error}")
+        group = self.groups.membership(data).get(uid)
+        own = [
+            f"{value} {label}"
+            for key, label in LIMIT_LABELS.items()
+            if (value := self.groups.own_limits(data, uid)[key]) is not None
+        ]
+        return self.text(
+            "lifecycle.restored_settings",
+            group=self.text("lifecycle.restored_group", group=group)
+            if group
+            else self.text("lifecycle.restored_no_group"),
+            limits=self.text("lifecycle.restored_limits", limits=", ".join(own))
+            if own
+            else self.text("lifecycle.restored_no_limits"),
+        )
 
     def start_export(self, name: str, admin: str, base_url: str = "") -> dict[str, Any]:
         """Sends a one-time export link to the person's own bound chat; the admin never gets it.
@@ -448,8 +495,16 @@ class AccountLifecycle:
         db = self.store.db
         if not self._erasable(user_id):
             return False
+        # A name that another account has, live or kept, can be the one in an old file's entry.
+        others = db.execute(
+            "SELECT 1 FROM users WHERE username_lower = ? AND user_id <> ?",
+            (username.lower(), user_id),
+        ).fetchone()
         with outside():
             self.wipe(user_id, username)
+            AccountsCutover.drop_pair(self.store.path)
+            # Before the rows: while this fails they stay, and the erasure is tried again.
+            self.groups.erase(user_id, None if others else username)
         with db:
             db.execute("BEGIN IMMEDIATE")
             if not self._erasable(user_id):
@@ -464,7 +519,7 @@ class AccountLifecycle:
                 "lifecycle_exports",
                 "lifecycle_notices",
                 "lifecycle_removed",
-                "users",
+                "people",
             ):
                 db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
             db.execute("DELETE FROM device_codes WHERE approved_user_id = ?", (user_id,))
@@ -478,12 +533,22 @@ class AccountLifecycle:
         ).fetchone()
         return kept is not None
 
+    @staticmethod
+    def _cause(error: Exception) -> str:
+        """An erasure's failure for the audit line; the groups file's names the file and why."""
+        return str(error) if isinstance(error, GroupsHeldError) else type(error).__name__
+
     def _finish_erasure(self, uid: str, username: str) -> None:
         try:
             erased = self._erase(uid, username)
         except (OSError, ValueError, AccountsError) as error:
-            self.store.audit("purge", username, "erasure", type(error).__name__)
-            raise AccountsError(self.pending_message(uid) + " " + self._scope(uid)) from error
+            self.store.audit("purge", username, "erasure", self._cause(error))
+            message = (
+                self.text("lifecycle.erasure_settings", uid=uid, blocked=error)
+                if isinstance(error, GroupsHeldError)
+                else self.pending_message(uid)
+            )
+            raise AccountsError(message + " " + self._scope(uid)) from error
         if (
             not erased
             and self.store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
@@ -540,7 +605,7 @@ class AccountLifecycle:
                 if not self._erase(row["user_id"], row["username"]):
                     continue
             except (OSError, ValueError, AccountsError) as error:
-                self.store.audit("purge", row["username"], "keep-over", type(error).__name__)
+                self.store.audit("purge", row["username"], "keep-over", self._cause(error))
                 continue
             # Older removals have no caller to receive the account id and manual cleanup scope.
             self.store.audit(

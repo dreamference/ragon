@@ -6,6 +6,8 @@ import pytest
 
 from dreamference.accounts.groups import AccountsGroups
 
+MEMBER = "a" * 32
+
 
 def test_old_token_limits_do_nothing_until_confirmed(tmp_path):
     from dreamference.accounts.usage_budgets import BudgetFile
@@ -13,11 +15,12 @@ def test_old_token_limits_do_nothing_until_confirmed(tmp_path):
     legacy = tmp_path / "groups.json"
     old = AccountsGroups(legacy)
     old.set_fleet_default(4, 800)
-    old.set_group("group1", ["member1"], 2, 0)
-    old.set_user_limits("member1", 1, 200)
+    old.set_group("group1", [MEMBER, "b" * 32], 2, 0)
+    old.set_user_limits(MEMBER, 1, 200)
+    old.set_user_limits("b" * 32, 1, 300)  # removed: no part of the snapshot
     gate = tmp_path / "gate"
     store = BudgetFile(gate)
-    document = store.prepare(legacy)
+    document = store.prepare(legacy, {MEMBER: "member1"})
     assert document["version"] == 2
     assert document["settings"]["weights"] == {"new": 1, "cached": 0.1, "written": 5}
     assert document["users"] == {}
@@ -31,7 +34,7 @@ def test_old_token_limits_do_nothing_until_confirmed(tmp_path):
         "groups": {"group1": 0},
         "users": {"member1": 200},
     }
-    assert old.effective_limits("member1")["sessions"] == 1
+    assert old.effective_limits(MEMBER)["sessions"] == 1
     store.confirm("groups", "group1")
     store.confirm("users", "member1")
     store.confirm("default")

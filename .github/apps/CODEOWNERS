@@ -66,6 +66,7 @@
 /specs/DREAMFERENCE_PRIMARY_WATCHDOG.md @dreamference/docs
 /specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md @dreamference/docs
 /tests/admin_placement_driver.js @dreamference/quality
+/tests/test_account_settings_identity.py @dreamference/quality
 /tests/test_standalone_crate_staging.py @dreamference/quality
 /tests/test_remote_old_relay_service.py @dreamference/quality
 /tests/test_absent_tools.py @dreamference/quality
@@ -377,6 +378,7 @@
 /tests/test_release_build_telegram_gate.py       @dreamference/quality
 /scripts/messenger_release_gate.py               @dreamference/quality
 /tests/messenger_people.py                       @dreamference/quality
+/tests/accounts_rows.py                          @dreamference/quality
 /tests/messenger_discord.py                      @dreamference/quality
 /tests/messenger_signal_phone.py                 @dreamference/quality
 /tests/test_messenger_approvals.py               @dreamference/quality
@@ -1345,6 +1347,7 @@
 /tests/test_accounts_enterprise_upgrade.py        @dreamference/nodes @dreamference/security
 /tests/test_admin_enterprise.py                   @dreamference/nodes @dreamference/security
 /tests/data/accounts-0.9.10-schema.sql           @dreamference/nodes @dreamference/security
+/tests/data/accounts-0.9.12-schema.sql           @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_home.py            @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_recheck.py        @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_suspended.py      @dreamference/nodes @dreamference/security
@@ -2116,6 +2119,10 @@
 /.github/build-inputs.toml                  @dreamference/release
 /scripts/build_fingerprint.py               @dreamference/release
 /runs/7274-f6.sh                            @dreamference/release
+/tests/test_build_store.py                   @dreamference/release
+/tests/test_build_store_more.py              @dreamference/release
+/scripts/build_store.py                     @dreamference/release
+/runs/7274-f10.sh                           @dreamference/release
 /scripts/coverage_gate.py                   @dreamference/quality
 /scripts/coverage_full.py                   @dreamference/quality
 /tests/test_coverage_gate.py                @dreamference/quality
@@ -4132,6 +4139,7 @@
 /runs/6506.sh @dreamference/agent
 /runs/6506.ps1 @dreamference/agent
 /runs/7232.sh @dreamference/nodes
+/runs/6298.sh @dreamference/nodes
 /runs/7240.sh @dreamference/quality
 /runs/7231.sh @dreamference/code-index
 /runs/7225.sh @dreamference/code-index
@@ -4286,3 +4294,9 @@
 /runs/7274-wave-a1.sh @dreamference/release
 /tests/test_run_1723_count.py @dreamference/quality
 /runs/7320.sh @dreamference/quality
+
+/tests/test_outside_wall.py @dreamference/quality
+/tests/test_outside_wall_more.py @dreamference/quality
+/tests/outside_wall_lab.py @dreamference/quality
+/scripts/outside_wall.py @dreamference/quality
+/runs/7275-f28.sh @dreamference/quality

@@ -13,7 +13,7 @@ import re
 import secrets
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
@@ -323,10 +323,10 @@ class AccountsInvites:
             "web",
             "ok",
         )
-        self._join_group(row, username)
+        self._join_group(row, user)
         return user
 
-    def _join_group(self, row: Any, username: str) -> None:  # noqa: ANN401
+    def _join_group(self, row: Any, user: Mapping[str, Any]) -> None:  # noqa: ANN401
         """Puts a new account into its invite's group; the audit line tells the admin when not.
 
         The groups file is beside the store, in the folder this process owns. An account already
@@ -337,13 +337,13 @@ class AccountsInvites:
             return
         groups = AccountsGroups(self.store.path.with_name(GROUPS_FILE))
         try:
-            added = groups.add_member(str(group), username)
+            added = groups.add_member(str(group), user["user_id"])
         except (AccountsError, OSError):
             added = False
         if not added:
             self.store.audit(
                 f"invite-group-not-applied:group={group}:id={row['invite_id']}:by={row['issued_by']}",
-                username,
+                user["username"],
                 "web",
                 "failed",
             )

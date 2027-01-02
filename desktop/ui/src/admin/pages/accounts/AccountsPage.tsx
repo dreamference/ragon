@@ -28,6 +28,7 @@ import {
   loadAccounts,
   readFeedbackPage,
   removedUserRequest,
+  replacedNames,
   removeUserRequest,
   resetRequest,
   roleRequest,
@@ -35,6 +36,7 @@ import {
   stopTargetRequest,
   limitsDraft,
   savedLimits,
+  setAsideRequest,
   fieldsOfSave,
   openFieldsOf,
   typeLimit,
@@ -42,6 +44,7 @@ import {
   unsavedLimit,
   unsavedLimitEdits,
   userLimitsRequest,
+  withoutTicks,
   type AccountEntry,
   type AccountsSnapshot,
   type GroupEdits,
@@ -417,8 +420,19 @@ export function AccountsPage({
     setGroupEdits(prev => unsavedGroupEdits(prev, list.groups.find(g => g.name === group), openFieldsOf(open, "node.group.set", group)));
   }
 
+  /** The list shown now, for a read that ends later. */
+  const shown = useRef<AccountsSnapshot | undefined>(undefined);
   /** Shows a list read after the answers in `lost` were lost: it says what those saves did. */
   function showRead(next: AccountsSnapshot, lost: readonly OpenField[]) {
+    // What was typed for an account goes when its name belongs to another one now.
+    const replaced = replacedNames(shown.current, next);
+    shown.current = next;
+    if (replaced.length) {
+      openFields.current = openFields.current.filter(entry => entry.action !== "node.user.limits" || !replaced.includes(String(entry.target)));
+      setGroupEdits(prev => withoutTicks(prev, replaced));
+      setLimitEdits(prev => (replaced.includes(prev.username) ? { username: "" } : prev));
+      setSelectedUser(prev => (prev && replaced.includes(prev) ? null : prev));
+    }
     setSnapshot(next);
     if (!lost.length) return;
     openFields.current = openFields.current.filter(entry => !lost.includes(entry));
@@ -607,12 +621,13 @@ export function AccountsPage({
         setProblem(text.unreadable);
         return;
       }
+      edits = withoutTicks(edits, replacedNames(list, next));
       showRead(next, lost);
       list = next;
       edits = unsavedGroupEdits(edits, next.groups.find(g => g.name === name));
     }
     try {
-      const req = groupSetRequest(node.id, name, list.groups.find(g => g.name === name), edits, list.users.map(u => u.username),
+      const req = groupSetRequest(node.id, name, list.groups.find(g => g.name === name), edits, list.users,
         openFieldsOf(openFields.current, "node.group.set", name));
       dispatch(find("node.group.set"), req, undefined, undefined, undefined, list);
     } catch {
@@ -761,7 +776,7 @@ export function AccountsPage({
             try {
               const resend = openFieldsOf(openFields.current, "node.user.limits", selectedAccount.username)
                 .filter(field => limitEdits[field as keyof typeof limits] !== undefined);
-              const req = userLimitsRequest(node.id, selectedAccount.username, usernames, selectedAccount.limits, limits.sessions, limits.tokensPerDay, resend);
+              const req = userLimitsRequest(node.id, selectedAccount.username, usernames, selectedAccount.limits, limits.sessions, limits.tokensPerDay, resend, selectedAccount.userId);
               dispatch(find("node.user.limits"), req);
             } catch {
               setProblem(text.failed);
@@ -961,6 +976,35 @@ export function AccountsPage({
           </tr>)}
         </tbody>
       </table>}
+      {snapshot.setAside.length > 0 && <div data-admin-control="accounts.set-aside">
+        <h3>{text.setAsideHeading}</h3>
+        <p>{text.setAsideNote}</p>
+        <table className="admin-groups-table">
+          <thead><tr>
+            <th scope="col">{text.colName}</th>
+            <th scope="col">{text.colGroup}</th>
+            <th scope="col">{text.colLimits}</th>
+            <th scope="col">{text.colActions}</th>
+          </tr></thead>
+          <tbody>
+            {snapshot.setAside.map(entry => <tr key={entry.name}>
+              <th scope="row">{entry.name}</th>
+              <td>{entry.group ?? text.noGroupCell}</td>
+              <td>{text.groupLimitsSummary(String(entry.sessions ?? text.unlimited), String(entry.tokensPerDay ?? text.unlimited))}</td>
+              <td>{!entry.userId ? text.setAsideNobody : find("node.user.limits") && <>
+                <button type="button" disabled={busy} data-admin-control={`accounts.set-aside-give.${entry.name}`}
+                  onClick={() => dispatch(find("node.user.limits"), setAsideRequest(node.id, entry, "give"), { risk: "risky" })}>
+                  {text.setAsideGive(entry.name)}
+                </button>
+                <button type="button" className="danger-button" disabled={busy} data-admin-control={`accounts.set-aside-drop.${entry.name}`}
+                  onClick={() => dispatch(find("node.user.limits"), setAsideRequest(node.id, entry, "drop"), { risk: "risky" })}>
+                  {text.setAsideDrop(entry.name)}
+                </button>
+              </>}</td>
+            </tr>)}
+          </tbody>
+        </table>
+      </div>}
       {find("node.group.set") && <form onSubmit={event => {
         event.preventDefault();
         void saveGroup();

@@ -26,6 +26,7 @@ from types import SimpleNamespace
 import pytest
 from cryptography import x509
 
+from dreamference.chat import searxng_sidecar
 from dreamference.node import node_certificate
 from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
 from dreamference.node.cluster_certificate_timer import TIMER_UNIT, ClusterCertificateTimer
@@ -121,6 +122,12 @@ def primary(authority, tmp_path, monkeypatch):
     NodeIdentity.ensure()
     NodeSettings.set_self_primary()
     monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate-state")
+
+    def inspect(command, **_kwargs):
+        assert command[:3] == ["docker", "inspect", searxng_sidecar.SEARXNG_CONTAINER_NAME]
+        return subprocess.CompletedProcess(command, 1, "", "No such container")
+
+    monkeypatch.setattr(searxng_sidecar, "subprocess", SimpleNamespace(run=inspect))
     calls = []
 
     def systemctl(*arguments):
@@ -600,15 +607,19 @@ def test_the_authoritys_key_is_roots_alone_and_never_leaves_the_helper(authority
 
 
 def test_a_request_decides_nothing_but_the_key(authority, tmp_path):
-    key = tmp_path / "key"
+    key, config = tmp_path / "key", tmp_path / "request.cnf"
     # The request asks for the primary's name, purpose and address.
-    wanted = {"extendedKeyUsage": "clientAuth", "subjectAltName": "DNS:ragon.local"}
-    added = [word for name, value in wanted.items() for word in ("-addext", f"{name}={value}")]
-    command = ["openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"]
-    subject = ["-nodes", "-keyout", str(key), "-subj", "/O=ragon-primary/CN=ragon-primary"]
-    asked = subprocess.run(
-        [*command, *subject, *added], capture_output=True, text=True, check=True
-    ).stdout
+    config.write_text(
+        "[req]\ndistinguished_name = name\nreq_extensions = wanted\n[name]\n[wanted]\n"
+        "extendedKeyUsage = clientAuth\nsubjectAltName = DNS:ragon.local\n",
+        encoding="utf-8",
+    )
+    curve = "openssl ecparam -name prime256v1 -param_enc named_curve -genkey -noout"
+    subprocess.run([*curve.split(), "-out", str(key)], check=True, capture_output=True)
+    command = ["openssl", "req", "-new", "-sha256", "-key", str(key), "-config", str(config)]
+    subject = ["-subj", "/O=ragon-primary/CN=ragon-primary"]
+    asked = subprocess.run([*command, *subject], capture_output=True, text=True, check=True).stdout
+    assert len(x509.load_pem_x509_csr(asked.encode("ascii")).extensions) == 2
     signed = authority.run("sign-node", NODE, request=asked)
     assert signed.returncode == 0, signed.stderr
     trust = authority.run("trust").stdout

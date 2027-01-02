@@ -423,7 +423,7 @@ How the node knows: `GET /ragon/v1/setup` (public) answers `{"setup": <no accoun
 
 | Table | Columns |
 |---|---|
-| `users` | user id (random, stable), username, lower-cased username (unique), argon2id hash, role, service flag, must-change-password flag, created, removed |
+| `people`, read through the view `users` (from 0.9.13: the view calls a function that only 0.9.13 and later register, so an older program, running or started later, reads and changes no account; `accounts_cutover.py`) | user id (random, stable), username, lower-cased username (unique), argon2id hash, role, service flag, must-change-password flag, created, removed |
 | `tokens` | SHA-256 of the refresh token, user id, client id, machine name, created, last use, revoked |
 | `keys` | SHA-256 of the key, user id, key name (unique per user), created, last use, revoked |
 | `device_codes` | SHA-256 of the device code, user code, client id, expires, approved user id, consumed |
@@ -656,7 +656,7 @@ No function renames an account today; the only rename is that of a directory rec
 | # | Store that holds the name | file:line | What the step does |
 |---|---|---|---|
 | 1 | `users.username`, `username_lower`; `pairing_requests.admin_name`; `browser_password_attempts`, `browser_password_failures`; `lock_notes`, `unlocks`; `lifecycle_removed.username`; `invites.issued_by`; `enterprise_deny.username` | `accounts_store.py:82`, `:197`, `:749`; `accounts_unlocks.py:15`; `lifecycle.py:94`; `invites.py:57`; `accounts_enterprise_links.py:54` | one transaction in the accounts database, with the row of HA-20. Rows that hold only the name go to the live person; `lifecycle_removed` goes by user id |
-| 2 | groups and limits of `groups.json`; the file of budgets | `groups.py:103`, `:169`; `usage_budgets.py:52` | replace the name, write the file whole |
+| 2 | the file of budgets; `setAside` of `groups.json` | `usage_budgets.py:52`; `groups.py` | replace the name, write the file whole. Groups and limits go by the account ID and stay as they are; only what an older release kept by name has a name |
 | 3 | names barred from internet sign-in | `dreamference/remote/remote_public_web_store.py:324` | replace, so that a barred person stays barred |
 | 4 | feedback, open Admin jobs, Admin keys | `accounts_feedback_store.py:61`; `dreamference/admin/jobs.py:859`; `ragon-rs/web/src/admin/keys.rs:230` | replace |
 | 5 | the account a home belongs to: `served-account.json` | `accounts_home.py:131`, `ragon-rs/web/src/server.rs:593` | not done by the accounts service: the home can belong to another system user. The `ragon web` of that home does it itself. When a checked credential has the user id of the served account and another name, it writes the file whole: `username` keeps the old name, and a new field `name` holds the new one. What is shown comes from `name` |
@@ -685,7 +685,7 @@ No function renames an account today; the only rename is that of a directory rec
 | Account page: users table | `ragon-rs/web/static/account.js:326` | none | `ragon-rs/web/tests/selftest_hidden.rs::the_account_page_does_not_name_it` |
 | Admin, Accounts: people, count, removed people | `dreamference/admin/accounts.py:401`, `:602`; `desktop/ui/src/admin/pages/accounts/AccountsPage.tsx:265` | none | `test_admin_lists_do_not_name_it` |
 | Admin pickers for user, device, session, key; Admin Ask | `dreamference/admin/accounts.py:203`, `:218`; `accounts_store.py:943`; `ragon-rs/web/src/admin/mod.rs:259`, `:2009` | none | `test_no_picker_offers_it` |
-| Groups: members and checkboxes; change of a group in Admin, and its direct call | `groups.py:64`, `:90`, `:161`; `dreamference/admin/accounts.py:901`; `AccountsPage.tsx:841` | each name is checked against `users`; new: `groups.py` itself refuses the reserved name, because it stores names and not user ids | `test_no_group_can_take_it` (Admin, the direct call, a restored `groups.json`) |
+| Groups: members and checkboxes; change of a group in Admin, and its direct call | `groups.py:64`, `:90`, `:161`; `dreamference/admin/accounts.py:901`; `AccountsPage.tsx:841` | each name is checked against `users`; `groups.py` stores user ids, and a direct call refuses an id that is no live account | `test_no_group_can_take_it` (Admin, the direct call, a restored `groups.json`) |
 | Unlock of a sign-in lock by name | `dreamference/admin/enterprise_settings.py:276` | none | `test_no_admin_command_reaches_the_account` |
 | Sign-in page and its choice of accounts | `ragon-rs/src/auth/screen.rs:201`, `desktop/ui/src/account.ts:208` | none: names are typed or come from accounts used on this device | `ragon-rs/web/tests/selftest_hidden.rs::the_sign_in_page_does_not_offer_it` |
 | Shared projects | `ragon-rs/web/src/project_folders.rs:116` | a run makes no project; its folder is `self-test/<run id>` | `ragon-rs/web/tests/selftest_hidden.rs::no_shared_project_names_it` |

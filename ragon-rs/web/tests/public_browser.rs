@@ -441,7 +441,7 @@ async fn an_invite_made_on_the_internet_page_opens_in_a_browser_that_is_signed_o
 /// `ann` made an admin in the run's own store, and a token of the real service for them.
 fn admin_token(dir: &Path, users: &Value, accounts_port: u16) -> String {
     let script = "import sqlite3, sys, json, urllib.parse, urllib.request; \
-        db = sqlite3.connect(sys.argv[1]); db.execute(\"UPDATE users SET role = 'admin' WHERE username = 'ann'\"); db.commit(); \
+        db = sqlite3.connect(sys.argv[1]); db.execute(\"UPDATE people SET role = 'admin' WHERE username = 'ann'\"); db.commit(); \
         data = urllib.parse.urlencode({'grant_type': 'password', 'username': 'ann', 'password': sys.argv[2], 'client_id': 'ragon-web'}).encode(); \
         print(json.load(urllib.request.urlopen('http://127.0.0.1:' + sys.argv[3] + '/oauth/token', data, timeout=20))['access_token'])";
     let out = Command::new(python())

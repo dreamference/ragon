@@ -2293,7 +2293,7 @@ class ModelGateService:
         account = gate_control.RelayAccount(subject, user) if subject else None
         if await self.attach_controller(reader, writer, headers, (config, context[0], account)):
             return
-        decision = await self.decide_placement(config, user, headers)
+        decision = await self.decide_placement(config, user, headers, subject)
         if decision.kind == gate_placement.REFUSE:
             self.log(f"session refused (placement {decision.code}) user={user}")
             await self.respond_placement_refusal(writer, decision)
@@ -2775,7 +2775,9 @@ class ModelGateService:
             node
             for node in (config.node_id, *config.peers)
             if node == home
-            or self.placement.node_allows_user(config, node, user, self.placement.groups_of(user))
+            or self.placement.node_allows_user(
+                config, node, user, self.placement.groups_of(subject)
+            )
         )
         tickets = self.routed_tickets(config, user, (first, allowed))
         dialer = module.Dialer(
@@ -2813,7 +2815,7 @@ class ModelGateService:
         client = module.WsLink(reader, writer, server_side=True)
         counted = False
         # The user authenticated just now: input their gone connections left can go out.
-        self.start_couriers(module, config, user, dialer.heard)
+        self.start_couriers(module, config, (user, subject), dialer.heard)
         try:
             writer.write(accepted)
             await writer.drain()
@@ -2825,7 +2827,7 @@ class ModelGateService:
             await router.run()
             self.log(f"session closed user={user} from {peer_address}")
             if router.left_input:
-                self.start_couriers(module, config, user, dialer.heard)
+                self.start_couriers(module, config, (user, subject), dialer.heard)
         finally:
             if counted:
                 self.count_session(decision.target, -1)
@@ -2843,18 +2845,22 @@ class ModelGateService:
         self,
         module: Any,  # noqa: ANN401
         config: "Config",
-        user: str,
+        account: tuple[str, str | None],
         heard: Callable[[Any, Any], tuple[Any, Any]],
     ) -> None:
         """Delivers, per gone connection and node, the input a user left for a paused node.
 
         Only for a user who authenticated in this process (an attach starts it), on that user's
-        own tickets; input left before a gate restart waits for its user's next attach.
+        own tickets; input left before a gate restart waits for its user's next attach. `account` is
+        the user's name and ID.
         """
+        user, subject = account
         allowed = frozenset(
             node
             for node in (config.node_id, *config.peers)
-            if self.placement.node_allows_user(config, node, user, self.placement.groups_of(user))
+            if self.placement.node_allows_user(
+                config, node, user, self.placement.groups_of(subject)
+            )
         )
         for pair in self.pause_registry.orphans(user):
             conn, node_id = pair
@@ -2913,6 +2919,7 @@ class ModelGateService:
         config: "Config | None",
         user: str,
         headers: list[tuple[bytes, bytes]],
+        subject: str | None = None,
     ) -> "Decision":
         """Where an admitted attach goes: to the primary, here or forwarded (FrontDoor R48).
 
@@ -2927,7 +2934,7 @@ class ModelGateService:
         if config is None:
             return local
         if config.role == gate_placement.PRIMARY:
-            return self.placement.place(config, user, None)
+            return self.placement.place(config, user, None, subject)
         bearer = self.auth.credential(headers)
         if bearer is None:
             return gate_placement.Decision(
@@ -3135,11 +3142,12 @@ class ModelGateService:
             status, reason, document, extra = refused
             await self.respond(writer, status, reason, document, extra)
             return True
-        user = await self.account_of(writer, headers)
-        if user is None or config is None:
+        account = await self.account_of(writer, headers)
+        if account is None or config is None:
             return True
         if method == METHOD_GET:
-            await self.respond(writer, 200, "OK", await self.placement.view_document(config, user))
+            view = await self.placement.view_document(config, *account)
+            await self.respond(writer, 200, "OK", view)
             return True
         body = await self.read_node_body(reader, headers)
         sent: Any
@@ -3154,7 +3162,7 @@ class ModelGateService:
         status, answer = self.placement.answer_choice(config, sent[gate_placement.CHOICE_KEY])
         accepted = status == gate_placement.HTTP_OK
         if not accepted:
-            self.log(f"session on a node refused user={user}")
+            self.log(f"session on a node refused user={account[0]}")
         await self.respond(writer, status, "OK" if accepted else "Conflict", answer)
         return True
 
@@ -3189,8 +3197,8 @@ class ModelGateService:
 
     async def account_of(
         self, writer: asyncio.StreamWriter, headers: list[tuple[bytes, bytes]]
-    ) -> str | None:
-        """The account of a request's bearer; None after answering 401 here."""
+    ) -> tuple[str, str | None] | None:
+        """The name and ID of a request's account; None after answering 401 here."""
         bearer = self.auth.credential(headers)
         outcome = (
             self.auth.refusal(UNAUTHORIZED, gate_auth.SIGN_IN_BODY)
@@ -3206,7 +3214,7 @@ class ModelGateService:
                 [("WWW-Authenticate", gate_auth.BEARER_REALM)],
             )
             return None
-        return str(outcome["user"])
+        return str(outcome["user"]), outcome.get("sub")
 
     async def answer_place(
         self,
@@ -3253,7 +3261,7 @@ class ModelGateService:
         admitted = gate_control.RelayAccount(subject, user) if subject else None
         decision = await self.place_relays(config, headers, caller, admitted)
         if decision is None:
-            decision = self.placement.place(config, user, caller)
+            decision = self.placement.place(config, user, caller, subject)
         if decision.kind == gate_placement.REFUSE:
             await self.respond_placement_refusal(writer, decision)
             return
@@ -3324,7 +3332,7 @@ class ModelGateService:
             return await self.auth.check_credential(bearer, headers)
         outcome = await self.auth.check_credential(bearer, headers, placement_group=True)
         if outcome["verdict"] == gate_auth.SERVE:
-            self.placement.note_group(str(outcome["user"]), outcome.get("placement_group"))
+            self.placement.note_group(outcome.get("sub"), outcome.get("placement_group"))
         return outcome
 
     async def admit_session(
@@ -3969,7 +3977,7 @@ class ModelGateService:
         if method == POST and status == HTTP_OK_FLOOR and isinstance(identifier, str):
             with contextlib.suppress(OSError, ValueError):  # without it only the count is lost
                 self.cloud.bind_account(user, identifier, outcome.get("sub"))
-            self.start_cloud_job(user, identifier)
+            self.start_cloud_job(user, identifier, outcome.get("sub"))
         await self.respond(
             writer,
             status,
@@ -3986,15 +3994,18 @@ class ModelGateService:
             return gate_cloud.node_refused(config.primary.node_id)
         return None if self.cloud.can_run() else gate_cloud.LINUX_ONLY_BODY
 
-    def start_cloud_job(self, user: str, identifier: str) -> None:
+    def start_cloud_job(self, user: str, identifier: str, subject: str | None) -> None:
         """Start the new task on this machine, off the request (the answer does not wait)."""
 
         async def launch(node: str, job: dict[str, Any]) -> bool:
-            return await self.cloud_launch(node, job, user)
+            return await self.cloud_launch(node, job, user, subject)
+
+        async def place(owner: str) -> str | None:
+            return await self.cloud_place(owner, subject)
 
         async def run() -> None:
             try:
-                await self.cloud.dispatch(user, identifier, self.cloud_place, launch)
+                await self.cloud.dispatch(user, identifier, place, launch)
             except (OSError, ValueError) as error:
                 self.log(f"cloud dispatch of {identifier} failed: {type(error).__name__}")
 
@@ -4041,7 +4052,7 @@ class ModelGateService:
                 self.log(f"cloud reports: {type(error).__name__}")
             await asyncio.sleep(CLOUD_REPORTS_EVERY_S)
 
-    async def cloud_place(self, user: str) -> str | None:
+    async def cloud_place(self, user: str, subject: str | None = None) -> str | None:
         """The primary itself: nodes only compute the model.
 
         None on a node, in maintenance and for a user the node rules keep from every node.
@@ -4049,14 +4060,16 @@ class ModelGateService:
         if not self.cloud.enabled() or self.placement.check_maintenance() is not None:
             return None
         config = self.placement.config()
-        if config is not None and self.placement.barred(config, user) is not None:
+        if config is not None and self.placement.barred(config, user, subject) is not None:
             return None
         return self.cloud_home()
 
-    async def cloud_launch(self, node: str, job: dict[str, Any], user: str) -> bool:
+    async def cloud_launch(
+        self, node: str, job: dict[str, Any], user: str, subject: str | None = None
+    ) -> bool:
         """Hand a job to this machine's own runner; True only when it was kept."""
         # Asked again at the start: the role, the rules or the maintenance state may have changed.
-        return node == await self.cloud_place(user) and self.cloud.spool(job)
+        return node == await self.cloud_place(user, subject) and self.cloud.spool(job)
 
     @staticmethod
     async def drain_refused_body(reader: asyncio.StreamReader, limit: int) -> None:

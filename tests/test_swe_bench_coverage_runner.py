@@ -78,3 +78,59 @@ def test_until_time_is_the_next_such_time_never_one_already_past():
 def test_until_preserves_an_absolute_deadline_past_the_next_clock_time():
     deadline = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(hours=26)
     assert SweBenchRunner.until_time(deadline.isoformat()) == deadline
+
+
+def test_a_unit_goes_on_starting_until_a_last_start_that_is_a_day_ahead(bench, monkeypatch):
+    """A dated `--until` covers midnight, a last time today and one tomorrow."""
+    zone = datetime(2026, 12, 30, 18, 4).astimezone().tzinfo
+    moment = [datetime(2026, 12, 30, 18, 4, tzinfo=zone)]
+    monkeypatch.setattr(
+        "dreamference.swe_bench.swe_bench_runner.datetime",
+        SimpleNamespace(now=lambda: moment[0], fromisoformat=datetime.fromisoformat),
+    )
+
+    today_end = datetime(2026, 12, 30, 20, 0, tzinfo=zone)
+    midnight = datetime(2026, 12, 31, 0, 0, tzinfo=zone)
+    tomorrow_end = datetime(2026, 12, 31, 20, 0, tzinfo=zone)
+    assert SweBenchRunner.until_time("20:00") == today_end
+    assert SweBenchRunner.until_time("2026-12-30 20:00") == today_end
+    assert SweBenchRunner.until_time("00:00") == midnight
+    assert SweBenchRunner.until_time("2026-12-31 00:00") == midnight
+    assert SweBenchRunner.until_time("2026-12-31 20:00") == tomorrow_end
+    with pytest.raises(ValueError):
+        SweBenchRunner.until_time("2026-12-31")
+
+    steps = iter([])
+    real_start = SweBenchRunner._start_instance
+
+    def stepped_start(*args, **kwargs):
+        thread, instance = real_start(*args, **kwargs)
+        thread.join()
+        moment[0] = next(steps, moment[0])
+        return thread, instance
+
+    monkeypatch.setattr(SweBenchRunner, "_start_instance", stepped_start)
+    tasks = ["acme__widget-1", "acme__widget-2", "beta__gadget-7"]
+
+    # Tomorrow (`2026-12-31 20:00`): passes today's 20:00 and midnight and runs all three tasks.
+    steps = iter([today_end, midnight, tomorrow_end])
+    assert run(bench, name="r-tomorrow", instances=tasks, until="2026-12-31 20:00") == 0
+    assert sorted(SweBenchRunStore("r-tomorrow").finished()) == tasks
+
+    # Tomorrow cutoff reached before the third task: stops starting once tomorrow's 20:00 arrives.
+    moment[0] = datetime(2026, 12, 30, 18, 4, tzinfo=zone)
+    steps = iter([today_end, tomorrow_end])
+    assert run(bench, name="r-tomorrow-cut", instances=tasks, until="2026-12-31 20:00") == 0
+    assert sorted(SweBenchRunStore("r-tomorrow-cut").finished()) == tasks[:2]
+
+    # Midnight (`2026-12-31 00:00`): passes today's 20:00 and stops at midnight.
+    moment[0] = datetime(2026, 12, 30, 18, 4, tzinfo=zone)
+    steps = iter([today_end, midnight])
+    assert run(bench, name="r-midnight", instances=tasks, until="2026-12-31 00:00") == 0
+    assert sorted(SweBenchRunStore("r-midnight").finished()) == tasks[:2]
+
+    # Today (`2026-12-30 20:00`): stops starting once today's 20:00 arrives.
+    moment[0] = datetime(2026, 12, 30, 18, 4, tzinfo=zone)
+    steps = iter([today_end])
+    assert run(bench, name="r-today", instances=tasks, until="2026-12-30 20:00") == 0
+    assert SweBenchRunStore("r-today").finished() == tasks[:1]

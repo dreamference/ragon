@@ -14,7 +14,6 @@ import itertools
 import json
 import os
 import shutil
-import sqlite3
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -34,6 +33,7 @@ from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_primary_only import NodePrimaryOnly
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
+from tests.accounts_rows import add_row, make_store, open_store
 from tests.test_accounts_enterprise import Node, assert_company_sign_in
 
 
@@ -147,10 +147,7 @@ class FakeGroup:
         if node == OLD:
             NodeAdminRuntime.choose_primary(None)
             MovePrimary.ticket_public(paths["ticketKey"], paths["ticketPublic"])
-            with contextlib.closing(sqlite3.connect(paths["accounts"])) as db:
-                db.execute("create table users (name text, role text)")
-                db.execute("insert into users values ('admin', 'admin')")
-                db.commit()
+            make_store(paths["accounts"], "admin", role="admin")
         else:
             NodeAdminRuntime.choose_primary(OLD)
             MovePrimary.write(
@@ -301,8 +298,8 @@ def group(tmp_path: Path, signing_keys: dict, monkeypatch: pytest.MonkeyPatch) -
 def read_users(home: Path) -> list[tuple[str, str]]:
     """The users of a node's accounts database."""
     path = home / ".local/share/dreamference/accounts/accounts.db"
-    with contextlib.closing(sqlite3.connect(path)) as db:
-        return db.execute("select name, role from users").fetchall()
+    with contextlib.closing(open_store(path)) as db:
+        return db.execute("select username, role from users").fetchall()
 
 
 def test_the_move_hands_everything_to_the_new_primary_and_every_secondary_follows(group):
@@ -672,7 +669,7 @@ def test_node_steps_refuse_what_they_do_not_take(tmp_path, monkeypatch):
 
 def users_in(path: Path) -> list[str]:
     """The user names of an accounts database, read through a new connection."""
-    with contextlib.closing(sqlite3.connect(path)) as db:
+    with contextlib.closing(open_store(path)) as db:
         return [row[0] for row in db.execute("select username from users order by username")]
 
 
@@ -717,18 +714,15 @@ def test_the_target_takes_and_gives_back_the_accounts_through_sqlite(group):
     accounts are taken, and its own users again after the roll back.
     """
     path = group.homes[NEW] / ".local/share/dreamference/accounts/accounts.db"
-    with contextlib.closing(sqlite3.connect(path)) as db:
-        db.execute("create table users (name text, role text)")
-        db.execute("insert into users values ('stale', 'user')")
-        db.commit()
+    make_store(path, "stale")
     mode = path.stat().st_mode & 0o777
-    reader = sqlite3.connect(path)
+    reader = open_store(path)
     seen: list[list[str]] = []
     real = group.execute
 
     def failing(signer: str, node: str, action: str, inputs: dict) -> dict:
         if action == mp.TAKE:
-            seen.append([row[0] for row in reader.execute("select name from users")])
+            seen.append([row[0] for row in reader.execute("select username from users")])
         if action == mp.SEAL:
             raise ConnectionError(node)
         return real(signer, node, action, inputs)
@@ -738,8 +732,8 @@ def test_the_target_takes_and_gives_back_the_accounts_through_sqlite(group):
         answer = group.move()
         assert not answer["ok"], answer
         assert seen == [["admin"]]
-        assert [row[0] for row in reader.execute("select name from users")] == ["stale"]
-        reader.execute("insert into users values ('later', 'user')")
+        assert [row[0] for row in reader.execute("select username from users")] == ["stale"]
+        add_row(reader, "later")
         reader.commit()
     finally:
         reader.close()

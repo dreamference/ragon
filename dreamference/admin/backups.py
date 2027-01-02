@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from dreamference import toml_reader
+from dreamference.accounts.accounts_cutover import AccountsCutover
 from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_BYTES, SECRET_KEY_FILE
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.admin.backup_error import BackupError
@@ -2086,6 +2087,7 @@ class AdminBackups:
                 if not verdict or verdict[0] != SQLITE_OK:
                     raise BackupError(MESSAGES["backup.not_a_backup"])
                 with self._run_lock():
+                    AccountsCutover.take_over(staged, self.accounts_path)
                     self._install_accounts(staged, enterprise_key)
             except sqlite3.Error as error:
                 raise BackupError(MESSAGES["backup.not_a_backup"]) from error

@@ -9,7 +9,6 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
 
 import pytest
 
@@ -115,13 +114,15 @@ def test_reset_is_refused_for_a_person_with_a_bound_chat(stack):
     assert sign_in(stack, "bob", OTHER)[0] == 200
 
 
-def test_remove_keeps_the_account_thirty_days_and_drops_it_from_groups(stack):
+def test_remove_keeps_the_account_and_its_group_thirty_days(stack):
     groups = AccountsGroups(stack["path"] / GROUPS_FILE)
-    groups.set_group("crew", ["bob"])
+    bob = stack["store"].user_by_name("bob")["user_id"]
+    groups.set_group("crew", [bob])
     status, answer = act(stack, "remove", "bob", token(stack))
     assert status == 200, answer
     assert sign_in(stack, "bob", OTHER)[0] != 200
-    assert groups.group_of("bob") is None
+    # By account ID: a restore finds it again, and a later bob has another ID.
+    assert groups.group_of(bob) == "crew"
     kept = stack["store"].db.execute("SELECT username FROM lifecycle_removed").fetchall()
     assert [row[0] for row in kept] == ["bob"]
 
@@ -219,46 +220,13 @@ def test_a_missing_name_is_refused(stack, body):
 
 
 @pytest.mark.parametrize("damage", ["{", "[" * 10_000 + "]" * 10_000], ids=["syntax", "nesting"])
-def test_remove_succeeds_and_says_so_with_damaged_groups(stack, damage):
+def test_remove_needs_no_groups_file(stack, damage):
     groups = stack["path"] / GROUPS_FILE
     groups.write_text(damage, encoding="utf-8")
     status, answer = act(stack, "remove", "bob", token(stack))
     assert status == 200, answer
-    assert "groups.json" in answer["message"]
-    assert "later account called bob" in answer["message"]
     assert not alive(stack, "bob")
     assert groups.read_text(encoding="utf-8") == damage
-
-
-@pytest.mark.parametrize("failure", ["lookup", "replacement"])
-def test_remove_succeeds_and_says_so_when_groups_cleanup_fails(stack, monkeypatch, failure):
-    groups = stack["path"] / GROUPS_FILE
-    AccountsGroups(groups).set_group("research", ["bob"])
-    before = groups.read_bytes()
-    real_stat = Path.stat
-
-    def refused(self, **options):
-        if self == groups:
-            raise PermissionError(13, "Permission denied", str(self))
-        return real_stat(self, **options)
-
-    real_replace = Path.replace
-
-    def missing_temp(self, target):
-        if target == groups:
-            raise FileNotFoundError(2, "No such file or directory", str(self))
-        return real_replace(self, target)
-
-    if failure == "lookup":
-        monkeypatch.setattr(Path, "stat", refused)
-    else:
-        monkeypatch.setattr(Path, "replace", missing_temp)
-    status, answer = act(stack, "remove", "bob", token(stack))
-    assert status == 200, answer
-    assert "groups.json" in answer["message"]
-    assert "later account called bob" in answer["message"]
-    assert not alive(stack, "bob")
-    assert groups.read_bytes() == before
 
 
 def test_an_admin_called_me_is_an_account_like_any_other(stack):

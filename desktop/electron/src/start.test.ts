@@ -153,7 +153,7 @@ describe.skipIf(windows)("a start on Windows", () => {
   // ragon-tracker#4174: a person may have command extensions switched off, and then `%cd:~,%` is no empty part.
   it("switches cmd.exe's command extensions on itself, so a script is given its percent signs", async () => {
     const shell = shellStandIn(dir, "tool", "");
-    const args = ["100%", "%OS%", "a %PATH% b", "%cd:~,%"];
+    const args = ["C:\\my work\\", "C:\\my work\\\\", "100%", "%OS%", "a %PATH% b", "%cd:~,%"];
     // Quoted where the holder is told, and quoted by the app before it starts the script.
     await launch(shell.script, args, dir);
     const run = command(shell.script, args);
@@ -378,7 +378,7 @@ describe.runIf(windows)("a start on Windows itself", () => {
     const before = /EnableExtensions\s+(REG_\w+)\s+(\S+)/.exec(spawnSync(reg, ["query", ...setting], { encoding: "utf8" }).stdout);
     const set = (type: string, value: string) => execFileSync(reg, ["add", ...setting, "/t", type, "/d", value, "/f"]);
     const script = nodeScript(dir, "ragon", "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n");
-    const args = ["100%", "%", "%OS%", "a %PATH% b", "%cd:~,%"];
+    const args = ["C:\\my work\\", "C:\\my work\\\\", "100%", "%", "%OS%", "a %PATH% b", "%cd:~,%"];
     set("REG_DWORD", "0");
     try {
       // The setting is in force: a shell started without the switch leaves the text as it stands.

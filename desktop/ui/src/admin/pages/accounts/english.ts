@@ -145,6 +145,18 @@ export const accountsText = localized({
     msg("{sessions} sessions · {tokens} tokens / day", { sessions, tokens }),
   groupName: "Group name",
   groupMembers: "Group members",
+  accountId: "Account ID",
+  memberIds: "Account IDs of the members",
+  setAsideHeading: "Settings without an owner",
+  setAsideNote:
+    "An older release kept these by name only, so they count for nobody now. Give them to the account if it belongs to the same person.",
+  setAsideNobody: "No account has this name now.",
+  setAsideGive: (name: string) => msg("Give to {name}", { name }),
+  setAsideDrop: (name: string) => msg("Drop the settings of {name}", { name }),
+  setAsideGiveEffect: (name: string, node: string) =>
+    msg("{name} gets the group and limits that the older release kept under this name on {node}.", { name, node }),
+  setAsideDropEffect: (name: string, node: string) =>
+    msg("The group and limits that the older release kept under the name {name} on {node} are deleted.", { name, node }),
   groupExpectedMembers: "Previously read group members",
   groupSessions: "Group max sessions (optional)",
   groupTokens: "Group max tokens per day (optional)",

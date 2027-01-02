@@ -289,22 +289,23 @@ class Cluster:
 
         return answer
 
+    def primary_users(self, method, path, headers):
+        """The primary's accounts service, as the gate beside it asks it about a bearer."""
+        user = USERS.get(headers.get("authorization", "").removeprefix("Bearer "))
+        if user is None:
+            return 401, {}, {}
+        return 200, {}, {"preferred_username": user, "sub": f"id-{user}"}
+
     async def start(self):
         secondary_accounts = AccountsSecondary(
             "https://primary.invalid:8000", transport=self.accounts
         )
 
-        def primary_users(method, path, headers):
-            user = USERS.get(headers.get("authorization", "").removeprefix("Bearer "))
-            if user is None:
-                return 401, {}, {}
-            return 200, {}, {"preferred_username": user, "sub": f"id-{user}"}
-
         def secondary_users(method, path, headers):
             code, extra, document = secondary_accounts.handle(method, path, headers, b"")
             return code, extra, document
 
-        for name, handle in (("P", primary_users), ("S", secondary_users)):
+        for name, handle in (("P", self.primary_users), ("S", secondary_users)):
             folder = ModelGateTls.ensure(self.tmp / f"tls-{name}", ["localhost"])
             gate_dir = self.tmp / f"gate-{name}"
             gate_dir.mkdir()

@@ -5,7 +5,6 @@ import io
 import json
 import os
 import shutil
-import sqlite3
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -17,6 +16,7 @@ from dreamference.admin import catalogue
 from dreamference.admin.backup_error import BackupError
 from dreamference.admin.backups import MAX_BYTES, SERVICE_UNIT, TIMER_UNIT, AdminBackups
 from dreamference.admin.runner import AdminRunner
+from tests.accounts_rows import add_row, make_store, open_store
 
 PASS = "correct horse battery"
 NOW = datetime(2026, 12, 4, 10, 0, tzinfo=UTC)
@@ -34,11 +34,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     db = home / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
     db.parent.mkdir(parents=True)
-    conn = sqlite3.connect(db)
-    conn.execute("create table users (name text, hash text)")
-    conn.execute("insert into users values ('alice-the-admin', 'pbkdf2$hash-xyz')")
-    conn.commit()
-    conn.close()
+    make_store(db, "alice-the-admin", "pbkdf2$hash-xyz")
     mounted = {str((roots / "nas").resolve())}
     sources = {str((roots / "nas").resolve()): "cifs://nas.lan/backups:/"}
     systemctl_calls: list[list[str]] = []
@@ -128,11 +124,13 @@ def test_restore_keeps_accounts_inode_so_an_open_connection_sees_restored_rows(w
     (name,) = backups.backups()
 
     # Simulate the persistent connection AccountsStore holds open while restore runs.
-    live = sqlite3.connect(db, check_same_thread=False)
+    live = open_store(db)
     try:
         inode_before = db.stat().st_ino
-        live.execute("insert into users values ('revoked-admin', 'pbkdf2$old')")
-        live.execute("update users set hash = 'pbkdf2$changed' where name = 'alice-the-admin'")
+        add_row(live, "revoked-admin", "pbkdf2$old")
+        live.execute(
+            "update people set password_hash = 'pbkdf2$changed' where username = 'alice-the-admin'"
+        )
         live.commit()
         assert len(live.execute("select * from users").fetchall()) == 2
 
@@ -143,7 +141,7 @@ def test_restore_keeps_accounts_inode_so_an_open_connection_sees_restored_rows(w
         assert db.stat().st_ino == inode_before
         if os.name != "nt":
             assert oct(db.stat().st_mode & 0o777) == "0o600"
-        rows = live.execute("select name, hash from users").fetchall()
+        rows = live.execute("select username, password_hash from users").fetchall()
         assert rows == [("alice-the-admin", "pbkdf2$hash-xyz")]
     finally:
         live.close()
@@ -157,8 +155,8 @@ def test_restore_also_works_when_accounts_db_is_missing(world):
     (name,) = backups.backups()
     result = backups.restore(name, None)
     assert result["fields"]["restored"] == ["accounts", "settings"]
-    with contextlib.closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("select name from users").fetchone() == ("alice-the-admin",)
+    with contextlib.closing(open_store(db)) as conn:
+        assert conn.execute("select username from users").fetchone() == ("alice-the-admin",)
 
 
 def test_restore_on_a_new_node_needs_passphrase_keeps_derived_key_and_allows_next_backup(
@@ -340,10 +338,7 @@ def _make_shared_node(
     )
     db = home / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
     db.parent.mkdir(parents=True)
-    with contextlib.closing(sqlite3.connect(db)) as conn:
-        conn.execute("create table users (name text, hash text)")
-        conn.execute("insert into users values (?, ?)", (user, f"hash-{label}"))
-        conn.commit()
+    make_store(db, user, f"hash-{label}")
     return AdminBackups(
         home,
         is_mount=lambda p: str(p.resolve()) in mounted,
@@ -403,12 +398,12 @@ def test_shared_destination_same_second_and_colliding_publication_keep_every_bac
     verifier.set_destination("nas-shared", "verifier third passphrase")
     assert verifier.restore(first_file, pass_a)["fields"]["file"] == first_file
     assert "node-alpha-setting" in verifier.settings_path.read_text(encoding="utf-8")
-    with contextlib.closing(sqlite3.connect(verifier.accounts_path)) as conn:
-        assert conn.execute("select name from users").fetchall() == [("admin-alpha",)]
+    with contextlib.closing(open_store(verifier.accounts_path)) as conn:
+        assert conn.execute("select username from users").fetchall() == [("admin-alpha",)]
     assert verifier.restore(second_file, pass_b)["fields"]["file"] == second_file
     assert "node-bravo-setting" in verifier.settings_path.read_text(encoding="utf-8")
-    with contextlib.closing(sqlite3.connect(verifier.accounts_path)) as conn:
-        assert conn.execute("select name from users").fetchall() == [("admin-bravo",)]
+    with contextlib.closing(open_store(verifier.accounts_path)) as conn:
+        assert conn.execute("select username from users").fetchall() == [("admin-bravo",)]
     assert verifier.restore(legacy_name, pass_a)["fields"]["file"] == legacy_name
     assert 'legacy = "ok"' in verifier.settings_path.read_text(encoding="utf-8")
 
@@ -683,8 +678,8 @@ def test_picker_keeps_prior_passphrase_and_large_backups_and_authenticates_befor
     older_file = initial_entries[1]["file"]
 
     # Mutate live DB after the backups, then rotate the destination's passphrase.
-    with contextlib.closing(sqlite3.connect(db)) as conn:
-        conn.execute("insert into users values ('later-admin', 'pbkdf2$later')")
+    with contextlib.closing(open_store(db)) as conn:
+        add_row(conn, "later-admin", "pbkdf2$later")
         conn.commit()
     new_pass = "rotated horse passphrase"
     backups.set_destination("nas", new_pass)
@@ -704,14 +699,14 @@ def test_picker_keeps_prior_passphrase_and_large_backups_and_authenticates_befor
         backups.restore(older_file, None)
     with pytest.raises(BackupError, match="wrong"):
         backups.restore(older_file, new_pass)
-    with contextlib.closing(sqlite3.connect(db)) as conn:
+    with contextlib.closing(open_store(db)) as conn:
         assert len(conn.execute("select * from users").fetchall()) == 2
 
     # Restoring with the backup's original passphrase authenticates and applies it.
     restored = backups.restore(older_file, PASS)
     assert restored["fields"]["file"] == older_file
-    with contextlib.closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("select name from users").fetchall() == [("alice-the-admin",)]
+    with contextlib.closing(open_store(db)) as conn:
+        assert conn.execute("select username from users").fetchall() == [("alice-the-admin",)]
 
     # A backup larger than MAX_LIST_VERIFY_BYTES (and > 16 KiB header scan) but <= MAX_BYTES
     # stays selectable as unverified (needsPassphrase=False under held key) and authenticates on restore.
@@ -892,7 +887,7 @@ def _build_paired_backup_fleet(
     store = AccountsStore(AdminBackups(primary_home).accounts_path, audit_sink=lambda _: None)
     with contextlib.closing(store.db) as db, db:
         db.executemany(
-            "INSERT INTO users (user_id, username, username_lower, password_hash, role, created) "
+            "INSERT INTO people (user_id, username, username_lower, password_hash, role, created) "
             "VALUES (?, ?, ?, '', 'admin', 0)",
             [("admin-u1", "alice", "alice"), ("admin-u2", "bob", "bob")],
         )
@@ -1123,10 +1118,10 @@ def test_runner_refuses_unknown_and_inactive_accounts_and_allows_accounts_off_ow
     )["ok"]
     request = {"action": "backup.now", "inputs": {"nodes": [primary_id, member_id]}}
     read_request = {"action": "backup.destinations", "inputs": {"node": member_id}}
-    with contextlib.closing(sqlite3.connect(AdminBackups(primary_home).accounts_path)) as db, db:
-        db.execute("UPDATE users SET removed = 1 WHERE user_id = ?", (other_actor["id"],))
+    with contextlib.closing(open_store(AdminBackups(primary_home).accounts_path)) as db, db:
+        db.execute("UPDATE people SET removed = 1 WHERE user_id = ?", (other_actor["id"],))
         db.executemany(
-            "INSERT INTO users (user_id, username, username_lower, password_hash, role, service, created) "
+            "INSERT INTO people (user_id, username, username_lower, password_hash, role, service, created) "
             "VALUES (?, ?, ?, '', ?, ?, 0)",
             [
                 (demoted_actor["id"], demoted_actor["username"], "charlie", "admin", 0),
@@ -1146,7 +1141,7 @@ def test_runner_refuses_unknown_and_inactive_accounts_and_allows_accounts_off_ow
                 ),
             ],
         )
-        db.execute("UPDATE users SET role = 'user' WHERE user_id = ?", (demoted_actor["id"],))
+        db.execute("UPDATE people SET role = 'user' WHERE user_id = ?", (demoted_actor["id"],))
     for caller in (
         {"id": "missing"},
         {"id": other_actor["id"]},

@@ -66,3 +66,19 @@ def test_old_bridge_admin_recovery_points_to_node_installer() -> None:
     assert "`ragon signal status`" in signal and "Note to Self" in signal
     telegram = next(line for line in after_preview.splitlines() if line.startswith("- Telegram:"))
     assert "`ragon chat status`" in telegram and "question to your paired Telegram bot" in telegram
+
+
+def test_updating_page_says_that_old_settings_wait_for_an_admin() -> None:
+    """Groups and own limits of 0.9.12 count for nobody until an admin gives them back (#6298)."""
+    page = (REPO / "docs" / "get-started" / "updating.md").read_text(encoding="utf-8")
+    texts = (REPO / "desktop/ui/src/admin/pages/accounts/english.ts").read_text(encoding="utf-8")
+    title = "## After a primary's update from 0.9.12: groups and limits"
+
+    assert page.count(title) == 1
+    part = " ".join(page.split(title)[1].split("\n## ")[0].split())
+    assert "nobody is in a group and nobody has limits of their own" in part
+    assert "can have a higher limit than before, or none" in part
+    assert "sign-in and the accounts do not answer until every program" in part
+    for label in ("Settings without an owner", "Give to ", "Drop the settings of "):
+        assert f'"{label}' in texts
+        assert f"**{label.strip()}" in part

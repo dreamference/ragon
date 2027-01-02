@@ -22,7 +22,8 @@ def with_accounts(folder, port):
     """The gate's file as it runs on its own, with the accounts service at another port."""
     return (
         f"import functools, sys; sys.path.insert(0, {str(folder)!r}); "
-        "import model_gate_service as gate; gate.ModelGateService = "
+        "import model_gate_service as gate; gate.gate_auth.LOOKUP_TIMEOUT_S = 30.0; "
+        "gate.UPSTREAM_CONNECT_TIMEOUT_S = 30.0; gate.ModelGateService = "
         f"functools.partial(gate.ModelGateService, accounts=('127.0.0.1', {port})); "
         "sys.exit(gate.main(sys.argv[1:]))"
     )

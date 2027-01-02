@@ -5620,6 +5620,13 @@
      "help": "",
      "helpKey": "node.user.limits.name"
     },
+    "userId": {
+     "kind": "text:32",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "node.user.limits.userId"
+    },
     "sessions": {
      "kind": "int:0..64",
      "optional": true,
@@ -5633,6 +5640,13 @@
      "pageOnly": false,
      "help": "",
      "helpKey": "node.user.limits.tokensPerDay"
+    },
+    "setAside": {
+     "kind": "one:give|drop",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "node.user.limits.setAside"
     }
    },
    "scope": "primary",
@@ -5722,6 +5736,13 @@
      "pageOnly": false,
      "help": "",
      "helpKey": "node.group.set.members"
+    },
+    "memberIds": {
+     "kind": "list:text:32",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "node.group.set.memberIds"
     },
     "expectedMembers": {
      "kind": "text:17501",

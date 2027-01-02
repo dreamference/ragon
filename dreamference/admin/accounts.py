@@ -13,7 +13,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
-from contextlib import closing, suppress
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -31,7 +31,8 @@ from dreamference.accounts.accounts_store import (
     AccountsStore,
 )
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
-from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
+from dreamference.accounts.groups import GROUPS_FILE, LIMIT_LABELS, MEMBERS, AccountsGroups
+from dreamference.accounts.groups import TEXT as GROUPS_TEXT
 from dreamference.accounts.invites import KIND_INVITE, AccountsInvites, Sender
 from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.config.config_path_resolver import ConfigPathResolver
@@ -76,6 +77,11 @@ ACT_DEMOTE: Final[str] = "node.user.demote"
 ERASURE_PENDING: Final[str] = "erasurePending"
 SESSIONS_FIELD: Final[str] = "sessions"
 TOKENS_FIELD: Final[str] = "tokensPerDay"
+# The account that the page's picker showed: a name alone can belong to someone else by now.
+USER_ID_FIELD: Final[str] = "userId"
+MEMBER_IDS_FIELD: Final[str] = "memberIds"
+SET_ASIDE_FIELD: Final[str] = "setAside"
+GIVE: Final[str] = "give"
 OWNER_ACTOR_ID: Final[str] = "owner"
 KEY_STATUS_ACTIVE: Final[str] = "active"
 KEY_STATUS_REVOKED: Final[str] = "revoked"
@@ -103,6 +109,13 @@ TEXT: Final[dict[str, str]] = {
     "key_created_no_address": "API key {name} created for {user}. Do not use it yet: "
     "{problem}. `ragon-admin node door` shows when the name is ready.",
     "limits_saved": "Limits updated for {name}.{undo}",
+    "aside": (
+        "An older release kept these groups and limits by username. Nobody has them now: nothing"
+        " proves whose they were. Give or drop each one at the limits of the account."
+    ),
+    "aside_given": " {name} has now what the older release kept under that name.",
+    "aside_left": " Still set aside, because the account has its own or the group is gone: {rest}.",
+    "aside_dropped": " What the older release kept under the name {name} is dropped.",
     "group_saved": "Group {group} saved.",
     "group_removed": "Group {group} removed.",
     "role_set": "{name} is now {role}. To undo, run {undo_action} for {name}.",
@@ -309,7 +322,7 @@ class AdminAccounts:
             "node.user.stop": lambda: self._user_stop(store, admin, inputs),
             "node.user.key": lambda: self._user_key(store, admin, inputs),
             "node.user.limits": lambda: self._user_limits(store, admin, inputs),
-            "node.group.list": self._group_list,
+            "node.group.list": lambda: self._group_list(store),
             "node.group.set": lambda: self._group_set(store, admin, inputs),
             "node.group.remove": lambda: self._group_remove(store, admin, str(inputs["group"])),
             "node.user.promote": lambda: self._user_role(
@@ -386,22 +399,22 @@ class AdminAccounts:
             raise AccountsError(TEXT["bad_user"])
         return user
 
-    def _read_groups_raw(self) -> tuple[dict[str, dict[str, Any]], dict[str, str], dict[str, Any]]:
-        if not self.groups_path.exists():
-            return {}, {}, {"sessions": None, "tokensPerDay": None}
-        groups = AccountsGroups(self.groups_path)
-        raw = groups._load()
-        return groups.list_groups(), groups.user_groups(), dict(raw["fleet"])
+    @classmethod
+    def _picked_person(cls, store: AccountsStore, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """The live account of the picker's name, and of its ID when the page sent that too."""
+        user = cls._active_person(store, str(inputs["name"]))
+        if inputs.get(USER_ID_FIELD) not in (None, user["user_id"]):
+            raise AccountsError(GROUPS_TEXT["person_changed"])
+        return user
 
     def _group_names(self) -> list[str]:
-        if not self.groups_path.exists():
-            return []
         groups = AccountsGroups(self.groups_path)
         return sorted(name for name in groups.list_groups() if self._valid_pick(name))
 
     def _user_list(self, store: AccountsStore, include_sessions: bool) -> dict[str, Any]:
-        groups_map, membership, fleet_limits = self._read_groups_raw()
-        groups_obj = AccountsGroups(self.groups_path) if self.groups_path.exists() else None
+        # One reading, before the accounts: an account made after it has an ID that is not in it.
+        policy = AccountsGroups(self.groups_path).read()
+        membership = AccountsGroups.membership(policy)
         raw_users = store.list_users(sessions=False)
         locked_for_user = (
             store.shared_password_lock
@@ -412,26 +425,15 @@ class AdminAccounts:
         for row in raw_users:
             username = row["username"]
             uid = row["user_id"]
-            group_name = membership.get(username)
-            own_limits = (
-                groups_obj._load()["users"].get(username, {"sessions": None, "tokensPerDay": None})
-                if groups_obj is not None
-                else {"sessions": None, "tokensPerDay": None}
-            )
-            effective = (
-                groups_obj.effective_limits(username)
-                if groups_obj is not None
-                else {"sessions": None, "tokensPerDay": None}
-            )
             entry: dict[str, Any] = {
                 "username": username,
                 "role": row["role"],
                 "service": bool(row["service"]),
                 "created": row["created"],
                 "lastUse": row["last_use"],
-                "group": group_name,
-                "limits": own_limits,
-                "effectiveLimits": effective,
+                "group": membership.get(uid),
+                "limits": AccountsGroups.own_limits(policy, uid),
+                "effectiveLimits": AccountsGroups.effective(policy, uid),
             }
             if not row["service"]:
                 entry["userId"] = str(uid)
@@ -473,8 +475,8 @@ class AdminAccounts:
             "keys": keys_out,
             "regularKeys": regular_keys_out,
             "keysUnavailable": keys_unavailable,
-            "fleetLimits": fleet_limits,
-            "groupCount": len(groups_map),
+            "fleetLimits": policy["fleet"],
+            "groupCount": len(policy["groups"]),
         }
         if keys_unavailable:
             fields["keysError"] = KEY_STORE_UNAVAILABLE
@@ -570,9 +572,7 @@ class AdminAccounts:
         if self._verified_actor() is None:
             return None, True
         try:
-            with closing(
-                sqlite3.connect(f"{self.store_path.resolve().as_uri()}?mode=ro", uri=True)
-            ) as db:
+            with AccountsStore.reading(self.store_path) as db:
                 db.row_factory = sqlite3.Row
                 return self._regular_keys_rows(db), False
         except (OSError, sqlite3.Error, AccountsError):
@@ -603,6 +603,7 @@ class AdminAccounts:
     def _read_removed(self, db: sqlite3.Connection) -> list[dict[str, Any]]:
         if not self._table_exists(db, "lifecycle_removed"):
             return []
+        groups = AccountsGroups(self.groups_path)
         now = time.time()
         rows = db.execute(
             "SELECT user_id, username, removed, purge_after, bindings FROM lifecycle_removed"
@@ -636,7 +637,7 @@ class AdminAccounts:
                     "keptUntil": row["purge_after"],
                     "hasChat": bound,
                     **(
-                        {ERASURE_PENDING: AccountLifecycle.pending_message(uid)}
+                        {ERASURE_PENDING: AccountLifecycle.pending_message(uid, groups)}
                         if row["purge_after"] <= now
                         else {}
                     ),
@@ -768,25 +769,14 @@ class AdminAccounts:
     def _user_remove(self, store: AccountsStore, admin: str, name: str) -> dict[str, Any]:
         user = self._active_person(store, name)
         out = AccountLifecycle(store).remove(user["username"], admin)
-        kept = AccountsGroups(self.groups_path).forget_removed(out["name"])
         return {
-            "summary": out["message"] + kept,
+            "summary": out["message"],
             "fields": {"name": out["name"], "keptUntil": out["keptUntil"]},
         }
 
     def _user_purge(self, store: AccountsStore, admin: str, name: str) -> dict[str, Any]:
         out = AccountLifecycle(store).purge_after_step_up(name, admin)
-        username = out["name"]
-        kept = ""
-        if not store.db.execute(
-            "SELECT 1 FROM users WHERE username_lower = ? AND removed IS NULL",
-            (username.lower(),),
-        ).fetchone():
-            kept = AccountsGroups(self.groups_path).forget_removed(username)
-        return {
-            "summary": out["message"] + kept,
-            "fields": {"name": username},
-        }
+        return {"summary": out["message"], "fields": {"name": out["name"]}}
 
     def _user_stop(
         self, store: AccountsStore, admin: str, inputs: Mapping[str, Any]
@@ -846,11 +836,15 @@ class AdminAccounts:
     def _user_limits(
         self, store: AccountsStore, admin: str, inputs: Mapping[str, Any]
     ) -> dict[str, Any]:
-        user = self._active_person(store, str(inputs["name"]))
+        user = self._picked_person(store, inputs)
+        groups = AccountsGroups(self.groups_path)
+        uid = user["user_id"]
+        settled = ""
+        if inputs.get(SET_ASIDE_FIELD):
+            settled = self._settle(store, admin, user, str(inputs[SET_ASIDE_FIELD]))
         # A limit that is not sent stays as it is; None clears it.
         sent = {field: inputs[field] for field in (SESSIONS_FIELD, TOKENS_FIELD) if field in inputs}
-        groups = AccountsGroups(self.groups_path)
-        changes = groups.edit_user_limits(user["username"], sent)
+        changes = groups.edit_user_limits(uid, sent, live=store.live_people)
         new = changes["new"]
         store.audit(
             f"limits:sessions={new['sessions']}:tokens={new['tokensPerDay']}:by={admin}",
@@ -866,29 +860,65 @@ class AdminAccounts:
                 f" To undo, set sessions={old['sessions']} and tokensPerDay={old['tokensPerDay']}."
             )
         return {
-            "summary": TEXT["limits_saved"].format(name=user["username"], undo=undo),
+            "summary": TEXT["limits_saved"].format(name=user["username"], undo=undo) + settled,
             "fields": {
                 "name": user["username"],
                 "old": old,
                 "new": new,
-                "effective": groups.effective_limits(user["username"]),
+                "effective": groups.effective_limits(uid),
             },
         }
 
-    def _group_list(self) -> dict[str, Any]:
-        groups_map, _membership, fleet_limits = self._read_groups_raw()
-        items = [
-            {
-                "name": name,
-                "members": list(entry["members"]),
-                "sessions": entry["sessions"],
-                "tokensPerDay": entry["tokensPerDay"],
-            }
-            for name, entry in sorted(groups_map.items())
+    def _settle(self, store: AccountsStore, admin: str, user: dict[str, Any], choice: str) -> str:
+        """Gives the account what an old groups file has under its name, or drops that."""
+        name = user["username"]
+        left = AccountsGroups(self.groups_path).settle(
+            name, user["user_id"], give=choice == GIVE, live=store.live_people
+        )
+        store.audit(f"set-aside-{choice}:by={admin}", name, "admin", "ok")
+        if choice != GIVE:
+            return TEXT["aside_dropped"].format(name=name)
+        given = TEXT["aside_given"].format(name=name)
+        return given + (TEXT["aside_left"].format(rest=self._aside_text(left)) if left else "")
+
+    @staticmethod
+    def _aside_text(entry: Mapping[str, Any]) -> str:
+        """An entry of an old groups file in words: its group and its limits."""
+        parts = [f"group {entry['group']}"] if entry["group"] else []
+        parts.extend(
+            f"{entry[key]} {label}" for key, label in LIMIT_LABELS.items() if entry[key] is not None
+        )
+        return ", ".join(parts) or "nothing"
+
+    def _group_list(self, store: AccountsStore) -> dict[str, Any]:
+        policy = AccountsGroups(self.groups_path).read()
+        people = store.live_people()
+        items = []
+        for name, entry in sorted(policy["groups"].items()):
+            live = sorted((people[uid], uid) for uid in entry["members"] if uid in people)
+            items.append(
+                {
+                    "name": name,
+                    "members": [username for username, _uid in live],
+                    "memberIds": [uid for _username, uid in live],
+                    # Removed accounts that are still in it: a restored one is a member again.
+                    "removedMembers": len(entry["members"]) - len(live),
+                    "sessions": entry["sessions"],
+                    "tokensPerDay": entry["tokensPerDay"],
+                }
+            )
+        ids = {username: uid for uid, username in people.items()}
+        aside = [
+            {"name": name, "userId": ids.get(name), **entry}
+            for name, entry in sorted(policy[SET_ASIDE_FIELD].items())
         ]
+        summary = [f"{len(items)} group(s)"]
+        if aside:
+            summary.append(TEXT["aside"])
+            summary.extend(f"{entry['name']}: {self._aside_text(entry)}" for entry in aside)
         return {
-            "summary": f"{len(items)} group(s)",
-            "fields": {"groups": items, "fleet": fleet_limits},
+            "summary": "\n".join(summary),
+            "fields": {"groups": items, "fleet": policy["fleet"], SET_ASIDE_FIELD: aside},
         }
 
     def _group_set(
@@ -897,15 +927,26 @@ class AdminAccounts:
         group_name = str(inputs["group"])
         # A field that is not sent stays as it is; an empty list or None clears it.
         changes = {
-            field: inputs[field]
-            for field in ("members", SESSIONS_FIELD, TOKENS_FIELD)
-            if field in inputs
+            field: inputs[field] for field in (SESSIONS_FIELD, TOKENS_FIELD) if field in inputs
         }
-        for member in changes.get("members", ()):
-            self._active_person(store, str(member))
+        if MEMBERS in inputs:
+            picked = [
+                str(self._active_person(store, str(member))["user_id"])
+                for member in inputs["members"]
+            ]
+            if set(inputs.get(MEMBER_IDS_FIELD, picked)) != set(picked):
+                raise AccountsError(GROUPS_TEXT["person_changed"])
+            changes["members"] = picked
+        elif MEMBER_IDS_FIELD in inputs:
+            changes["members"] = list(inputs[MEMBER_IDS_FIELD])
         saved = AccountsGroups(self.groups_path).edit_group(
-            group_name, changes, expected_members=inputs.get("expectedMembers")
+            group_name,
+            changes,
+            expected_members=inputs.get("expectedMembers"),
+            live=store.live_people,
         )
+        people = store.live_people()
+        saved["members"] = sorted(people[uid] for uid in saved["members"] if uid in people)
         store.audit(f"group-set:group={group_name}:by={admin}", admin, "admin", "ok")
         return {
             "summary": TEXT["group_saved"].format(group=group_name),

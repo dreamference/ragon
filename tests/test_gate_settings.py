@@ -225,14 +225,16 @@ def test_a_restriction_on_a_single_box_brings_no_session_limit(
     user, group = (None, "lab") if rule == "group" else ("alice", None)
     GateSettings().set_rule(NODE, True, user, group, NODE)
     service = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(home / GATE_DIR_REL))
-    service.placement.note_group("alice", "lab")
+    service.placement.note_group("id-alice", "lab")
 
     async def thirteen() -> list[str]:
         kinds = []
         for _ in range(13):
             # A first attach each time: no last node carries it past a full box.
             service.placement.last_table().clear()
-            decision = await service.decide_placement(service.placement.config(), "alice", [])
+            decision = await service.decide_placement(
+                service.placement.config(), "alice", [], "id-alice"
+            )
             kinds.append(decision.kind)
             service.count_session(decision.target, 1)
         return kinds
@@ -316,8 +318,9 @@ def test_a_group_reservation_admits_the_groups_members(
     async def attach() -> str:
         admitted = await service.admit_session(None, headers, ("127.0.0.1", b"GET / HTTP/1.1"))
         assert admitted == ("alice", {}, "u1")
-        user, _managed, _subject = admitted
-        decision = await service.decide_placement(service.placement.config(), user, headers)
+        user, _managed, subject = admitted
+        config = service.placement.config()
+        decision = await service.decide_placement(config, user, headers, subject)
         return decision.kind
 
     assert (asyncio.run(attach()) != gate_placement.REFUSE) is admitted

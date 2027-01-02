@@ -1,6 +1,7 @@
 """The desktop runner removes no cache it cannot place, and stamps no install that did not happen."""
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -77,6 +78,107 @@ def test_desktop_proof_reports_missing_xkbcomp(tmp_path):
     )
     assert completed.returncode == 75, completed.stderr
     assert completed.stdout.strip() == "TOOLS-MISSING xkbcomp"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the headless desktop helper runs on Linux")
+@pytest.mark.parametrize("stage", ["precheck", "post_unpack"])
+def test_desktop_proof_reads_full_ldd_output_under_pipefail(tmp_path: Path, stage: str) -> None:
+    """A missing shared library before a large ldd listing must still fail under pipefail."""
+    common = Path(__file__).resolve().parents[1] / "runs" / "common.bash"
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name in (
+        "awk",
+        "bash",
+        "cat",
+        "chmod",
+        "grep",
+        "mkdir",
+        "rm",
+        "sed",
+        "sh",
+        "tail",
+        "tee",
+        "true",
+    ):
+        found = shutil.which(name)
+        assert found is not None, f"missing required test tool {name}"
+        (bindir / name).symlink_to(found)
+
+    ldd = bindir / "ldd"
+    ldd.write_text(
+        "#!/bin/sh\n"
+        'exec awk \'BEGIN { print "\\tlibmissing.so.0 => not found"; '
+        'for (i = 0; i < 5000; i++) print "\\tlibc.so.6 => /lib/libc.so.6 (0x00000000)" }\'\n',
+        encoding="utf-8",
+    )
+    ldd.chmod(0o755)
+
+    if stage == "precheck":
+        for name in ("Xvfb", "xauth", "xvfb-run"):
+            tool = bindir / name
+            tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            tool.chmod(0o755)
+    else:
+        standins = {
+            "apt-cache": 'printf "  Candidate: 1.0\\n"',
+            "apt-get": (
+                'if [ "$1" = "-s" ]; then printf "Inst xvfb (1.0)\\n"; exit 0; fi\n'
+                'if [ "$1" = "download" ]; then : > ./xvfb.deb; exit 0; fi\n'
+                "exit 1"
+            ),
+            "dpkg-architecture": 'printf "x86_64-linux-gnu\\n"',
+            "dpkg-deb": (
+                'mkdir -p "$3/usr/bin"\n'
+                "for tool in xvfb-run Xvfb xauth; do\n"
+                '    printf "#!/bin/sh\\nexit 0\\n" > "$3/usr/bin/$tool"\n'
+                '    chmod +x "$3/usr/bin/$tool"\n'
+                "done"
+            ),
+        }
+        for name, body in standins.items():
+            tool = bindir / name
+            tool.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+            tool.chmod(0o755)
+
+    target = tmp_path / "Ragon"
+    target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    target.chmod(0o755)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+
+    completed = subprocess.run(
+        [
+            "bash",
+            "-eo",
+            "pipefail",
+            "-c",
+            'source "$1"; fixture=$3 prepare_linux_desktop_runtime "$2"',
+            "--",
+            str(common),
+            str(target),
+            str(fixture),
+        ],
+        env={
+            **os.environ,
+            "PATH": str(bindir),
+            "RUN_EVIDENCE": str(evidence),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    expected = (
+        "Missing desktop runtime dependencies"
+        if stage == "precheck"
+        else "Unresolved shared libraries remain"
+    )
+    assert expected in completed.stderr
+    assert "libmissing.so.0 => not found" in completed.stderr
 
 
 def test_desktop_runner_install_packages_and_codex_builder_build_web_ui_pass_ignore_scripts(

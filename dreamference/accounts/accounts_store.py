@@ -19,8 +19,8 @@ import sqlite3
 import subprocess
 import time
 import uuid
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -80,18 +80,7 @@ ACCOUNT_CHANGED: Final[str] = "The account changed. Start sign-in again."
 SessionEndReason = Literal["reset", "signed_out", "removed", "replaced"]
 
 SCHEMA: Final[str] = """
-CREATE TABLE IF NOT EXISTS users (
-    user_id TEXT PRIMARY KEY,
-    username TEXT NOT NULL,
-    username_lower TEXT NOT NULL,
-    password_hash TEXT NOT NULL,
-    role TEXT NOT NULL,
-    service INTEGER NOT NULL DEFAULT 0,
-    must_change INTEGER NOT NULL DEFAULT 0,
-    created REAL NOT NULL,
-    removed REAL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS users_name ON users(username_lower) WHERE removed IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS users_name ON people(username_lower) WHERE removed IS NULL;
 CREATE TABLE IF NOT EXISTS tokens (
     token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_id TEXT NOT NULL,
     machine TEXT NOT NULL, created REAL NOT NULL, last_use REAL, revoked REAL
@@ -143,7 +132,7 @@ CREATE TABLE IF NOT EXISTS admin_key_expiry (
     key_hash TEXT PRIMARY KEY, expires REAL NOT NULL
 );
 CREATE TRIGGER IF NOT EXISTS revoke_admin_keys_on_role_loss
-AFTER UPDATE OF role, removed ON users
+AFTER UPDATE OF role, removed ON people
 WHEN OLD.role = 'admin' AND OLD.removed IS NULL AND (NEW.role <> 'admin' OR NEW.removed IS NOT NULL)
 BEGIN
     UPDATE keys SET revoked = CAST(strftime('%s', 'now') AS REAL)
@@ -263,6 +252,7 @@ class AccountsStore:
         Raises:
             AccountsError: When this node's accounts are aside for a change of its cluster.
         """
+        from dreamference.accounts.accounts_cutover import AccountsCutover
         from dreamference.accounts.primary_writer import PrimaryWriter
 
         self.path = path or self.default_path()
@@ -282,11 +272,14 @@ class AccountsStore:
         # request at a time, so the connection is never used by two threads at once.
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        AccountsCutover.admit(self.db)
+        AccountsCutover.fence(self)  # `people` and the view `users`
         self.db.executescript(SCHEMA)
         self._migrate_devices()
         self.db.commit()
         self._migrate_pairing_audit()
         self._migrate_session_reasons()
+        AccountsCutover.finish(self)
         # Made before the first request, so an unknown name never pays for the generation.
         self._dummy = self._hasher.hash(secrets.token_urlsafe(24))
 
@@ -479,7 +472,7 @@ class AccountsStore:
     def _insert_user(self, name: str, password_hash: str, role: str, *, service: bool) -> str:
         user_id = uuid.uuid4().hex
         self.db.execute(
-            "INSERT INTO users (user_id, username, username_lower, password_hash, role, service,"
+            "INSERT INTO people (user_id, username, username_lower, password_hash, role, service,"
             " must_change, created) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
             (
                 user_id,
@@ -617,7 +610,7 @@ class AccountsStore:
         new_hash = self._hasher.hash(password)
         with self.db:
             changed = self.db.execute(
-                "UPDATE users SET password_hash = ?, must_change = 0"
+                "UPDATE people SET password_hash = ?, must_change = 0"
                 " WHERE user_id = ? AND removed IS NULL AND password_hash = ?",
                 (new_hash, row["user_id"], row["password_hash"]),
             )
@@ -647,7 +640,7 @@ class AccountsStore:
             raise AccountsError(NO_CREDENTIAL.format(name=row["username"]))
         one_time = secrets.token_urlsafe(12)
         self.db.execute(
-            "UPDATE users SET password_hash = ?, must_change = 1 WHERE user_id = ?",
+            "UPDATE people SET password_hash = ?, must_change = 1 WHERE user_id = ?",
             (self._hasher.hash(one_time), row["user_id"]),
         )
         self.db.execute(
@@ -671,7 +664,7 @@ class AccountsStore:
             raise AccountsError(f"{row['username']} is the last admin of {self.primary_name}.")
         now = time.time()
         uid = row["user_id"]
-        self.db.execute("UPDATE users SET removed = ? WHERE user_id = ?", (now, uid))
+        self.db.execute("UPDATE people SET removed = ? WHERE user_id = ?", (now, uid))
         self.db.execute(
             "UPDATE tokens SET revoked = ?, end_reason = 'removed'"
             " WHERE user_id = ? AND revoked IS NULL",
@@ -698,7 +691,7 @@ class AccountsStore:
             self.policy.require_admin_ready(row)
         if role != ROLE_ADMIN and row["role"] == ROLE_ADMIN and self._admins() <= 1:
             raise AccountsError(f"{row['username']} is the last admin of {self.primary_name}.")
-        self.db.execute("UPDATE users SET role = ? WHERE user_id = ?", (role, row["user_id"]))
+        self.db.execute("UPDATE people SET role = ? WHERE user_id = ?", (role, row["user_id"]))
         self.db.commit()
         self.audit("role", row["username"], "admin", role)
 
@@ -963,7 +956,7 @@ class AccountsStore:
     def require_new_password(self, name: str) -> None:
         """Marks the user's password as one the next sign-in must replace."""
         self.db.execute(
-            "UPDATE users SET must_change = 1 WHERE user_id = ?", (self._row(name)["user_id"],)
+            "UPDATE people SET must_change = 1 WHERE user_id = ?", (self._row(name)["user_id"],)
         )
         self.db.commit()
 
@@ -979,12 +972,40 @@ class AccountsStore:
         ).fetchone()
         return None if row is None else cls._public(row)
 
+    @staticmethod
+    @contextmanager
+    def reading(path: Path, timeout: float = 5.0) -> Iterator[sqlite3.Connection]:
+        """A read-only connection to a store of any release, which changes and migrates nothing."""
+        from dreamference.accounts.accounts_cutover import AccountsCutover
+
+        where = f"{path.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(where, uri=True, timeout=timeout)) as db:
+            AccountsCutover.admit(db)
+            yield db
+
     @classmethod
     def read_active_user(cls, path: Path, user_id: str) -> dict[str, Any] | None:
         """Look up a live account without creating, migrating or changing the store."""
-        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        with cls.reading(path) as db:
             db.row_factory = sqlite3.Row
             return cls._active_user(db, user_id)
+
+    def live_people(self) -> dict[str, str]:
+        """Every live person's account, ID to username; the nodes' service accounts are no people."""
+        return self._live_people(self.db)
+
+    @classmethod
+    def read_live_people(cls, path: Path) -> dict[str, str]:
+        """`live_people` without creating, migrating or changing the store."""
+        with cls.reading(path) as db:
+            return cls._live_people(db)
+
+    @staticmethod
+    def _live_people(db: sqlite3.Connection) -> dict[str, str]:
+        rows = db.execute(
+            "SELECT user_id, username FROM users WHERE removed IS NULL AND NOT service"
+        )
+        return {row[0]: row[1] for row in rows}
 
     def sessions(self, user_id: str) -> list[dict[str, Any]]:
         """Lists the user's live sessions: id, client, machine, creation and last use."""
@@ -1477,7 +1498,7 @@ class AccountsStore:
             ).fetchone():
                 continue
             self.db.execute(
-                "INSERT INTO users (user_id, username, username_lower, password_hash, role, service,"
+                "INSERT INTO people (user_id, username, username_lower, password_hash, role, service,"
                 " must_change, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     entry["user_id"],

@@ -24,7 +24,7 @@ def empty_password_account(store, name):
 def blank_password(store, name):
     """Gives an existing account the empty password, as an older node left it."""
     store.db.execute(
-        "UPDATE users SET password_hash = ?, must_change = 0 WHERE username_lower = ?",
+        "UPDATE people SET password_hash = ?, must_change = 0 WHERE username_lower = ?",
         (store._hasher.hash(""), name.lower()),
     )
     store.db.commit()
@@ -257,7 +257,7 @@ def test_import_skips_renamed_or_removed_stable_id_and_continues(store, tmp_path
     assert target.import_json(dump) == 1
     if change == "renamed":
         with target.db:
-            target.db.execute("UPDATE users SET username = 'Anna', username_lower = 'anna'")
+            target.db.execute("UPDATE people SET username = 'Anna', username_lower = 'anna'")
     else:
         target.create_user("root", "pw-root")
         target.set_role("root", "admin")
@@ -427,7 +427,7 @@ def test_password_replacement_preserves_a_password_written_during_validation(sto
         require(password, username)
         with closing(sqlite3.connect(store.path)) as writer, writer:
             writer.execute(
-                "UPDATE users SET password_hash = ? WHERE user_id = ?",
+                "UPDATE people SET password_hash = ? WHERE user_id = ?",
                 (concurrent_hash, account["user_id"]),
             )
 

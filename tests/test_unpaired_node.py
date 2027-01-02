@@ -8,7 +8,6 @@ import json
 import pathlib
 import shlex
 import socket
-import sqlite3
 import subprocess
 import sys
 import time
@@ -31,6 +30,7 @@ from dreamference.node.unpaired_node import UnpairedNode
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+from tests.accounts_rows import open_store
 from tests.test_node_report import (  # noqa: F401 - `started` is a fixture
     Engine,
     _free_port,
@@ -342,8 +342,8 @@ def test_a_primary_a_paired_node_and_a_box_with_accounts_do_not_become_one(capsy
     AccountsStore(store).create_user("alice", "correct horse battery")
     assert admin("node", "wait") == 1 and not NodeSettings.unpaired()
     assert "have accounts" in capsys.readouterr().out
-    with closing(sqlite3.connect(store)) as db, db:
-        db.execute("UPDATE users SET removed = 1")
+    with closing(open_store(store)) as db, db:
+        db.execute("UPDATE people SET removed = 1")
     assert admin("node", "wait") == 0 and NodeSettings.unpaired()
     assert admin("node", "wait") == 0  # once more changes nothing
 

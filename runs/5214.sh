@@ -6,7 +6,7 @@ start_run 5214 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source desktop/electron desktop/shared desktop/ui ragon-rs/web ragon-rs/vectors/advisor
 cd "$fixture/source/desktop/electron"
 install_js
-selection='bug #5214'
+selection='through a real process'
 npm test -- src/advisor.test.ts -t "$selection" --maxWorkers=1 --reporter=json --outputFile="$RUN_EVIDENCE/advisor.json"
-expect_vitest_passes "$RUN_EVIDENCE/advisor.json" 1 "$selection"
+expect_vitest_passes "$RUN_EVIDENCE/advisor.json" 3 "$selection"
 finish_run

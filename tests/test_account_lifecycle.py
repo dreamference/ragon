@@ -116,7 +116,7 @@ def test_slow_erasure_allows_an_unrelated_account_write(fx: Fixture) -> None:
             # Write through a second connection before the managed-home wipe returns.
             assert user_id == fx.uid
             with connection:
-                connection.execute("UPDATE users SET must_change = 1 WHERE username = 'root'")
+                connection.execute("UPDATE people SET must_change = 1 WHERE username = 'root'")
             fx.wiped.append(username)
 
         fx.life.wipe = wipe
@@ -548,7 +548,7 @@ def test_legacy_keep_uses_original_removal_time(fx):
     uid = fx.uid
     fx.store.remove_user("ana")
     with fx.store.db:
-        fx.store.db.execute("UPDATE users SET removed = ? WHERE user_id = ?", (fx.now, uid))
+        fx.store.db.execute("UPDATE people SET removed = ? WHERE user_id = ?", (fx.now, uid))
     fx.now += KEEP_SECONDS - 1
     assert fx.life.sweep() == [] and fx.wiped == []
     [row] = fx.life.removed()
@@ -562,7 +562,7 @@ def test_overdue_legacy_erasure_preserves_account_id_for_unmanaged_copies(fx):
     uid = fx.uid
     fx.store.remove_user("ana")
     with fx.store.db:
-        fx.store.db.execute("UPDATE users SET removed = ? WHERE user_id = ?", (fx.now, uid))
+        fx.store.db.execute("UPDATE people SET removed = ? WHERE user_id = ?", (fx.now, uid))
     fx.now += KEEP_SECONDS + DAY
     assert fx.life.sweep() == ["ana"]
     assert fx.wiped == ["ana"]

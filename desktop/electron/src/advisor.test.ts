@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { advise, advisorStatus, parseStatus, run, timeoutLine, type AdviseChat, type AdviseRunner } from "./advisor";
 import notAsked from "../../../ragon-rs/vectors/advisor/status-not-asked.json";
 
@@ -73,8 +73,24 @@ it("says why a question of two lines cannot go to a ragon that is a script", asy
 });
 
 describe.skipIf(process.platform === "win32")("through a real process", () => {
+  let root = "";
+  const made: string[] = [];
+  beforeAll(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "advisor-fixture-"));
+  });
+  afterEach(() => {
+    for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  afterAll(() => {
+    try {
+      expect(fs.readdirSync(root)).toEqual([]);
+    } finally {
+      if (root) fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
   const script = (body: string): string => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "advisor-"));
+    const dir = fs.mkdtempSync(path.join(root, "advisor-"));
+    made.push(dir);
     const file = path.join(dir, "ragon");
     fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     return file;
@@ -85,13 +101,15 @@ describe.skipIf(process.platform === "win32")("through a real process", () => {
   }, 45_000);
   it("runs the status and a question in the chat's folder and with its thread, so the launcher reads that chat's air-gap level", async () => {
     const ragon = script('echo "advisor node: ${CODEX_THREAD_ID:-none} $(basename "$PWD")"; echo "level: auto"');
-    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "advisor-chat-"));
+    const cwd = fs.mkdtempSync(path.join(root, "advisor-chat-"));
+    made.push(cwd);
     expect((await advisorStatus(ragon, { cwd, thread: "t-1" })).node).toBe(`t-1 ${path.basename(cwd)}`);
     expect(await advise(ragon, "q", { cwd, thread: "t-1" }, 5000)).toMatchObject({ ok: true, text: expect.stringContaining(`t-1 ${path.basename(cwd)}`) });
     // A chat whose folder is gone still gets its answer.
     expect((await advisorStatus(ragon, { cwd: path.join(cwd, "gone"), thread: null })).state).toBe("on");
   });
   it("kills a stub that never answers at the limit", async () => {
+    expect(fs.readdirSync(root)).toEqual([]);
     const ragon = script("exec sleep 30");
     const started = Date.now();
     const answer = await advise(ragon, "hello", NO_CHAT, 300);

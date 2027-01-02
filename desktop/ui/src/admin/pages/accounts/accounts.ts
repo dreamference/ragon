@@ -76,6 +76,13 @@ export interface GroupEntry {
   tokensPerDay: number | null;
 }
 
+/** What an older release kept by name only. Nobody has it until an admin gives it to the account. */
+export interface SetAsideEntry extends LimitPair {
+  name: string;
+  userId: string | null;
+  group: string | null;
+}
+
 export interface AccountsSnapshot {
   users: AccountEntry[];
   removed: RemovedEntry[];
@@ -84,6 +91,7 @@ export interface AccountsSnapshot {
   fleetLimits: LimitPair;
   invites: OpenInviteEntry[];
   groups: GroupEntry[];
+  setAside: SetAsideEntry[];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -234,11 +242,23 @@ export function parseAccountsSnapshot(
       });
     }
   }
+  const setAside: SetAsideEntry[] = [];
+  if (isRecord(groupFields) && Array.isArray(groupFields.setAside)) {
+    for (const raw of groupFields.setAside) {
+      if (!isRecord(raw) || !validPick(raw.name)) return undefined;
+      setAside.push({
+        name: raw.name,
+        userId: typeof raw.userId === "string" && raw.userId ? raw.userId : null,
+        group: typeof raw.group === "string" ? raw.group : null,
+        ...parseLimitPair(raw),
+      });
+    }
+  }
   const fleetLimits = isRecord(groupFields) && isRecord(groupFields.fleet)
     ? parseLimitPair(groupFields.fleet)
     : parseLimitPair(userFields.fleetLimits);
 
-  return { users, removed, keys, keysUnavailable, fleetLimits, invites, groups };
+  return { users, removed, keys, keysUnavailable, fleetLimits, invites, groups, setAside };
 }
 
 const ACCOUNTS_PICK_LISTS = [
@@ -346,7 +366,7 @@ function parseOptionalInt(raw: string, max: number): number | undefined {
 export interface OpenField { action: string; target: unknown; field: string; save: Inputs; lost: boolean }
 
 export function fieldsOfSave({ action, inputs }: Request): OpenField[] {
-  const { name, group, expectedMembers: _, ...fields } = inputs;
+  const { name, group, expectedMembers: _, userId: _user, memberIds: _members, setAside: _aside, ...fields } = inputs;
   return Object.keys(fields).map(field => ({ action, target: name ?? group, field, save: inputs, lost: false }));
 }
 
@@ -404,14 +424,32 @@ export function userLimitsRequest(
   sessionsRaw: string,
   tokensRaw: string,
   resend: readonly string[] = [],
+  userId: string | null = null,
 ): Request {
   if (!users.includes(username)) throw new Error("user");
-  const inputs: Inputs = { name: username };
+  const inputs: Inputs = userId ? { name: username, userId } : { name: username };
   const sessions = parseOptionalInt(sessionsRaw, 64) ?? null;
   const tokens = parseOptionalInt(tokensRaw, 100_000_000) ?? null;
   if (sessions !== saved.sessions || resend.includes("sessions")) inputs.sessions = sessions;
   if (tokens !== saved.tokensPerDay || resend.includes("tokensPerDay")) inputs.tokensPerDay = tokens;
   return { node, action: "node.user.limits", inputs };
+}
+
+/** Gives the account what is set aside under its name, or drops that. */
+export function setAsideRequest(node: string, { name, userId }: SetAsideEntry, choice: "give" | "drop"): Request {
+  if (!userId) throw new Error("user");
+  return { node, action: "node.user.limits", inputs: { name, userId, setAside: choice } };
+}
+
+/** The names that belong to another account in `next` than in `before`: an edit made for one is not for the other. */
+export function replacedNames(before: AccountsSnapshot | undefined, next: AccountsSnapshot): string[] {
+  const ids = new Map(before?.users.map(u => [u.username, u.userId]));
+  return next.users.filter(u => ids.has(u.username) && ids.get(u.username) !== u.userId).map(u => u.username);
+}
+
+/** The group edits without the ticks of `names`. */
+export function withoutTicks(edits: GroupEdits, names: readonly string[]): GroupEdits {
+  return { ...edits, ticks: Object.fromEntries(Object.entries(edits.ticks).filter(([name]) => !names.includes(name))) };
 }
 
 /** What the group form changed: ticked and unticked names, and the limits typed in; anything else was left alone. */
@@ -441,22 +479,26 @@ export function groupDraft(saved: GroupEntry | undefined, edits: GroupEdits, use
 
 /**
  * Sends only what was changed: a field left out stays as it is, an empty list or null clears it. An edit of an
- * `open` field is sent also when it equals the last read value.
+ * `open` field is sent also when it equals the last read value. The members go with the IDs in `people`, so that a
+ * name that went to someone else meanwhile is refused.
  */
 export function groupSetRequest(
   node: string,
   group: string,
   saved: GroupEntry | undefined,
   edits: GroupEdits,
-  users: readonly string[],
+  people: readonly Pick<AccountEntry, "username" | "userId">[],
   open: readonly string[] = [],
 ): Request {
+  const users = people.map(u => u.username);
   if (!GROUP_NAME.test(group)) throw new Error("group");
   const inputs: Inputs = { group };
   const draft = groupDraft(saved, edits, users);
   const membersOpen = open.includes("members") && Object.keys(edits.ticks).length > 0;
   if (membersOpen || users.some(name => draft.members.includes(name) !== (saved?.members.includes(name) ?? false))) {
     inputs.members = draft.members;
+    const ids = people.filter(u => draft.members.includes(u.username)).flatMap(u => u.userId ?? []);
+    if (ids.length && ids.length === draft.members.length) inputs.memberIds = ids;
     inputs.expectedMembers = JSON.stringify([...(saved?.members ?? [])].sort());
   }
   const sessions = parseOptionalInt(draft.sessions, 64);

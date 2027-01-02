@@ -269,7 +269,7 @@ def test_a_name_collision_is_offered_linking_and_makes_nothing(primary):
 
 def test_a_work_account_never_makes_the_first_admin(tmp_path):
     node = Primary(tmp_path / "accounts.db")
-    node.store.db.execute("DELETE FROM users")
+    node.store.db.execute("DELETE FROM people")
     node.store.db.commit()
 
     _, answer = node.sign_in()
@@ -576,7 +576,7 @@ class Refusing(EnterpriseLimiter):
 
 def test_a_service_account_is_never_signed_in_to(primary):
     primary.first()
-    primary.store.db.execute("UPDATE users SET service = 1 WHERE username = 'dana'")
+    primary.store.db.execute("UPDATE people SET service = 1 WHERE username = 'dana'")
     primary.store.db.commit()
 
     assert primary.sign_in()[1]["reason"] == "service-account"

@@ -125,7 +125,7 @@ def test_reset_of_an_account_with_no_password_is_refused_before_anything_changes
     chat = _bound_person(store, inv)
     token = store.issue_refresh_token("ann", "c", "m")
     store.db.execute(
-        "UPDATE users SET password_hash = ? WHERE username = 'ann'", (NO_PASSWORD_HASH,)
+        "UPDATE people SET password_hash = ? WHERE username = 'ann'", (NO_PASSWORD_HASH,)
     )
     store.db.commit()
 
@@ -191,14 +191,15 @@ def test_a_user_invite_on_a_store_without_an_admin_makes_no_account(tmp_path):
 
 
 def test_the_invite_puts_the_new_account_into_its_group(tmp_path):
-    _store, inv, _l, _s, _c = _setup(tmp_path)
+    store, inv, _l, _s, _c = _setup(tmp_path)
+    root = store.user_by_name("root")["user_id"]
     groups = AccountsGroups(tmp_path / GROUPS_FILE)
-    groups.set_group("research", ["root"], sessions=2)
+    groups.set_group("research", [root], sessions=2)
     made = inv.issue("root", group="research")
-    inv.redeem(made["code"], "ann", "her-own")
-    assert groups.group_of("ann") == "research"
+    ann = inv.redeem(made["code"], "ann", "her-own")["user_id"]
+    assert groups.group_of(ann) == "research"
     assert groups.list_groups()["research"] == {
-        "members": ["ann", "root"],
+        "members": sorted([ann, root]),
         "sessions": 2,
         "tokensPerDay": None,
     }
@@ -210,8 +211,9 @@ def test_an_invite_whose_group_is_gone_gives_no_group_and_tells_the_admin(tmp_pa
     groups.set_group("research", [])
     made = inv.issue("root", group="research")
     groups.remove_group("research")
-    assert inv.redeem(made["code"], "ann", "her-own")["username"] == "ann"
-    assert groups.group_of("ann") is None and groups.list_groups() == {}
+    ann = inv.redeem(made["code"], "ann", "her-own")
+    assert ann["username"] == "ann"
+    assert groups.group_of(ann["user_id"]) is None and groups.list_groups() == {}
     told = [line for line in lines if "invite-group-not-applied:group=research" in line]
     assert len(told) == 1 and "user=ann" in told[0] and "by=root" in told[0]
 

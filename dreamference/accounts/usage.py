@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS usage_counters (
 COUNTERS: Final[tuple[str, ...]] = ("devices", "sessions", "tokens", "api_keys")
 BY_USER: Final[str] = "user"
 BY_GROUP: Final[str] = "group"
+USER_ID: Final[str] = "user_id"
 BY_DAY: Final[str] = "day"
 GROUPINGS: Final[tuple[str, ...]] = (BY_USER, BY_GROUP, BY_DAY)
 DAY_FORMAT: Final[re.Pattern[str]] = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -194,7 +195,7 @@ class UsageCounters:
         """Counts for the days `start` to `end` (UTC, both included).
 
         Per user: the peak of devices, sessions and API keys over the period and the sum of
-        tokens. By group: the sums of the members' per-user rows (`groups` maps user name to
+        tokens. By group: the sums of the members' per-user rows (`groups` maps account ID to
         group name; a user in none counts under the empty group). By day: the sums over users of
         each day's counters.
 
@@ -202,7 +203,7 @@ class UsageCounters:
             start: The first day, `YYYY-MM-DD`.
             end: The last day, `YYYY-MM-DD`.
             by: `user`, `group` or `day`.
-            groups: User name to group name, from the groups store (row A10).
+            groups: Account ID to group name, from the groups store (row A10).
             routed: Tokens that are not in the store, by day and user id
                 (`RoutingLog.tokens`); those of an id that is no live user are left out.
 
@@ -223,9 +224,9 @@ class UsageCounters:
             return self._sum_by(daily, "day", lambda row: row["day"])
         per_user = self._peak_by_user(daily)
         if by == BY_USER:
-            return per_user
+            return [{key: row[key] for key in (BY_USER, *COUNTERS)} for row in per_user]
         mapping = groups or {}
-        return self._sum_by(per_user, "group", lambda row: mapping.get(row["user"], NO_GROUP))
+        return self._sum_by(per_user, "group", lambda row: mapping.get(row[USER_ID], NO_GROUP))
 
     @classmethod
     def to_csv(cls, rows: list[dict[str, Any]], by: str = "user") -> str:
@@ -256,7 +257,7 @@ class UsageCounters:
     def _daily(self, start: str, end: str) -> list[dict[str, Any]]:
         """Each live user's four counters for each day of the period that has any."""
         rows = self.store.db.execute(
-            "SELECT u.username AS user, d.day AS day,"
+            "SELECT u.user_id AS user_id, u.username AS user, d.day AS day,"
             " COALESCE(c.devices, 0) AS devices, COALESCE(c.sessions, 0) AS sessions,"
             " COALESCE(c.api_keys, 0) AS api_keys,"
             " COALESCE((SELECT SUM(s.input_tokens + s.output_tokens) FROM usage s"
@@ -281,11 +282,11 @@ class UsageCounters:
                 "SELECT user_id, username FROM users WHERE removed IS NULL AND service = 0"
             ).fetchall()
         )
-        rows = {(row["day"], row["user"]): row for row in daily}
+        rows = {(row["day"], row[USER_ID]): row for row in daily}
         for (day, user_id), tokens in routed.items():
             if (name := names.get(user_id)) is not None:
-                empty = {"user": name, "day": day} | dict.fromkeys(COUNTERS, 0)
-                rows.setdefault((day, name), empty)["tokens"] += tokens
+                empty = {USER_ID: user_id, "user": name, "day": day} | dict.fromkeys(COUNTERS, 0)
+                rows.setdefault((day, user_id), empty)["tokens"] += tokens
         return list(rows.values())
 
     @classmethod
@@ -293,11 +294,12 @@ class UsageCounters:
         """Folds daily rows into one row per user: peaks, and the sum of tokens."""
         users: dict[str, dict[str, Any]] = {}
         for row in daily:
-            acc = users.setdefault(row["user"], {"user": row["user"]} | dict.fromkeys(COUNTERS, 0))
+            person = {USER_ID: row[USER_ID], "user": row["user"]} | dict.fromkeys(COUNTERS, 0)
+            acc = users.setdefault(row[USER_ID], person)
             acc["tokens"] += row["tokens"]
             for name in ("devices", "sessions", "api_keys"):
                 acc[name] = max(acc[name], row[name])
-        return [users[name] for name in sorted(users, key=str.lower)]
+        return sorted(users.values(), key=lambda row: row["user"].lower())
 
     @classmethod
     def _sum_by(
