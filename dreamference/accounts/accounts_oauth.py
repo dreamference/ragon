@@ -108,6 +108,7 @@ from dreamference.node.pairing_requests import PairingRequests
 WEB_SURFACE: Final[str] = "web"
 PASSWORD_SURFACE: Final[str] = "x-ragon-password-surface"
 BROWSER_HOME: Final[str] = "browser_home"
+SERVED_ACCOUNT: Final[str] = "served_account"
 REMOTE_EMPTY_PASSWORD: Final[str] = (
     "An empty password works only on the node itself. Choose a new one there, "
     "or ask an administrator for a one-time password."
@@ -668,26 +669,37 @@ class AccountsOauth:
             return self.limits.after(refusal, wait) if wait else refusal
         enrolling = client_id == RESERVED_CLIENT and BROWSER_HOME in fields
         if enrolling and (
-            not password
-            or fields[BROWSER_HOME] != user["user_id"]
-            or self.is_true(fields.get("create"))
+            fields[BROWSER_HOME] != user["user_id"] or self.is_true(fields.get("create"))
         ):
             return self.oauth_error(HTTPStatus.FORBIDDEN, "wrong_account", SIGNIN_FAILED)
+        if not password and (
+            fields.get("surface") == WEB_SURFACE or SERVED_ACCOUNT in fields or enrolling
+        ):
+            served = fields.get(SERVED_ACCOUNT, fields.get(BROWSER_HOME))
+            if client_id != RESERVED_CLIENT or served != user["user_id"]:
+                return self.oauth_error(HTTPStatus.FORBIDDEN, "wrong_account", SIGNIN_FAILED)
         if user["must_change"]:
-            changed = self.change_required(user, fields.get("new_password"))
+            changed = self.change_required(user, fields.get("new_password"), empty=not password)
             if isinstance(changed, tuple):
                 return changed
             user = changed
+        if not enrolling and password:
+            return 200, {}, self.new_session(user, client_id, machine)
+        session_machine = "Browser" if enrolling else machine
+        try:
+            refresh, sid = self.store.open_session(
+                username, client_id, session_machine, expected_user_id=user["user_id"]
+            )
+        except AccountsError:
+            return self.oauth_error(HTTPStatus.FORBIDDEN, "wrong_account", SIGNIN_FAILED)
+        tokens = self.token_set(user, client_id, session_machine, sid, refresh)
         if enrolling:
-            refresh, sid = self.store.open_session(username, client_id, "Browser")
-            tokens = self.token_set(user, client_id, "Browser", sid, refresh)
             tokens["browser_cookie"] = self.store.remember_browser(sid, user["user_id"])
-            self.sample_usage(user["user_id"])
-            return 200, {}, tokens
-        return 200, {}, self.new_session(user, client_id, machine)
+        self.sample_usage(user["user_id"])
+        return 200, {}, tokens
 
     def change_required(
-        self, user: dict[str, Any], new_password: object
+        self, user: dict[str, Any], new_password: object, *, empty: bool = False
     ) -> "Answer | dict[str, Any]":
         """The new-password step of a must-change account (reset, below policy or empty password).
 
@@ -705,7 +717,9 @@ class AccountsOauth:
                 },
             )
         try:
-            self.store.set_password(user["username"], new_password)
+            self.store.set_password(
+                user["username"], new_password, empty_user_id=user["user_id"] if empty else None
+            )
         except AccountsError as error:
             return self.oauth_error(400, "invalid_request", str(error))
         return {**user, "must_change": False}

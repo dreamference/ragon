@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import ipaddress
 import http.client
 import json
 import secrets
@@ -1526,7 +1527,7 @@ def test_served_empty_password_can_be_replaced_only_for_the_served_account(oauth
     other = empty_password_account(store, "test-other")
     headers = {
         "content-type": "application/json",
-        "x-ragon-peer": "127.0.0.1",
+        "x-ragon-peer": str(ipaddress.IPv6Address(1)),
         "x-ragon-password-surface": "web",
     }
     grant = {
@@ -1565,17 +1566,24 @@ def test_remote_empty_password_for_every_page_has_one_answer_and_no_state_change
     headers = {"content-type": "application/json"}
     grant = {"grant_type": "password", "client_id": "ragon-web", "password": ""}
     if surface == "served":
-        headers.update({"x-ragon-peer": "192.0.2.3", "x-ragon-password-surface": "web"})
+        headers.update(
+            {"x-ragon-peer": str(ipaddress.IPv6Address(2)), "x-ragon-password-surface": "web"}
+        )
         grant["served_account"] = account["user_id"]
     else:
-        headers["x-ragon-source"] = "192.0.2.3"
+        headers["x-ragon-source"] = str(ipaddress.IPv6Address(2))
         if surface == "public":
             grant["machine"] = "public-web"
     if forwarded:
-        # Even the secondary's own loopback is remote at this primary.
+        # The local relay hop alone would admit a loopback grant. The recognized
+        # secondary's loopback in the forwarded address is remote at this primary.
+        hop_header = "x-ragon-peer" if surface == "served" else "x-ragon-source"
+        headers[hop_header] = str(ipaddress.IPv6Address(1))
         node_key = secrets.token_urlsafe(32)
         monkeypatch.setattr(oauth.limits, "member_key", lambda key: key == node_key)
-        headers.update({"x-ragon-node-key": node_key, "x-ragon-client-address": "::1"})
+        headers.update(
+            {"x-ragon-node-key": node_key, "x-ragon-client-address": str(ipaddress.IPv6Address(1))}
+        )
     expected = (
         400,
         {},

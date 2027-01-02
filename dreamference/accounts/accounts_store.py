@@ -76,6 +76,7 @@ DEVICE_LIFE_S: Final[int] = 30 * 86400
 DEVICE_TOUCH_S: Final[int] = 60
 DEVICE_USE_COLUMN: Final[str] = "last_use"
 EMPTY_PASSWORD_REFUSED: Final[str] = "A password cannot be empty."
+ACCOUNT_CHANGED: Final[str] = "The account changed. Start sign-in again."
 
 SCHEMA: Final[str] = """
 CREATE TABLE IF NOT EXISTS users (
@@ -543,8 +544,7 @@ class AccountsStore:
         if not password:
             if not may_set:
                 return None
-            self.db.execute("UPDATE users SET must_change = 1 WHERE user_id = ?", (row["user_id"],))
-            return self._public(self._row(row["username"]))
+            return {**self._public(row), "must_change": True}
         if self.policy.active() and self.policy.signed_in(row, password):
             row = self._row(name)
         return self._public(row)
@@ -584,8 +584,13 @@ class AccountsStore:
             return PASSWORD_WRONG
         return PASSWORD_OK
 
-    def set_password(self, name: str, password: str) -> None:
+    def set_password(self, name: str, password: str, *, empty_user_id: str | None = None) -> None:
         """Sets a new password, clears the must-change flag and ends the internet sessions (PW-31).
+
+        Args:
+            name: The user.
+            password: The replacement password.
+            empty_user_id: When replacing a legacy empty password, the account that proved it.
 
         Raises:
             AccountsError: Also for an account with no password credential: only
@@ -595,16 +600,24 @@ class AccountsStore:
         row = self._row(name)
         if row["password_hash"] == NO_PASSWORD_HASH:
             raise AccountsError(NO_CREDENTIAL.format(name=row["username"]))
+        if empty_user_id is not None and (
+            row["user_id"] != empty_user_id or not self.has_empty_password(row)
+        ):
+            raise AccountsError(ACCOUNT_CHANGED)
         self.policy.require(password, row["username"])
-        self.db.execute(
-            "UPDATE users SET password_hash = ?, must_change = 0 WHERE user_id = ?",
-            (self._hasher.hash(password), row["user_id"]),
-        )
-        self.db.execute(
-            "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL AND machine = ?",
-            (time.time(), row["user_id"], PUBLIC_WEB_MACHINE),
-        )
-        self.db.commit()
+        new_hash = self._hasher.hash(password)
+        with self.db:
+            changed = self.db.execute(
+                "UPDATE users SET password_hash = ?, must_change = 0"
+                " WHERE user_id = ? AND removed IS NULL AND password_hash = ?",
+                (new_hash, row["user_id"], row["password_hash"]),
+            )
+            if changed.rowcount != 1:
+                raise AccountsError(ACCOUNT_CHANGED)
+            self.db.execute(
+                "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL AND machine = ?",
+                (time.time(), row["user_id"], PUBLIC_WEB_MACHINE),
+            )
         self.policy.after_new_password(row["user_id"])
         self.audit("password", row["username"], "user", "ok")
 
@@ -679,13 +692,17 @@ class AccountsStore:
         self.db.commit()
         self.audit("role", row["username"], "admin", role)
 
-    def issue_refresh_token(self, name: str, client_id: str, machine: str) -> str:
+    def issue_refresh_token(
+        self, name: str, client_id: str, machine: str, *, expected_user_id: str | None = None
+    ) -> str:
         """Mints a refresh token (32 random bytes, base64url), stored as SHA-256.
 
         Returns:
             str: The token, shown once.
         """
         row = self._row(name)
+        if expected_user_id is not None and expected_user_id != row["user_id"]:
+            raise AccountsError(ACCOUNT_CHANGED)
         token = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
         self.db.execute(
             "INSERT INTO tokens (token_hash, user_id, client_id, machine, created) VALUES (?, ?, ?, ?, ?)",
@@ -703,18 +720,23 @@ class AccountsStore:
         ).fetchone()
         return row is not None and row["revoked"] is None and row["removed"] is None
 
-    def open_session(self, name: str, client_id: str, machine: str) -> tuple[str, int]:
+    def open_session(
+        self, name: str, client_id: str, machine: str, *, expected_user_id: str | None = None
+    ) -> tuple[str, int]:
         """Mints a refresh token like `issue_refresh_token` and names its session.
 
         Args:
             name: The user.
             client_id: The grant's client.
             machine: The machine name the client gave.
+            expected_user_id: The account that authenticated, when the caller can name it.
 
         Returns:
             tuple[str, int]: The token (shown once) and the session id.
         """
-        token = self.issue_refresh_token(name, client_id, machine)
+        token = self.issue_refresh_token(
+            name, client_id, machine, expected_user_id=expected_user_id
+        )
         row = self.db.execute(
             "SELECT rowid FROM tokens WHERE token_hash = ?", (self._hash(token),)
         ).fetchone()
@@ -1044,14 +1066,14 @@ class AccountsStore:
         """
         digest = self._hash(token)
         match = "token_hash = ?"
-        params = (digest,)
+        params: tuple[str, ...] = (digest,)
         if rotating:
             match += " OR rowid IN (SELECT session_id FROM refresh_chain WHERE offer_hash = ?)"
             params += (digest,)
         row = self.db.execute(
             f"SELECT end_reason FROM tokens WHERE revoked IS NOT NULL AND ({match})", params
         ).fetchone()
-        return row[0] if row is not None else None
+        return str(row[0]) if row is not None and row[0] is not None else None
 
     def revoke_refresh_token(self, token: str, *, rotating: bool = False) -> bool:
         """Signs out a refresh credential; OAuth also accepts offers and spent predecessors.
@@ -1061,7 +1083,7 @@ class AccountsStore:
         """
         digest = self._hash(token)
         match = "token_hash = ?"
-        params = (time.time(), digest)
+        params: tuple[float | str, ...] = (time.time(), digest)
         if rotating:
             match += (
                 " OR rowid IN (SELECT session_id FROM refresh_chain WHERE offer_hash = ?)"
