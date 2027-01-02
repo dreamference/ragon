@@ -19,7 +19,9 @@ const PIN: &str = "nodes/primary/ca.pem";
 
 fn fixture(name: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
     for file in fs::read_dir(source).unwrap() {
         let file = file.unwrap();
         fs::copy(file.path(), dir.path().join(file.file_name())).unwrap();
@@ -141,7 +143,9 @@ fn probe_runs_outside_the_lock_and_a_new_sign_in_wins() {
         AdoptionOutcome::Superseded,
     );
     let current = ragon_primary_store::primary(home).unwrap().unwrap();
-    let stored = ragon_primary_store::read_bound(home, &current).unwrap().unwrap();
+    let stored = ragon_primary_store::read_bound(home, &current)
+        .unwrap()
+        .unwrap();
     assert!(stored == new_auth);
     assert!(!home.join(ARCHIVE).exists());
     assert!(!home.join(UPDATE).exists());
@@ -172,7 +176,11 @@ fn a_damaged_record_is_a_store_error() {
     let home = dir.path();
     fs::write(home.join(RECORD), b"{").unwrap();
     let result = adopt_sign_in_update(home, RELEASE, None, unexpected);
-    assert!(result.is_err_and(|e| e.kind() == io::ErrorKind::InvalidData && e.to_string().contains(RECORD)));
+    assert!(
+        result.is_err_and(
+            |e| e.kind() == io::ErrorKind::InvalidData && e.to_string().contains(RECORD)
+        )
+    );
     assert!(!home.join(UPDATE).exists());
 }
 
@@ -180,7 +188,10 @@ fn a_damaged_record_is_a_store_error() {
 fn a_primary_that_cannot_be_reached_can_be_tried_again() {
     let dir = fixture("0.9.11.1-two");
     let home = dir.path();
-    assert_eq!(adopt(home, |_| Ok(AdoptionProof::NotReached)), AdoptionOutcome::NotReached);
+    assert_eq!(
+        adopt(home, |_| Ok(AdoptionProof::NotReached)),
+        AdoptionOutcome::NotReached
+    );
     assert!(read_sign_in_update(home).unwrap().unwrap().result.is_none());
     assert_eq!(adopt(home, local), AdoptionOutcome::Adopted);
 }
@@ -203,7 +214,8 @@ fn a_restored_pin_with_a_new_file_time_cannot_count() {
         seen.set(true);
         assert!(request.pin.is_none());
         Ok(AdoptionProof::Remote(binding()))
-    }).unwrap();
+    })
+    .unwrap();
     assert!(seen.get());
     assert_eq!(result, AdoptionOutcome::Refused);
     assert!(!home.join(RECORD).exists());
@@ -219,7 +231,10 @@ fn another_user_could_write_a_pin_folder() {
     let folder = home.join("nodes");
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o777)).unwrap();
     assert_eq!(adopt(home, unexpected), AdoptionOutcome::Refused);
-    assert_eq!(fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o777);
+    assert_eq!(
+        fs::metadata(folder).unwrap().permissions().mode() & 0o777,
+        0o777
+    );
 }
 
 #[cfg(unix)]
@@ -256,10 +271,15 @@ fn a_late_versioned_write_cannot_undo_a_new_sign_in() {
     assert_eq!(adopt(home, local), AdoptionOutcome::Adopted);
     let previous = ragon_primary_store::primary(home).unwrap().unwrap();
     let replacement = json!({"OPENAI_API_KEY": "fixture-replacement"});
-    let current = ragon_primary_store::replace(home, Some(&previous), binding(), &replacement, true).unwrap();
+    let current =
+        ragon_primary_store::replace(home, Some(&previous), binding(), &replacement, true).unwrap();
     fs::write(home.join(AUTH), &legacy).unwrap();
     assert_eq!(adopt(home, unexpected), AdoptionOutcome::Superseded);
-    assert!(ragon_primary_store::read_bound(home, &current).unwrap().is_none());
+    assert!(
+        ragon_primary_store::read_bound(home, &current)
+            .unwrap()
+            .is_none()
+    );
     assert!(read(home, AUTH) == legacy);
     assert!(!home.join(UPDATE).exists());
 }
@@ -274,7 +294,8 @@ fn the_pre_update_pin_is_the_only_remote_proof_input() {
     let result = adopt_sign_in_update(home, RELEASE, Some(arrival), |request| {
         assert!(request.pin == Some(b"fixture pin".as_slice()));
         Ok(AdoptionProof::Remote(binding()))
-    }).unwrap();
+    })
+    .unwrap();
     assert_eq!(result, AdoptionOutcome::Adopted);
 }
 
@@ -292,7 +313,8 @@ fn a_new_pin_during_proof_leaves_the_original_snapshot() {
         assert!(request.pin == Some(b"fixture pin".as_slice()));
         fs::write(home.join(PIN), b"other fixture pin")?;
         Ok(AdoptionProof::Remote(binding()))
-    }).unwrap();
+    })
+    .unwrap();
     assert_eq!(result, AdoptionOutcome::Superseded);
     assert!(!home.join(RECORD).exists());
     assert!(read(home, UPDATE) == before);
@@ -309,7 +331,8 @@ fn a_late_versioned_write_from_a_different_session_cannot_be_used() {
         &base64::engine::general_purpose::URL_SAFE_NO_PAD,
         br#"{"sub":"fixture-account","https://ragon.dev/auth":{"org":"primary","sid":28}}"#,
     );
-    legacy["entries"]["primary"]["tokens"]["id_token"] = json!(format!("fixture.{payload}.unsigned"));
+    legacy["entries"]["primary"]["tokens"]["id_token"] =
+        json!(format!("fixture.{payload}.unsigned"));
     write_json(home, AUTH, &legacy);
     assert_eq!(adopt(home, unexpected), AdoptionOutcome::Superseded);
     assert!(ragon_primary_store::status(home).unwrap().is_none());
@@ -328,29 +351,48 @@ fn interrupted_writes_recover_the_old_state_and_can_adopt_again() {
         let legacy: Value = serde_json::from_slice(&original).unwrap();
         let pending = home.join(".sign-in-pending");
         fs::create_dir(&pending).unwrap();
-        write_json(home, ".sign-in-pending/before.json", &json!({
-            "next": record, "record": null, "credential": original, "history": null,
-            "migration": { "update": snap, "archive": null }
-        }));
+        write_json(
+            home,
+            ".sign-in-pending/before.json",
+            &json!({
+                "next": record, "record": null, "credential": original, "history": null,
+                "migration": { "update": snap, "archive": null }
+            }),
+        );
         let mut completed: Value = serde_json::from_slice(&snap).unwrap();
         completed["result"] = json!("adopted");
         for (file, bytes) in [
             (RECORD, record.to_vec()),
-            (AUTH, serde_json::to_vec(&legacy["entries"]["primary"]).unwrap()),
-            (ARCHIVE, serde_json::to_vec(&json!({"other": legacy["entries"]["other"]})).unwrap()),
+            (
+                AUTH,
+                serde_json::to_vec(&legacy["entries"]["primary"]).unwrap(),
+            ),
+            (
+                ARCHIVE,
+                serde_json::to_vec(&json!({"other": legacy["entries"]["other"]})).unwrap(),
+            ),
             (UPDATE, serde_json::to_vec(&completed).unwrap()),
-        ].into_iter().take(completed_writes) {
+        ]
+        .into_iter()
+        .take(completed_writes)
+        {
             fs::write(home.join(file), bytes).unwrap();
         }
         assert!(read_sign_in_update(home).unwrap().unwrap().result.is_none());
-        assert_eq!(adopt(home, |request| {
-            assert!(read(home, AUTH) == original);
-            assert!(read(home, UPDATE) == snap);
-            assert!(!home.join(RECORD).exists());
-            assert!(!home.join(ARCHIVE).exists());
-            local(request)
-        }), AdoptionOutcome::Adopted);
+        assert_eq!(
+            adopt(home, |request| {
+                assert!(read(home, AUTH) == original);
+                assert!(read(home, UPDATE) == snap);
+                assert!(!home.join(RECORD).exists());
+                assert!(!home.join(ARCHIVE).exists());
+                local(request)
+            }),
+            AdoptionOutcome::Adopted
+        );
         assert!(home.join(ARCHIVE).exists());
-        assert_eq!(read_sign_in_update(home).unwrap().unwrap().result, Some(AdoptionOutcome::Adopted));
+        assert_eq!(
+            read_sign_in_update(home).unwrap().unwrap().result,
+            Some(AdoptionOutcome::Adopted)
+        );
     }
 }

@@ -14,5 +14,9 @@ tempfile = "3"
 toml = "0.9.5"
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.182"
+
 [target.'cfg(windows)'.dependencies]
+ragon-log = { path = "../log" }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_IO"] }

@@ -3,7 +3,8 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ragon_supervisor::private_file;
@@ -215,6 +216,14 @@ struct Before {
     record: Option<Vec<u8>>,
     credential: Option<Vec<u8>>,
     history: Option<Vec<u8>>,
+    #[serde(default)]
+    migration: Option<MigrationBefore>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct MigrationBefore {
+    update: Option<Vec<u8>>,
+    archive: Option<Vec<u8>>,
 }
 
 impl Before {
@@ -229,6 +238,10 @@ impl Before {
         }
         restore(&home.join("primary.json"), self.record.as_deref())?;
         restore(&auth, self.credential.as_deref())?;
+        if let Some(migration) = &self.migration {
+            restore(&home.join(UPDATE), migration.update.as_deref())?;
+            restore(&home.join(ARCHIVE), migration.archive.as_deref())?;
+        }
         remove(&home.join(BEFORE)).map(drop)
     }
 }
@@ -577,6 +590,25 @@ fn publish(
     entry: Option<&Value>,
     move_file: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
+    publish_with_update(home, binding, entry, MigrationWrite::Clear, move_file)
+}
+
+enum MigrationWrite<'a> {
+    Clear,
+    Adopt {
+        update: &'a SignInUpdate,
+        archive: &'a serde_json::Map<String, Value>,
+    },
+    Repeat,
+}
+
+fn publish_with_update(
+    home: &Path,
+    binding: &Primary,
+    entry: Option<&Value>,
+    migration: MigrationWrite<'_>,
+    move_file: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let pending = home.join(PENDING);
     fs::create_dir_all(&pending)?;
     let dir = tempfile::Builder::new()
@@ -586,6 +618,12 @@ fn publish(
     put(staged, "primary.json", binding)?;
     if let Some(entry) = entry {
         put(staged, "auth.json", entry)?;
+    }
+    if let MigrationWrite::Adopt { update, archive } = &migration {
+        put(staged, UPDATE, update)?;
+        if !archive.is_empty() {
+            put(staged, ARCHIVE, archive)?;
+        }
     }
     let record = home.join("primary.json");
     let auth = home.join("auth.json");
@@ -674,6 +712,13 @@ fn publish(
         record: old_record,
         credential: old_auth,
         history: bytes_if_present(&home.join(HISTORY))?,
+        migration: match migration {
+            MigrationWrite::Repeat => None,
+            _ => Some(MigrationBefore {
+                update: bytes_if_present(&home.join(UPDATE))?,
+                archive: bytes_if_present(&home.join(ARCHIVE))?,
+            }),
+        },
     };
     private_file::write(&home.join(BEFORE), &serde_json::to_vec(&before)?)?;
     let install = (|| {
@@ -686,9 +731,26 @@ fn publish(
         if changed_history {
             rename(&staged.join(HISTORY), &home.join(HISTORY))?;
         }
-        move_file(&staged.join("primary.json"), &record)?;
+        if !matches!(migration, MigrationWrite::Repeat) {
+            move_file(&staged.join("primary.json"), &record)?;
+        }
         if entry.is_some() {
             move_file(&staged.join("auth.json"), &auth)?;
+        }
+        match migration {
+            MigrationWrite::Clear => {
+                remove(&home.join(ARCHIVE))?;
+                remove(&home.join(UPDATE))?;
+            }
+            MigrationWrite::Adopt { archive, .. } => {
+                if archive.is_empty() {
+                    remove(&home.join(ARCHIVE))?;
+                } else {
+                    move_file(&staged.join(ARCHIVE), &home.join(ARCHIVE))?;
+                }
+                move_file(&staged.join(UPDATE), &home.join(UPDATE))?;
+            }
+            MigrationWrite::Repeat => {}
         }
         // From here on the new sign-in is the stored one.
         move_file(&home.join(BEFORE), &staged.join("before.json"))
@@ -706,6 +768,737 @@ fn publish(
         let _ = remove_folder(&kept);
     }
     Ok(())
+}
+
+const UPDATE: &str = "sign-in-update.json";
+const ARCHIVE: &str = "auth-other-primaries.json";
+
+// An owner-approved exception names one target release here.
+const END_SIGN_INS_IN: &str = "";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptionOutcome {
+    NoSignIn,
+    AlreadyBound,
+    Adopted,
+    Refused,
+    Ended,
+    NotReached,
+    Superseded,
+}
+
+/// The identity and file evidence captured before a new client changes any pin.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SignInUpdate {
+    pub release: String,
+    pub user_id: Option<String>,
+    pub primary_id: Option<String>,
+    pub session: Option<u64>,
+    pub auth_sha256: Option<String>,
+    pub pin_sha256: Option<String>,
+    pub pin_predates_update: bool,
+    source_safe: bool,
+    pub result: Option<AdoptionOutcome>,
+}
+
+/// Everything the caller may use for authority proof. No credential is given to the caller.
+pub struct AdoptionRequest<'a> {
+    pub home: &'a Path,
+    pub primary_id: &'a str,
+    pub pin: Option<&'a [u8]>,
+}
+
+/// Proof must cover the selected primary and this home. A remote proof must use the supplied pin.
+pub enum AdoptionProof {
+    Local(Primary),
+    Remote(Primary),
+    Refused,
+    NotReached,
+}
+
+fn store_error(file: &str, kind: io::ErrorKind) -> io::Error {
+    io::Error::new(kind, format!("Could not use {file} in the sign-in store."))
+}
+
+fn decode_store<T: serde::de::DeserializeOwned>(bytes: &[u8], file: &str) -> io::Result<T> {
+    serde_json::from_slice(bytes).map_err(|_| store_error(file, io::ErrorKind::InvalidData))
+}
+
+fn store_read<T: serde::de::DeserializeOwned>(home: &Path, file: &str) -> io::Result<Option<T>> {
+    match observe(home, Path::new(file))? {
+        ObservedFile::Missing => Ok(None),
+        ObservedFile::Unsafe => Err(store_error(file, io::ErrorKind::PermissionDenied)),
+        ObservedFile::Present { bytes, .. } => decode_store(&bytes, file).map(Some),
+    }
+}
+
+pub fn read_sign_in_update(home: &Path) -> io::Result<Option<SignInUpdate>> {
+    if let Some(before) = unfinished(home)?
+        && let Some(migration) = before.migration
+    {
+        return migration
+            .update
+            .as_deref()
+            .map(|bytes| decode_store(bytes, UPDATE))
+            .transpose();
+    }
+    store_read(home, UPDATE)
+}
+
+fn adoption_record(home: &Path) -> io::Result<Option<Primary>> {
+    let record = store_read::<Primary>(home, "primary.json")?;
+    if let Some(record) = &record {
+        let valid_hex = |value: &str, len| {
+            value.len() == len && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        };
+        let matching_kind = match record.kind {
+            Some(Kind::Key) => record.key_mark.as_deref().is_some_and(|mark| valid_hex(mark, 32)),
+            _ => record.key_mark.is_none(),
+        };
+        if !record.valid()
+            || !primary_id_safe(&record.primary_id)
+            || !matching_kind
+            || record.machine_sha256.as_deref().is_some_and(|hash| !valid_hex(hash, 64))
+        {
+            return Err(store_error("primary.json", io::ErrorKind::InvalidData));
+        }
+    }
+    Ok(record)
+}
+
+fn primary_id_safe(id: &str) -> bool {
+    id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+struct Legacy {
+    id: String,
+    user: Option<String>,
+    session: Option<u64>,
+    entry: Value,
+    archive: serde_json::Map<String, Value>,
+    versioned: bool,
+}
+
+impl Legacy {
+    fn select(value: Value) -> Option<Self> {
+        let versioned = value.get("version").is_some();
+        let (key, entry, archive) = if versioned {
+            if value["version"].as_u64() != Some(2) {
+                return None;
+            }
+            let key = value["active"].as_str()?.to_owned();
+            let mut entries = value["entries"].as_object()?.clone();
+            let entry = entries.remove(&key)?;
+            (Some(key), entry, entries)
+        } else {
+            (None, value, Default::default())
+        };
+        let (id, user) = match credential(&entry)? {
+            Identity::Key(_) => (key?, None),
+            Identity::Account { primary, subject } => {
+                if key.is_some_and(|key| key != primary) {
+                    return None;
+                }
+                (primary, Some(subject))
+            }
+        };
+        if !primary_id_safe(&id) {
+            return None;
+        }
+        let session = entry
+            .pointer("/tokens/id_token")
+            .and_then(Value::as_str)
+            .and_then(|token| token.split('.').nth(1))
+            .and_then(|body| URL_SAFE_NO_PAD.decode(body.trim_end_matches('=')).ok())
+            .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+            .and_then(|claims| claims["https://ragon.dev/auth"]["sid"].as_u64());
+        Some(Self {
+            id,
+            user,
+            session,
+            entry,
+            archive,
+            versioned,
+        })
+    }
+
+    fn same_session(&self, snapshot: &SignInUpdate, binding: &Primary) -> bool {
+        snapshot.result == Some(AdoptionOutcome::Adopted)
+            && self.user.is_some()
+            && self.user == snapshot.user_id
+            && self.session.is_some()
+            && self.session == snapshot.session
+            && snapshot.primary_id.as_ref() == Some(&self.id)
+            && binding.primary_id == self.id
+            && binding.kind == Some(Kind::Account)
+    }
+}
+
+/// 0.9.11.1's launcher takes a create-new lock file, rather than a kernel lock.
+struct LegacyLock(PathBuf);
+
+impl LegacyLock {
+    fn take(home: &Path) -> io::Result<Self> {
+        let path = home.join("auth.json.lock");
+        let start = Instant::now();
+        loop {
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(_) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    let modified =
+                        fs::symlink_metadata(&path).and_then(|metadata| metadata.modified());
+                    if modified
+                        .ok()
+                        .and_then(|time| time.elapsed().ok())
+                        .is_some_and(|age| age > Duration::from_secs(30))
+                    {
+                        remove(&path)?;
+                    }
+                    if start.elapsed() >= Duration::from_secs(10) {
+                        return Err(store_error("auth.json.lock", io::ErrorKind::TimedOut));
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => return Err(store_error("auth.json.lock", error.kind())),
+            }
+        }
+    }
+}
+
+impl Drop for LegacyLock {
+    fn drop(&mut self) {
+        let _ = remove(&self.0);
+    }
+}
+
+#[derive(Eq, PartialEq)]
+enum ObservedFile {
+    Missing,
+    Unsafe,
+    Present {
+        bytes: Vec<u8>,
+        modified: SystemTime,
+    },
+}
+
+impl ObservedFile {
+    fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Present { bytes, .. } => Some(bytes),
+            _ => None,
+        }
+    }
+
+    fn digest(&self) -> Option<String> {
+        self.bytes()
+            .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+    }
+
+    fn before(&self, arrival: Option<SystemTime>) -> bool {
+        matches!(self, Self::Present { modified, .. } if arrival.is_some_and(|time| *modified < time))
+    }
+}
+
+#[cfg(unix)]
+fn owned_path(path: &Path, metadata: &fs::Metadata, folder: bool) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    // SAFETY: this reads the effective Unix identity and takes no pointers.
+    let uid = unsafe { libc::geteuid() };
+    let correct_type = if folder {
+        metadata.is_dir()
+    } else {
+        metadata.is_file() && metadata.nlink() == 1
+    };
+    Ok(correct_type
+        && metadata.uid() == uid
+        && metadata.mode() & 0o002 == 0
+        && (metadata.mode() & 0o020 == 0 || private_group(metadata.gid(), uid))
+        && acl_allows_only_owner_writes(path, metadata.mode()))
+}
+
+#[cfg(target_os = "linux")]
+fn acl_allows_only_owner_writes(path: &Path, mode: u32) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
+    // On Linux the group mode bits mask every named user and group ACL entry.
+    if mode & 0o020 == 0 {
+        return true;
+    }
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: this queries the size of the attribute without an output buffer.
+    let size = unsafe {
+        libc::lgetxattr(
+            path.as_ptr(),
+            c"system.posix_acl_access".as_ptr(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    size < 0
+        && matches!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ENODATA | libc::ENOTSUP)
+        )
+}
+
+#[cfg(target_os = "macos")]
+fn acl_allows_only_owner_writes(path: &Path, _: u32) -> bool {
+    use std::ffi::{c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    use std::ptr::null_mut;
+
+    const ACL_TYPE_EXTENDED: c_int = 0x100;
+    const ACL_FIRST_ENTRY: c_int = 0;
+    const ACL_NEXT_ENTRY: c_int = -1;
+    const ACL_EXTENDED_ALLOW: c_int = 1;
+    const ACL_EXTENDED_DENY: c_int = 2;
+
+    unsafe extern "C" {
+        fn acl_get_link_np(path: *const c_char, kind: c_int) -> *mut c_void;
+        fn acl_get_entry(acl: *mut c_void, index: c_int, entry: *mut *mut c_void) -> c_int;
+        fn acl_get_tag_type(entry: *mut c_void, tag: *mut c_int) -> c_int;
+        fn acl_get_qualifier(entry: *mut c_void) -> *mut c_void;
+        fn acl_free(item: *mut c_void) -> c_int;
+        fn mbr_uid_to_uuid(uid: libc::uid_t, uuid: *mut u8) -> c_int;
+    }
+
+    struct AclAllocation(*mut c_void);
+    impl Drop for AclAllocation {
+        fn drop(&mut self) {
+            // SAFETY: each successful ACL allocation belongs to exactly one guard.
+            unsafe { acl_free(self.0) };
+        }
+    }
+
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: Darwin owns the pointers returned by these calls until their guards free them.
+    unsafe {
+        let acl = acl_get_link_np(path.as_ptr(), ACL_TYPE_EXTENDED);
+        if acl.is_null() {
+            return io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT);
+        }
+        let acl = AclAllocation(acl);
+        let mut own = [0u8; 16];
+        if mbr_uid_to_uuid(libc::geteuid(), own.as_mut_ptr()) != 0 {
+            return false;
+        }
+        let mut index = ACL_FIRST_ENTRY;
+        loop {
+            let mut entry = null_mut();
+            if acl_get_entry(acl.0, index, &mut entry) != 0 {
+                return io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL);
+            }
+            index = ACL_NEXT_ENTRY;
+            let mut tag = 0;
+            if acl_get_tag_type(entry, &mut tag) != 0 {
+                return false;
+            }
+            match tag {
+                ACL_EXTENDED_DENY => {}
+                ACL_EXTENDED_ALLOW => {
+                    let principal = acl_get_qualifier(entry);
+                    if principal.is_null() {
+                        return false;
+                    }
+                    let principal = AclAllocation(principal);
+                    if *principal.0.cast::<[u8; 16]>() != own {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn acl_allows_only_owner_writes(_: &Path, _: u32) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn private_group(gid: libc::gid_t, uid: libc::uid_t) -> bool {
+    use std::ffi::CStr;
+    use std::ptr::null_mut;
+
+    // The passwd enumeration has a process-wide cursor. Serialize this check even when several
+    // homes are first opened together.
+    static ACCOUNT_DB: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_guard) = ACCOUNT_DB.lock() else {
+        return false;
+    };
+
+    let group = {
+        let mut group = std::mem::MaybeUninit::<libc::group>::uninit();
+        let mut result = null_mut();
+        let mut buffer = vec![0u8; 16384];
+        // SAFETY: the result and all record fields are read while the buffer is alive.
+        unsafe {
+            if libc::getgrgid_r(
+                gid,
+                group.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut result,
+            ) != 0
+                || result.is_null()
+                || (*result).gr_mem.is_null()
+            {
+                return false;
+            }
+            let mut members = (*result).gr_mem;
+            let name = CStr::from_ptr((*result).gr_name).to_owned();
+            while !(*members).is_null() {
+                if CStr::from_ptr(*members) != name.as_c_str() {
+                    return false;
+                }
+                members = members.add(1);
+            }
+            name
+        }
+    };
+
+    // SAFETY: each record is checked before the next database call can replace it.
+    unsafe {
+        libc::setpwent();
+        let mut own_group = false;
+        loop {
+            let entry = libc::getpwent();
+            if entry.is_null() {
+                break;
+            }
+            if (*entry).pw_gid != gid {
+                continue;
+            }
+            if (*entry).pw_uid != uid || CStr::from_ptr((*entry).pw_name) != group.as_c_str() {
+                libc::endpwent();
+                return false;
+            }
+            own_group = true;
+        }
+        libc::endpwent();
+        own_group
+    }
+}
+
+#[cfg(windows)]
+fn owned_path(path: &Path, metadata: &fs::Metadata, folder: bool) -> io::Result<bool> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    let correct_type = if folder {
+        metadata.is_dir()
+    } else {
+        metadata.is_file()
+    };
+    Ok(correct_type
+        && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+        && ragon_log::telemetry::only_this_account(path).is_ok())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn owned_path(_: &Path, _: &fs::Metadata, _: bool) -> io::Result<bool> {
+    Ok(false)
+}
+
+fn observe(home: &Path, relative: &Path) -> io::Result<ObservedFile> {
+    let name = relative
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("sign-in file");
+    let mut path = home.to_path_buf();
+    let mut walk = relative.iter().peekable();
+    while let Some(part) = walk.next() {
+        path.push(part);
+        let folder = walk.peek().is_some();
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(ObservedFile::Missing);
+            }
+            Err(error) => return Err(store_error(name, error.kind())),
+        };
+        if !owned_path(&path, &metadata, folder)? {
+            return Ok(ObservedFile::Unsafe);
+        }
+        if !folder {
+            let bytes = fs::read(&path).map_err(|error| store_error(name, error.kind()))?;
+            let modified = metadata
+                .modified()
+                .map_err(|error| store_error(name, error.kind()))?;
+            return Ok(ObservedFile::Present { bytes, modified });
+        }
+    }
+    Ok(ObservedFile::Missing)
+}
+
+fn write_update(home: &Path, update: &SignInUpdate) -> io::Result<()> {
+    // Use a private stage so a refusal does not adjust the home's own permissions.
+    let staged = tempfile::tempdir_in(home).map_err(|error| store_error(UPDATE, error.kind()))?;
+    put(staged.path(), UPDATE, update)
+        .and_then(|()| rename(&staged.path().join(UPDATE), &home.join(UPDATE)))
+        .map_err(|error| store_error(UPDATE, error.kind()))
+}
+
+struct AdoptionFiles {
+    auth: ObservedFile,
+    pin: ObservedFile,
+    document: Option<Value>,
+    legacy: Option<Legacy>,
+}
+
+impl AdoptionFiles {
+    fn read(home: &Path, binding: Option<&Primary>) -> io::Result<Self> {
+        let auth = observe(home, Path::new("auth.json"))?;
+        let document = auth
+            .bytes()
+            .map(|bytes| {
+                serde_json::from_slice::<Value>(bytes)
+                    .map_err(|_| store_error("auth.json", io::ErrorKind::InvalidData))
+            })
+            .transpose()?;
+        let already_bound = binding
+            .zip(document.as_ref())
+            .is_some_and(|(record, entry)| record.accepts(entry));
+        let legacy = if already_bound {
+            None
+        } else {
+            document.clone().and_then(Legacy::select)
+        };
+        let pin = match &legacy {
+            Some(entry) => observe(home, &Path::new("nodes").join(&entry.id).join("ca.pem"))?,
+            None => ObservedFile::Missing,
+        };
+        Ok(Self {
+            auth,
+            pin,
+            document,
+            legacy,
+        })
+    }
+
+    fn snapshot(&self, release: &str, arrival: Option<SystemTime>) -> SignInUpdate {
+        SignInUpdate {
+            release: release.to_owned(),
+            user_id: self.legacy.as_ref().and_then(|legacy| legacy.user.clone()),
+            primary_id: self.legacy.as_ref().map(|legacy| legacy.id.clone()),
+            session: self
+                .legacy
+                .as_ref()
+                .and_then(|legacy| legacy.session.clone()),
+            auth_sha256: self.auth.digest(),
+            pin_sha256: self.pin.digest(),
+            pin_predates_update: self.pin.before(arrival),
+            source_safe: self.auth != ObservedFile::Unsafe && self.pin != ObservedFile::Unsafe,
+            result: None,
+        }
+    }
+
+    fn looks_like(&self, snapshot: &SignInUpdate, late: bool) -> bool {
+        (late || self.auth.digest() == snapshot.auth_sha256)
+            && self.pin.digest() == snapshot.pin_sha256
+    }
+}
+
+fn adoption_home(home: &Path) -> io::Result<Option<PathBuf>> {
+    match home.canonicalize() {
+        Ok(home) => Ok(Some(home)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(store_error("Ragon home", error.kind())),
+    }
+}
+
+fn recover_adoption(home: &Path) -> io::Result<()> {
+    recover(home)?;
+    remove_folder(&home.join(PENDING))
+}
+
+/// Capture the old evidence before a pin writer runs. Repeated calls leave that evidence untouched.
+pub fn snapshot_sign_in_update(
+    home: &Path,
+    release: &str,
+    arrival: Option<SystemTime>,
+) -> io::Result<()> {
+    let Some(home) = adoption_home(home)? else {
+        return Ok(());
+    };
+    if !owned_path(&home, &fs::symlink_metadata(&home)?, true)? {
+        return Ok(());
+    }
+    let _guard = lock(&home)?;
+    recover_adoption(&home)?;
+    if adoption_record(&home)?.is_some() || read_sign_in_update(&home)?.is_some() {
+        return Ok(());
+    }
+    let files = AdoptionFiles::read(&home, None)?;
+    if files.auth == ObservedFile::Missing {
+        return Ok(());
+    }
+    write_update(&home, &files.snapshot(release, arrival))
+}
+
+/// Adopt an old sign-in without renewing it. The caller proves the primary outside both locks.
+pub fn adopt_sign_in_update(
+    home: &Path,
+    release: &str,
+    arrival: Option<SystemTime>,
+    prove: impl FnOnce(&AdoptionRequest<'_>) -> io::Result<AdoptionProof>,
+) -> io::Result<AdoptionOutcome> {
+    use AdoptionOutcome::*;
+    let Some(home) = adoption_home(home)? else {
+        return Ok(NoSignIn);
+    };
+    if !owned_path(&home, &fs::symlink_metadata(&home)?, true)? {
+        return Ok(Refused);
+    }
+    let (binding, files, snapshot) = {
+        let _guard = lock(&home)?;
+        recover_adoption(&home)?;
+        let binding = adoption_record(&home)?;
+        let files = AdoptionFiles::read(&home, binding.as_ref())?;
+        let snapshot = match read_sign_in_update(&home)? {
+            Some(snapshot) => snapshot,
+            None if binding.is_some() => {
+                let bound = binding
+                    .as_ref()
+                    .zip(files.document.as_ref())
+                    .is_some_and(|(record, entry)| record.accepts(entry));
+                return Ok(if bound {
+                    AlreadyBound
+                } else if files.auth == ObservedFile::Missing {
+                    NoSignIn
+                } else {
+                    Superseded
+                });
+            }
+            None if files.auth == ObservedFile::Missing => return Ok(NoSignIn),
+            None => {
+                let snapshot = files.snapshot(release, arrival);
+                write_update(&home, &snapshot)?;
+                snapshot
+            }
+        };
+        (binding, files, snapshot)
+    };
+
+    let late = binding.is_some();
+    if let Some(record) = &binding {
+        if files
+            .document
+            .as_ref()
+            .is_some_and(|entry| record.accepts(entry))
+        {
+            return Ok(AlreadyBound);
+        }
+        if !files
+            .legacy
+            .as_ref()
+            .is_some_and(|legacy| legacy.versioned && legacy.same_session(&snapshot, record))
+        {
+            return Ok(Superseded);
+        }
+    } else if files.auth == ObservedFile::Missing {
+        return Ok(NoSignIn);
+    }
+    if !files.looks_like(&snapshot, late) {
+        return Ok(Superseded);
+    }
+    if !late && let Some(result @ (Refused | Ended)) = snapshot.result {
+        return Ok(result);
+    }
+
+    let end_by_decision = !release.is_empty() && END_SIGN_INS_IN == release;
+    let eligible_pin = snapshot
+        .pin_predates_update
+        .then(|| files.pin.bytes())
+        .flatten();
+    let proof = match &files.legacy {
+        Some(legacy)
+            if snapshot.source_safe && files.pin != ObservedFile::Unsafe && !end_by_decision =>
+        {
+            prove(&AdoptionRequest {
+                home: &home,
+                primary_id: &legacy.id,
+                pin: eligible_pin,
+            })?
+        }
+        _ => AdoptionProof::Refused,
+    };
+    if !owned_path(&home, &fs::symlink_metadata(&home)?, true)? {
+        return Ok(Superseded);
+    }
+    let _guard = lock(&home)?;
+    let _old_guard = LegacyLock::take(&home)?;
+    recover_adoption(&home)?;
+    let now = AdoptionFiles::read(&home, binding.as_ref())?;
+    if adoption_record(&home)? != binding
+        || read_sign_in_update(&home)?.as_ref() != Some(&snapshot)
+        || now.auth != files.auth
+        || now.pin != files.pin
+    {
+        return Ok(Superseded);
+    }
+    let proven = match proof {
+        AdoptionProof::NotReached => return Ok(NotReached),
+        AdoptionProof::Local(primary) => Some(primary),
+        AdoptionProof::Remote(primary) if eligible_pin.is_some() => Some(primary),
+        _ => None,
+    };
+    if let (Some(legacy), Some(mut primary)) = (files.legacy, proven)
+        && primary.valid()
+        && primary.primary_id == legacy.id
+    {
+        if let Some(record) = binding {
+            if !primary.succeeds(&record) {
+                return Ok(Refused);
+            }
+            publish_with_update(
+                &home,
+                &record,
+                Some(&legacy.entry),
+                MigrationWrite::Repeat,
+                rename,
+            )?;
+        } else {
+            primary = primary.with_entry(&legacy.entry)?;
+            primary.generation = Some(uuid::Uuid::new_v4().to_string());
+            let update = SignInUpdate {
+                result: Some(Adopted),
+                ..snapshot
+            };
+            publish_with_update(
+                &home,
+                &primary,
+                Some(&legacy.entry),
+                MigrationWrite::Adopt {
+                    update: &update,
+                    archive: &legacy.archive,
+                },
+                rename,
+            )?;
+        }
+        return Ok(Adopted);
+    }
+    let result = if end_by_decision { Ended } else { Refused };
+    if !late {
+        write_update(
+            &home,
+            &SignInUpdate {
+                result: Some(result),
+                ..snapshot
+            },
+        )?;
+    }
+    Ok(result)
 }
 
 /// Only the upstream test build and its test runner use the original Codex storage. A release build
@@ -928,6 +1721,8 @@ fn remove_sign_in(home: &Path) -> io::Result<bool> {
     }
     remove(&home.join(DEVICE_COOKIE))?;
     remove_folder(&home.join(KEPT))?;
+    remove(&home.join(ARCHIVE))?;
+    remove(&home.join(UPDATE))?;
     remove(&home.join("primary.json"))?;
     remove(&home.join("auth.json"))
 }
@@ -1599,6 +2394,68 @@ input()
     }
 
     /// The replacement of `first` by `next` ends without a rollback before `step` is in place.
+    #[test]
+    fn adoption_recovers_each_published_file_as_one_transaction() {
+        let old = include_bytes!("../tests/fixtures/0.9.11.1-two/auth.json");
+        let entry = serde_json::from_slice::<Value>(old).unwrap();
+        let legacy = Legacy::select(entry).unwrap();
+        let archive = &legacy.archive;
+        let record = authority("primary").with_entry(&legacy.entry).unwrap();
+
+        // Stop after the record, credential, archive, result, and commit-marker writes.
+        // Before the commit marker moves, recovery restores all four original files.
+        for stop_at in 1..=5 {
+            let home = tempfile::tempdir().unwrap();
+            let home = home.path();
+            fs::write(home.join("auth.json"), old).unwrap();
+            let files = AdoptionFiles::read(home, None).unwrap();
+            let snapshot = files.snapshot("0.9.13", None);
+            write_update(home, &snapshot).unwrap();
+            let update = SignInUpdate {
+                result: Some(AdoptionOutcome::Adopted),
+                ..snapshot.clone()
+            };
+            let step = std::cell::Cell::new(0);
+            let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = publish_with_update(
+                    home,
+                    &record,
+                    Some(&legacy.entry),
+                    MigrationWrite::Adopt {
+                        update: &update,
+                        archive,
+                    },
+                    |source, target| {
+                        rename(source, target)?;
+                        step.set(step.get() + 1);
+                        assert_ne!(step.get(), stop_at, "simulated process stop");
+                        Ok(())
+                    },
+                );
+            }));
+            assert!(stop.is_err());
+            let _guard = writer_lock(home).unwrap();
+            if stop_at < 5 {
+                assert!(fs::read(home.join("auth.json")).unwrap() == old);
+                assert!(!home.join("primary.json").exists());
+                assert!(!home.join(ARCHIVE).exists());
+                assert!(read_sign_in_update(home).unwrap().as_ref() == Some(&snapshot));
+            } else {
+                assert!(adoption_record(home).unwrap().as_ref() == Some(&record));
+                assert!(
+                    store_read::<Value>(home, "auth.json").unwrap().as_ref() == Some(&legacy.entry)
+                );
+                assert!(
+                    store_read::<serde_json::Map<String, Value>>(home, ARCHIVE)
+                        .unwrap()
+                        .as_ref()
+                        == Some(archive)
+                );
+                assert!(read_sign_in_update(home).unwrap().as_ref() == Some(&update));
+            }
+        }
+    }
+
     fn cut_off(home: &Path, next: Primary, entry: Option<&Value>, step: &str) {
         let after = entry.map_or(next.clone(), |entry| next.with_entry(entry).unwrap());
         let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
