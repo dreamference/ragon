@@ -28,7 +28,7 @@ from dreamference.runner.safe_git import SafeGit
 from dreamference.swe_bench import swe_bench_settings, swe_bench_text
 from dreamference.swe_bench.swe_bench_code_index import ARMS, EXACT_TEXT, SweBenchCodeIndex
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
-from dreamference.swe_bench.swe_bench_evaluator import SweBenchEvaluator
+from dreamference.swe_bench.swe_bench_evaluator import VARIANTS, SweBenchEvaluator
 from dreamference.swe_bench.swe_bench_form import SweBenchForm
 from dreamference.swe_bench.swe_bench_gate_hold import SweBenchGateHold
 from dreamference.swe_bench.swe_bench_harness import SweBenchHarness
