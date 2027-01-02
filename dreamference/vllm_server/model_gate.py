@@ -1039,7 +1039,9 @@ class ModelGate:
         try:
             staged = ModelGateTls.stage(ModelGateTls.ensure(), GATE_DIR)
         except (ImportError, OSError, ValueError) as exc:
-            staged = ModelGateTls.server_context(GATE_DIR / TLS_STAGED_DIR) is not None
+            staged = False
+            with contextlib.suppress(ImportError, OSError, ValueError):
+                staged = ModelGateTls.server_context(GATE_DIR / TLS_STAGED_DIR) is not None
             if not staged:
                 with contextlib.suppress(ImportError, OSError, ValueError):
                     staged = ModelGateTls.stage(ModelGateTls.directory(), GATE_DIR)

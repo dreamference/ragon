@@ -1,28 +1,78 @@
-"""The node's own certificate authority and the gate's TLS (specs/DREAMFERENCE_AUTH.md §6).
+r"""The node's own certificate authority and the gate's TLS (specs/DREAMFERENCE_AUTH.md §6).
 
-Disk protocol for the Python gate and Rust web writer (spec §5, steps 6 and 7):
+Disk protocol for the gate and the web writer (spec §5, steps 6 and 7):
 
-* Hold an exclusive OS file lock on `generation.lock` across the due check and publication.
-  Open it read/append, create mode 0600. On Unix use flock, as Rust File::lock does. Never
-  replace or remove the lock inode. The host TLS directory and the gate's staged TLS
-  directory have separate locks; staging reads an immutable snapshot of the host.
-* A generation lives at `generations/<uuid hex>`, mode 0700. It contains `ca.pem`,
-  `ca.key` (host only), `server.pem` and `server.key`, mode 0600. `validity` holds
-  the inclusive intersection of the certificate dates as two Unix seconds on one line.
-  Optional `previous` holds the previous committed generation's basename and a newline.
-* Write each file via `.<name>.new`, flush it and rename it into the generation. Check
-  the keys and chain, then flush the generation directory and its parent. Rename a
-  relative symlink from `.current.new` to `current`, then flush the TLS directory.
-  On a flush error restore the previous link prepared at `.current.rollback` (or
-  remove the first publication). A reader resolves `current` once
-  and opens all files inside that snapshot. Ignore directories unreachable through
-  `current` and `previous`; a process may have stopped before publishing them. Try
-  the previous checked snapshot if the current one cannot load or is future-dated.
-* Without `current`, validate the last release's flat files in place. Adopt a working
-  flat set without issuing anything. Keep flat filenames for existing callers using
-  relative links through `current`, repairing the links under the lock after a stop.
-* `last-look` is an atomically replaced line of two integers: UTC seconds and 0/1
-  (whether one backward look has already been held against that timestamp).
+* Hold an exclusive file lock on `generation.lock` from the reads (including
+  names and the due check) through publication. Create it with mode 0600.
+  On Unix use flock, as Rust File::lock does. Keep the lock inode across
+  publications. The host TLS directory and the gate's staged TLS directory
+  each have their own lock. Staging selects the host snapshot after taking
+  the stage lock.
+* The host's `generations/<id>` holds `ca.pem`, `ca.key`, `server.pem` and
+  `server.key`. Generation IDs are UUIDs written as 32 lowercase hex digits.
+  Directories are mode 0700 and files 0600 on Unix. A staged generation holds
+  the same files except `ca.key` and has its own pointer and history.
+* A first authority uses P-256 and lasts 30 calendar years. Reissue it with
+  the same key, subject and constraints when its start is later than now or
+  when at most 855 days remain. A leaf is due when its names differ, it cannot
+  be checked, its start is later than now, at most 30 days remain, or it ends
+  after the authority. Both start one day before issue. The leaf ends on the
+  earlier of issue plus 825 days and the authority's end.
+* `last-look` is a replaced ASCII line `<epoch> <held>\n`, where the fields
+  are UTC seconds and 0 or 1. A missing or malformed record counts as none.
+  A backward look against a record with flag 0 writes the same timestamp
+  with flag 1 and holds. The next look writes the new timestamp with flag 0
+  and proceeds. Before BUILD_NOT_BEFORE (1798761600) hold renewal regardless
+  of the record. A fresh identity can still be issued before that time.
+  On hold return the first checked snapshot valid at now, then the best
+  checked pair (or the existing source if it has no usable leaf). Warn
+  that the clock caused the hold.
+* Write generation files via `.<name>.new`, fsync each file, then rename it.
+  Check the CA, its self-signature, the leaf's signature and the matching
+  public keys. Write `validity` as the inclusive intersection of the CA and
+  leaf dates, two decimal UTC seconds separated by a space and terminated
+  by a newline. If retaining a checked earlier generation, write its ID
+  and a newline to `previous`. Flush the generation and its parent. Prepare
+  the previous pointer at `.current.rollback`, if any. Switch by renaming
+  `.current.new` (a relative link to `generations/<id>`) onto `current`.
+  Flush the root. On a flush error restore the rollback pointer or remove
+  the first pointer. Create or repair compatibility links `current/<name>`
+  via `.<name>.new` only after a checked generation is current.
+* A writer checks real flat files beside `current` too: 0.9.12 may have
+  replaced a key and rewritten the leaf through its alias. Check the whole
+  flat set (regular files or the expected compatibility links) and publish
+  a durable copy before replacing any of those files with aliases. An
+  intact flat authority can sign a replacement for a broken leaf. A
+  materialized `current` directory is directly readable after a restore.
+  At publication move it to a generation directory before installing the
+  pointer. During that gap readers can recover a whole generation.
+* Pin a snapshot path once and read its files together. Follow the
+  `previous` chain only through plain generation directories with valid IDs.
+  Stop at a missing target, malformed ID or cycle. Skip unusable pairs.
+  The gate prefers snapshots valid now and tries the other candidates,
+  including ones without valid date metadata, afterwards. Its container
+  uses OpenSSL to load the trust file and check that the leaf and its key
+  fit. A writer also verifies the chain and the authority's key. If the
+  pointer is missing or dangling, try checked flat files and recover from
+  complete generations with validity metadata. Try chain tips before
+  referenced generations and order by validity start, end and then ID.
+  A surviving partial authority without a usable rooted or whole snapshot
+  requires repair. Only a genuinely empty authority inventory permits a
+  new key.
+* Keep the history, including the previous pair for clock correction, and
+  leave unreachable directories in place. There is no automatic pruning in
+  this step. With a usable current pointer, unreachable directories are
+  ignored by the normal reader. Keep `generation.lock` out of any future
+  cleanup.
+* Windows proposal for step 7: use a regular `current` file containing the
+  ID and a newline, replaced atomically. Use a one-byte exclusive
+  LockFileEx lock at offset zero in `generation.lock`; Python uses the CRT
+  byte-range lock there. The readers recognize the regular pointer as
+  well as the Unix link. The Python writer uses compatibility copies on
+  Windows and skips directory fsync when O_DIRECTORY is unavailable.
+  The Rust writer needs corresponding replace, flush and ACL semantics.
+  Use the same DNS name set in both writers, including the full hostname,
+  to avoid repeated renewal where both writers run.
 
 The gate's container imports this module without third-party packages.
 """
@@ -37,6 +87,7 @@ import os
 import select
 import socket
 import ssl
+import stat
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -46,6 +97,8 @@ if TYPE_CHECKING:
     from cryptography import x509
 
 _LOG = logging.getLogger(__name__)
+WINDOWS_OS: Final[str] = "nt"
+_WINDOWS: Final[bool] = os.name == WINDOWS_OS
 
 CA_CERT: Final[str] = "ca.pem"
 CA_KEY: Final[str] = "ca.key"
@@ -151,58 +204,142 @@ class ModelGateTls:
     @contextlib.contextmanager
     def generation_lock(folder: Path) -> Iterator[None]:
         """Use the same interprocess lock as the web writer."""
-        import fcntl
+        folder.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+        fd = os.open(folder / "generation.lock", os.O_RDWR | os.O_CREAT, PRIVATE_MODE)
+        with os.fdopen(fd, "r+b") as lock:
+            if _WINDOWS:
+                import msvcrt
 
-        if not folder.is_dir():
-            folder.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
-        fd = os.open(folder / "generation.lock", os.O_RDWR | os.O_APPEND | os.O_CREAT, PRIVATE_MODE)
-        with os.fdopen(fd, "ab") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if folder.stat().st_mode & 0o077:
-                folder.chmod(PRIVATE_DIR_MODE)
+                # A byte-range lock can extend beyond EOF. Closing releases it.
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                if folder.stat().st_mode & 0o077:
+                    folder.chmod(PRIVATE_DIR_MODE)
             yield
 
     @staticmethod
-    def snapshots(folder: Path) -> Iterator[Path]:
-        """Walk committed snapshots newest first, or yield the flat legacy directory."""
-        try:
-            target = (folder / CURRENT).readlink()
-        except FileNotFoundError:
-            yield folder
-            return
-        if target.parent != Path(GENERATIONS):
-            return
-        seen = set()
-        name = target.name
-        while len(name) == GENERATION_NAME_LENGTH and all(
+    def _generation_name(name: str) -> bool:
+        return len(name) == GENERATION_NAME_LENGTH and all(
             char in GENERATION_NAME_CHARS for char in name
-        ):
-            if name in seen:
-                return
-            seen.add(name)
-            snapshot = folder / GENERATIONS / name
+        )
+
+    @staticmethod
+    def _real_directory(path: Path) -> bool:
+        try:
+            meta = path.lstat()
+        except FileNotFoundError:
+            return False
+        return stat.S_ISDIR(meta.st_mode) and not (
+            getattr(meta, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        )
+
+    @classmethod
+    def _current_snapshot(cls, folder: Path) -> Path | None:
+        current = folder / CURRENT
+        if cls._real_directory(current):
+            return current  # Backup tools can materialize the link as a directory.
+        try:
+            if current.is_symlink():
+                target = current.readlink()
+                name = target.name if target.parent == Path(GENERATIONS) else ""
+            elif stat.S_ISREG(current.lstat().st_mode):
+                with current.open("rb") as record:
+                    name = (
+                        record.read(GENERATION_NAME_LENGTH + 2).decode("ascii").removesuffix("\n")
+                    )
+            else:
+                return None
+        except (OSError, ValueError):
+            return None
+        return cls._generation_path(folder, name)
+
+    @classmethod
+    def _generation_path(cls, folder: Path, name: str) -> Path | None:
+        parent = folder / GENERATIONS
+        path = parent / name
+        if cls._generation_name(name) and cls._real_directory(parent) and cls._real_directory(path):
+            return path
+        return None
+
+    @staticmethod
+    def _previous_name(snapshot: Path) -> str:
+        record = snapshot / "previous"
+        try:
+            if record.is_symlink():
+                return ""
+            with record.open("rb") as handle:
+                return handle.read(GENERATION_NAME_LENGTH + 2).decode("ascii").removesuffix("\n")
+        except (OSError, ValueError):
+            return ""
+
+    @classmethod
+    def _history(cls, folder: Path, snapshot: Path | None) -> Iterator[Path]:
+        seen = set()
+        while snapshot is not None and snapshot not in seen:
+            seen.add(snapshot)
             yield snapshot
-            try:
-                name = (snapshot / "previous").read_text(encoding="ascii").strip()
-            except (OSError, ValueError):
-                return
+            snapshot = cls._generation_path(folder, cls._previous_name(snapshot))
+
+    @classmethod
+    def _generation_dirs(cls, folder: Path) -> Iterator[Path]:
+        parent = folder / GENERATIONS
+        if cls._real_directory(parent):
+            yield from (path for path in parent.iterdir() if cls._real_directory(path))
+
+    @classmethod
+    def _recovery_candidates(cls, folder: Path) -> Iterator[Path]:
+        whole = {}
+        for path in cls._generation_dirs(folder):
+            validity = cls._validity(path)
+            if cls._generation_name(path.name) and validity is not None:
+                whole[path] = validity
+        parents = {cls._previous_name(path) for path in whole}
+        yield from sorted(
+            whole, key=lambda path: (path.name not in parents, whole[path], path.name), reverse=True
+        )
+
+    @classmethod
+    def _has_flat_files(cls, folder: Path) -> bool:
+        return any(
+            (folder / name).is_file() and not (folder / name).is_symlink() for name in HOST_FILES
+        )
+
+    @classmethod
+    def snapshots(cls, folder: Path) -> Iterator[Path]:
+        """Try flat legacy writes, the current chain, or recovery when the pointer is lost."""
+        current = cls._current_snapshot(folder)
+        # Windows compatibility copies are refreshed after the pointer switch.
+        if (not _WINDOWS or current is None) and cls._has_flat_files(folder):
+            yield folder
+        if current is None:
+            yield from cls._recovery_candidates(folder)
+        else:
+            yield from cls._history(folder, current)
 
     @classmethod
     def staged_leaf_path(cls, gate_dir: Path) -> Path | None:
         """Find the public leaf in the committed staged generation or legacy directory."""
         folder = gate_dir / STAGED_DIR
-        snapshot = next(cls.snapshots(folder), None)
-        if snapshot is None:
-            return None
-        # Only the writer's compatibility link denotes a published leaf. Open
-        # the leaf in the pinned snapshot so the caller can refuse symlinks.
-        if snapshot != folder and (folder / SERVER_CERT).readlink() != Path(CURRENT) / SERVER_CERT:
-            return None
-        return snapshot / SERVER_CERT
+        leaf = folder / SERVER_CERT
+        if leaf.is_symlink():
+            if leaf.readlink() != Path(CURRENT) / SERVER_CERT:
+                return None
+            snapshot = cls._current_snapshot(folder)
+            return snapshot / SERVER_CERT if snapshot is not None else None
+        snapshot = cls._current_snapshot(folder)
+        if _WINDOWS and snapshot is not None:
+            return snapshot / SERVER_CERT
+        return leaf
 
     @staticmethod
     def _flush_directory(folder: Path) -> None:
-        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        directory_flag = getattr(os, "O_DIRECTORY", None)
+        if directory_flag is None:
+            return
+        fd = os.open(folder, os.O_RDONLY | directory_flag)
         try:
             os.fsync(fd)
         finally:
@@ -213,7 +350,11 @@ class ModelGateTls:
         temporary = path.with_name(f".{path.name}.new")
         with contextlib.suppress(FileNotFoundError):
             temporary.unlink()
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_MODE)
+        fd = os.open(
+            temporary,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+            PRIVATE_MODE,
+        )
         with os.fdopen(fd, "wb", buffering=0) as handle:
             remaining = memoryview(data)
             while remaining:
@@ -244,37 +385,62 @@ class ModelGateTls:
         temporary.replace(path)
 
     @classmethod
-    def _aliases(cls, folder: Path, files: tuple[str, ...]) -> None:
+    def _aliases(cls, folder: Path, snapshot: Path, files: tuple[str, ...]) -> None:
         for name in files:
-            cls._link(folder / name, Path(CURRENT) / name)
+            if _WINDOWS:
+                alias = folder / name
+                data = (snapshot / name).read_bytes()
+                if alias.is_symlink() or not alias.is_file() or alias.read_bytes() != data:
+                    cls._write_durable(alias, data)
+            else:
+                cls._link(folder / name, Path(CURRENT) / name)
 
     @classmethod
-    def _publish(cls, folder: Path, snapshot: Path, files: tuple[str, ...]) -> None:
+    def _point_to(cls, pointer: Path, snapshot: Path) -> None:
+        if _WINDOWS:
+            cls._write_durable(pointer, f"{snapshot.name}\n".encode("ascii"))
+        else:
+            cls._link(pointer, snapshot.relative_to(pointer.parent))
+
+    @classmethod
+    def _switch(cls, folder: Path, snapshot: Path, previous: Path | None) -> None:
+        current = folder / CURRENT
+        rollback = folder / ".current.rollback"
+        if cls._real_directory(current):
+            # A directory can't be replaced by a pointer. Save the materialized
+            # copy first. A reader in the gap can still recover the complete copy.
+            restored = current.with_name(GENERATIONS) / uuid.uuid4().hex
+            current.replace(restored)
+            previous = previous or restored
+        if previous is not None:
+            cls._point_to(rollback, previous)
+        cls._point_to(current, snapshot)
+        try:
+            cls._flush_directory(folder)
+        except OSError:
+            if previous is not None:
+                rollback.replace(current)
+            else:
+                current.unlink()
+            raise
+
+    @classmethod
+    def _publish(
+        cls, folder: Path, snapshot: Path, files: tuple[str, ...], previous: Path | None
+    ) -> None:
         ca, leaf = cls._checked_pair(snapshot)
         start = max(ca.not_valid_before_utc, leaf.not_valid_before_utc)
         end = min(ca.not_valid_after_utc, leaf.not_valid_after_utc)
         validity = f"{int(start.timestamp())} {int(end.timestamp())}\n"
         cls._write_durable(snapshot / "validity", validity.encode("ascii"))
-        current = folder / CURRENT
-        previous = next(cls.snapshots(folder), folder)
-        rollback = folder / ".current.rollback"
-        if previous != folder:
+        if previous is not None:
             cls._write_durable(snapshot / "previous", f"{previous.name}\n".encode("ascii"))
-            cls._aliases(folder, files)
-            cls._link(rollback, previous.relative_to(folder))
         cls._flush_directory(snapshot)
         cls._flush_directory(snapshot.parent)
-        cls._link(current, snapshot.relative_to(folder))
-        try:
-            cls._flush_directory(folder)
-        except OSError:
-            if previous != folder:
-                rollback.replace(current)
-            else:
-                current.unlink()
-            raise
-        if previous == folder:
-            cls._aliases(folder, files)
+        cls._switch(folder, snapshot, previous)
+        # A previous release can leave a regular key alongside the links. Leave
+        # those files alone until the checked copy has been published.
+        cls._aliases(folder, snapshot, files)
 
     @staticmethod
     def _checked_pair(folder: Path) -> "tuple[x509.Certificate, x509.Certificate]":
@@ -299,16 +465,21 @@ class ModelGateTls:
             if not ca.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
                 raise ValueError("the node authority is not a CA")
             return ca, leaf
-        except (InvalidSignature, UnsupportedAlgorithm, x509.ExtensionNotFound) as exc:
+        except (InvalidSignature, TypeError, UnsupportedAlgorithm, x509.ExtensionNotFound) as exc:
             raise ValueError("invalid node TLS chain") from exc
 
     @staticmethod
-    def _valid_at(snapshot: Path, epoch: int) -> bool:
+    def _validity(snapshot: Path) -> tuple[int, int] | None:
         try:
             start, end = map(int, (snapshot / "validity").read_text(encoding="ascii").split())
         except (OSError, ValueError):
-            return False
-        return start <= epoch <= end
+            return None
+        return (start, end) if start <= end else None
+
+    @classmethod
+    def _valid_at(cls, snapshot: Path, epoch: int) -> bool:
+        validity = cls._validity(snapshot)
+        return validity is not None and validity[0] <= epoch <= validity[1]
 
     @classmethod
     def _clock_holds(cls, folder: Path, epoch: int) -> bool:
@@ -318,14 +489,18 @@ class ModelGateTls:
         record = folder / "last-look"
         try:
             last, held = map(int, record.read_text(encoding="ascii").split())
-        except FileNotFoundError:
-            last, held = epoch, 0
+            if last < 0 or held not in (0, 1):
+                raise ValueError("invalid TLS clock record")
+        except (FileNotFoundError, ValueError):
+            last, held, valid_record = epoch, 0, False
+        else:
+            valid_record = True
         if epoch < last and not held:
             cls._write_durable(record, f"{last} 1\n".encode())
             cls._flush_directory(folder)
             _LOG.warning("Node TLS renewal held: the clock is earlier than the last look")
             return True
-        if epoch != last or held or not record.exists():
+        if epoch != last or held or not valid_record:
             cls._write_durable(record, f"{epoch} 0\n".encode())
             cls._flush_directory(folder)
         return False
@@ -334,6 +509,123 @@ class ModelGateTls:
     def _copy_generation(cls, source: Path, target: Path, files: tuple[str, ...]) -> None:
         for name in files:
             cls._write_durable(target / name, (source / name).read_bytes())
+
+    @classmethod
+    def _identity_files(cls, folder: Path, source: Path, files: tuple[str, ...]) -> bool:
+        for name in files:
+            path = source / name
+            if path.is_symlink():
+                if source != folder or path.readlink() != Path(CURRENT) / name:
+                    return False
+                target = cls._current_snapshot(folder)
+                if target is None:
+                    return False
+                path = target / name
+                if path.is_symlink():
+                    return False
+            if not path.is_file():
+                return False
+        return True
+
+    @classmethod
+    def _usable_pair(cls, folder: Path, source: Path, files: tuple[str, ...]) -> bool:
+        try:
+            if not cls._identity_files(folder, source, files):
+                return False
+            cls._checked_pair(source)
+        except (OSError, ValueError):
+            return False
+        return True
+
+    @classmethod
+    def _committed_pair(cls, folder: Path, files: tuple[str, ...]) -> Path | None:
+        return next(
+            (
+                path
+                for path in cls._history(folder, cls._current_snapshot(folder))
+                if path.parent == folder / GENERATIONS and cls._usable_pair(folder, path, files)
+            ),
+            None,
+        )
+
+    @classmethod
+    def _adopt(
+        cls, folder: Path, source: Path, files: tuple[str, ...], previous: Path | None
+    ) -> Path:
+        # Only a checked copy may displace files left by the old writer.
+        if previous is not None and all(
+            (source / name).read_bytes() == (previous / name).read_bytes() for name in files
+        ):
+            cls._restore_pointer(folder, previous, files)
+            return previous
+        snapshot = cls._new_generation(folder)
+        cls._copy_generation(source, snapshot, files)
+        cls._publish(folder, snapshot, files, previous)
+        return snapshot
+
+    @classmethod
+    def _restore_pointer(cls, folder: Path, source: Path, files: tuple[str, ...]) -> None:
+        if cls._current_snapshot(folder) != source:
+            cls._switch(folder, source, source)
+        cls._aliases(folder, source, files)
+
+    @classmethod
+    def _authority_source(cls, folder: Path, now: datetime.datetime) -> Path:
+        # A rooted or flat authority can sign a replacement for a broken leaf.
+        # Orphaned generations must be complete before they can supply a key.
+        current = cls._current_snapshot(folder)
+        for source in (folder, *cls._history(folder, current)):
+            if cls._identity_files(folder, source, (CA_CERT, CA_KEY)):
+                try:
+                    cls._authority_due(source, now)
+                except (OSError, TypeError, ValueError):
+                    continue
+                return source
+        for source in (folder, *cls._history(folder, current), *cls._generation_dirs(folder)):
+            if any(os.path.lexists(source / name) for name in (CA_CERT, CA_KEY)):
+                # Dangling compatibility links alone do not constitute an authority.
+                if source == folder and all(
+                    (source / name).is_symlink() and not (source / name).exists()
+                    for name in (CA_CERT, CA_KEY)
+                ):
+                    continue
+                raise ValueError(f"{folder}: no usable node TLS authority key and certificate")
+        return folder
+
+    @classmethod
+    def _ensure_locked(cls, folder: Path, wanted: list[str], now: datetime.datetime) -> Path:
+        usable = (
+            path for path in cls.snapshots(folder) if cls._usable_pair(folder, path, HOST_FILES)
+        )
+        stable = next(usable, None)
+        source = stable if stable is not None else cls._authority_source(folder, now)
+        old_authority = (source / CA_KEY).is_file()
+        epoch = int(now.timestamp())
+        if (old_authority or epoch >= BUILD_NOT_BEFORE) and cls._clock_holds(folder, epoch):
+            if cls._valid_at(source, epoch):
+                return source
+            return next((snap for snap in usable if cls._valid_at(snap, epoch)), source)
+
+        renew_ca = cls._authority_due(source, now)
+        if stable is not None:
+            if source.parent == folder / GENERATIONS:
+                cls._restore_pointer(folder, source, HOST_FILES)
+            else:
+                source = cls._adopt(
+                    folder, source, HOST_FILES, cls._committed_pair(folder, HOST_FILES)
+                )
+        if not renew_ca and not cls.needs_server_certificate(source, wanted, now=now):
+            return folder
+
+        snapshot = cls._new_generation(folder)
+        if renew_ca:
+            cls.create_ca(snapshot, previous=source, now=now)
+        else:
+            cls._copy_generation(source, snapshot, (CA_CERT, CA_KEY))
+        previous = source if stable is not None else None
+        cls.create_server_certificate(snapshot, wanted, now=now)
+        cls._publish(folder, snapshot, HOST_FILES, previous)
+        return folder
 
     @classmethod
     def ensure(
@@ -345,38 +637,10 @@ class ModelGateTls:
     ) -> Path:
         """Check or renew the node identity. Return a snapshot when holding a clock jump."""
         folder = directory or cls.directory()
-        wanted = names or cls.names()
         with cls.generation_lock(folder):
-            now = now or datetime.datetime.now(datetime.UTC)
-            epoch = int(now.timestamp())
-            source = next(cls.snapshots(folder), folder)
-            if cls._clock_holds(folder, epoch):
-                return next(
-                    (snap for snap in cls.snapshots(folder) if cls._valid_at(snap, epoch)), source
-                )
-
-            renew_ca = cls._authority_due(source, now)
-            if source == folder:
-                # Take a durable copy of any working legacy pair before changing it.
-                with contextlib.suppress(FileNotFoundError, ValueError):
-                    cls._checked_pair(folder)
-                    legacy = cls._new_generation(folder)
-                    cls._copy_generation(folder, legacy, HOST_FILES)
-                    cls._publish(folder, legacy, HOST_FILES)
-                    source = legacy
-            else:
-                cls._aliases(folder, HOST_FILES)
-            if not renew_ca and not cls.needs_server_certificate(source, wanted, now=now):
-                return folder
-
-            snapshot = cls._new_generation(folder)
-            if renew_ca:
-                cls.create_ca(snapshot, previous=source, now=now)
-            else:
-                cls._copy_generation(source, snapshot, (CA_CERT, CA_KEY))
-            cls.create_server_certificate(snapshot, wanted, now=now)
-            cls._publish(folder, snapshot, HOST_FILES)
-            return folder
+            return cls._ensure_locked(
+                folder, names or cls.names(), now or datetime.datetime.now(datetime.UTC)
+            )
 
     @classmethod
     def write_private(cls, path: Path, data: bytes) -> None:
@@ -389,7 +653,9 @@ class ModelGateTls:
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         with contextlib.suppress(FileNotFoundError):
             staging.unlink()
-        fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_MODE)
+        fd = os.open(
+            staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), PRIVATE_MODE
+        )
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
         staging.replace(path)
@@ -397,6 +663,7 @@ class ModelGateTls:
     @classmethod
     def _authority_due(cls, folder: Path, now: datetime.datetime) -> bool:
         from cryptography import x509
+        from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
         from cryptography.hazmat.primitives import serialization
 
         if not (folder / CA_CERT).exists():
@@ -405,6 +672,12 @@ class ModelGateTls:
         key: Any = serialization.load_pem_private_key((folder / CA_KEY).read_bytes(), None)
         if key.public_key() != ca.public_key():
             raise ValueError("the node authority key does not match its certificate")
+        try:
+            ca.verify_directly_issued_by(ca)
+            if not ca.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+                raise ValueError("the node authority is not a CA")
+        except (InvalidSignature, UnsupportedAlgorithm, x509.ExtensionNotFound) as exc:
+            raise ValueError("invalid node TLS authority") from exc
         return ca.not_valid_before_utc > now or ca.not_valid_after_utc - now <= datetime.timedelta(
             days=SERVER_DAYS + RENEW_DAYS
         )
@@ -571,34 +844,41 @@ class ModelGateTls:
     def stage(cls, folder: Path, gate_dir: Path) -> bool:
         """Publish the server snapshot without copying the CA key into the container."""
         target = gate_dir / STAGED_DIR
-        source = next(cls.snapshots(folder), folder)
-        try:
-            cls._checked_pair(source)
-        except (FileNotFoundError, ValueError) as exc:
-            _LOG.warning("Could not stage node TLS from disk: %s", exc)
-            return cls.server_context(target) is not None
         with cls.generation_lock(target):
-            prior = next(cls.snapshots(target), target)
-            if all(
-                (prior / name).is_file()
-                and (prior / name).read_bytes() == (source / name).read_bytes()
-                for name in STAGED_FILES
-            ):
-                if prior != target:
-                    cls._aliases(target, STAGED_FILES)
-                return True
-            if prior == target and cls.server_context(target) is not None:
-                try:
-                    cls._checked_pair(target)
-                except (FileNotFoundError, ValueError):
-                    pass
+            source = next(
+                (
+                    path
+                    for path in cls.snapshots(folder)
+                    if cls._usable_pair(folder, path, STAGED_FILES)
+                ),
+                None,
+            )
+            if source is None:
+                _LOG.warning("Could not stage node TLS from disk: no usable pair in %s", folder)
+                return cls.server_context(target) is not None
+            prior = next(
+                (
+                    path
+                    for path in cls.snapshots(target)
+                    if cls._usable_pair(target, path, STAGED_FILES)
+                ),
+                None,
+            )
+            if prior is not None:
+                if prior.parent != target / GENERATIONS:
+                    prior = cls._adopt(
+                        target, prior, STAGED_FILES, cls._committed_pair(target, STAGED_FILES)
+                    )
                 else:
-                    saved = cls._new_generation(target)
-                    cls._copy_generation(target, saved, STAGED_FILES)
-                    cls._publish(target, saved, STAGED_FILES)
+                    cls._restore_pointer(target, prior, STAGED_FILES)
+                if all(
+                    (prior / name).read_bytes() == (source / name).read_bytes()
+                    for name in STAGED_FILES
+                ):
+                    return True
             snapshot = cls._new_generation(target)
             cls._copy_generation(source, snapshot, STAGED_FILES)
-            cls._publish(target, snapshot, STAGED_FILES)
+            cls._publish(target, snapshot, STAGED_FILES, prior)
         return True
 
     @classmethod
@@ -619,11 +899,14 @@ class ModelGateTls:
     def _tls_candidates(cls, folder: Path) -> Iterator[Path]:
         epoch = int(datetime.datetime.now(datetime.UTC).timestamp())
         outside_window = []
-        for snapshot in cls.snapshots(folder):
-            if cls._valid_at(snapshot, epoch):
-                yield snapshot
-            else:
-                outside_window.append(snapshot)
+        with contextlib.suppress(OSError, ValueError):
+            for snapshot in cls.snapshots(folder):
+                if not cls._identity_files(folder, snapshot, STAGED_FILES):
+                    continue
+                if cls._valid_at(snapshot, epoch):
+                    yield snapshot
+                else:
+                    outside_window.append(snapshot)
         yield from outside_window
 
     @classmethod
