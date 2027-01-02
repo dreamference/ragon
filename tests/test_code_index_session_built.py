@@ -200,7 +200,7 @@ def test_packaged_exec_reports_a_failing_helper_and_keeps_running(
 
     helper.write_text(
         "#!/bin/sh\n"
-        "printf '%s\\n' \"$1\" >> \"$HOME/fixture-helper-calls\"\n"
+        'printf \'%s\\n\' "$1" >> "$HOME/fixture-helper-calls"\n'
         "printf '%s\\n' 'fixture helper cannot open its index' >&2\n"
         "exit 3\n",
         encoding="utf-8",
@@ -212,7 +212,8 @@ def test_packaged_exec_reports_a_failing_helper_and_keeps_running(
     diag = base / "state/dreamference/logs/code-index.log"
     log = diag.read_text(encoding="utf-8") if diag.is_file() else ""
     diagnostics = [
-        line for line in (broken.stderr + "\n" + log).splitlines()
+        line
+        for line in (broken.stderr + "\n" + log).splitlines()
         if "fixture helper cannot open its index" in line
     ]
     if not diagnostics:
