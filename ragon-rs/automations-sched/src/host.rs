@@ -2298,6 +2298,7 @@ mod tests {
             store.create(&file, None).unwrap();
             let mut record = RunRecord::starting("run-1", &id, 1, 1, None);
             record.state = state;
+            record.report_eligible = true;
             store.save_run(&record).unwrap();
             let mut child = std::process::Command::new("sh").args(["-c", "exit 1"]).spawn().unwrap();
             child.wait().unwrap();
@@ -2306,11 +2307,14 @@ mod tests {
                 automation_id: id.clone(),
                 thread_id: None,
                 night: false,
+                early_stderr: None,
                 child: child.into(),
             });
             machine.reap();
             assert!(machine.children.is_empty());
-            assert_eq!(store.load_run(&id, "run-1").unwrap().state, RunState::Failed);
+            let saved = store.load_run(&id, "run-1").unwrap();
+            assert_eq!(saved.state, RunState::Failed);
+            assert!(!saved.report_eligible, "{state:?}: a run without a result is not in the reports");
             store.remove_to_trash(&id, 2).unwrap();
         }
     }
