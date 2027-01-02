@@ -725,6 +725,9 @@ def test_sent_removal_is_never_sent_again_by_its_try(lab, monkeypatch, case):  #
         lab.host.update(completed=completed)
         code, cause, look = reply(lab, 3)
         assert counted(lab) == sent
+        # No answer, and no later reading, takes back that the removal was sent.
+        phase = json.loads(record_file(lab, 31).read_text())["phase"]
+        assert phase == ("absent" if gone else "deleting")
         assert (code, cause) == (2, "absent" if gone else "open")
         assert gone or all(word in look for word in ("sends nothing more", "later try", "person"))
     lab.host.update(completed=[31])
