@@ -83,6 +83,7 @@ KNOWN: dict[tuple[str, str], tuple[int, str]] = {
     ("ragon-rs/signal/src/native_link.rs", "shell"): (1, SYSTEM_ROOT),
     ("ragon-rs/signal/src/rpc.rs", "&launch.program"): (1, INSTALLED),
     ("ragon-rs/src/audit.rs", "&exe"): (1, CALLER),
+    ("ragon-rs/src/auth/pin.rs", '"/bin/launchctl"'): (1, FIXED),
     ("ragon-rs/src/compat_hooks.rs", '"/bin/sh"'): (1, FIXED),
     ("ragon-rs/src/compat_print.rs", "std::env::current_exe()?"): (1, CALLER),
     ("ragon-rs/src/daemon_env.rs", "split_paths"): (1, CHILD),
