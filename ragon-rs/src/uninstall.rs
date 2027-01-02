@@ -2823,4 +2823,52 @@ mod tests {
         assert!(!bin.exists());
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// #2724: an install that was never updated has no `bin/.install.lock` yet. The uninstaller makes it and holds
+    /// it while it removes, so an update that starts meanwhile waits.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_uninstall_holds_the_install_lock_where_no_update_ever_made_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, bin) = node_home("lock-new", "no such command");
+        let lock = bin.join(crate::update::DESTINATION_LOCK_FILE);
+        std::fs::remove_file(&lock).unwrap();
+        // The node's services are stopped in the middle of the uninstall: what an update would find then.
+        let script = format!(
+            "#!/bin/sh\nif [ -f '{lock}' ] && ! flock -n '{lock}' true; then echo held; else echo free; fi >> '{log}'\n",
+            lock = lock.display(),
+            log = home.join("lock.log").display()
+        );
+        let admin = home.join(".local/share/dreamference/venv/bin/ragon-admin");
+        std::fs::write(&admin, script).unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = Options { node: true, yes: true, ..Options::default() };
+        assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 0);
+        let seen = std::fs::read_to_string(home.join("lock.log")).unwrap();
+        assert!(!seen.is_empty() && seen.lines().all(|line| line == "held"), "{seen}");
+        assert!(!bin.exists(), "the lock that it made goes with the folder");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #2724: a node uninstall that stops half way leaves `ragon` in `bin`, and the lock's file with it: the lock is
+    /// not unlinked before the rest of `bin` is gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_node_uninstall_that_stops_half_way_keeps_the_install_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, bin) = node_home("lock-half", "no such command");
+        // The venv cannot be emptied, which comes after the node's files.
+        let folder = home.join(".local/share/dreamference/venv/bin");
+        let mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o555);
+        let options = Options { node: true, yes: true, ..Options::default() };
+        let code = run_at(Some(&home), &options, &bin, Some(&home.join(".ragon")));
+        mode(0o755);
+        assert_eq!(code, 1, "the venv stayed");
+        assert!(bin.join("ragon").is_file(), "the client stays for the next run");
+        assert!(bin.join(crate::update::DESTINATION_LOCK_FILE).is_file(), "so does its lock");
+        assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 0);
+        assert!(!bin.exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
