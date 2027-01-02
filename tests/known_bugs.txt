@@ -27,3 +27,4 @@
 5489 ragon-rs/src/worktree.rs::discard_of_a_locked_worktree_says_what_stays
 7146 ragon-rs/web/tests/phone_push.rs::refused_pushes_report_content_free_diagnostics
 7147 ragon-rs/web/src/phone_push.rs::push_listener_reports_refused_initialization
+7364 tests/test_properties.py::test_a_save_keeps_any_text_exactly

@@ -42,6 +42,8 @@ webpki-roots = "1"
 libc = "0.2"
 
 [dev-dependencies]
+# Property tests (docs/dev/contracts-and-properties.md).
+proptest = { version = "1.9", default-features = false, features = ["std"] }
 # A company's certificate authority and a proxy that shows its certificates.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 tempfile = "3"

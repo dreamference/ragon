@@ -36,6 +36,7 @@
     "@vitest/coverage-v8": "5.0.3",
     "bonjour-service": "1.4.4",
     "electron": "42.11.11",
+    "fast-check": "5.0.1",
     "marked": "18.0.14",
     "react": "19.3.0",
     "react-dom": "19.3.0",

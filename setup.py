@@ -69,6 +69,9 @@ setup(
             "ruff==0.16.10",
             "mypy==2.4.0",
             "pytest-xdist==3.8.0",
+            # Property tests (docs/dev/contracts-and-properties.md): the fixed seed gives the same
+            # examples only with the same version.
+            "hypothesis==6.179.0",
             "python-docx>=1.2.0",
             "olefile==0.47",
             "openpyxl>=3.1.5",
