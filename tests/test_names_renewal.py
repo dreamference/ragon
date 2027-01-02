@@ -23,7 +23,13 @@ from cryptography.hazmat.primitives import serialization
 from test_certificate_live_reload import Listener, eventually, listener  # noqa: F401
 
 LEGO = os.environ.get("RAGON_NAMES_TEST_LEGO")
-pytestmark = pytest.mark.skipif(not LEGO, reason="use runs/7206-s14.sh with release lego")
+
+
+@pytest.fixture
+def release_lego() -> str:
+    if not LEGO:
+        pytest.skip("use runs/7206-s14.sh with release lego")
+    return LEGO
 
 
 @contextmanager
@@ -40,9 +46,9 @@ def serve(server):
 
 def test_ct5_names_renews_through_dns_and_authority_failures(
     listener: Listener,
+    release_lego: str,
     monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
-    assert LEGO
     name = "names.test"
     credential = listener.path / "dns-credential"
     credential.write_text("fixture-bearer", encoding="ascii")
@@ -121,9 +127,10 @@ def test_ct5_names_renews_through_dns_and_authority_failures(
                         },
                     )
             else:
-                reply = authority.request(
-                    self.command, acme.BASE + self.path, body, dict(self.headers)
-                )
+                headers = dict(self.headers)
+                if self.path.startswith("/cert/"):
+                    headers.setdefault("Accept", "application/pem-certificate-chain")
+                reply = authority.request(self.command, acme.BASE + self.path, body, headers)
             self.send_response(reply.status)
             for key, value in reply.headers.items():
                 self.send_header(key, value)
@@ -151,11 +158,11 @@ def test_ct5_names_renews_through_dns_and_authority_failures(
             " assert not (set(os.environ) - {'CLOUDFLARE_DNS_API_TOKEN_FILE', 'LC_CTYPE'})\n"
             f" with open({str(attempts)!r}, 'a') as f: f.write('run\\n')\n"
             f" args[args.index('--server')+1] = {acme.BASE + '/directory'!r}\n"
-            f" args[:0] = ['--dns.resolvers', 'localhost:{server_dns.server_address[1]}', "
+            f" args[1:1] = ['--dns.resolvers', 'localhost:{server_dns.server_address[1]}', "
             "'--dns.propagation.disable-ans', '--dns.propagation.disable-rns']\n"
             f" os.environ['CLOUDFLARE_BASE_URL'] = {acme.BASE + '/cf'!r}\n"
             f" os.environ['LEGO_CA_CERTIFICATES'] = {str(listener.ca_file)!r}\n"
-            f"os.execv({LEGO!r}, [{LEGO!r}, *args])\n",
+            f"os.execv({release_lego!r}, [{release_lego!r}, *args])\n",
             encoding="ascii",
         )
         wrapper.chmod(0o700)
@@ -211,3 +218,7 @@ def test_ct5_names_renews_through_dns_and_authority_failures(
 
         with listener.running(settings=settings):
             assert serial() == renewed
+            assert (listener.data / "acme").stat().st_mode & 0o777 == 0o700
+            listener.clock.advance(timedelta(days=38))
+            eventually(serial, lambda value: len(issued) == 2 and value == issued[-1].serial_number)
+            assert serial() != renewed
