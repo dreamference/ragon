@@ -318,8 +318,9 @@ def test_a_group_reservation_admits_the_groups_members(
     async def attach() -> str:
         admitted = await service.admit_session(None, headers, ("127.0.0.1", b"GET / HTTP/1.1"))
         assert admitted == ("alice", {}, "u1")
-        user, _managed, _subject = admitted
-        decision = await service.decide_placement(service.placement.config(), user, headers)
+        user, _managed, subject = admitted
+        config = service.placement.config()
+        decision = await service.decide_placement(config, user, headers, subject)
         return decision.kind
 
     assert (asyncio.run(attach()) != gate_placement.REFUSE) is admitted

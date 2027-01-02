@@ -677,12 +677,17 @@ const accountsActions: Action[] = [
     effect: (node, inputs) => accountsText.stopTargetEffect("session", String(inputs.name ?? ""), node), command: () => "" },
   { id: "node.user.limits", area: "accounts", label: accountsText.saveLimits, risk: "change",
     inputs: { name: { label: accountsText.limitsAccount, kind: "pick:node.user.list" },
+      userId: { label: accountsText.accountId, kind: "text:32?" },
+      setAside: { label: accountsText.setAsideHeading, kind: "one:give|drop?" },
       sessions: { label: accountsText.maxSessions, kind: "int:0..64?" },
       tokensPerDay: { label: accountsText.maxTokens, kind: "int:0..100000000?" } },
-    effect: (node, inputs) => accountsText.limitsEffect(String(inputs.name ?? ""), node), command: () => "" },
+    effect: (node, inputs) => (inputs.setAside === "give" ? accountsText.setAsideGiveEffect
+      : inputs.setAside === "drop" ? accountsText.setAsideDropEffect
+      : accountsText.limitsEffect)(String(inputs.name ?? ""), node), command: () => "" },
   { id: "node.group.set", area: "accounts", label: accountsText.saveGroup, risk: "change",
     inputs: { group: { label: accountsText.groupName, kind: "name" },
       members: { label: accountsText.groupMembers, kind: "list:pick:node.user.list?" },
+      memberIds: { label: accountsText.memberIds, kind: "list:text:32?" },
       expectedMembers: { label: accountsText.groupExpectedMembers, kind: "text:17501?" },
       sessions: { label: accountsText.groupSessions, kind: "int:0..64?" },
       tokensPerDay: { label: accountsText.groupTokens, kind: "int:0..100000000?" } },

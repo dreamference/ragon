@@ -35,6 +35,7 @@ from dreamference.node.emergency import (
     restart_argv,
 )
 from dreamference.node.node_identity import NodeIdentity
+from tests.accounts_rows import make_store
 
 NOW = 1_800_000_000
 MODEL_PORT = 8123
@@ -319,10 +320,7 @@ def _backup_home(home: Path, roots: Path, *, accounts: bool) -> None:
     if accounts:
         db = home / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
         db.parent.mkdir(parents=True)
-        with contextlib.closing(sqlite3.connect(db)) as conn:
-            conn.execute("create table users (name text)")
-            conn.execute("insert into users values ('first-admin')")
-            conn.commit()
+        make_store(db, "first-admin")
 
 
 @pytest.mark.parametrize(
@@ -378,7 +376,7 @@ def test_promote_restores_the_primary_backup_from_a_share_onto_a_secondary_with_
     assert answer["ok"] is True and answer["restored"] == primary_file
     assert seen["promoted"] == 1
     with contextlib.closing(sqlite3.connect(member.accounts_path)) as conn:
-        assert conn.execute("select name from users").fetchall() == [("first-admin",)]
+        assert conn.execute("select username from users").fetchall() == [("first-admin",)]
 
 
 def test_promote_does_not_silently_skip_an_unreadable_newer_backup(tmp_path):

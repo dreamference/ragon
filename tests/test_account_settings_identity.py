@@ -11,8 +11,10 @@ import json
 import os
 import sqlite3
 import stat
+import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +22,7 @@ import pytest
 import test_model_gate_placement as gate_cluster
 from test_accounts_enterprise_links import Primary
 
-from dreamference.accounts import accounts_store
+from dreamference.accounts import accounts_cutover, accounts_store
 from dreamference.accounts import groups as groups_module
 from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_oauth import AccountsOauth
@@ -329,11 +331,123 @@ def old_program_purges(db: sqlite3.Connection, user_id: str) -> None:
         db.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
 
 
+class Stop(BaseException):
+    """The process ends here."""
+
+
+def as_0_9_12(path: Path) -> None:
+    """The store without this release's fence, as an update finds it."""
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        for name in accounts_cutover.FENCED:
+            db.execute(f"DROP TRIGGER {name}")
+        db.commit()
+
+
+def assert_taken_over(node: Node, old: bytes) -> None:
+    """Fenced, every setting of a person set aside, and the kept pair is what 0.9.12 left."""
+    with pytest.raises(sqlite3.DatabaseError, match=accounts_cutover.ADMISSION):
+        old_program_opens(node.path)
+    data = json.loads(node.groups.read_bytes())
+    assert data["version"] == 2
+    assert data["groups"] == {GROUP: {"members": [], "sessions": 5, "tokensPerDay": None}}
+    assert data["users"] == {}
+    assert data["setAside"] == {NAME: {"group": GROUP, **OWN}}
+    pair = node.path.with_name(accounts_cutover.PAIR_DIR)
+    assert sorted(file.name for file in pair.iterdir()) == ["accounts.db", GROUPS_FILE]
+    assert (pair / GROUPS_FILE).read_bytes() == old
+    assert not list(node.path.parent.glob(f".{accounts_cutover.PAIR_DIR}-*"))
+    old_program_opens(pair / "accounts.db")
+
+
+@pytest.mark.parametrize("cut", ["copy", "pair", "fence", "convert", "sync"])
+def test_a_stop_in_the_first_open_loses_nothing_and_gives_nobody_a_setting(
+    node: Node, cut: str
+) -> None:
+    """Stopped at each step of the change; the next open does what is missing."""
+    node.old_file()
+    as_0_9_12(node.path)
+    old = node.groups.read_bytes()
+    cutover = accounts_cutover.AccountsCutover
+
+    def stop(*_args: Any) -> None:
+        raise Stop
+
+    with pytest.MonkeyPatch.context() as patch:
+        if cut == "copy":  # a killed process also leaves its half copy
+            patch.setattr(Path, "rename", stop)
+            patch.setattr(accounts_cutover.shutil, "rmtree", lambda *_args, **_more: None)
+        elif cut == "pair":
+            patch.setattr(AccountsGroups, "sync", stop)
+        elif cut == "fence":
+            keep = cutover._keep_pair
+
+            def then_stop(*args: Any) -> None:
+                keep(*args)
+                raise Stop
+
+            patch.setattr(cutover, "_keep_pair", then_stop)
+        elif cut == "convert":
+            patch.setattr(AccountsGroups, "convert", stop)
+        else:
+            sync = AccountsGroups.sync
+
+            def stop_at_the_file(path: Path) -> None:
+                if path == node.groups:
+                    raise Stop
+                sync(path)
+
+            patch.setattr(AccountsGroups, "sync", staticmethod(stop_at_the_file))
+        with pytest.raises(Stop), node.open():
+            pass
+    if cut in ("copy", "pair", "fence"):
+        assert node.groups.read_bytes() == old
+        old_program_opens(node.path)  # not fenced yet: 0.9.12 goes on with its own files
+
+    with node.open():
+        pass
+
+    assert_taken_over(node, old)
+    node.assert_has_nothing(node.first)
+
+
+def test_two_first_opens_at_once_make_one_change(node: Node) -> None:
+    """The accounts service and a command start together after the update."""
+    node.old_file()
+    as_0_9_12(node.path)
+    old = node.groups.read_bytes()
+    start = threading.Barrier(2)
+
+    def first_open(_number: int) -> None:
+        start.wait(10)
+        with node.open():
+            pass
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(first_open, range(2)))
+
+    assert_taken_over(node, old)
+
+
+def test_the_next_erasure_removes_the_kept_pair(node: Node) -> None:
+    """An erased person is in both files of it."""
+    node.old_file()
+    as_0_9_12(node.path)
+    with node.open():
+        pass
+    assert node.path.with_name(accounts_cutover.PAIR_DIR).is_dir()
+    node.remove_first(erase=True)
+    with node.open() as store:
+        node.lifecycle(store).sweep()
+    assert not node.path.with_name(accounts_cutover.PAIR_DIR).exists()
+    assert NAME not in node.groups.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("step", ["open", "restore", "purge"])
 def test_groups_migration_fences_old_writers_and_recovers_each_cut(node: Node, step: str) -> None:
     """After the first open by this release the program of 0.9.12 changes no account any more."""
     node.old_file()
     node.remove_first()
+    as_0_9_12(node.path)
     with contextlib.closing(sqlite3.connect(node.path)) as running:
         with node.open():
             pass  # this release opens the store for the first time beside the running old one
@@ -628,6 +742,39 @@ def install_backup(data: bytes) -> None:
 def install_move(data: bytes) -> None:
     accounts = base64.b64encode(data).decode("ascii")
     assert MovePrimary.node_accounts_take({"accounts": accounts})["ok"]
+
+
+@pytest.mark.parametrize("install", [install_backup, install_move], ids=["backup", "move"])
+def test_accounts_of_an_older_release_are_fenced_before_they_are_installed(
+    node: Node, tmp_path: Path, install: Callable[[bytes], None]
+) -> None:
+    """A stop before the install changes no account; the next try installs a fenced store."""
+    other = tmp_path / "elsewhere" / "accounts.db"
+    store = AccountsStore(other, "other", audit_sink=lambda _line: True)
+    store.create_user("root", "strong-admin-pass")
+    store.db.execute("UPDATE users SET user_id = ?", (node.admin["id"],))
+    add_person(store, NAME, SECOND_ID)
+    store.db.close()
+    as_0_9_12(other)
+    node.give_settings()
+    had = node.person(node.first)
+    take_over = accounts_cutover.AccountsCutover.take_over
+
+    def then_stop(staged: Path, target: Path) -> None:
+        take_over(staged, target)
+        raise Stop
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(accounts_cutover.AccountsCutover, "take_over", staticmethod(then_stop))
+        with pytest.raises(Stop):
+            install(other.read_bytes())
+    assert node.person(node.first) == had
+
+    install(other.read_bytes())
+
+    with pytest.raises(sqlite3.DatabaseError, match=accounts_cutover.ADMISSION):
+        old_program_opens(node.path)
+    node.assert_has_nothing(SECOND_ID)
 
 
 @pytest.mark.parametrize("form", ["old-file", "this-release"])

@@ -2140,5 +2140,14 @@
   "admin.usage.usageText.ungrouped": "Ungrouped",
   "admin.traces.tracesText.charts.ragon.engine.sessions": "Running sessions",
   "admin.nodes.moveText.companySignInCarried": "Company sign-in setup was carried over.",
-  "admin.shell.en.runOutcomeUnknown": "The action may have run. Check Jobs before submitting again."
+  "admin.shell.en.runOutcomeUnknown": "The action may have run. Check Jobs before submitting again.",
+  "admin.accounts.accountsText.accountId": "Account ID",
+  "admin.accounts.accountsText.memberIds": "Account IDs of the members",
+  "admin.accounts.accountsText.setAsideHeading": "Settings without an owner",
+  "admin.accounts.accountsText.setAsideNote": "An older release kept these by name only, so they count for nobody now. Give them to the account if it belongs to the same person.",
+  "admin.accounts.accountsText.setAsideNobody": "No account has this name now.",
+  "admin.accounts.accountsText.setAsideGive": "Give to {name}",
+  "admin.accounts.accountsText.setAsideDrop": "Drop the settings of {name}",
+  "admin.accounts.accountsText.setAsideGiveEffect": "{name} gets the group and limits that the older release kept under this name on {node}.",
+  "admin.accounts.accountsText.setAsideDropEffect": "The group and limits that the older release kept under the name {name} on {node} are deleted."
 }

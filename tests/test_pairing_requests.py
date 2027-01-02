@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from dreamference.accounts.accounts_admin import AccountsAdmin
+from dreamference.accounts.accounts_cutover import AccountsCutover
 from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.accounts.accounts_oauth import NODES_PATH, AccountsOauth
 from dreamference.accounts.accounts_service import AccountsService
@@ -1360,6 +1361,7 @@ def test_a_service_key_that_could_not_be_staged_is_still_installed(completion_pa
 def _mint_and_revoke_elsewhere(store, name):
     """Another program mints this account's key and takes it back; False when the store is taken."""
     with closing(sqlite3.connect(store.path, timeout=0)) as other:
+        AccountsCutover.admit(other)
         try:
             with other:
                 other.execute(
@@ -1394,6 +1396,7 @@ def _reserve_elsewhere(store, node, *, keyed):
     """Another program makes this node's account; False when the store is taken."""
     name = AccountsStore.service_name(node)
     with closing(sqlite3.connect(store.path, timeout=0)) as other:
+        AccountsCutover.admit(other)
         try:
             with other:
                 other.execute(
