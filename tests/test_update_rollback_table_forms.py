@@ -129,10 +129,10 @@ def test_the_built_program_reads_the_accounts_that_this_version_makes(tmp_path):
         forms = definitions(db).items()
         assert unlisted(known, forms) == []
         # A newer version's column, and a table of a newer version.
-        db.execute("ALTER TABLE users ADD COLUMN later TEXT")
+        db.execute("ALTER TABLE people ADD COLUMN later TEXT")
         db.execute("CREATE TABLE later (id TEXT)")
         named = [line.split(":")[0] for line in unlisted(known, definitions(db).items())]
-    assert named == ["accounts/later", "accounts/users"]
+    assert named == ["accounts/later", "accounts/people"]
     assert known["forge/tables"]
     # 0.9.12 reports these two without a form, and refuses an update to a version that lists one.
     assert not {"accounts", "forge"} & known.keys()
