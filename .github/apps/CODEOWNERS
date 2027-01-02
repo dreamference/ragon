@@ -4250,3 +4250,5 @@
 /runs/7145.sh @dreamference/quality
 /runs/7146.sh @dreamference/web
 /runs/7147.sh @dreamference/quality
+/tests/test_run_copy_source.py @dreamference/release
+/runs/7307.sh @dreamference/release
