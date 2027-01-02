@@ -664,6 +664,7 @@ def test_the_patches_stay_small():
     # ragon-rs/src/seatbelt_rule.rs. Its allowance too.
     # Tracker #6506: 0117 has Codex's config loader add ragon-rs/unsaved_defaults.rs to a config file the
     # launcher may not write. Its allowance too.
+    # Tracker #5898: 0104 selects a workspace-scoped editor endpoint before the legacy socket.
     for name, allowed in (
         ("0096-no-replay-of-written-patch.patch", 5_480),
         ("0097-patch-context-addition.patch", 834),
@@ -673,6 +674,7 @@ def test_the_patches_stay_small():
         ("0102-sandbox-notice-to-clients.patch", 645),
         ("0103-sandbox-on-older-macos.patch", 440),
         ("0117-defaults-of-an-unsaved-config.patch", 1_282),
+        ("0111-ide-context-workspace-sockets.patch", 7_064),
     ):
         assert sizes.pop(name) <= allowed
     # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before

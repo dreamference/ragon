@@ -1,0 +1,189 @@
+diff --git a/codex-rs/tui/src/ide_context/ipc.rs b/codex-rs/tui/src/ide_context/ipc.rs
+--- a/codex-rs/tui/src/ide_context/ipc.rs
++++ b/codex-rs/tui/src/ide_context/ipc.rs
+@@ -9,6 +9,8 @@
+ use serde_json::Value;
+ #[cfg(any(unix, windows, test))]
+ use serde_json::json;
++#[cfg(any(unix, windows))]
++use sha2::Digest;
+ use thiserror::Error;
+
+ use super::IdeContext;
+@@ -146,13 +148,35 @@
+     let deadline = Instant::now() + IDE_CONTEXT_REQUEST_TIMEOUT;
+     let primary_socket_path = primary_ipc_socket_path(codex_home);
+     let uid = unsafe { libc::getuid() };
+-    let legacy_socket_paths = legacy_ipc_socket_paths(&std::env::temp_dir(), uid);
+-    fetch_ide_context_from_unix_socket_paths(
+-        primary_socket_path,
+-        legacy_socket_paths,
+-        workspace_root,
+-        deadline,
+-    )
++    let temp_dir = std::env::temp_dir();
++    let legacy_socket_paths = legacy_ipc_socket_paths(&temp_dir, uid);
++    let mut scoped = Vec::new();
++    if let Some(suffix) = workspace_socket_suffix(workspace_root) {
++        scoped.push(scoped_socket_path(&primary_socket_path, &suffix));
++        scoped.extend(
++            legacy_socket_paths
++                .iter()
++                .map(|path| scoped_socket_path(path, &suffix)),
++        );
++        #[cfg(target_os = "macos")]
++        if let Ok(short) = temp_dir.strip_prefix("/private") {
++            scoped.extend(
++                legacy_ipc_socket_paths(&Path::new("/").join(short), uid)
++                    .iter()
++                    .map(|path| scoped_socket_path(path, &suffix)),
++            );
++        }
++        scoped.extend(
++            legacy_ipc_socket_paths(Path::new("/tmp"), uid)
++                .iter()
++                .map(|path| scoped_socket_path(path, &suffix)),
++        );
++    }
++    let candidates = scoped
++        .into_iter()
++        .chain([primary_socket_path])
++        .chain(legacy_socket_paths);
++    fetch_ide_context_from_unix_candidates(candidates, workspace_root, deadline)
+ }
+
+ #[cfg(windows)]
+@@ -160,11 +184,19 @@
+     workspace_root: &Path,
+     _codex_home: &Path,
+ ) -> Result<IdeContext, IdeContextError> {
+-    fetch_ide_context_from_socket(
+-        default_ipc_socket_path(),
+-        workspace_root,
+-        IDE_CONTEXT_REQUEST_TIMEOUT,
+-    )
++    let deadline = Instant::now() + IDE_CONTEXT_REQUEST_TIMEOUT;
++    let default = default_ipc_socket_path();
++    if let Some(suffix) = workspace_socket_suffix(workspace_root) {
++        match connect_stream(scoped_socket_path(&default, &suffix), deadline) {
++            Ok(mut stream) => {
++                return fetch_ide_context_from_stream(&mut stream, workspace_root, deadline);
++            }
++            Err(IdeContextError::Connect(err)) if err.kind() == std::io::ErrorKind::NotFound => {}
++            Err(err) => return Err(err),
++        }
++    }
++    let mut stream = connect_stream(default, deadline)?;
++    fetch_ide_context_from_stream(&mut stream, workspace_root, deadline)
+ }
+
+ #[cfg(not(any(unix, windows)))]
+@@ -200,30 +232,58 @@
+     PathBuf::new()
+ }
+
+-#[cfg(windows)]
+-fn fetch_ide_context_from_socket(
+-    socket_path: PathBuf,
+-    workspace_root: &Path,
+-    timeout: Duration,
+-) -> Result<IdeContext, IdeContextError> {
+-    let deadline = Instant::now() + timeout;
+-    let mut stream = connect_stream(socket_path, deadline)?;
+-    fetch_ide_context_from_stream(&mut stream, workspace_root, deadline)
++// Keep the suffix in sync with the VS Code extension. It selects a listener only;
++// the existing transport owner and workspace checks still apply.
++#[cfg(any(unix, windows))]
++fn workspace_socket_suffix(workspace_root: &Path) -> Option<String> {
++    let canonical = dunce::canonicalize(workspace_root).ok()?;
++    let key = canonical.to_string_lossy();
++    let key = if cfg!(windows) {
++        key.to_lowercase().into()
++    } else {
++        key
++    };
++    let digest = format!("{:x}", sha2::Sha256::digest(key.as_bytes()));
++    Some(format!("-{}", &digest[..16]))
+ }
+
+-#[cfg(unix)]
++#[cfg(any(unix, windows))]
++fn scoped_socket_path(base: &Path, suffix: &str) -> PathBuf {
++    let mut name = base.file_stem().unwrap_or(base.as_os_str()).to_os_string();
++    name.push(suffix);
++    let mut scoped = base.with_file_name(name);
++    if let Some(ext) = base.extension() {
++        scoped.set_extension(ext);
++    }
++    scoped
++}
++
++#[cfg(all(unix, test))]
+ fn fetch_ide_context_from_unix_socket_paths(
+     primary_socket_path: PathBuf,
+     legacy_socket_paths: Vec<PathBuf>,
+     workspace_root: &Path,
+     deadline: Instant,
+ ) -> Result<IdeContext, IdeContextError> {
++    fetch_ide_context_from_unix_candidates(
++        std::iter::once(primary_socket_path).chain(legacy_socket_paths),
++        workspace_root,
++        deadline,
++    )
++}
++
++#[cfg(unix)]
++fn fetch_ide_context_from_unix_candidates(
++    candidates: impl IntoIterator<Item = PathBuf>,
++    workspace_root: &Path,
++    deadline: Instant,
++) -> Result<IdeContext, IdeContextError> {
+     let mut last_error = std::io::Error::new(
+         std::io::ErrorKind::NotFound,
+         "no IDE IPC socket paths were available",
+     );
+     let mut stream = None;
+-    for socket_path in std::iter::once(primary_socket_path).chain(legacy_socket_paths) {
++    for socket_path in candidates {
+         match UnixDeadlineStream::connect(socket_path, deadline) {
+             Ok(connected) => {
+                 stream = Some(connected);
+@@ -969,5 +1029,38 @@
+     }
+
+     #[test]
++    fn fetch_ide_context_prefers_the_requested_workspace() {
++        use std::os::unix::net::UnixListener;
++
++        let home = tempfile::tempdir().expect("home");
++        let primary = primary_ipc_socket_path(home.path());
++        std::fs::create_dir(primary.parent().expect("IPC directory"))
++            .expect("create IPC directory");
++        let legacy = UnixListener::bind(&primary).expect("bind legacy socket");
++        let first = home.path().join("first");
++        let second = home.path().join("second");
++        std::fs::create_dir(&first).expect("create first workspace");
++        std::fs::create_dir(&second).expect("create second workspace");
++
++        for (root, label) in [(&first, "first"), (&second, "second")] {
++            let suffix = workspace_socket_suffix(root).expect("workspace suffix");
++            let socket = scoped_socket_path(&primary, &suffix);
++            let listener = UnixListener::bind(socket).expect("bind workspace socket");
++            let server = spawn_ide_context_server(listener, label);
++            let context =
++                fetch_ide_context(root, home.path()).expect("fetch context for workspace");
++            server.join().expect("server joins");
++            assert_eq!(
++                context
++                    .active_file
++                    .expect("active file")
++                    .active_selection_content,
++                label
++            );
++        }
++        assert_listener_unused(&legacy);
++    }
++
++    #[test]
+     fn fetch_ide_context_prefers_primary_socket() {
+         use std::os::unix::net::UnixListener;

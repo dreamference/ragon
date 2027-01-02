@@ -1,14 +1,16 @@
 /**
  * The context socket for the terminal's `/ide` command (spec §4.3, stretch row I6).
  *
- * The TUI asks an editor for context over a Unix socket at `$CODEX_HOME/ipc/ipc.sock` (for Ragon
- * `~/.ragon/ipc/ipc.sock`). Frames are a u32 little-endian length followed by JSON. A request with
+ * The TUI asks an editor for context over a workspace-scoped local endpoint. Older clients try
+ * `$CODEX_HOME/ipc/ipc.sock` (or its named pipe on Windows). Frames are a u32 little-endian length
+ * followed by JSON. A request with
  * method `ide-context` is answered with the editor's context; any other method gets the error
  * `no-handler-for-request`. The client checks that the directory belongs to the user and is not
  * writable by others, so the server creates it that way and refuses to listen in one that is not.
  *
  * The framing, the request handler and the directory check are pure so the tests need no socket.
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
@@ -198,15 +200,16 @@ export function defaultSocketPath(
   codexHome?: string,
   platform: string = process.platform,
   tmpDir?: string,
+  workspaceSuffix = "",
 ): string {
-  if (platform === "win32") return WINDOWS_PIPE_PATH;
+  if (platform === "win32") return WINDOWS_PIPE_PATH + workspaceSuffix;
   const home = codexHome ?? (process.env.CODEX_HOME || undefined) ?? path.join(os.homedir(), ".ragon");
-  const primary = path.join(home, "ipc", "ipc.sock");
+  const primary = path.join(home, "ipc", `ipc${workspaceSuffix}.sock`);
   const limit = maxUnixSocketBytes(platform);
   // The TUI canonicalizes CODEX_HOME (`Path::canonicalize`, expanding macOS `/var` -> `/private/var`)
   // before checking `sun_path` length, falling back to `$TMPDIR/codex-ipc/ipc-<uid>.sock` when too long.
   const canonicalPrimary =
-    platform === process.platform ? path.join(canonicalPath(home), "ipc", "ipc.sock") : primary;
+    platform === process.platform ? path.join(canonicalPath(home), "ipc", path.basename(primary)) : primary;
   const darwinExpanded =
     platform === "darwin" && /^\/(?:var|tmp)(?:\/|$)/.test(primary) ? `/private${primary}` : primary;
   if (
@@ -217,7 +220,7 @@ export function defaultSocketPath(
     return primary;
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  const leaf = uid === 0 ? "ipc.sock" : `ipc-${uid}.sock`;
+  const leaf = uid === 0 ? `ipc${workspaceSuffix}.sock` : `ipc-${uid}${workspaceSuffix}.sock`;
   const baseTmp = tmpDir ?? os.tmpdir();
   const fallback = path.join(baseTmp, "codex-ipc", leaf);
   if (Buffer.byteLength(fallback) <= limit) return fallback;
@@ -441,12 +444,14 @@ export class ContextSocket {
 
 /** What the context socket needs from the editor: the collector's slice plus the open folders. */
 export type IpcEditorApi = Pick<EditorApi, "Range" | "window" | "languages"> & {
-  workspace?: EditorApi["workspace"];
+  workspace?: EditorApi["workspace"] & {
+    onDidChangeWorkspaceFolders?(listener: () => void): { dispose(): unknown };
+  };
 };
 
 /**
- * Starts the context socket for this window when a workspace folder is open, and hands its disposal to the
- * extension context. A refusal (another window serves the path, an unsafe directory) leaves the extension running.
+ * Publishes each workspace on its own endpoint, plus the default endpoint for older terminal clients.
+ * Each listener still validates the request against the workspace folders open in this window.
  */
 export function startContextSocket(
   context: { subscriptions: { dispose(): unknown }[] },
@@ -456,12 +461,47 @@ export function startContextSocket(
   const workspace = api.workspace;
   if (!workspace?.workspaceFolders?.length) return null;
   const full = { ...api, workspace } as EditorApi;
-  const socket = new ContextSocket(
-    options.socketPath ?? defaultSocketPath(),
-    (root) => root === undefined ? null : collectContext(full, root, false),
-    { ...options, roots: () => (workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath) },
-  );
-  context.subscriptions.push({ dispose: () => socket.dispose() });
-  socket.start().catch(() => undefined);
-  return socket;
+  const roots = () => (workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
+  const provide: ContextProvider = (root) => root === undefined ? null : collectContext(full, root, false);
+  const listen = (endpoint: string, allowed: () => readonly string[]) => {
+    const socket = new ContextSocket(endpoint, provide, { ...options, roots: allowed });
+    socket.start().catch(() => undefined);
+    return socket;
+  };
+  const legacy = listen(options.socketPath ?? defaultSocketPath(), roots);
+  const endpoints = new Map<string, ContextSocket>();
+  const endpointFor = (root: string) => {
+    const canonical = canonicalPath(root);
+    const key = process.platform === "win32" ? canonical.toLowerCase() : canonical;
+    // Keep in sync with the TUI's workspace socket suffix. The name is only for routing.
+    const suffix = "-" + createHash("sha256").update(key).digest("hex").slice(0, 16);
+    const base = options.socketPath;
+    if (base === undefined) return defaultSocketPath(undefined, undefined, undefined, suffix);
+    if (isPipePath(base)) return base + suffix;
+    const ext = path.extname(base);
+    return `${base.slice(0, base.length - ext.length)}${suffix}${ext}`;
+  };
+  const refresh = () => {
+    const open = new Set(roots().map(endpointFor));
+    for (const [endpoint, socket] of endpoints) {
+      if (!open.has(endpoint)) {
+        socket.dispose();
+        endpoints.delete(endpoint);
+      }
+    }
+    for (const endpoint of open) {
+      if (!endpoints.has(endpoint)) {
+        endpoints.set(endpoint, listen(endpoint, () => roots().filter((root) => endpointFor(root) === endpoint)));
+      }
+    }
+  };
+  refresh();
+  const changes = workspace.onDidChangeWorkspaceFolders?.(refresh);
+  context.subscriptions.push({ dispose: () => {
+    changes?.dispose();
+    legacy.dispose();
+    for (const socket of endpoints.values()) socket.dispose();
+    endpoints.clear();
+  } });
+  return legacy;
 }

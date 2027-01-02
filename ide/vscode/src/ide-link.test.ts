@@ -113,7 +113,7 @@ describe("the TUI's /ide link against a running extension (IE-8)", () => {
     expect((await tuiAsk(file, "/other")).error).toBe("no-handler-for-request");
   });
 
-  it.fails("two_windows_keep_context_for_each_root (#5898)", async () => {
+  it("two_windows_keep_context_for_each_root (#5898)", async () => {
     const file = endpoint();
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-roots-"));
     dirs.push(scratch);

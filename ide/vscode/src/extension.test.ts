@@ -1102,13 +1102,13 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
   });
 });
 
-test("with a workspace folder open the context socket starts and is disposed with the context (I6)", async () => {
+test("with a workspace folder open the workspace and legacy sockets start and are disposed with the context (I6)", async () => {
   const start = vi.spyOn(ContextSocket.prototype, "start").mockResolvedValue();
   const dispose = vi.spyOn(ContextSocket.prototype, "dispose");
   try {
     workspace.workspaceFolders = [{ uri: { fsPath: "/w" } }];
     activate(context, { env: {} });
-    expect(start).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledTimes(2);
     for (const sub of subscriptions) (sub as { dispose(): void }).dispose();
     expect(dispose.mock.instances).toEqual(start.mock.instances);
   } finally {
