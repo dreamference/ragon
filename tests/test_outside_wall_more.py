@@ -670,6 +670,13 @@ def test_a_bare_machine_name_opens_the_first_port_alone(yard: Yard) -> None:
     assert receipt["local"] == []
 
 
+def test_an_allowed_loopback_network_opens_no_port(yard: Yard) -> None:
+    yard.up("--allow-net", "127.0.0.0/8")
+    with _machine_service(socket.SOCK_STREAM) as heard:
+        _expect(yard.py(ASK_BOTH, "-"), 1, f"refused: {MACHINE}:{LOCAL}")
+    assert heard == []
+
+
 def test_the_first_port_counts_also_when_nobody_is_there(yard: Yard) -> None:
     yard.up()
     ask = ASK_BOTH.replace("PORTS = ", f"PORTS = {OTHER + 1}, ")
@@ -1055,6 +1062,27 @@ def gone(folder, name, do):
     assert step >= 2, "the fault was never met"
     yard.up()
     _expect(yard.run("true"), 0)
+
+
+def test_a_plain_down_can_be_cut_off_anywhere(yard: Yard) -> None:
+    for step in range(5):  # the policy, the receipt and the mark of the cut run; then it ends
+        yard.up()
+        with yard.live() as run:
+            run.kill()
+            run.wait(timeout=10)
+        fault = f"""
+STEP = [{step}]
+def gone(folder, name, do):
+    if STEP[0] == 0:
+        os.kill(os.getpid(), signal.SIGKILL)
+    STEP[0] -= 1
+    do()
+"""
+        cut = yard.driven(fault, "down").returncode
+        assert cut == (-signal.SIGKILL if step <= 2 else 0), step
+        assert yard.outside() == 2
+        _expect(yard.wall("down"), 0)
+        assert not list((yard.state / "runs").glob("*.json"))
 
 
 def test_a_forced_down_during_a_plain_one_ends_as_well(yard: Yard, tmp_path: Path) -> None:

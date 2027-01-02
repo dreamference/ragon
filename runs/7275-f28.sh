@@ -34,7 +34,7 @@ container() {
 
 # Each module in a container of its own, side by side. By number: a case that is gone cannot pass
 # unnoticed, and one that is skipped is no pass.
-declare -A least=([test_outside_wall]=22 [test_outside_wall_more]=75) running=()
+declare -A least=([test_outside_wall]=22 [test_outside_wall_more]=122) running=()
 for module in "${!least[@]}"; do
     container "$python" -B -m pytest -q -rFEs --tb=short -p no:cacheprovider \
         "tests/$module.py" >"$scratch/$module.log" 2>&1 &
