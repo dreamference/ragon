@@ -157,6 +157,8 @@ pub struct Change {
     /// What each value must be after the restart.
     pub wanted: Wanted,
     pub windows_waits: bool,
+    /// BitLocker could not be read: only an administrator can, so this is a plan to show, never one to carry out.
+    pub encryption_unread: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -304,15 +306,26 @@ pub fn decide(r: &Readings, rule: &Rule, before: Option<&Wanted>) -> Decision {
              Have the key at hand and suspend the protection first"
                 .into(),
         ),
+        // Without rights nothing is changed, and the same reading is made again with them.
+        None if r.administrator != Some(true) => {}
         None => why.push("whether the system drive is encrypted could not be read".into()),
     }
     if r.restart_pending.is_none() {
         why.push("whether Windows waits for a restart could not be read".into());
     }
     if !why.is_empty() {
+        if r.administrator != Some(true) {
+            why.insert(0, NEEDS_ADMIN.into());
+        }
         return Decision::Refused(why);
     }
-    Decision::Change(Change { graphics, page, wanted, windows_waits: r.restart_pending == Some(true) })
+    Decision::Change(Change {
+        graphics,
+        page,
+        wanted,
+        windows_waits: r.restart_pending == Some(true),
+        encryption_unread: r.encryption_on.is_none(),
+    })
 }
 
 /// What will change, a line each: what the person says yes to.
@@ -335,6 +348,9 @@ pub fn question(change: &Change) -> Vec<String> {
     lines.push("  Then Windows restarts once. Open programs are closed: save your work first.".into());
     if change.windows_waits {
         lines.push("  Windows also waits for a restart of its own: this one completes it, and can take longer.".into());
+    }
+    if change.encryption_unread {
+        lines.push("  Whether BitLocker protects the system drive, only an administrator can read: it is checked before anything is changed.".into());
     }
     lines
 }
