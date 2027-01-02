@@ -8,5 +8,5 @@ require_kit
 copy_source desktop ragon-rs/web
 prepare_linux_desktop
 export RAGON_REAL_E2E=1 RAGON_E2E_ADVISOR=1
-run_playwright advisor-panel 1 'real-app\.e2e\.ts$' --grep '#7125'
+run_playwright advisor-panel 2 'real-app\.e2e\.ts$' --grep '#7125'
 finish_run
