@@ -20,11 +20,16 @@ Each probe exists because a specific thing went wrong or stayed invisible on thi
   any concurrency change.
 """
 
+from __future__ import annotations
+
 import json
 import pathlib
 import re
 import subprocess
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
+
+if TYPE_CHECKING:
+    from requests import Session
 
 # Bytes per element for the KV cache dtypes this project serves.
 KV_DTYPE_BYTES: dict[str, int] = {
@@ -132,11 +137,14 @@ class ModelDeepInspector:
         return (result.stdout or "") + (result.stderr or "")
 
     @classmethod
-    def _spec_counters(cls, vllm_host: str) -> dict[str, Any] | None:
+    def _spec_counters(
+        cls, vllm_host: str, session: Session | None = None
+    ) -> dict[str, Any] | None:
         """Snapshots the speculative-decoding counters, including the per-slot breakdown.
 
         Args:
             vllm_host (str): Base URL of the running server.
+            session: Direct session for a loopback server, if supplied.
 
         Returns:
             dict[str, Any] | None: {'drafts', 'drafted', 'accepted', 'per_pos'}, or None.
@@ -144,7 +152,8 @@ class ModelDeepInspector:
         try:
             import requests
 
-            response = requests.get(f"{vllm_host}/metrics", timeout=5)
+            get = session.get if session is not None else requests.get
+            response = get(f"{vllm_host}/metrics", timeout=5, allow_redirects=session is None)
             if response.status_code != HTTP_OK:
                 return None
             text = response.text
@@ -197,13 +206,34 @@ class ModelDeepInspector:
         """
         import requests
 
+        from dreamference.node.service_key import ServiceKey
+
+        if not (ServiceKey.local_endpoint(vllm_host) and ServiceKey.local_endpoint(api_base)):
+            return cls._profile(vllm_host, api_base, model_name)
+
+        with requests.Session() as session:
+            session.trust_env = False
+            if key := ServiceKey.read():
+                session.headers["Authorization"] = f"Bearer {key}"
+            return cls._profile(vllm_host, api_base, model_name, session)
+
+    @classmethod
+    def _profile(
+        cls, vllm_host: str, api_base: str, model_name: str, session: Session | None = None
+    ) -> list[dict[str, Any]]:
+        """Collect successful workload rows and report refused HTTP requests."""
+        import requests
+        from rich.console import Console
+
+        post = session.post if session is not None else requests.post
+        console = Console(stderr=True)
         rows: list[dict[str, Any]] = []
         for category, prompt in WORKLOAD_PROBES:
-            before = cls._spec_counters(vllm_host)
+            before = cls._spec_counters(vllm_host, session)
             if before is None:
                 continue
             try:
-                requests.post(
+                response = post(
                     api_base,
                     json={
                         "model": model_name,
@@ -212,10 +242,17 @@ class ModelDeepInspector:
                         "temperature": 0,
                     },
                     timeout=120,
+                    allow_redirects=session is None,
                 )
-            except Exception:  # noqa: BLE001 - a probe that fails is skipped
+            except (requests.RequestException, OSError):
+                console.print(f"[yellow]Workload probe {category} did not complete.[/yellow]")
                 continue
-            after = cls._spec_counters(vllm_host)
+            if response.status_code != HTTP_OK:
+                console.print(
+                    f"[yellow]Workload probe {category} returned HTTP {response.status_code}.[/yellow]"
+                )
+                continue
+            after = cls._spec_counters(vllm_host, session)
             if after is None:
                 continue
 
