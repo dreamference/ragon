@@ -349,7 +349,12 @@ def _fill(text: str, values: Mapping[str, str]) -> str:
 
 
 def _run_asset_check(
-    root: Path, work: Path, version: str, inputs: Mapping[str, object], skip_notes: bool
+    root: Path,
+    work: Path,
+    version: str,
+    inputs: Mapping[str, object],
+    skip_notes: bool,
+    timeout: int | None = _TIMEOUT,
 ) -> subprocess.CompletedProcess:
     """Execute the published inventory rule with its real workflow environment."""
     env, script = check_step((root / WORKFLOWS / "release.yml").read_text(encoding="utf-8"))
@@ -366,7 +371,7 @@ def _run_asset_check(
         env={**os.environ, **filled, "VERSION": version},
         capture_output=True,
         text=True,
-        timeout=_TIMEOUT,
+        timeout=timeout,
         check=False,
     )
 
@@ -418,15 +423,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--promotion-directory", type=Path)
     args = parser.parse_args(argv)
     if args.promotion_directory:
-        # Match the layout of the release job, using the real approved files and signatures.
-        work = args.promotion_directory
-        (work / "source").symlink_to(args.root.resolve())
-        (work / "artifacts").symlink_to("assets")
-        inputs = dict.fromkeys(
+        # The release step uses find -type f. Present regular files without copying large downloads.
+        directory = args.promotion_directory
+        inputs: dict[str, object] = dict.fromkeys(
             ("build_windows", "build_desktop", "build_ragon", "build_clients"), True
         )
         inputs.update(desktop_runner="ubuntu-24.04-arm", prerelease=False, allow_fewer_assets=False)
-        done = _run_asset_check(args.root, work, args.version, inputs, False)
+        with tempfile.TemporaryDirectory(dir=directory) as folder:
+            work = Path(folder)
+            (work / "source").symlink_to(args.root.resolve())
+            artifacts = work / "artifacts"
+            artifacts.mkdir()
+            for asset in (directory / "assets").iterdir():
+                (artifacts / asset.name).hardlink_to(asset)
+            for name in (
+                "SHA256SUMS",
+                "SHA256SUMS.sig",
+                "SHA256SUMS.digest",
+                "SHA256SUMS.digest.sig",
+            ):
+                (work / name).hardlink_to(directory / name)
+            done = _run_asset_check(args.root, work, args.version, inputs, False, timeout=None)
         _say(done.stdout + done.stderr)
         return done.returncode
     mode = args.mode if args.mode in (OFF, SHADOW, LIVE) else SHADOW

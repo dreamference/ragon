@@ -108,6 +108,7 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
         "suites",
         "release",
         "open-vsx",
+        "previous-package-release",
         "package-channels",
         "winget",
         "jetbrains-marketplace",

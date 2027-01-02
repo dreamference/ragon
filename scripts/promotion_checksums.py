@@ -53,7 +53,7 @@ def manifest(directory: Path) -> bytes:
     for path in sorted(paths, key=lambda item: item.name):
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]*", path.name):
             raise ValueError(f"unsupported release filename: {path.name!r}")
-        if path.name in {SUMS, f"{SUMS}.sig"}:
+        if path.name in {SUMS, f"{SUMS}.sig", f"{SUMS}.digest", f"{SUMS}.digest.sig"}:
             raise ValueError(f"keep {path.name} outside the payload directory")
         if path.name in digests:
             raise ValueError(f"two files are named {path.name}")
