@@ -291,7 +291,9 @@ A Python file is **new** when git tracks it and `tests/typing_strict_baseline.js
 
     mypy --strict --platform=linux --no-namespace-packages
 
-with `[tool.mypy]`'s settings and the pinned mypy. A file the baseline names may not have **more** errors than it records. `tests/test_typing_strict.py` checks both. The baseline is recorded again with `scripts/typing_score.py --no-typescript --write-baseline`, which refuses to raise a count without `--allow-raise`; a commit that passes it says why. The default-mode ratchet (`tests/test_typing.py`) stays as it is.
+with `[tool.mypy]`'s settings and the pinned mypy. A file the baseline names may not have **more** errors than it records.
+
+`tests/test_typing_strict.py` checks the first rule only. The second needs a strict run over the whole tree, whose mypy process holds about 3.3 GB: inside the suite's 10 GB memory cap it was killed for lack of memory (2027-01-02), and the suite with it. Until a check outside the suite exists (at landing, on the files a change touches or as a separate run of the score), the second rule is the writer's and the reviewer's, and the score shows a rise. The baseline is recorded again with `scripts/typing_score.py --no-typescript --write-baseline`, which refuses to raise a count without `--allow-raise`; a commit that passes it says why. The default-mode ratchet (`tests/test_typing.py`) stays as it is.
 
 A new JavaScript file is TypeScript. Where the page or the tool loads the file with no build step, it is JavaScript that starts with `// @ts-check` and belongs to a `tsconfig.json` with `strict` and `checkJs`. This half is a review rule: no test enforces it yet.
 
