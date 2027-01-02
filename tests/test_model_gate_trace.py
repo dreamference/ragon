@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -322,7 +323,9 @@ def test_the_answer_is_byte_for_byte_the_same_with_telemetry_on_and_off(
     tmp_path, engine, monkeypatch
 ):
     """The compatibility headers with the answer's own IDs included."""
-    monkeypatch.setattr(model_gate_compat.uuid, "uuid4", lambda: "00000000-made-up-id")
+    monkeypatch.setattr(
+        model_gate_compat, "uuid", SimpleNamespace(uuid4=lambda: "00000000-made-up-id")
+    )
     monkeypatch.setattr(model_gate_compat.time, "time", lambda: 1_800_000_000.0)
     StandInWriter(tmp_path / "t", "gate")
     answers = []

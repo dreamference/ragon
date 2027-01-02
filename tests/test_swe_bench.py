@@ -8,6 +8,7 @@ pulls an image, installs a package or reaches a server beyond loopback.
 
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -3786,8 +3787,23 @@ def test_instances_go_to_a_replica_through_a_relay_on_the_gateway(bench, monkeyp
 def test_without_a_gate_an_open_session_leaves_an_idle_replica_to_the_run(bench, monkeypatch):
     """Tracker #5155 (#4838): the session uses this machine's server, not the replica's."""
     from dreamference.night_shift import NightShiftRunner
+    from dreamference.night_shift.night_shift_host import NightShiftHost
 
-    class SessionOpenHost(FakeHost):
+    status_reads = []
+
+    class SessionOpenHost(FakeHost, NightShiftHost):
+        @staticmethod
+        def urlopen(url, timeout):
+            status_reads.append(url)
+            listing = {"data": [{"id": "test-model"}]}
+            if url == replica["host"] + "/v1/models":
+                listing["ragon_node_status"] = {
+                    "running_requests": 0,
+                    "queued_requests": 0,
+                    "idle_seconds": 60,
+                }
+            return io.BytesIO(json.dumps(listing).encode())
+
         @classmethod
         def host_safety_ok(cls):
             return True
@@ -3818,6 +3834,7 @@ def test_without_a_gate_an_open_session_leaves_an_idle_replica_to_the_run(bench,
         "parallel": 1,
         "budget": None,
     }
+    older = dict(replica, name="older replica", node="3333-cccc", host="http://older.invalid:8000")
     local = {"name": "this machine", "node": None, "budget": None}
     monkeypatch.setattr(SweBenchRunner, "admission", RealAdmission)
     monkeypatch.setattr(
@@ -3825,7 +3842,7 @@ def test_without_a_gate_an_open_session_leaves_an_idle_replica_to_the_run(bench,
         "lanes",
         classmethod(
             lambda cls, vllm_host, served, settings, parallel: (
-                [{**local, "host": vllm_host, "parallel": parallel}, dict(replica)],
+                [{**local, "host": vllm_host, "parallel": parallel}, dict(older), dict(replica)],
                 [],
             )
         ),
@@ -3835,14 +3852,16 @@ def test_without_a_gate_an_open_session_leaves_an_idle_replica_to_the_run(bench,
 
     def relays(cls, gateway, lanes):
         for lane in lanes:
-            if lane["node"] == replica["node"]:
+            if lane["node"] is not None:
                 replica_hosts.append(lane["host"])
             lane["model_url"] = f"http://{gateway}:40001"
         return []
 
     monkeypatch.setattr(SweBenchRunner, "open_relays", classmethod(relays))
     assert run(bench, instances=["acme__widget-1"], idle_minutes=0) == 0
-    assert replica_hosts == ["http://replica.example.invalid:8000"]
+    assert replica_hosts == [older["host"], "http://replica.example.invalid:8000"]
+    assert older["host"] + "/v1/models" in status_reads
+    assert replica["host"] + "/v1/models" in status_reads
     notes = SweBenchRunStore("r1").state("acme__widget-1")["notes"]
     assert "model server: spark-2 (a replica of this machine's model)" in notes
 
