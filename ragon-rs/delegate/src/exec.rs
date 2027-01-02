@@ -1312,13 +1312,13 @@ pub(crate) mod tests {
     }
 
     /// What this process starts for itself beside a run (the index for `lookup`, `gh` and git for
-    /// `watch`, git for a task) is not the run's, also when it starts in the moment the run's command
+    /// `watch`, git for a task, the look for a batch scope) is not the run's, also when it starts in the moment the run's command
     /// does: the run's answer never waits for it. Each start in a process of its own, as the mark and
     /// the search path are the whole process's.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_program_of_this_process_started_beside_a_run_is_not_the_runs_on_macos() {
-        let helpers = ["lookup", "watch", "watch-git", "watch-git-config", "submodules"].map(|start| {
+        let helpers = ["lookup", "watch", "watch-git", "watch-git-config", "submodules", "batch-scope"].map(|start| {
             let name = format!("ragon-exec-beside-{start}-{}", std::process::id());
             let dir = std::env::temp_dir().join(name);
             let _ = std::fs::remove_dir_all(&dir);
@@ -1380,7 +1380,7 @@ pub(crate) mod tests {
             "watch-git-config" => "case \"$*\" in *--show-scope*) ;; *) exit 0;; esac\n",
             _ => "",
         };
-        for program in ["ragon-code", "gh", "git"] {
+        for program in ["ragon-code", "gh", "git", "systemd-run"] {
             let file = bin.join(program);
             std::fs::write(&file, format!("#!/bin/sh\n{at_once}{waits}")).unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1427,6 +1427,11 @@ pub(crate) mod tests {
             "lookup" => call("lookup", serde_json::json!({ "op": "def", "name": "x", "repo": &dir })),
             "watch" => watch("gh run view 1"),
             "submodules" => std::thread::spawn(|| format!("{:?}", declared(String::new()))),
+            "batch-scope" => {
+                let mut spec = RunSpec::new(&["true"], &dir, 60);
+                spec.batch = true;
+                std::thread::spawn(move || format!("{:?}", SystemRunner.run(&spec)))
+            }
             _ => watch("git status"),
         };
         // It starts now, or not before the command has: then this waits in vain.
