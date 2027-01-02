@@ -136,6 +136,11 @@ impl ThisNode for Machine {
     fn pinned_ca(&self, primary: &str) -> Option<Vec<u8>> {
         std::fs::read(self.home.join(format!("{primary}.pem"))).ok()
     }
+    fn refresh_ca(&self, primary: &str, certificate: &[u8]) -> Result<(), String> {
+        let pin = self.home.join(format!("{primary}.pem"));
+        let staging = pin.with_extension("tmp");
+        std::fs::write(&staging, certificate).and_then(|()| std::fs::rename(staging, pin)).map_err(|error| error.to_string())
+    }
     fn host_key(&self) -> Option<String> {
         self.ssh.then(|| HOST_KEY.into())
     }
@@ -903,7 +908,7 @@ fn certified(signer: &Authority, holders: &[(Option<&str>, &str)], shown: &str, 
 }
 
 fn connect(machine: &Machine, port: u16, expected: Option<&str>, ca: Option<&str>) -> Result<PrimaryLink, Fault> {
-    PrimaryLink::connect("127.0.0.1", port, expected, ca, &|id| machine.pinned_ca(id), &Arc::new(AtomicBool::new(false)))
+    PrimaryLink::connect("127.0.0.1", port, expected, ca, &|id| machine.pinned_ca(id), &|id, pem| machine.refresh_ca(id, pem), &Arc::new(AtomicBool::new(false)))
 }
 
 #[test]
@@ -1033,7 +1038,7 @@ fn every_request_checks_whose_certificate_its_own_connection_shows() {
 fn a_primary_behind_a_relay_on_this_machine_is_asked_under_no_name() {
     let (machine, cluster) = (Machine::new(), authority());
     let (port, asked) = certified(&cluster, &[(ROLE, &name_of(PRIMARY))], &cluster.pem, PRIMARY, PRIMARY);
-    let link = PrimaryLink::connect("localhost", port, None, None, &|id| machine.pinned_ca(id), &Arc::new(AtomicBool::new(false)));
+    let link = PrimaryLink::connect("localhost", port, None, None, &|id| machine.pinned_ca(id), &|id, pem| machine.refresh_ca(id, pem), &Arc::new(AtomicBool::new(false)));
     assert_eq!(link.unwrap_or_else(|fault| panic!("{fault}")).node, PRIMARY);
     assert_eq!(heard(&asked), READS);
 }
@@ -1060,7 +1065,7 @@ fn a_silent_primary_can_be_stopped() {
         pressed.store(true, Ordering::SeqCst);
     });
     let started = Instant::now();
-    let answer = PrimaryLink::connect("127.0.0.1", listener.local_addr().unwrap().port(), None, None, &|_| None, &stop);
+    let answer = PrimaryLink::connect("127.0.0.1", listener.local_addr().unwrap().port(), None, None, &|_| None, &|_, _| unreachable!(), &stop);
     assert_eq!(answer.err(), Some(Fault::Stopped));
     assert!(started.elapsed() < Duration::from_secs(5));
 }

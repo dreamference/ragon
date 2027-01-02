@@ -186,6 +186,16 @@ impl ThisNode for Machine {
         std::fs::read(crate::auth::pin::path(&ragon_airgapped::codex_home()?, primary)).ok()
     }
 
+    fn refresh_ca(&self, primary: &str, certificate: &[u8]) -> Result<(), String> {
+        if self.only_looks {
+            return Ok(());
+        }
+        let home = ragon_airgapped::codex_home().ok_or("the pin store is unavailable")?;
+        let pem = std::str::from_utf8(certificate).map_err(|error| error.to_string())?;
+        let path = crate::auth::pin::path(&home, primary);
+        crate::auth::pin::refresh_known(&home, primary, &path, pem).map_err(|error| error.to_string())
+    }
+
     fn host_key(&self) -> Option<String> {
         if self.only_looks {
             return None; // The request ends here, before anything is sent.

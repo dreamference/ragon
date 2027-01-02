@@ -126,11 +126,106 @@ fn split_scope(address: &str) -> (&str, Option<&str>) {
 
 /// The one certificate in `pem`, as DER; None for none, a damaged one or a bundle of several.
 fn single_certificate(pem: &[u8]) -> Option<Vec<u8>> {
-    let text = std::str::from_utf8(pem).ok()?;
-    if text.matches("-----BEGIN ").count() != 1 {
+    let text = std::str::from_utf8(pem).ok()?.trim();
+    if !text.starts_with("-----BEGIN CERTIFICATE-----")
+        || !text.ends_with("-----END CERTIFICATE-----")
+        || text.matches("-----").count() != 4
+    {
         return None;
     }
-    crate::ca::pem_der(pem, "CERTIFICATE")
+    crate::ca::pem_der(text.as_bytes(), "CERTIFICATE")
+}
+
+fn ca_certificate(der: &[u8]) -> Option<x509_parser::certificate::X509Certificate<'_>> {
+    let (rest, cert) = x509_parser::parse_x509_certificate(der).ok()?;
+    (rest.is_empty() && cert.basic_constraints().ok()??.value.ca && cert.extensions_map().is_ok()).then_some(cert)
+}
+
+fn current_authority(der: &[u8], now: i64) -> bool {
+    ca_certificate(der).is_some_and(|cert| {
+        let dates = cert.validity();
+        dates.not_before.timestamp() <= now && now < dates.not_after.timestamp()
+    })
+}
+
+fn take_der<'a>(input: &mut &'a [u8], tag: u8) -> Option<(&'a [u8], &'a [u8])> {
+    let source = *input;
+    let (&actual, rest) = source.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    if actual != tag {
+        return None;
+    }
+    let (length, rest) = if first < 128 {
+        (usize::from(first), rest)
+    } else {
+        let count = usize::from(first & 127);
+        if count == 0 || count > std::mem::size_of::<usize>() {
+            return None;
+        }
+        let (bytes, rest) = rest.split_at_checked(count)?;
+        if bytes[0] == 0 {
+            return None;
+        }
+        let length = bytes.iter().fold(0usize, |n, b| (n << 8) | usize::from(*b));
+        if length < 128 {
+            return None;
+        }
+        (length, rest)
+    };
+    let (contents, remaining) = rest.split_at_checked(length)?;
+    let encoded = &source[..source.len() - remaining.len()];
+    *input = remaining;
+    Some((encoded, contents))
+}
+
+/// The signed fields around the serial and dates, preserving the DER of each extension.
+fn authority_fields(mut tbs: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    let (_, mut fields) = take_der(&mut tbs, 0x30)?;
+    if !tbs.is_empty() {
+        return None;
+    }
+    let (_, version) = take_der(&mut fields, 0xa0)?;
+    if version != [0x02, 0x01, 0x02] {
+        return None;
+    }
+    take_der(&mut fields, 0x02)?;
+    let first = fields;
+    let (_, algorithm) = take_der(&mut fields, 0x30)?;
+    take_der(&mut fields, 0x30)?;
+    let issuer_end = first.len() - fields.len();
+    take_der(&mut fields, 0x30)?;
+    Some((&first[..issuer_end], fields, algorithm))
+}
+
+fn same_authority(held: &[u8], shown: &[u8], now: i64) -> bool {
+    current_authority(shown, now) && (held == shown || successor(held, shown).unwrap_or(false))
+}
+
+fn successor(held: &[u8], shown: &[u8]) -> Option<bool> {
+    let old = ca_certificate(held)?;
+    let new = ca_certificate(shown)?;
+    let old_fields = authority_fields(old.tbs_certificate.as_ref())?;
+    let new_fields = authority_fields(new.tbs_certificate.as_ref())?;
+    if old_fields != new_fields || old.issuer().as_raw() != old.subject().as_raw()
+        || new.signature_algorithm != new.tbs_certificate.signature
+        || old.signature_algorithm != old.tbs_certificate.signature
+    {
+        return Some(false);
+    }
+    // Rustls supplies the signature algorithms used by this same connection.
+    let algorithms = rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms;
+    let key = old.public_key();
+    let mut spki = key.raw;
+    let (_, mut key_fields) = take_der(&mut spki, 0x30)?;
+    let (_, key_identifier) = take_der(&mut key_fields, 0x30)?;
+    if new.signature_value.unused_bits != 0 || key.subject_public_key.unused_bits != 0 {
+        return Some(false);
+    }
+    Some(algorithms.all.iter().any(|algorithm| {
+        algorithm.public_key_alg_id().as_ref() == key_identifier
+            && algorithm.signature_alg_id().as_ref() == new_fields.2
+            && algorithm.verify_signature(&key.subject_public_key.data, new.tbs_certificate.as_ref(), &new.signature_value.data).is_ok()
+    }))
 }
 
 /// A certificate's fingerprint as a primary's info gives it: upper-case pairs joined by colons.
@@ -176,7 +271,7 @@ impl Holder {
 /// was reached at; without one, anything (first contact).
 #[derive(Debug)]
 struct OneAuthority {
-    trust: Option<(rustls::RootCertStore, Arc<Holder>)>,
+    trust: Option<(rustls::RootCertStore, Arc<Holder>, Vec<u8>)>,
     provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
@@ -189,7 +284,10 @@ impl ServerCertVerifier for OneAuthority {
         _ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if let Some((roots, holder)) = &self.trust {
+        if let Some((roots, holder, authority)) = &self.trust {
+            if !current_authority(authority, now.as_secs() as i64) {
+                return Err(rustls::Error::InvalidCertificate(rustls::CertificateError::Expired));
+            }
             let leaf = rustls::server::ParsedCertificate::try_from(end_entity)?;
             let algorithms = self.provider.signature_verification_algorithms.all;
             rustls::client::verify_server_cert_signed_by_trust_anchor(&leaf, roots, intermediates, now, algorithms)?;
@@ -230,7 +328,7 @@ fn tls_config(authority: Option<(&[u8], Arc<Holder>)>) -> Result<Arc<rustls::Cli
     let trust = authority
         .map(|(der, holder)| {
             let mut roots = rustls::RootCertStore::empty();
-            roots.add(CertificateDer::from(der.to_vec())).map(|()| (roots, holder))
+            roots.add(CertificateDer::from(der.to_vec())).map(|()| (roots, holder, der.to_vec()))
         })
         .transpose()
         .map_err(invalid)?;
@@ -470,65 +568,119 @@ impl PrimaryLink {
     /// `expected_id`, else the one it shows), then verifies who answers under it.
     ///
     /// # Errors
-    /// The address is none, nobody answers, or who answers is not this primary: another id, a
-    /// node that is no primary itself, or a CA other than the one it had before.
+    /// The primary cannot be reached or verified, or its renewed pin cannot be saved.
     pub fn connect(
         address: &str,
         port: u16,
         expected_id: Option<&str>,
         expected_ca: Option<&str>,
         pinned: &dyn Fn(&str) -> Option<Vec<u8>>,
+        refresh: &dyn Fn(&str, &[u8]) -> Result<(), String>,
         stop: &Arc<AtomicBool>,
     ) -> Result<PrimaryLink, Fault> {
-        let invalid = |why: &str| Fault::Invalid(why.into());
         if !is_address(address) || port == 0 {
-            return Err(invalid("invalid primary address"));
+            return Err(Fault::Invalid("invalid primary address".into()));
         }
-        // The door shows the cluster's authority, the model port the machine's own (R35).
-        let other_ca = |node: &str| {
-            Fault::Invalid(format!(
-                "its certificate is not from the authority this machine remembers for it. If you are sure that it is the \
-                 right primary, delete ~/.ragon/nodes/{node}/ca.pem and try again"
-            ))
+        let held = expected_id.and_then(pinned);
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        if let Some(der) = held.as_deref().and_then(single_certificate).filter(|der| current_authority(der, now)) {
+            match Self::verify(address, port, expected_id, expected_ca, &der, stop) {
+                Ok(Some(link)) => {
+                    link.refresh_pin(&der, held.as_deref(), pinned, |_| {
+                        Err("the saved authority changed during the connection; try again".into())
+                    })?;
+                    return Ok(link);
+                }
+                Ok(None) => {}
+                Err(Fault::Network(why)) if why.starts_with("invalid peer certificate") => {}
+                Err(fault) => return Err(fault),
+            }
+        }
+        // No credentials are sent while reading the public certificate.
+        let shown = match send(address, port, tls_config(None)?, ("GET", CA_PATH), None, stop)? {
+            (200, pem) => pem,
+            (status, _) => return Err(Fault::Invalid(format!("it showed no certificate authority (status {status})"))),
         };
-        let kept = expected_id.and_then(pinned);
-        let known = expected_id.filter(|_| kept.is_some());
-        let pem = match kept {
-            Some(pem) => pem,
-            None => match send(address, port, tls_config(None)?, ("GET", CA_PATH), None, stop)? {
-                (200, pem) => pem,
-                (status, _) => return Err(Fault::Invalid(format!("it showed no certificate authority (status {status})"))),
-            },
-        };
-        let der = single_certificate(&pem).ok_or_else(|| invalid("primary CA unavailable"))?;
-        let ca_fingerprint = fingerprint(&der);
+        let der = single_certificate(&shown).ok_or_else(|| Fault::Invalid("primary CA unavailable".into()))?;
+        if let (Some(node), Some(held)) = (expected_id, held.as_deref())
+            && !single_certificate(held).is_some_and(|old| same_authority(&old, &der, now))
+        {
+            return Err(Self::other_ca(node));
+        }
+        let link = Self::verify(address, port, expected_id, expected_ca, &der, stop)?
+            .ok_or_else(|| Fault::Invalid("gate identity does not match the primary".into()))?;
+        link.refresh_pin(&der, held.as_deref(), pinned, |node| {
+            if expected_ca.is_some() {
+                Ok(())
+            } else {
+                refresh(node, &shown)
+            }
+        })?;
+        Ok(link)
+    }
+
+    fn verify(
+        address: &str, port: u16, expected_id: Option<&str>, expected_ca: Option<&str>, der: &[u8], stop: &Arc<AtomicBool>,
+    ) -> Result<Option<Self>, Fault> {
+        let invalid = |why: &str| Fault::Invalid(why.into());
+        if !current_authority(der, time::OffsetDateTime::now_utc().unix_timestamp()) {
+            return Err(invalid("the primary's authority is outside its validity dates or is not a CA"));
+        }
+        let ca_fingerprint = fingerprint(der);
         if expected_ca.is_some_and(|expected| expected != ca_fingerprint) {
             return Err(invalid("primary CA changed since the request"));
         }
         let holder = Arc::new(Holder::new(port, expected_id));
-        let config = tls_config(Some((&der, holder.clone())))?;
-        let (status, raw) = send(address, port, config.clone(), ("GET", INFO_PATH), None, stop).map_err(|fault| match (known, fault) {
-            (Some(node), Fault::Network(why)) if why.starts_with("invalid peer certificate") => other_ca(node),
-            (_, fault) => fault,
-        })?;
+        let config = tls_config(Some((der, holder.clone())))?;
+        let (status, raw) = send(address, port, config.clone(), ("GET", INFO_PATH), None, stop)?;
         if status != 200 {
             return Err(Fault::Invalid(format!("it did not say which node it is (status {status})")));
         }
         let info = object(&raw)?;
         let field = |name: &str| info.get(name).and_then(Value::as_str);
         let node = field("node_id").filter(|node| {
-            is_node_id(node)
-                && expected_id.is_none_or(|expected| expected == *node)
-                && field("primary_id") == Some(*node)
-                && field("ca_fingerprint_sha256") == Some(&ca_fingerprint)
+            is_node_id(node) && expected_id.is_none_or(|expected| expected == *node) && field("primary_id") == Some(*node)
         });
         let node = node.ok_or_else(|| invalid("gate identity does not match the primary"))?.to_string();
         holder.belongs_to(&node).map_err(Fault::Invalid)?;
-        if pinned(&node).is_some_and(|held| single_certificate(&held).map(|der| fingerprint(&der)) != Some(ca_fingerprint.clone())) {
-            return Err(other_ca(&node));
+        if field("ca_fingerprint_sha256") != Some(&ca_fingerprint) {
+            if expected_ca.is_some() {
+                return Err(invalid("primary CA changed since the request"));
+            }
+            return Ok(None);
         }
-        Ok(PrimaryLink { node, ca_fingerprint, address: address.into(), port, config, stop: stop.clone() })
+        Ok(Some(Self { node, ca_fingerprint, address: address.into(), port, config, stop: stop.clone() }))
     }
+
+    fn refresh_pin(
+        &self, der: &[u8], originally_held: Option<&[u8]>, pinned: &dyn Fn(&str) -> Option<Vec<u8>>,
+        refresh: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<(), Fault> {
+        match pinned(&self.node) {
+            Some(current) => {
+                let old = single_certificate(&current).ok_or_else(|| Self::other_ca(&self.node))?;
+                if !same_authority(&old, der, time::OffsetDateTime::now_utc().unix_timestamp()) {
+                    return Err(Self::other_ca(&self.node));
+                }
+                if old != der {
+                    refresh(&self.node).map_err(Fault::Invalid)?;
+                }
+            }
+            None if originally_held.is_some() => {
+                return Err(Fault::Invalid("the saved authority was removed during the connection; try again".into()));
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn other_ca(node: &str) -> Fault {
+        Fault::Invalid(format!(
+            "its certificate is not from the authority this machine remembers for it. If you are sure that it is the \
+             right primary, delete ~/.ragon/nodes/{node}/ca.pem and try again"
+        ))
+    }
+
 }
 
 impl Wire for PrimaryLink {
@@ -598,6 +750,22 @@ fn field<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn checks_the_shared_authority_cases() {
+        let fixture = json::parse(include_str!("../../vectors/pairing-authorities.json")).unwrap();
+        let Value::Number(epoch) = *fixture.get("epoch").unwrap() else { panic!("missing epoch") };
+        let certs = fixture.get("certificates").unwrap();
+        let Value::Object(cases) = fixture.get("cases").unwrap() else { panic!("missing cases") };
+        for (case, item) in cases {
+            let [Value::String(held), Value::String(shown), Value::Bool(expected)] = item.as_array().unwrap().as_slice() else {
+                panic!("invalid case: {case}");
+            };
+            let parse = |name| single_certificate(certs.get(name).unwrap().as_str().unwrap().as_bytes());
+            let accepted = parse(held).zip(parse(shown)).is_some_and(|(old, new)| same_authority(&old, &new, epoch as i64));
+            assert_eq!(accepted, *expected, "{case}");
+        }
+    }
+
     use super::*;
 
     #[test]

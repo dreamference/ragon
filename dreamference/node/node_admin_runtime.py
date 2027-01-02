@@ -11,7 +11,6 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Final, TextIO
 
-from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -19,6 +18,12 @@ from dreamference.accounts.accounts_envelope_jwt import AccountsEnvelopeJwt
 from dreamference.accounts.accounts_jwt import KEY_BITS, AccountsJwt
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.config.file_lock import FileLock
+from dreamference.node.certificate_identity import (
+    current_authority,
+    replace_pin,
+    same_authority,
+    single_certificate,
+)
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NODE_ID, PAIRING_NOTE_PREFIX, PAIRING_PREFIX, NodePairing
 from dreamference.node.node_settings import NODE_ID_PATTERN, NodeSettings
@@ -317,9 +322,8 @@ class NodeAdminRuntime:
     @staticmethod
     def _is_ca(pem: bytes) -> bool:
         try:
-            cert = x509.load_pem_x509_certificate(pem)
-            return cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
-        except (ValueError, x509.ExtensionNotFound):
+            return current_authority(single_certificate(pem))
+        except ValueError:
             return False
 
     @classmethod
@@ -394,7 +398,11 @@ class NodeAdminRuntime:
             return False
         ca_path = AccountsSecondary.ca_path(primary)
         previous_ca = ca_path.read_bytes() if ca_path.is_file() else None
-        if previous_ca is not None and previous_ca.strip() != ca.strip():
+        if previous_ca is not None and not same_authority(previous_ca, ca):
+            sys.stdout.write(
+                f"{PAIRING_NOTE_PREFIX}The authority changed. If you have verified its replacement,"
+                f" delete {ca_path} and pair again.\n"
+            )
             return False
         if pin.is_file() and cls.read_pin(pin)[1] != pem:
             return False
@@ -408,11 +416,7 @@ class NodeAdminRuntime:
         try:
             if not cls.keep_pin(pin, primary, pem):
                 return False
-            if previous_ca is None:
-                ca_path.parent.mkdir(parents=True, exist_ok=True)
-                AccountsSecondary.machine_ca_path(primary).unlink(missing_ok=True)
-                AccountsSecondary.name_path(primary).unlink(missing_ok=True)
-                ModelGateTls.write_private(ca_path, ca)
+            cls._keep_pushed_ca(primary, ca_path, previous_ca, ca)
             NodeSettings.set_pinned_primary(primary)
             NodeSettings.set_pairing(uuid.uuid4().hex)
             cls._name_pushed_key(tag, primary)
@@ -426,6 +430,19 @@ class NodeAdminRuntime:
             NodeSettings.put_back()
             raise
         return True
+
+    @staticmethod
+    def _keep_pushed_ca(primary: str, ca_path: Path, previous_ca: bytes | None, ca: bytes) -> None:
+        from dreamference.accounts.accounts_secondary import AccountsSecondary
+        from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+        if previous_ca is None:
+            ca_path.parent.mkdir(parents=True, exist_ok=True)
+            AccountsSecondary.machine_ca_path(primary).unlink(missing_ok=True)
+            AccountsSecondary.name_path(primary).unlink(missing_ok=True)
+            ModelGateTls.write_private(ca_path, ca)
+        elif previous_ca != ca:
+            replace_pin(ca_path, previous_ca, ca)
 
     @classmethod
     def pairing_conflict(cls, primary: str, path: Path) -> str | None:

@@ -47,6 +47,11 @@ impl ThisNode for Machine {
     fn pinned_ca(&self, primary: &str) -> Option<Vec<u8>> {
         std::fs::read(self.home.join(".ragon").join("nodes").join(primary).join("ca.pem")).ok()
     }
+    fn refresh_ca(&self, primary: &str, certificate: &[u8]) -> Result<(), String> {
+        let path = self.home.join(".ragon").join("nodes").join(primary).join("ca.pem");
+        let staging = path.with_extension("tmp");
+        std::fs::write(&staging, certificate).and_then(|()| std::fs::rename(staging, path)).map_err(|error| error.to_string())
+    }
     fn host_key(&self) -> Option<String> {
         Some(self.host_key.clone()).filter(|key| !key.is_empty())
     }

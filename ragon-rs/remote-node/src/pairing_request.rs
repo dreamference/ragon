@@ -87,6 +87,8 @@ pub trait ThisNode {
     fn primaries(&self) -> Vec<Primary>;
     /// The CA already kept for a primary, if any.
     fn pinned_ca(&self, primary: &str) -> Option<Vec<u8>>;
+    /// Replaces the pin after verification, checking again under the pin store's lock.
+    fn refresh_ca(&self, primary: &str, certificate: &[u8]) -> Result<(), String>;
     /// The Ed25519 key this machine's SSH server shows: its type and body.
     fn host_key(&self) -> Option<String>;
     /// What to do when there is no such server.
@@ -462,7 +464,7 @@ impl<'a> Flow<'a> {
             if ports[..index].contains(&port) {
                 continue;
             }
-            match PrimaryLink::connect(address, port, expected, None, &|id| self.node.pinned_ca(id), &self.console.stop) {
+            match PrimaryLink::connect(address, port, expected, None, &|id| self.node.pinned_ca(id), &|id, pem| self.node.refresh_ca(id, pem), &self.console.stop) {
                 Ok(link) => return Ok((link, port)),
                 Err(Fault::Stopped) => return Err(Ending::Stopped),
                 Err(fault) => {
@@ -622,6 +624,7 @@ impl<'a> Flow<'a> {
             Some(&record.primary_id),
             Some(&record.ca_fingerprint),
             &|id| self.node.pinned_ca(id),
+            &|id, pem| self.node.refresh_ca(id, pem),
             &self.console.stop,
         );
         let asked = link.and_then(|link| link.call("POST", wire::STATUS_PATH, &object(&[("receipt", &record.receipt)])).map(|answered| (link, answered)));

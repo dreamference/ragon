@@ -697,6 +697,23 @@ def test_the_authority_outlives_what_it_signed(tmp_path, port, nodes, authority)
     assert port.call(ClusterTls.primary_client_context()) == (b"served", "accepted")
 
 
+def test_the_daily_run_sends_the_reissued_authority_to_a_member(nodes, authority):
+    node = nodes[NODE]
+    DoorNodeList.welcome(NODE)
+    NodePairing._save(node.record)
+    assert NodeCertificate.run(renew=True, replace_primary=False) == 0
+    trust = node.folder / "trust.pem"
+    previous = trust.read_bytes()
+    leaf = (node.folder / "node.pem").read_bytes()
+    authority.script.write_text(
+        authority.script.read_text().replace("-checkend 86400000 ", "-checkend 900000000 ")
+    )
+    assert NodeCertificate.run(renew=True, replace_primary=False) == 0
+    assert trust.read_bytes() != previous
+    assert trust.read_bytes() == (ClusterTls.directory() / "trust.pem").read_bytes()
+    assert (node.folder / "node.pem").read_bytes() == leaf
+
+
 def test_a_node_whose_clock_is_behind_accepts_the_authority_and_a_new_revocation_list(
     port, nodes, authority, tmp_path
 ):

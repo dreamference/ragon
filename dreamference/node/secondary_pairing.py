@@ -16,6 +16,8 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import ClassVar, Final
 
+from cryptography.hazmat.primitives.serialization import Encoding
+
 from dreamference.accounts.accounts_secondary import (
     CA_PATH,
     FETCH_TIMEOUT_S,
@@ -25,6 +27,12 @@ from dreamference.accounts.accounts_secondary import (
 )
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.config.ports import DEFAULT_MODEL_PORT, DOOR_PORT
+from dreamference.node.certificate_identity import (
+    current_authority,
+    replace_pin,
+    same_authority,
+    single_certificate,
+)
 from dreamference.node.cluster_name import ClusterName
 from dreamference.node.join_transport import (
     ALPHABET,
@@ -351,22 +359,63 @@ class SecondaryPairing:
         if not cls._valid_address(address) or not 1 <= port <= MAX_PORT:
             raise ValueError("invalid primary address")
         pinned = AccountsSecondary.ca_path(expected_id) if expected_id else None
-        kept = pinned if pinned and pinned.is_file() else None
-        pem = kept.read_bytes() if kept else cls._shown_ca(address, port)
+        held = pinned.read_bytes() if pinned and pinned.is_file() else None
+        verified = None
+        if held is not None and current_authority(single_certificate(held)):
+            # Only the public CA may be read before verifying the successor.
+            with suppress(ssl.SSLCertVerificationError):
+                verified = cls._read_primary(address, port, expected_id, expected_ca, held)
+        if verified is None:
+            shown = cls._shown_ca(address, port)
+            if held is not None and not same_authority(held, shown):
+                assert pinned is not None
+                raise OSError(cls._other_ca(pinned))
+            verified = cls._read_primary(address, port, expected_id, expected_ca, shown)
+        if verified is None:
+            raise OSError("gate identity does not match the primary")
+        node, fingerprint, context, authority = verified
+        cls._refresh_pin(node, held, authority, pending=expected_ca is not None)
 
-        # Load the same single certificate whose fingerprint is checked below.
-        der = ssl.PEM_cert_to_DER_cert(pem.decode("ascii").strip())
-        context = PrimaryTrust(der, port == DOOR_PORT, expected_id)
-        authority = ssl.DER_cert_to_PEM_cert(der).encode("ascii")
+        def call(method: str, path: str, fields: dict[str, str]) -> tuple[int, dict[str, object]]:
+            result, data = cls._send(address, port, context, method, path, fields or None)
+            return result, cls._object(data)
+
+        return PrimaryLink(node, fingerprint, VerifiedCall(call, authority))
+
+    @classmethod
+    def _refresh_pin(
+        cls, node: str, held: bytes | None, authority: bytes, *, pending: bool
+    ) -> None:
+        existing = AccountsSecondary.ca_path(node)
+        with NodeAdminRuntime.pin_lock():
+            if not existing.is_file():
+                if held is not None:
+                    raise OSError(
+                        "the saved authority was removed during the connection; try again"
+                    )
+                return
+            current = existing.read_bytes()
+            if not same_authority(current, authority):
+                raise OSError(cls._other_ca(existing))
+            if pending or current == authority:
+                return
+            if held is not None and current != held:
+                raise OSError("the saved authority changed during the connection; try again")
+            replace_pin(existing, current, authority)
+
+    @classmethod
+    def _read_primary(
+        cls, address: str, port: int, expected_id: str | None, expected_ca: str | None, pem: bytes
+    ) -> tuple[str, str, PrimaryTrust, bytes] | None:
+        cert = single_certificate(pem)
+        if not current_authority(cert):
+            raise OSError("the primary's authority is outside its validity dates or is not a CA")
+        context = PrimaryTrust(cert.public_bytes(Encoding.DER), port == DOOR_PORT, expected_id)
+        authority = cert.public_bytes(Encoding.PEM)
         fingerprint = ModelGateTls.fingerprint(authority)
         if expected_ca is not None and fingerprint != expected_ca:
             raise OSError("primary CA changed since the request")
-        try:
-            status, raw = cls._send(address, port, context, "GET", INFO_PATH)
-        except ssl.SSLCertVerificationError as error:
-            if kept is None:
-                raise
-            raise OSError(cls._other_ca(kept)) from error
+        status, raw = cls._send(address, port, context, "GET", INFO_PATH)
         if status != HTTPStatus.OK:
             raise OSError(f"it did not say which node it is (status {status})")
         info = cls._object(raw)
@@ -376,19 +425,14 @@ class SecondaryPairing:
             or not NODE_ID.fullmatch(node)
             or (expected_id is not None and node != expected_id)
             or info.get("primary_id") != node
-            or info.get("ca_fingerprint_sha256") != fingerprint
         ):
             raise OSError("gate identity does not match the primary")
         context.belongs_to(node)
-        existing = AccountsSecondary.ca_path(node)
-        if existing.is_file() and ModelGateTls.fingerprint(existing.read_bytes()) != fingerprint:
-            raise OSError(cls._other_ca(existing))
-
-        def call(method: str, path: str, fields: dict[str, str]) -> tuple[int, dict[str, object]]:
-            result, data = cls._send(address, port, context, method, path, fields or None)
-            return result, cls._object(data)
-
-        return PrimaryLink(node, fingerprint, VerifiedCall(call, authority))
+        if info.get("ca_fingerprint_sha256") != fingerprint:
+            if expected_ca is not None:
+                raise OSError("primary CA changed since the request")
+            return None
+        return node, fingerprint, context, authority
 
     @classmethod
     def _shown_ca(cls, address: str, port: int) -> bytes:
