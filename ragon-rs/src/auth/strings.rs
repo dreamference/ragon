@@ -137,9 +137,11 @@ table! {
         "Esc: other ways to sign in", "Esc: outras formas de entrar", "Esc: otras formas de iniciar sesión",
         "Esc: andere Anmeldeoptionen", "Échap : autres modes de connexion"],
     OtherSignInWaysLine => [
-        "Esc then Enter: other ways to sign in", "Esc e Enter: outras formas de entrar",
-        "Esc y luego Intro: otras formas de iniciar sesión", "Esc, dann Enter: andere Anmeldeoptionen",
-        "Échap puis Entrée : autres modes de connexion"],
+        "Press Enter with no name for other ways to sign in",
+        "Pressione Enter sem digitar um nome para ver outras formas de entrar",
+        "Pulsa Intro sin escribir un nombre para ver otras formas de iniciar sesión",
+        "Drücken Sie die Eingabetaste ohne Benutzernamen, um weitere Anmeldeoptionen anzuzeigen",
+        "Appuyez sur Entrée sans saisir de nom pour voir les autres modes de connexion"],
     BackToPassword => [
         "Esc: back to password sign-in", "Esc: voltar à entrada com senha",
         "Esc: volver al inicio de sesión con contraseña", "Esc: zurück zur Anmeldung mit Passwort",

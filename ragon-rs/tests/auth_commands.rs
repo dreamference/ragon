@@ -641,7 +641,7 @@ async fn login_prompts_for_credentials_on_a_client_with_pairing_v2_enabled() {
     let other = tempdir("client-other-ways");
     let (outcome, out) = run("login", &[], &stub, &other, "\x1b\n1\nann\nright\n").await;
     assert_eq!(outcome.code, 0, "{out}");
-    assert!(out.contains("Esc then Enter: other ways to sign in"), "{out}");
+    assert!(out.contains("Press Enter with no name for other ways to sign in"), "{out}");
     assert!(out.contains("Choose 1-4: "), "{out}");
     assert_no_client_enrolment(&stub);
 }

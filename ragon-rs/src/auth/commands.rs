@@ -1053,7 +1053,7 @@ pub async fn run_login(primary: &Primary, cmd: Cmd, io: &mut Io<'_>) -> anyhow::
             if super::client_password_first() {
                 writeln!(io.out, "{}", strings::t(Key::OtherSignInWaysLine))?;
                 let username = prompt(io.out, io.input, "Username: ", false, io.tty)?;
-                if username != "\x1b" {
+                if !username.is_empty() && username != "\x1b" {
                     return Ok(Outcome::done(account_form_for(primary, io, &username, false).await?));
                 }
             }
