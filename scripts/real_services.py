@@ -9,6 +9,7 @@ import json
 import os
 import random
 import re
+import socket
 import sys
 import tempfile
 import time
@@ -126,9 +127,10 @@ def classify(status: int, raw: bytes, question: dict[str, Any]) -> str:
 def connection_failure(
     error: Exception, question: dict[str, Any], send: Callable[..., tuple[int, str, bytes]]
 ) -> str:
-    """Require independent evidence before treating a timeout as a service outage."""
+    """Call no name, a refusal or no answer in time an outage only if a plain request fails too."""
     cause = error.reason if isinstance(error, URLError) else error
-    if isinstance(cause, TimeoutError) and (plain := question.get("plain_url")):
+    absent = isinstance(cause, (TimeoutError, socket.gaierror, ConnectionRefusedError))
+    if absent and (plain := question.get("plain_url")):
         try:
             status, _, _ = send(plain)
         except (OSError, http.client.HTTPException):
