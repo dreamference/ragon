@@ -653,7 +653,6 @@ fn incompatible_graph_only(f: &common::Fixture) {
 }
 
 #[test]
-#[should_panic(expected = "#7162 C03: definition hides graph damage")]
 fn index_state_damaged_only_cli_definition_gives_recovery() {
     let f = fixture();
     incompatible_graph_only(&f);
@@ -1174,7 +1173,6 @@ fn mcp_says_when_the_index_is_being_built() {
 }
 
 #[test]
-#[should_panic(expected = "#7162 C03/C09: MCP did not report graph damage as a tool error")]
 fn index_state_mcp_distinguishes_absent_building_and_damaged() {
     let f = fixture();
     std::fs::remove_dir_all(f.repo.scip_dir()).unwrap();

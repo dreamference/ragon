@@ -13,17 +13,13 @@ cargo test --locked -j "${CARGO_BUILD_JOBS:-4}" \
     { tail -n 35 "$log"; exit 1; }
 grep -Eq '^test result: ok\. 6 passed; 0 failed; 0 ignored;' "$log"
 for name in \
+    damaged_only_cli_definition_gives_recovery \
     damaged_only_status_gives_recovery \
     damaged_only_does_not_advertise_ready_tools \
     graph_data_error_preserves_exact_definition \
+    mcp_distinguishes_absent_building_and_damaged \
     status_distinguishes_a_truncated_manifest_from_absence
 do
     grep -Fxq "test index_state_$name ... ok" "$log"
-done
-for name in \
-    damaged_only_cli_definition_gives_recovery \
-    mcp_distinguishes_absent_building_and_damaged
-do
-    grep -Fxq "test index_state_$name - should panic ... ok" "$log"
 done
 finish_run

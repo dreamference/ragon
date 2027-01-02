@@ -138,6 +138,9 @@ fn call(repo: &Repo, settings: &Settings, params: &Value) -> Result<String> {
         return Ok(context.status().join("\n"));
     }
     if !context.has_index() {
+        if let Some(error) = &context.graph_error {
+            anyhow::bail!("universal layer unavailable: {error}");
+        }
         if repo.state_dir().join("code_index.building").exists() {
             return Ok("index not ready yet: it is being built; use rg until `ragon-code status` reports it ready".to_string());
         }

@@ -326,7 +326,9 @@ fn answer(
     let limit_default = settings.row_limit;
     let context = Context::load(repo, settings)?;
     if !context.has_index() {
-        if context
+        if let Some(error) = &context.graph_error {
+            writeln!(out, "universal layer unavailable: {error}")?;
+        } else if context
             .repo
             .state_dir()
             .join("code_index.building")
