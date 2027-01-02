@@ -226,6 +226,23 @@ jobs:
           digest=$(jq -er .proven_zip_sha256 ../../.github/release-engine-windows.json)
           printf '%s  %s\n' "$digest" "$name" > ragon-engine-windows-gfx1151.sha256sums
           sha256sum --strict -c ragon-engine-windows-gfx1151.sha256sums
+      - name: Collect the separately approved signed plugin
+        id: signed-plugin
+        if: ${{ !(inputs.version == '0.9.12') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVAL: ${{ vars.JETBRAINS_SIGNED_APPROVAL }}
+        run: |
+          set -eu
+          [[ -n "$APPROVAL" ]] || exit 0
+          read -r version head asset digest <<< "$APPROVAL"
+          [[ "$asset" =~ ^[1-9][0-9]*$ && "$digest" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$APPROVAL" == "$RELEASE_VERSION $GITHUB_SHA $asset $digest" ]]
+          file="ragon-jetbrains-$RELEASE_VERSION-signed.zip"
+          gh api -H 'Accept:application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "$file"
+          echo "$digest  $file" | sha256sum --strict -c -
+          mkdir builds/approved-plugin
+          mv "$file" builds/approved-plugin/
       - &candidate_seal
         name: Seal the release files
         env:

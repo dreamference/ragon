@@ -38,6 +38,8 @@ def test_release_cannot_build():
         "publish",
         "previous-package-release",
         "package-channels",
+        "jetbrains-input",
+        "jetbrains-smoke",
         "open-vsx",
         "winget",
         "jetbrains-marketplace",
@@ -64,7 +66,7 @@ def test_release_cannot_build():
         ):  # A checkout there may hold CRLF; the pin is of the committed text.
             data = data.replace(b"\r\n", b"\n")
         digest.update(data)
-    assert digest.hexdigest() == "7c42e04aaad65719437020c401ad002d2dda18d0f1b596a13a6fbe5dec35acc9"
+    assert digest.hexdigest() == "8e53dc1cd47de3146c43ff61a1e4a9af4624014ee82ea08fc4578c7c2bd49815"
 
 
 @pytest.mark.skipif(
@@ -735,6 +737,12 @@ def test_ordinary_candidate_keeps_the_base_jobs_and_permissions():
         del identity["outputs"]["trial_allowed"]
     # Compare every ordinary job, including its needs, permissions and steps, to the base.
     candidate["build"]["with"]["sign"] = candidate_signing(False, "0.9.12")
+    steps = candidate["stage"]["steps"]
+    candidate["stage"]["steps"] = [
+        s
+        for s in steps
+        if s.get("id") != "signed-plugin" or _job_should_run(s, {}, {"version": "0.9.12"})
+    ]
     plan = [workflow["permissions"], candidate]
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
     assert digest == "9902b5e90538ad1790243a2c1691dd3a139497e078a7816bd941a1b401a02fdd"
@@ -1449,7 +1457,7 @@ def test_separate_promotion_runs_main_prepublication_checks(tmp_path, name):
 @pytest.mark.parametrize("job", ["open-vsx", "jetbrains-marketplace", "winget"])
 def test_separate_promotion_runs_stable_publishers(job):
     main = jobs("release.yml")[job]
-    new = jobs("release-promote.yml")[job]
+    new = jobs("release-promote.yml")["jetbrains-input" if job == "jetbrains-marketplace" else job]
     assert new["needs"] == "publish"
     for status in ("success", "failure", "skipped", "cancelled"):
         assert _job_should_run(
@@ -1610,7 +1618,11 @@ def test_marketplace_checks_the_separately_approved_signed_zip(tmp_path, case):
     job = jobs("release-promote.yml")["jetbrains-marketplace"]
     assert "uses" not in job, "promotion must consume the approved zip without rebuilding it"
     steps = job["steps"]
-    step = next(s for s in steps if s.get("id") == "approved")
+    step = next(
+        s
+        for s in jobs("release-promote.yml")["jetbrains-input"]["steps"]
+        if s.get("id") == "approved"
+    )
     download = b"signed plugin" if case != "changed" else b"different plugin"
     (tmp_path / "download").write_bytes(download)
     program(
@@ -1627,14 +1639,14 @@ def test_marketplace_checks_the_separately_approved_signed_zip(tmp_path, case):
         ["-ec", step["run"]],
         tmp_path,
         "0.9.13",
-        APPROVAL="" if case == "missing" else f"{version} {head} {sha}",
+        APPROVAL="" if case == "missing" else f"{version} {head} 17 {sha}",
         VERSION="0.9.13",
         TAG="v0.9.13",
     )
     assert (result.returncode == 0) == (case == "approved"), result.stderr
     if case == "approved":
         assert (tmp_path / "plugin-signed.zip").read_bytes() == download
-    commands = "\n".join(s.get("run", "") for s in steps[steps.index(step) + 1 :])
+    commands = "\n".join(s.get("run", "") for s in steps)
     assert " verify -in plugin-signed.zip" in commands
     assert 'publish plugin-signed.zip --version "$VERSION" --upload' in commands
     assert " sign -in " not in commands
@@ -1658,24 +1670,32 @@ def test_marketplace_smokes_the_approved_input_on_each_platform_before_upload():
 
 
 @linux_only
-@pytest.mark.parametrize("case", ["approved", "wrong-bytes", "wrong-head", "wrong-version", "empty"])
+@pytest.mark.parametrize(
+    "case", ["approved", "wrong-bytes", "wrong-head", "wrong-version", "empty"]
+)
 def test_candidate_collects_only_the_approved_signed_plugin(tmp_path, case):
     candidate = jobs("release-candidate.yml")
     step = next(s for s in candidate["stage"]["steps"] if s.get("id") == "signed-plugin")
     assert step["if"] == "${{ !(inputs.version == '0.9.12') }}"
     assert step not in candidate["stage-trial"]["steps"]
     assert candidate["stage"]["steps"].index(step) < next(
-        i for i, s in enumerate(candidate["stage"]["steps"]) if "stage_candidate.sh" in s.get("run", "")
+        i
+        for i, s in enumerate(candidate["stage"]["steps"])
+        if "stage_candidate.sh" in s.get("run", "")
     )
     program(
-        tmp_path, "gh",
+        tmp_path,
+        "gh",
         'test "$*" = "api -H Accept:application/octet-stream repos/example/product/releases/assets/17" || exit 3\necho -n plugin',
     )
     version = "0.9.12" if case == "wrong-version" else "0.9.13"
     head = ("a" if case == "wrong-head" else "b") * 40
     digest = hashlib.sha256(b"wrong" if case == "wrong-bytes" else b"plugin").hexdigest()
     result = bash(
-        ["-ec", step["run"]], tmp_path, "0.9.13", GITHUB_REPOSITORY="example/product",
+        ["-ec", step["run"]],
+        tmp_path,
+        "0.9.13",
+        GITHUB_REPOSITORY="example/product",
         APPROVAL="" if case == "empty" else f"{version} {head} 17 {digest}",
     )
     assert (result.returncode == 0) == (case in {"approved", "empty"})

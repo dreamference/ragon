@@ -544,13 +544,16 @@ jobs:
           print(f"WinGet submission: {request['html_url']}")
           PY
 
-  jetbrains-marketplace:
+  jetbrains-input:
     permissions:
       contents: read
     needs: publish
     if: ${{ needs.publish.result == 'success' && !inputs.rehearsal && !(inputs.version == '0.9.12') && !contains(inputs.version, '-') }}
     runs-on: ubuntu-latest
     environment: release
+    outputs:
+      enabled: ${{ steps.config.outputs.enabled }}
+      artifact: ${{ steps.archive.outputs.artifact-id }}
     steps:
       - name: Check whether Marketplace upload is configured
         id: config
@@ -562,10 +565,6 @@ jobs:
           else
             echo "::notice::Skipping JetBrains Marketplace upload because the token is missing."
           fi
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        if: steps.config.outputs.enabled == 'true'
-        with:
-          persist-credentials: false
       - name: Require the separately approved signed plugin
         id: approved
         if: steps.config.outputs.enabled == 'true'
@@ -574,17 +573,62 @@ jobs:
           APPROVAL: ${{ vars.JETBRAINS_SIGNED_APPROVAL }}
         run: |
           set -eu
-          digest=${APPROVAL##* }
-          [[ "$digest" =~ ^[0-9a-f]{64}$ && "$APPROVAL" == "$VERSION $CANDIDATE_SHA $digest" ]]
+          read -r version head asset digest <<< "$APPROVAL"
+          [[ "$asset" =~ ^[1-9][0-9]*$ ]]
+          [[ "$digest" =~ ^[0-9a-f]{64}$ && "$APPROVAL" == "$VERSION $CANDIDATE_SHA $asset $digest" ]]
           gh release download "$TAG" --repo "$GH_REPO" --pattern "ragon-jetbrains-$VERSION-signed.zip" --output plugin-signed.zip
           echo "$digest  plugin-signed.zip" | sha256sum --strict -c -
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: archive
         if: steps.config.outputs.enabled == 'true'
+        with:
+          name: approved-jetbrains-${{ github.run_attempt }}
+          path: plugin-signed.zip
+          if-no-files-found: error
+
+  jetbrains-smoke:
+    needs: jetbrains-input
+    if: needs.jetbrains-input.outputs.enabled == 'true'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - &plugin_checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - &plugin_python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - &approved_plugin
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.jetbrains-input.outputs.artifact }}
+          merge-multiple: true
+      - name: Smoke-test the approved signed archive
+        shell: bash
+        run: python3 scripts/jetbrains_package.py smoke plugin-signed.zip --version "$VERSION"
+
+  jetbrains-marketplace:
+    needs: [jetbrains-input, jetbrains-smoke]
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - *plugin_checkout
+      - *plugin_python
+      - *approved_plugin
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "21"
       - name: Verify the approved plugin signature
-        if: steps.config.outputs.enabled == 'true'
         env:
           CERTIFICATE: ${{ secrets.JETBRAINS_CERTIFICATE_CHAIN }}
         run: |
@@ -595,9 +639,7 @@ jobs:
           echo "$SIGNER_SHA256  $RUNNER_TEMP/signer.jar" | sha256sum --strict -c -
           printf '%s' "$CERTIFICATE" > "$RUNNER_TEMP/chain.pem"
           java -jar "$RUNNER_TEMP/signer.jar" verify -in plugin-signed.zip -cert "$RUNNER_TEMP/chain.pem"
-          python3 scripts/jetbrains_package.py smoke plugin-signed.zip --version "$VERSION"
       - name: Upload the verified plugin
-        if: steps.config.outputs.enabled == 'true'
         env:
           JETBRAINS_MARKETPLACE_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}
         run: python3 scripts/jetbrains_package.py publish plugin-signed.zip --version "$VERSION" --upload
