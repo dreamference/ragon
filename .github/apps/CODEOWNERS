@@ -1645,6 +1645,8 @@
 /tests/test_ci_skip_guards.py                           @dreamference/quality
 /tests/test_ragon_rs_small_workspaces.py                @dreamference/quality
 /tests/test_build_inputs_seen.py                        @dreamference/quality
+/scripts/build_inputs_seen.py                           @dreamference/quality
+/runs/7274-f7.sh                                        @dreamference/quality
 /tests/test_release_build_bridge_approval_gate.py       @dreamference/quality
 /tests/test_release_build_code_index_gate.py            @dreamference/quality
 /tests/test_release_build_code_index_credentials.py     @dreamference/quality
