@@ -15,9 +15,12 @@ from hypothesis import strategies as st
 from dreamference.accounts.accounts_source import AccountsSource
 from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
+from dreamference.config.log_redactor import LogRedactor
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.node.cluster_door import ClusterDoor
+from dreamference.node.node_browser import NodeBrowser
+from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from tests.property_settings import PROPERTY
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -118,9 +121,7 @@ def test_a_save_keeps_every_setting_it_does_not_own(
 @example(text="0\xa0")
 @example(text="\x7f")
 @given(text=ANY_TEXT)
-def test_a_save_keeps_any_text_exactly(
-    tmp_path_factory: pytest.TempPathFactory, text: str
-) -> None:
+def test_a_save_keeps_any_text_exactly(tmp_path_factory: pytest.TempPathFactory, text: str) -> None:
     """Every text a setting can hold is read back as it was saved."""
     _save_twice(tmp_path_factory.mktemp("text"), {}, {"value": text}, set())
 
@@ -180,3 +181,69 @@ def test_quiet_hours_are_read_exactly_or_not_at_all(text: str) -> None:
     if span is not None:
         assert span[0] != span[1]
         assert f"{span[0]:%H:%M}-{span[1]:%H:%M}" == text
+
+
+TOKENS = st.one_of(
+    st.from_regex(r"ghp_[A-Za-z0-9]{36}", fullmatch=True),
+    st.from_regex(r"hf_[A-Za-z0-9]{34}", fullmatch=True),
+    st.from_regex(r"sk-[A-Za-z0-9]{32}", fullmatch=True),
+    st.from_regex(r"glpat-[A-Za-z0-9]{20}", fullmatch=True),
+)
+AROUND = st.text(st.characters(exclude_categories=["Cs"]), max_size=30)
+
+
+@PROPERTY
+@given(token=TOKENS, before=AROUND, after=AROUND, level=st.sampled_from(["debug", "info", "error"]))
+def test_a_token_standing_alone_never_reaches_a_log_line(
+    token: str, before: str, after: str, level: str
+) -> None:
+    """A token of a known shape, set off by spaces, is not in the redacted line."""
+    assert token not in LogRedactor().redact(f"{before} {token} {after}", level)
+
+
+WORD = st.from_regex(r"[a-z][a-z0-9_]{0,8}", fullmatch=True)
+TXT_KEYS = st.sampled_from(["node", "address", "port", "host", "name", "interface"]) | WORD
+
+
+@PROPERTY
+@given(
+    records=st.dictionaries(TXT_KEYS, WORD, max_size=6),
+    address=st.ip_addresses(v=4).map(str),
+    port=st.integers(1, 65535).map(str),
+)
+def test_a_node_record_never_moves_what_the_browse_line_says(
+    records: dict[str, str], address: str, port: str
+) -> None:
+    """Name, host, address, port and interface come from the browse line, whatever TXT says."""
+    service = "_ragon-node._tcp"
+    txt = " ".join(f'"{key}={value}"' for key, value in records.items())
+    line = f"=;eth0;IPv4;box;{service};local;box.local;{address};{port};{txt}"
+    (node,) = NodeBrowser.parse(line, service, merge=False)
+    line_says = {"interface": "eth0", "name": "box", "host": "box.local"}
+    line_says |= {"address": address, "port": port}
+    assert {key: node[key] for key in line_says} == line_says
+    assert all(node[key] == value for key, value in records.items() if key not in line_says)
+
+
+PORTS = st.integers(0, 65535)
+
+
+@PROPERTY
+@given(
+    peer=st.ip_addresses(),
+    own=st.ip_addresses(),
+    ports=st.tuples(PORTS, PORTS),
+    fingerprint=st.from_regex(r"[0-9a-f]{64}", fullmatch=True),
+    noise=st.binary(max_size=80),
+)
+def test_the_door_line_is_read_back_or_refused(
+    peer: object, own: object, ports: tuple[int, int], fingerprint: str, noise: bytes
+) -> None:
+    """A door's line gives back its two ends; other bytes give None or a dict, never an error."""
+    line = f"RAGON-DOOR/1 {peer} {ports[0]} {own} {ports[1]} {fingerprint}\r\n"
+    known = ModelGateDoor.parse(line.encode())
+    assert known is not None
+    assert known["peername"] == (str(peer), ports[0])
+    assert known["sockname"] == (str(own), ports[1])
+    assert known["ragon_door_ca"].replace(":", "").lower() == fingerprint
+    assert isinstance(ModelGateDoor.parse(noise), dict | None)

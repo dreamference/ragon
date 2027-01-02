@@ -991,7 +991,6 @@
 /desktop/electron/src/send-queue.test.ts          @dreamference/desktop
 /desktop/electron/src/send-queue.ts               @dreamference/desktop
 /desktop/electron/src/stand-in.test.ts           @dreamference/desktop
-/desktop/electron/src/properties.test.ts          @dreamference/desktop
 /desktop/electron/src/fixtures/gh-pr-json-fields.json @dreamference/desktop
 
 # Desktop
