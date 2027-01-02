@@ -1486,3 +1486,22 @@ def test_legacy_dispatch_keeps_the_base_jobs_rights_and_steps():
             },
             {"version": "0.9.12", "prerelease": False, "draft": False, "winget_refresh": False},
         )
+
+
+def test_legacy_promotion_keeps_the_carried_jobs_rights_and_steps():
+    # The carried #6786 plan includes its shared lock, pin check and Latest protection.
+    workflow = yaml.safe_load((WORKFLOWS / "release-promote.yml").read_text())
+    plan = {key: workflow["jobs"][key] for key in ("verify", "publish")}
+    for job in plan.values():
+        steps = []
+        for step in job["steps"]:
+            condition = step.get("if", "")
+            if "!(inputs.version == '0.9.12')" in condition:
+                continue
+            prefix = "${{ inputs.version == '0.9.12' && "
+            if condition.startswith(prefix) and condition.endswith(" }}"):
+                step["if"] = condition[len(prefix):-3]
+            steps.append(step)
+        job["steps"] = steps
+    data = json.dumps([workflow["permissions"], plan], sort_keys=True).encode()
+    assert hashlib.sha256(data).hexdigest() == "a9b9c39c8a6b6b2bbb4085cc16dd23e5603cc3450217e3b6e448ccba1674fd6a"
