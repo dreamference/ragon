@@ -16,7 +16,7 @@ RAGON_DEPS_SRC="$build/deps-src" JOBS="$jobs" bash "$engine/scripts/build_xgramm
 test -s "$build/xgrammar/lib/libxgrammar.a"
 cmake -S "$engine" -B "$build/server" -DCMAKE_CUDA_COMPILER=/usr/local/cuda-13.0/bin/nvcc \
   -DRAGON_SERVE_MINI_HTTP=ON -DRAGON_GRAMMAR=ON -DRAGON_XGRAMMAR_PREFIX="$build/xgrammar"
-cmake --build "$build/server" --parallel "$jobs" --target ragon-serve ragon-tokenize ragon-template
+cmake --build "$build/server" --parallel "$jobs" --target ragon-serve ragon-tokenize ragon-template ragon-run ragon-cuda-watch
 test -x "$build/server/ragon-serve"
 ctest --test-dir "$build/server" --show-only=json-v1 > "$build/registered.json"
 echo "$commit" > "$build/commit"
