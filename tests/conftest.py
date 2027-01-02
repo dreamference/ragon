@@ -713,17 +713,11 @@ def _refuse_real_docker(monkeypatch, request):
             _check_night_systemd_docker_daemon(request, program, argv, kwargs.get("env"))
             _check_remote_revoke_docker_daemon(request, program, argv, kwargs.get("env"))
             if (
-                Path(str(program)).name == "docker"
+                _is_docker(program)
                 and _changes_something(argv)
-                and not _throwaway_overlay(request, argv, kwargs.get("env"))
-                and not _throwaway_forge(request, argv)
-                and not _throwaway_keycloak(request, argv)
-                and not _throwaway_night_systemd(request, argv, kwargs.get("env"))
-                and not _throwaway_sshd(request, argv)
-                and not _throwaway_remote(request, argv)
-                and not _throwaway_update_container(request, argv)
-                and not _throwaway_matrix(request, argv)
-                and not _throwaway_public_door(request, argv)
+                and not any(
+                    allow(request, argv, kwargs.get("env")) for _, allow in _CONTAINER_GUARDS
+                )
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -787,24 +781,17 @@ def _refuse_real_docker(monkeypatch, request):
 REAL_WHICH = shutil.which
 
 
+def _is_docker(program: object) -> bool:
+    return Path(str(program)).name.lower() in ("docker", "docker.exe", "docker.cmd", "docker.bat")
+
+
+def _has_mark(request, mark: str, env: str) -> bool:
+    return os.environ.get(env) == "1" and request.node.get_closest_marker(mark) is not None
+
+
 def _holds_containers(request) -> bool:
     """Whether the test opted in to its container fixture."""
-    if _overlay_live_enabled(request) and _active_overlay_lease(request) is not None:
-        return True
-    opt_ins = {
-        FORGE_CONTAINER_MARK: "RAGON_FORGE_CONTAINER_TESTS",
-        UPDATE_CONTAINER_MARK: "RAGON_E2E_NODE_IMAGE",
-        MATRIX_CONTAINER_MARK: "RAGON_MATRIX_LIVE",
-        KEYCLOAK_CONTAINER_MARK: "RAGON_KEYCLOAK_CONTAINER_TESTS",
-        NIGHT_SYSTEMD_CONTAINER_MARK: NIGHT_SYSTEMD_CONTAINER_ENV,
-        SSHD_CONTAINER_MARK: SSHD_CONTAINER_ENV,
-        REMOTE_CONTAINER_MARK: REMOTE_CONTAINER_ENV,
-        PUBLIC_DOOR_MARK: "RAGON_PUBLIC_DOOR_RIG",
-    }
-    return any(
-        request.node.get_closest_marker(mark) and os.environ.get(env) not in (None, "", "0")
-        for mark, env in opt_ins.items()
-    )
+    return any(enabled(request) for enabled, _ in _CONTAINER_GUARDS)
 
 
 def _docker_of_the_test(request, path: str) -> bool:
@@ -816,48 +803,14 @@ def _docker_of_the_test(request, path: str) -> bool:
     )
 
 
-def _reads_the_machines_docker(request, program, argv, env: Mapping[str, str] | None) -> bool:
-    """A `docker` command of a test that has no container of its own, and no stand-in for docker."""
-    program = str(program)
-    if Path(program).name not in ("docker", "docker.exe") or _holds_containers(request):
-        return False
-    path = (os.environ if env is None else env).get("PATH", os.defpath)
-    found = REAL_WHICH(program, path=path)
-    if found:
-        return not _docker_of_the_test(request, found)
-    # No docker found: a PATH made of the test's own folders means that the test wants it missing.
-    # An empty PATH says nothing of the kind.
-    entries = [entry for entry in path.split(os.pathsep) if entry]
-    missing = entries and all(_docker_of_the_test(request, entry) for entry in entries)
-    if missing and sys.platform == "win32" and program in ("docker", "docker.exe"):
-        # CreateProcess can search the parent's PATH even when the child PATH has no Docker.
-        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), program)
-    return not missing
+def _missing_on_test_path(request, path: str) -> bool:
+    entries = [e for e in path.split(os.pathsep) if e and e != _PYTHON3_FOLDER]
+    return bool(entries) and all(_docker_of_the_test(request, e) for e in entries)
 
 
-def _with_stand_in_path(request, args, kwargs, argv, env):
-    """The call with the test's own `docker` by path.
-
-    Windows looks for a bare name on the parent's PATH, and never for a batch file.
-    """
-    found = REAL_WHICH("docker", path=(os.environ if env is None else env).get("PATH", ""))
-    if not found or not _docker_of_the_test(request, found):
-        return args, kwargs
-    named = [found, *argv[1:]]
-    if args:
-        return (named, *args[1:]), kwargs
-    return args, {**kwargs, "args": named}
-
-
-def _without_docker(request, program, argv, args: tuple, kwargs: dict) -> tuple[tuple, dict]:
-    """A read of this machine's docker is given a program that answers as an empty docker."""
+def _empty_docker_call(argv, args: tuple, kwargs: dict) -> tuple[tuple, dict]:
     import subprocess
 
-    env = kwargs.get("env")
-    if not _reads_the_machines_docker(request, program, argv, env):
-        if sys.platform == "win32" and program == "docker" and isinstance(argv, (list, tuple)):
-            return _with_stand_in_path(request, args, kwargs, argv, env)
-        return args, kwargs
     words = [str(w) for w in argv] if isinstance(argv, (list, tuple)) else str(argv).split()
     verbs = [word for word in words[1:] if not word.startswith("-")][:2]
     empty = bool(verbs) and (verbs[0] in ("info", "version", "ps", "images") or verbs[1:] == ["ls"])
@@ -869,13 +822,30 @@ def _without_docker(request, program, argv, args: tuple, kwargs: dict) -> tuple[
             "docker)\\n'); sys.exit(1)"
         )
     )
-    stand_in = [sys.executable, "-I", "-S", "-c", code]
+    stand_in: list[str] | str = [sys.executable, "-I", "-S", "-c", code]
     if kwargs.get("shell"):
         stand_in = subprocess.list2cmdline(stand_in) if os.name == "nt" else shlex.join(stand_in)
-    kwargs = {key: value for key, value in kwargs.items() if key != "executable"}
-    if args:
-        return (stand_in, *args[1:]), kwargs
-    return args, {**kwargs, "args": stand_in}
+    cleaned = {key: value for key, value in kwargs.items() if key != "executable"}
+    return ((stand_in, *args[1:]), cleaned) if args else (args, {**cleaned, "args": stand_in})
+
+
+def _without_docker(request, program, argv, args: tuple, kwargs: dict) -> tuple[tuple, dict]:
+    """A read of this machine's docker is given a program that answers as an empty docker."""
+    if not _is_docker(program) or _holds_containers(request):
+        return args, kwargs
+    env = kwargs.get("env")
+    path = (os.environ if env is None else env).get("PATH", os.defpath)
+    found = REAL_WHICH(str(program), path=path)
+    if found and _docker_of_the_test(request, found):
+        if sys.platform == "win32" and isinstance(argv, (list, tuple)) and not kwargs.get("shell"):
+            named = [found, *argv[1:]]
+            return ((named, *args[1:]), kwargs) if args else (args, {**kwargs, "args": named})
+        return args, kwargs
+    if not found and _missing_on_test_path(request, path):
+        if sys.platform == "win32":
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(program))
+        return args, kwargs
+    return _empty_docker_call(argv, args, kwargs)
 
 
 # dockerd's control socket, where a connect is a request to the real daemon: the PSI watchdog kills
@@ -942,23 +912,34 @@ UPDATE_CONTAINER_BINARIES: dict[str, str] = {
 }
 
 
-def _throwaway_update_container(request, argv) -> bool:
+def _update_container_enabled(request) -> bool:
+    binary_env = UPDATE_CONTAINER_BINARIES.get(getattr(request.node, "originalname", None))
+    image = os.environ.get("RAGON_E2E_NODE_IMAGE") or ""
+    return bool(
+        request.node.get_closest_marker(UPDATE_CONTAINER_MARK)
+        and binary_env
+        and os.environ.get(binary_env)
+        and image
+        and not image.startswith("-")
+    )
+
+
+def _throwaway_update_container(request, argv, _env: Mapping[str, str] | None = None) -> bool:
     """The one `docker run --rm` of the `ragon update` scenario (tests/test_release_install.py).
 
     Only the two scenario tests, and only this exact argument list: no network, no privileges, no
     published port, read-only mounts of the fixture folder and the binary under test, and the image
     and binary the opt-in variables name. Anything else keeps the offline guard.
     """
-    if not request.node.get_closest_marker(UPDATE_CONTAINER_MARK):
+    if not _update_container_enabled(request):
         return False
-    binary_env = UPDATE_CONTAINER_BINARIES.get(getattr(request.node, "originalname", None))
-    binary = os.environ.get(binary_env) if binary_env else None
-    image = os.environ.get("RAGON_E2E_NODE_IMAGE")
+    binary = os.environ[UPDATE_CONTAINER_BINARIES[request.node.originalname]]
+    image = os.environ["RAGON_E2E_NODE_IMAGE"]
     scratch = request.node.funcargs.get("tmp_path")
-    if not (binary and image and isinstance(scratch, Path) and isinstance(argv, (list, tuple))):
+    if not (isinstance(scratch, Path) and isinstance(argv, (list, tuple))):
         return False
     words = [str(w) for w in argv]
-    if len(words) != 17 or Path(words[0]).name != "docker" or image.startswith("-"):
+    if len(words) != 17 or not _is_docker(words[0]):
         return False
     fixture = scratch.resolve() / "fixture"
     return (
@@ -973,10 +954,12 @@ def _throwaway_update_container(request, argv) -> bool:
     )
 
 
-def _throwaway_forge(request, argv) -> bool:
-    if not request.node.get_closest_marker(FORGE_CONTAINER_MARK) or not isinstance(
-        argv, (list, tuple)
-    ):
+def _forge_container_enabled(request) -> bool:
+    return _has_mark(request, FORGE_CONTAINER_MARK, "RAGON_FORGE_CONTAINER_TESTS")
+
+
+def _throwaway_forge(request, argv, _env: Mapping[str, str] | None = None) -> bool:
+    if not _forge_container_enabled(request) or not isinstance(argv, (list, tuple)):
         return False
     words = [str(w) for w in argv]
     if any(w == "ragon-forge" or w.startswith("ragon-forge:") for w in words):
@@ -1013,7 +996,11 @@ def matrix_container(request, claim):  # noqa: F811 - shared fixture
     return container
 
 
-def _throwaway_matrix(request, argv) -> bool:
+def _matrix_container_enabled(request) -> bool:
+    return _has_mark(request, MATRIX_CONTAINER_MARK, "RAGON_MATRIX_LIVE")
+
+
+def _throwaway_matrix(request, argv, _env: Mapping[str, str] | None = None) -> bool:
     """Allow only the fixture's single-container commands, checked independently of run_command."""
     from ipaddress import IPv4Address
     from socket import INADDR_LOOPBACK
@@ -1022,11 +1009,11 @@ def _throwaway_matrix(request, argv) -> bool:
     from dreamference.config.container_log_options import ContainerLogOptions
 
     scope = request.node.stash.get(_MATRIX_CONTAINER, None)
-    if os.environ.get("RAGON_MATRIX_LIVE") != "1" or scope is None:
-        return False
-    if not request.node.get_closest_marker(MATRIX_CONTAINER_MARK):
-        return False
-    if not isinstance(argv, (list, tuple)):
+    if (
+        not _matrix_container_enabled(request)
+        or scope is None
+        or not isinstance(argv, (list, tuple))
+    ):
         return False
     name, port = scope
     words = list(argv)
@@ -1067,10 +1054,12 @@ def _throwaway_matrix(request, argv) -> bool:
     ]
 
 
-def _throwaway_keycloak(request, argv) -> bool:
-    if not request.node.get_closest_marker(KEYCLOAK_CONTAINER_MARK) or not isinstance(
-        argv, (list, tuple)
-    ):
+def _keycloak_container_enabled(request) -> bool:
+    return _has_mark(request, KEYCLOAK_CONTAINER_MARK, "RAGON_KEYCLOAK_CONTAINER_TESTS")
+
+
+def _throwaway_keycloak(request, argv, _env: Mapping[str, str] | None = None) -> bool:
+    if not _keycloak_container_enabled(request) or not isinstance(argv, (list, tuple)):
         return False
     words = [str(w) for w in argv]
     named = any(w.startswith(THROWAWAY_KEYCLOAK_PREFIX) for w in words)
@@ -1107,10 +1096,12 @@ def register_public_door_containers(request, containers) -> Iterator[None]:
         _ACTIVE_PUBLIC_DOOR_LEASES.pop(module, None)
 
 
-def _throwaway_public_door(request, argv) -> bool:
-    if os.environ.get("RAGON_PUBLIC_DOOR_RIG") != "1" or not isinstance(argv, (list, tuple)):
-        return False
-    if not request.node.get_closest_marker(PUBLIC_DOOR_MARK):
+def _public_door_enabled(request) -> bool:
+    return _has_mark(request, PUBLIC_DOOR_MARK, "RAGON_PUBLIC_DOOR_RIG")
+
+
+def _throwaway_public_door(request, argv, _env: Mapping[str, str] | None = None) -> bool:
+    if not _public_door_enabled(request) or not isinstance(argv, (list, tuple)):
         return False
     words, known = [str(word) for word in argv], len(PUBLIC_DOOR_EXEC)
     if tuple(words[:known]) != PUBLIC_DOOR_EXEC:
@@ -1170,14 +1161,15 @@ _ACTIVE_NIGHT_SYSTEMD_LEASES: WeakKeyDictionary[object, NightSystemdFixtureLease
 
 
 def _night_systemd_enabled(request) -> bool:
-    return (
-        os.environ.get(NIGHT_SYSTEMD_CONTAINER_ENV) == "1"
-        and request.node.get_closest_marker(NIGHT_SYSTEMD_CONTAINER_MARK) is not None
-    )
+    return _has_mark(request, NIGHT_SYSTEMD_CONTAINER_MARK, NIGHT_SYSTEMD_CONTAINER_ENV)
 
 
 def _active_night_systemd_lease(request) -> NightSystemdFixtureLease | None:
     return _ACTIVE_NIGHT_SYSTEMD_LEASES.get(request.node)
+
+
+def _night_systemd_lease_enabled(request) -> bool:
+    return _night_systemd_enabled(request) and _active_night_systemd_lease(request) is not None
 
 
 def _night_systemd_valid_hex(text: str, min_len: int) -> bool:
@@ -1321,7 +1313,7 @@ def _night_systemd_local_docker_invocation(
 def _check_night_systemd_docker_daemon(
     request, program, argv, env: Mapping[str, str] | None = None
 ) -> None:
-    if Path(str(program)).name != "docker":
+    if not _is_docker(program):
         return
     lease = _active_night_systemd_lease(request)
     if lease is not None and not _night_systemd_local_docker_invocation(lease, argv, env):
@@ -1504,7 +1496,7 @@ _NIGHT_SYSTEMD_DOCKER_VERBS = {
 
 
 def _throwaway_night_systemd(request, argv, env: Mapping[str, str] | None = None) -> bool:
-    if not _night_systemd_enabled(request) or not isinstance(argv, (list, tuple)):
+    if not _night_systemd_lease_enabled(request) or not isinstance(argv, (list, tuple)):
         return False
     lease = _active_night_systemd_lease(request)
     if lease is None or not _night_systemd_local_docker_invocation(lease, argv, env):
@@ -1702,10 +1694,7 @@ _ACTIVE_SSHD_LEASES: WeakKeyDictionary[object, SshdFixtureLease] = WeakKeyDictio
 
 
 def _sshd_container_enabled(request) -> bool:
-    return (
-        os.environ.get(SSHD_CONTAINER_ENV) == "1"
-        and request.node.get_closest_marker(SSHD_CONTAINER_MARK) is not None
-    )
+    return _has_mark(request, SSHD_CONTAINER_MARK, SSHD_CONTAINER_ENV)
 
 
 def _active_sshd_lease(request) -> SshdFixtureLease | None:
@@ -1833,7 +1822,7 @@ def _sshd_local_docker_invocation(
 
 
 def _check_sshd_docker_daemon(request, program, argv, env: Mapping[str, str] | None = None) -> None:
-    if Path(str(program)).name != "docker":
+    if not _is_docker(program):
         return
     lease = _active_sshd_lease(request)
     if lease is not None and not _sshd_local_docker_invocation(lease, argv, env):
@@ -2208,10 +2197,7 @@ _ACTIVE_REMOTE_REVOKE_LEASES: WeakKeyDictionary[object, RemoteRevokeFixtureLease
 
 
 def _remote_revoke_enabled(request) -> bool:
-    return (
-        os.environ.get(REMOTE_CONTAINER_ENV) == "1"
-        and request.node.get_closest_marker(REMOTE_CONTAINER_MARK) is not None
-    )
+    return _has_mark(request, REMOTE_CONTAINER_MARK, REMOTE_CONTAINER_ENV)
 
 
 def _active_remote_revoke_lease(request) -> RemoteRevokeFixtureLease | None:
@@ -2335,7 +2321,7 @@ def _remote_local_docker_invocation(
 def _check_remote_revoke_docker_daemon(
     request, program, argv, env: Mapping[str, str] | None = None
 ) -> None:
-    if Path(str(program)).name != "docker":
+    if not _is_docker(program):
         return
     lease = _active_remote_revoke_lease(request)
     if lease is not None and not _remote_local_docker_invocation(lease, argv, env):
@@ -2489,7 +2475,7 @@ def _throwaway_remote(request, argv, env: Mapping[str, str] | None = None) -> bo
     if lease is None or not _remote_local_docker_invocation(lease, argv, env):
         return False
     words = [str(w) for w in argv]
-    if Path(words[0]).name != "docker" or any(
+    if not _is_docker(words[0]) or any(
         w == "dreamference-remote" or w.startswith("dreamference-remote:") for w in words
     ):
         return False
@@ -2576,14 +2562,15 @@ _ACTIVE_OVERLAY_LEASES: WeakKeyDictionary[object, OverlayFixtureLease] = WeakKey
 
 
 def _overlay_live_enabled(request) -> bool:
-    return (
-        os.environ.get(OVERLAY_LIVE_ENV) == "1"
-        and request.node.get_closest_marker(OVERLAY_CONTAINER_MARK) is not None
-    )
+    return _has_mark(request, OVERLAY_CONTAINER_MARK, OVERLAY_LIVE_ENV)
 
 
 def _active_overlay_lease(request) -> OverlayFixtureLease | None:
     return _ACTIVE_OVERLAY_LEASES.get(request.node)
+
+
+def _overlay_lease_enabled(request) -> bool:
+    return _overlay_live_enabled(request) and _active_overlay_lease(request) is not None
 
 
 def _overlay_valid_hex(text: str, min_len: int) -> bool:
@@ -2750,7 +2737,7 @@ def _overlay_local_docker_invocation(
 def _check_overlay_docker_daemon(
     request, program, argv, env: Mapping[str, str] | None = None
 ) -> None:
-    if Path(str(program)).name != "docker":
+    if not _is_docker(program):
         return
     lease = _active_overlay_lease(request)
     if lease is not None and not _overlay_local_docker_invocation(lease, argv, env):
@@ -3060,12 +3047,10 @@ def _overlay_allowed_cp_cmd(lease: OverlayFixtureLease, rest: list[str]) -> bool
 
 
 def _throwaway_overlay(request, argv, env: Mapping[str, str] | None = None) -> bool:
+    if not _overlay_lease_enabled(request):
+        return False
     lease = _active_overlay_lease(request)
-    if (
-        lease is None
-        or not _overlay_live_enabled(request)
-        or not _overlay_local_docker_invocation(lease, argv, env)
-    ):
+    if lease is None or not _overlay_local_docker_invocation(lease, argv, env):
         return False
     words = [str(w) for w in argv]
     if any(w == "dreamference-remote" or w.startswith("dreamference-remote:") for w in words):
@@ -3092,6 +3077,19 @@ def _throwaway_overlay(request, argv, env: Mapping[str, str] | None = None) -> b
     }
     handler = handlers.get(verb)
     return handler(rest) if handler is not None else False
+
+
+_CONTAINER_GUARDS = (
+    (_overlay_lease_enabled, _throwaway_overlay),
+    (_night_systemd_lease_enabled, _throwaway_night_systemd),
+    (_forge_container_enabled, _throwaway_forge),
+    (_matrix_container_enabled, _throwaway_matrix),
+    (_keycloak_container_enabled, _throwaway_keycloak),
+    (_sshd_container_enabled, _throwaway_sshd),
+    (_remote_revoke_enabled, _throwaway_remote),
+    (_public_door_enabled, _throwaway_public_door),
+    (_update_container_enabled, _throwaway_update_container),
+)
 
 
 # The one opt-out of the offline rule: a test of the built `ragon` itself (test_ragon_slash_commands.py)
