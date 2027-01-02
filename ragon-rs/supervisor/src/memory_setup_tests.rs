@@ -359,3 +359,52 @@ fn memory_changes_still_require_elevation_before_and_after_the_question() {
         assert!(pc.said.contains("needs administrator rights"), "{}", pc.said);
     }
 }
+
+/// The reason a person can mend at once comes first, also where BitLocker cannot be read without
+/// rights and where something else is against it too.
+#[test]
+fn every_change_without_rights_names_the_rights_first() {
+    const FIRST: &str = "are not set:\n  this needs administrator rights: open PowerShell with Run as administrator.\n";
+    for administrator in [Some(false), None] {
+        for (encryption_on, free) in [(None, 1_500_000), (None, 60_000), (Some(false), 60_000), (Some(true), 1_500_000)] {
+            let mut pc = Pc::factory(Some("yes"));
+            let elevated = look(&mut pc);
+            pc.readings.administrator = administrator;
+            pc.readings.encryption_on = encryption_on;
+            pc.readings.free = Some(free);
+            let now = look(&mut pc);
+            let runs: [&dyn Fn(&mut Pc) -> i32; 6] = [
+                &|pc| run(&Form::Ask, pc),
+                &|pc| run(&Form::SetAndRestart, pc),
+                &|pc| carry_out(&elevated, pc),
+                &|pc| carry_out(&now, pc),
+                &|pc| finish(&elevated, pc, true),
+                &|pc| finish(&now, pc, true),
+            ];
+            for (at, go) in runs.iter().enumerate() {
+                pc.said.clear();
+                assert_eq!(go(&mut pc), if at < 4 { REFUSED } else { FAILED }, "{at}: {}", pc.said);
+                assert!(pc.said.contains(FIRST), "{at}: {}", pc.said);
+            }
+            for seen in [&elevated, &now] {
+                let why = check_before_host_changes(seen, &mut pc).unwrap_err();
+                assert!(why[0].contains("needs administrator rights"), "{why:?}");
+            }
+            assert!(pc.done.is_empty(), "{:?}", pc.done);
+        }
+    }
+}
+
+#[test]
+fn an_administrator_is_not_sent_for_rights() {
+    let mut unread = Pc::factory(Some("yes"));
+    unread.readings.encryption_on = None;
+    let mut damaged = Pc::factory(Some("yes"));
+    damaged.record = Some("{".into());
+    for (pc, reason) in [(&mut unread, "encrypted could not be read"), (&mut damaged, "the record of the old values cannot be read")] {
+        assert_eq!(run(&Form::Ask, pc), REFUSED, "{}", pc.said);
+        assert!(pc.said.contains(reason), "{}", pc.said);
+        assert!(!pc.said.contains("administrator rights"), "{}", pc.said);
+        assert!(pc.done.is_empty(), "{:?}", pc.done);
+    }
+}

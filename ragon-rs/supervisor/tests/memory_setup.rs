@@ -161,17 +161,43 @@ fn a_readings_file_never_changes_a_computer() {
 }
 
 #[test]
-fn an_entry_with_a_multi_byte_first_character_is_not_understood() {
-    let (code, said) = plan("page-file-bom", FACTORY, &[(r"?:\\pagefile.sys", r"\ufeffC:\\pagefile.sys 0 0")]);
-    assert_eq!(code, 4, "{said}");
-    has(&said, &["the page file's setting is not understood", "Nothing was changed"]);
-}
-
-#[test]
 fn a_plan_without_rights_shows_the_change() {
     for value in ["false", "null"] {
         let (code, said) = plan(value, FACTORY, &[("\"administrator\": true", &format!("\"administrator\": {value}"))]);
         assert_eq!(code, 3, "{said}");
         has(&said, &["graphics memory: 2 GB now, 96 GB after", "Nothing was changed"]);
     }
+}
+
+/// Windows answers a standard user's question about BitLocker with a refusal, so these are the readings
+/// of a PC where nobody took administrator rights.
+#[test]
+fn a_plan_without_rights_shows_the_change_where_bitlocker_cannot_be_read() {
+    for value in ["false", "null"] {
+        let rights = format!(r#""administrator": {value}"#);
+        let changes = [(r#""administrator": true"#, rights.as_str()), (r#""encryption_on": false"#, r#""encryption_on": null"#)];
+        let (code, said) = plan(&format!("unread-{value}"), FACTORY, &changes);
+        assert_eq!(code, 3, "{said}");
+        has(&said, &["graphics memory: 2 GB now, 96 GB after", "BitLocker", "only an administrator", "Nothing was changed"]);
+    }
+}
+
+/// The unread state alone is let through: protection that was read as on still refuses.
+#[test]
+fn a_plan_without_rights_still_names_what_is_against_it() {
+    for (name, from, to, reason) in [
+        ("protected", r#""encryption_on": false"#, r#""encryption_on": true"#, "BitLocker protection is on"),
+        ("full", r#""free_mib": 1500000"#, r#""free_mib": 60000"#, "too little free space"),
+    ] {
+        let (code, said) = plan(name, FACTORY, &[(r#""administrator": true"#, r#""administrator": false"#), (from, to)]);
+        assert_eq!(code, 4, "{said}");
+        has(&said, &[reason, "Nothing was changed"]);
+    }
+}
+
+#[test]
+fn an_entry_with_a_multi_byte_first_character_is_not_understood() {
+    let (code, said) = plan("page-file-bom", FACTORY, &[(r"?:\\pagefile.sys", r"\ufeffC:\\pagefile.sys 0 0")]);
+    assert_eq!(code, 4, "{said}");
+    has(&said, &["the page file's setting is not understood", "Nothing was changed"]);
 }

@@ -102,6 +102,15 @@ fn a_windows_pc_gets_the_same_report_with_its_memory_and_the_restart() {
 }
 
 #[test]
+fn a_windows_pc_shows_its_memory_plan_without_rights() {
+    let readings = PC.replace(r#""administrator": true"#, r#""administrator": false"#).replace(r#""encryption_on": false"#, r#""encryption_on": null"#);
+    let (code, said) = plan("no-rights", &readings);
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("graphics memory: 2 GB now, 96 GB after."), "{said}");
+    assert!(said.contains("Nothing was changed."), "{said}");
+}
+
+#[test]
 fn a_windows_pc_without_the_graphics_chip_works_without_the_memory() {
     let (code, said) = plan("no-chip", &PC.replace(r#""graphics_chip": true"#, r#""graphics_chip": false"#));
     assert_eq!(code, Some(4), "{said}");
