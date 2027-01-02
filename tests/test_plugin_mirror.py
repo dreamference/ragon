@@ -11,7 +11,9 @@ import shutil
 import socket
 import subprocess
 import tarfile
+from email.message import Message
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 import yaml
@@ -687,3 +689,98 @@ def test_refresh_dates_a_given_commit_by_that_commit_not_by_the_head_of_main(tmp
     doc = mirror.refresh_pins(tmp_path / "pins.json", commit=commit, transport=transport)
     assert doc["upstream_commit"] == commit
     assert doc["pinned_date"] == "2026-10-02"
+
+
+@pytest.fixture
+def retry_waits(monkeypatch):
+    waits = []
+    monkeypatch.setattr(mirror, "sleep", waits.append, raising=False)
+    monkeypatch.setattr(mirror, "uniform", lambda _lower, upper: upper, raising=False)
+    monkeypatch.setattr(mirror, "time", lambda: 1_735_689_600, raising=False)
+    return waits
+
+
+class RetryTransport:
+    """Supply HTTP errors through the real transport; every call owns a fresh stream."""
+
+    def __init__(self, answers):
+        self.answers = iter(answers)
+        self.streams = []
+
+    def __call__(self, url):
+        status, header = next(self.answers)
+        body = io.BytesIO(b"payload")
+        self.streams.append(body)
+        if status == 200:
+            return mirror.Response(status, body)
+        headers = Message()
+        if header is not None:
+            headers["Location" if status == 302 else "Retry-After"] = header
+        opener = self
+        opener.error = HTTPError(url, status, "", headers, body)
+        return mirror.http_transport(url, opener)
+
+    def open(self, request, timeout):
+        raise self.error
+
+
+def test_one_429_then_200_passes_and_always_429_fails(retry_waits, capsys):
+    signed_url = CATALOGUE_URL + "?signature=fake-secret"
+    once = RetryTransport([(429, None), (200, None)])
+    assert mirror.checked_fetch(signed_url, once, HOSTS, 100) == b"payload"
+    always = RetryTransport([(429, None)] * 4)
+    with pytest.raises(mirror.MirrorError, match=r"^vendor\.invalid answered 429$"):
+        mirror.checked_fetch(signed_url, always, HOSTS, 100)
+    assert retry_waits == [6, 6, 18, 54]
+    assert len(once.streams) == 2 and len(always.streams) == 4
+    assert all(stream.closed for stream in once.streams + always.streams)
+    assert (
+        capsys.readouterr().err.splitlines()
+        == ["plugin mirror: retrying vendor.invalid HTTP 429"] * 4
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "header", "seconds"),
+    [
+        (429, " 7 ", 7),
+        (502, "Wed, 01 Jan 2025 00:00:11 GMT", 11),
+        (502, "Wed, 01 Jan 2025 00:00:11", 11),
+        (503, "-2", 6),
+        (504, "9" * 5000, 60),
+        (429, "unreadable", 6),
+        (429, "Tue, 31 Dec 2024 23:59:59 GMT", 0),
+        (429, "Wed, 01 Jan 2025 00:05:00 GMT", 60),
+        (429, "0", 0),
+    ],
+)
+def test_retry_after_is_optional_and_bounded(retry_waits, status, header, seconds):
+    transport = RetryTransport([(status, header), (200, None)])
+    assert mirror.checked_fetch(CATALOGUE_URL, transport, HOSTS, 100) == b"payload"
+    assert retry_waits == [seconds]
+
+
+@pytest.mark.parametrize("status", [404, 500])
+def test_a_non_retryable_answer_is_final(retry_waits, status):
+    transport = RetryTransport([(status, None)])
+    with pytest.raises(mirror.MirrorError, match=f"answered {status}"):
+        mirror.checked_fetch(CATALOGUE_URL, transport, HOSTS, 100)
+    assert not retry_waits
+    assert len(transport.streams) == 1
+
+
+def test_a_wrong_checksum_is_final(tmp_path, retry_waits):
+    transport = RetryTransport([(200, None)])
+    with pytest.raises(mirror.MirrorError, match="pinned digest"):
+        built(tmp_path, transport)
+    assert not retry_waits
+    assert len(transport.streams) == 1
+    assert not (tmp_path / "dist").exists()
+
+
+def test_redirects_share_the_four_request_budget(retry_waits):
+    transport = RetryTransport([(302, "/new"), (502, None), (503, None), (504, None)])
+    with pytest.raises(mirror.MirrorError, match="answered 504"):
+        mirror.checked_fetch(CATALOGUE_URL, transport, HOSTS, 100)
+    assert retry_waits == [6, 18]
+    assert len(transport.streams) == 4
