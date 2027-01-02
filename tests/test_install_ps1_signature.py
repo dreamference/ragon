@@ -111,10 +111,11 @@ def test_powershell_names_only_a_verified_public_release(tmp_path, release_serve
         "GH_TOKEN": "",
         "GITHUB_TOKEN": "",
         "PROCESSOR_ARCHITECTURE": "AMD64",
-        "PROCESSOR_ARCHITEW6432": "",
         "SystemRoot": os.environ.get("SYSTEMROOT", str(tool_dir)),
         "PATH": f"{tool_dir}{os.pathsep}{os.environ['PATH']}",
     }
+    # Windows gives a child PROCESSOR_ARCHITECTURE empty when it gets this variable empty.
+    env.pop("PROCESSOR_ARCHITEW6432", None)
     result = subprocess.run(
         [shell, "-NoProfile", "-File", str(installer), "-NoApp"],
         env=env,
