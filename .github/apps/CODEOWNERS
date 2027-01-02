@@ -2426,6 +2426,7 @@
 /scripts/verify_promotion.sh @dreamference/release @dreamference/security
 /scripts/stage_candidate.sh @dreamference/release
 /tests/test_release_promotion.py @dreamference/release
+/tests/test_run_tool_headers.py @dreamference/release
 /runs/5088.sh @dreamference/release
 /runs/381.sh                                   @dreamference/quality
 /runs/4987.sh                                  @dreamference/quality
