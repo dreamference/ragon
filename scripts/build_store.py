@@ -662,23 +662,28 @@ def prepare(args, token):
 
 
 def candidates(records, name):
-    """Pick the uploads of a name, newest first, each with all that the host says about it.
+    """Pick the uploads of a name, newest first, and say of each if its records agree.
 
-    An upload may stand on two pages, but every record of its number must then say the same.
+    An upload may stand on two pages, and under another name too, but every record of its number
+    must then tell the same about it.
     """
-    uploads = {}
+    stories, named = {}, {}
     for record in records:
         if isinstance(record, dict):
-            stories = uploads.setdefault(str(record.get("id")), {})
-            stories[canonical(record)] = record
-    found = [list(stories.values()) for stories in uploads.values()]
-    found = [stories for stories in found if name in [story.get("name") for story in stories]]
+            upload = str(record.get("id"))
+            story = canonical({key: record[key] for key in record if key != "name"})
+            stories.setdefault(upload, set()).add(story)
+            if record.get("name") == name:
+                named[upload] = record
 
     # The host counts its uploads upwards. A record without a usable number comes last.
-    def place(stories):
-        return stories[0]["id"] if type(stories[0].get("id")) is int else 0
+    def place(upload):
+        return named[upload]["id"] if type(named[upload].get("id")) is int else 0
 
-    return sorted(found, key=place, reverse=True)
+    return [
+        (named[upload], len(stories[upload]) == 1)
+        for upload in sorted(named, key=place, reverse=True)
+    ]
 
 
 def lookup(args, token):
@@ -692,10 +697,10 @@ def lookup(args, token):
     with asking(5, "the list of entries cannot be read"):
         newest = candidates(store.host.inventory(), name)
     first = DoubtError(5, "there is no entry of this name")
-    for index, stories in enumerate(newest):
+    for index, (record, agreed) in enumerate(newest):
         try:
             with asking(3, "the records of the upload contradict each other"):
-                (record,) = stories
+                require(agreed, "records")
             judge(store, record)
             fetch(store, record, output)
             return {"decision": "use"}

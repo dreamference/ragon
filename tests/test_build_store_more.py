@@ -707,11 +707,11 @@ def test_an_ancestor_serves_only_when_the_id_no_longer_names_a_commit(
         {"attempt": 1},
         {"digest": "sha256:" + "a" * 64},
         {"expired": True},
-        {"name": "built-linux-x64-other"},
+        {"name": "built-linux-x64-other", "run": 60},
         {"id": "12"},
         {"more": 1},
     ],
-    ids=lambda change: next(iter(change)),
+    ids="-".join,
 )
 def test_an_upload_with_two_stories_is_no_candidate(store, change, good_first):  # noqa: F811
     store.archive()
