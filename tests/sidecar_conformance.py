@@ -1339,9 +1339,11 @@ def recorded_search_request(base: str, sidecar: str, case: dict[str, Any], heade
     """Check the request and require an actual result from the recorded engines."""
     require_recorded_search(sidecar, case)
     status, body, response_headers = request_full(base, case, headers)
-    if sidecar == SEARCH and case["status"] == SUCCESS and _reaches_engines(case):
-        if not isinstance(body, dict) or not body.get("results") or body.get("unresponsive_engines"):
-            raise AssertionError(f"recorded engines did not answer: {case['name']}")
+    searched = sidecar == SEARCH and case["status"] == SUCCESS and _reaches_engines(case)
+    if searched and (
+        not isinstance(body, dict) or not body.get("results") or body.get("unresponsive_engines")
+    ):
+        raise AssertionError(f"recorded engines did not answer: {case['name']}")
     return status, body, response_headers
 
 
