@@ -26,6 +26,7 @@ LAB: Final = Path(__file__).with_name("outside_wall_lab.py").resolve()
 NET: Final = ("--allow-net", "10.77.0.0/24")
 SILENT: Final = "10.77.0.9"  # an address of the test network where nobody answers
 MACHINE: Final = "127.0.0.1"
+OWN: Final = "10.77.0.1"  # the machine's address in the test network
 LOCAL: Final = 4600  # a port of the machine
 OTHER: Final = 4700  # one more
 PARENT_NET: Final = os.environ.get("TEST_WALL_PARENT_NET")
@@ -191,12 +192,12 @@ def _serving(server: socket.socket, serve: Callable[[], None]) -> Iterator[None]
 
 
 @contextlib.contextmanager
-def _machine_service(kind: int, port: int = LOCAL) -> Iterator[list[bytes]]:
-    """Run a service on the machine's loopback; give what it heard."""
+def _machine_service(kind: int, port: int = LOCAL, address: str = MACHINE) -> Iterator[list[bytes]]:
+    """Run a service on the machine, on its loopback if not said else; give what it heard."""
     heard: list[bytes] = []
     with socket.socket(type=kind) as server:
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind((MACHINE, port))
+        server.bind((address, port))
 
         def serve() -> None:
             if kind == socket.SOCK_DGRAM:
@@ -675,6 +676,24 @@ def test_an_allowed_loopback_network_opens_no_port(yard: Yard) -> None:
     with _machine_service(socket.SOCK_STREAM) as heard:
         _expect(yard.py(ASK_BOTH, "-"), 1, f"refused: {MACHINE}:{LOCAL}")
     assert heard == []
+
+
+@pytest.mark.parametrize("kind", [socket.SOCK_STREAM, socket.SOCK_DGRAM])
+@pytest.mark.parametrize("mode", ["refuse", "report"])
+def test_an_allowed_network_opens_no_port_of_the_machine_itself(
+    yard: Yard, kind: int, mode: str
+) -> None:
+    yard.up("--mode", mode)
+    told = f"{OWN}:{LOCAL}"
+    with _machine_service(kind, address=OWN) as heard:
+        done = yard.py(ASK, OWN, LOCAL, int(kind))
+        assert yard.outside() == [told], done
+        _expect(done, int(mode == "refuse"), told)
+        assert heard == ([] if mode == "refuse" else [b"x"])
+        run = ("run", "--suite", "check", "--allow-local", LOCAL, "--", sys.executable, "-c", ASK)
+        done = yard.wall(*run, OWN, LOCAL, int(kind))
+        _expect(done, 0, "got b'x!'", f"local service of the machine: {told}")
+    assert yard.outside() == []
 
 
 def test_the_first_port_counts_also_when_nobody_is_there(yard: Yard) -> None:
