@@ -144,7 +144,11 @@ mod tests {
                 sidecar_reply(addr, "/status").await,
             ];
             if !answers[1].contains("starting") {
-                break;
+                // Health could have sampled Starting before status saw the settled phase.
+                return [
+                    sidecar_reply(addr, "/healthz").await,
+                    sidecar_reply(addr, "/status").await,
+                ];
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -152,7 +156,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #6932: health sampled before the sidecar finishes starting"]
     async fn the_waiting_status_is_paired_with_fresh_health() {
         let (phase, receiver) = watch::channel(Phase::Starting);
         let routes = Router::new()

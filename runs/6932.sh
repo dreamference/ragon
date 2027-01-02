@@ -36,6 +36,7 @@ check signal --lib \
     serve::tests::a_running_bridge_goes_on_while_the_question_for_the_role_is_not_answered \
     serve::tests::a_bridge_whose_web_holds_a_question_still_ends_once_its_node_is_a_secondary \
     serve::tests::the_role_is_asked_with_the_device_cookie_when_the_binding_key_is_refused \
+    sidecar::tests::the_waiting_status_is_paired_with_fresh_health \
     sidecar::tests::the_status_of_a_bridge_that_waits_for_its_role_says_why
 check web "--test primary_only" \
     the_bridge_on_this_machine_is_told_the_nodes_role \
