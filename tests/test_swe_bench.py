@@ -3795,14 +3795,7 @@ def test_without_a_gate_an_open_session_leaves_an_idle_replica_to_the_run(bench,
         @staticmethod
         def urlopen(url, timeout):
             status_reads.append(url)
-            listing = {"data": [{"id": "test-model"}]}
-            if url == replica["host"] + "/v1/models":
-                listing["ragon_node_status"] = {
-                    "running_requests": 0,
-                    "queued_requests": 0,
-                    "idle_seconds": 60,
-                }
-            return io.BytesIO(json.dumps(listing).encode())
+            return io.BytesIO(json.dumps(model_lists[url]).encode())
 
         @classmethod
         def host_safety_ok(cls):
@@ -3835,6 +3828,14 @@ def test_without_a_gate_an_open_session_leaves_an_idle_replica_to_the_run(bench,
         "budget": None,
     }
     older = dict(replica, name="older replica", node="3333-cccc", host="http://older.invalid:8000")
+    catalog = {"data": [{"id": "test-model"}]}
+    model_lists = {
+        older["host"] + "/v1/models": catalog,
+        replica["host"] + "/v1/models": {
+            **catalog,
+            "ragon_node_status": {"running_requests": 0, "queued_requests": 0, "idle_seconds": 60},
+        },
+    }
     local = {"name": "this machine", "node": None, "budget": None}
     monkeypatch.setattr(SweBenchRunner, "admission", RealAdmission)
     monkeypatch.setattr(
