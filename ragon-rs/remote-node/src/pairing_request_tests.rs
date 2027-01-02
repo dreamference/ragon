@@ -907,6 +907,37 @@ fn connect(machine: &Machine, port: u16, expected: Option<&str>, ca: Option<&str
 }
 
 #[test]
+fn native_pairing_reuses_the_saved_authority() {
+    for old_end in [2025, 2040] {
+        let machine = Machine::new();
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(Vec::new()).unwrap();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        params.not_after = rcgen::date_time_ymd(old_end, 1, 1);
+        let old = params.self_signed(&key).unwrap().pem();
+        params.not_after = rcgen::date_time_ymd(2041, 1, 1);
+        let pem = params.self_signed(&key).unwrap().pem();
+        let renewed = Authority { pem, issuer: Issuer::new(params, key) };
+        let pin = machine.home.join(format!("{PRIMARY}.pem"));
+        std::fs::write(&pin, &old).unwrap();
+        let (port, _) = certified(&renewed, &[(ROLE, &name_of(PRIMARY))], &renewed.pem, PRIMARY, PRIMARY);
+        for _ in 0..2 {
+            let link = connect(&machine, port, Some(PRIMARY), None).unwrap_or_else(|fault| panic!("{old_end}: {fault}"));
+            assert_eq!(link.call("GET", wire::INFO_PATH, &object(&[])).unwrap().0, 200);
+            assert_eq!(std::fs::read_to_string(&pin).unwrap(), renewed.pem);
+        }
+
+        let other = authority();
+        let (port, _) = certified(&other, &[(ROLE, &name_of(PRIMARY))], &other.pem, PRIMARY, PRIMARY);
+        let fault = connect(&machine, port, Some(PRIMARY), None).err().unwrap().to_string();
+        assert!(fault.contains("delete") && fault.contains("ca.pem"), "{fault}");
+        assert_eq!(std::fs::read_to_string(&pin).unwrap(), renewed.pem);
+    }
+}
+
+#[test]
 fn only_a_primary_that_answers_under_its_own_ca_gets_a_request() {
     let (machine, own, other) = (Machine::new(), authority(), authority());
     let (port, asked) = gate(&own, &own.pem, PRIMARY, PRIMARY);
