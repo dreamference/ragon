@@ -4033,3 +4033,4 @@
 /runs/7272.sh @dreamference/desktop
 
 /tests/test_release_build_order.py @dreamference/release
+/tests/test_release_check_steps.py @dreamference/release
