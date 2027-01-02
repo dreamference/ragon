@@ -33,6 +33,8 @@ class FakeRepo:
         self.release_runs: list[dict] = []
         self.dry_runs: list[dict] = [{"conclusion": "success", "status": "completed"}]
         self.sha_runs: list[dict] = []
+        # GitHub's answer for one head: ``total_count``, and no more than 1,000 runs across its pages.
+        self.sha_total: int | None = None
         self.tags = ["v0.9.1", "v0.9.2", "v0.10.0-rc.1"]
         self.changed = ["dreamference/hardware/model_matrix_registry.py", "docs/x.md"]
         self.notes_on_main = ""
@@ -62,12 +64,21 @@ class FakeRepo:
         runs = {
             "workflows/release.yml/runs": self.release_runs,
             "workflows/release-dry-run.yml/runs": self.dry_runs,
-            "actions/runs?head_sha": self.sha_runs,
         }
+        if "actions/runs?head_sha" in path:
+            return json.dumps(self.head_runs(path))
         for key, value in runs.items():
             if key in path:
                 return json.dumps({"workflow_runs": value})
         raise AssertionError(path)
+
+    def head_runs(self, path: str) -> dict:
+        """One page of the runs on a head, as GitHub pages them."""
+        query = dict(part.split("=", 1) for part in path.split("?", 1)[1].split("&"))
+        size, page = int(query.get("per_page", 30)), int(query.get("page", 1))
+        runs = [{"id": number, **entry} for number, entry in enumerate(self.sha_runs)][:1000]
+        total = len(self.sha_runs) if self.sha_total is None else self.sha_total
+        return {"total_count": total, "workflow_runs": runs[(page - 1) * size : page * size]}
 
     def decide(self, mod: Any, switch: str | None = "true") -> tuple[list[str] | None, str]:
         return mod.ReleaseOnGreen("o/r", self, NOW).decide(switch)
@@ -145,6 +156,46 @@ def test_a_failed_or_pending_run_on_head_is_not_green(mod: Any, entry: dict) -> 
     repo = FakeRepo()
     repo.sha_runs = [entry]
     assert repo.decide(mod)[0] is None
+
+
+def passed_runs(count: int) -> list[dict]:
+    return [run_entry(".github/workflows/docs.yml", "Product site") for _ in range(count)]
+
+
+@pytest.mark.parametrize(
+    ("earlier", "status", "conclusion"),
+    [(100, "completed", "failure"), (250, "in_progress", None)],
+)
+def test_failed_run_on_second_page_blocks_dispatch(
+    mod: Any, earlier: int, status: str, conclusion: str | None
+) -> None:
+    repo = FakeRepo()
+    oldest = run_entry(".github/workflows/windows.yml", "Windows", status, conclusion)
+    repo.sha_runs = [*passed_runs(earlier), oldest]
+    command, reason = repo.decide(mod)
+    assert command is None and "Windows" in reason, reason
+
+
+def test_many_passing_runs_are_all_read_and_release(mod: Any) -> None:
+    repo = FakeRepo()
+    repo.sha_runs = passed_runs(150)
+    command, reason = repo.decide(mod)
+    assert command is not None, reason
+
+
+@pytest.mark.parametrize(
+    ("listed", "total"),
+    [(100, 101), (1100, None), (5, 6)],
+    ids=["a later page is empty", "more than GitHub lists", "a short first page"],
+)
+def test_a_run_list_that_cannot_be_read_in_full_stops_the_release(
+    mod: Any, listed: int, total: int | None
+) -> None:
+    repo = FakeRepo()
+    repo.sha_runs = passed_runs(listed)
+    repo.sha_total = total
+    command, reason = repo.decide(mod)
+    assert command is None and "cannot be read in full" in reason, reason
 
 
 def test_skipped_runs_do_not_block_and_releases_are_ignored(mod: Any) -> None:
