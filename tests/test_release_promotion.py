@@ -179,15 +179,28 @@ def test_the_plan_pin_holds_in_a_checkout_with_crlf(tmp_path, monkeypatch):
     [
         "test_verify_private_draft",
         "test_resume_requires_one_release_at_the_proven_commit",
+        "test_stage_rerun_after_a_failed_attempt_says_how_to_recover",
     ],
 )
-def test_a_windows_machine_skips_the_linux_promotion_script_tests(monkeypatch, name):
-    """#5088: the bash promotion tests skip on Windows even when jq is installed."""
+@pytest.mark.parametrize(
+    "platform",
+    [
+        "win32",
+        pytest.param(
+            "darwin",
+            marks=pytest.mark.xfail(
+                strict=True, reason="bug #5486: Ubuntu promotion tests run on stock macOS"
+            ),
+        ),
+    ],
+)
+def test_non_linux_skips_the_ubuntu_promotion_script_tests(monkeypatch, name, platform):
+    """The Ubuntu shell cases require tools absent from stock macOS and Windows."""
     import runpy
     import shutil
 
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(shutil, "which", lambda _cmd: r"C:\Program Files\jq\jq.exe")
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(shutil, "which", lambda _cmd: None)
     loaded = runpy.run_path(__file__)
     marks = [mark for mark in loaded[name].pytestmark if mark.name == "skipif"]
     assert len(marks) == 1 and marks[0].args == (True,)
