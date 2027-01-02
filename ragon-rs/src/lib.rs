@@ -3203,6 +3203,37 @@ mod tests {
         Ok(())
     }
 
+    /// Tracker #5965: `--profile` with a name that has no file is an error that names both, not the default settings.
+    #[test]
+    #[ignore = "bug #5965"]
+    async fn a_profile_without_its_file_is_refused() {
+        use codex_config::{LoaderOverrides, NoopThreadConfigLoader, loader::load_config_layers_state};
+        use codex_utils_absolute_path::AbsolutePathBuf;
+
+        let home = tempfile::tempdir().expect("home");
+        std::fs::write(home.path().join("alt.config.toml"), "model = \"alt-model\"\n").expect("write profile");
+        std::fs::write(home.path().join("empty.config.toml"), "").expect("write profile");
+        let load = async |name: &str, ignore_user_config: bool| {
+            let loader = LoaderOverrides {
+                user_config_path: Some(AbsolutePathBuf::resolve_path_against_base(format!("{name}.config.toml"), home.path())),
+                user_config_profile: Some(name.parse().expect("profile name")),
+                ignore_user_config,
+                ..LoaderOverrides::without_managed_config_for_tests()
+            };
+            let files = codex_exec_server::LOCAL_FS.as_ref();
+            load_config_layers_state(files, home.path(), None, &[], loader, &NoopThreadConfigLoader).await
+        };
+        // A profile that is there applies, and neither an empty one nor a home without a config.toml is an error.
+        let stack = load("alt", false).await.expect("a saved profile");
+        assert_eq!(stack.effective_config().get("model").and_then(toml::Value::as_str), Some("alt-model"));
+        load("empty", false).await.expect("an empty profile");
+        load("atl", true).await.expect("the user's files are not read");
+
+        let error = load("atl", false).await.map(|_| ()).expect_err("bug #5965: a mistyped profile loaded the defaults");
+        let message = error.to_string();
+        assert!(message.contains("--profile `atl`") && message.contains("atl.config.toml"), "{message}");
+    }
+
     /// The record this process published for the desktop app, if any.
     fn own_record(home: &Path) -> anyhow::Result<Option<serde_json::Value>> {
         match std::fs::read(browser_first_run::own_record(home)) {
