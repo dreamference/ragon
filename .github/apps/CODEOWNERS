@@ -4051,6 +4051,8 @@
 /scripts/rights_image.py @dreamference/release @dreamference/security
 /runs/7280-k12.sh @dreamference/release
 /tests/test_rights_night.py @dreamference/release
+/tests/test_rights_draft.py @dreamference/release
+/tests/fixtures/rights_draft/ @dreamference/release
 /.github/workflows/release-rights.yml @dreamference/release @dreamference/security
 /scripts/rights_night.py @dreamference/release @dreamference/security
 /runs/7280-k3.sh @dreamference/release
