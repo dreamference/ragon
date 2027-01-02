@@ -153,10 +153,18 @@ struct AddressGate {
 
 impl AddressGate {
     fn start(bind: &str, authority: &Authority, certificate_node: &str) -> Self {
-        Self::showing(bind, authority, certificate_node, &authority.pem)
+        Self::open(bind, authority, certificate_node, &authority.pem, None)
     }
 
     fn showing(bind: &str, authority: &Authority, certificate_node: &str, presented: &str) -> Self {
+        Self::open(bind, authority, certificate_node, presented, None)
+    }
+
+    fn start_with_replacement(bind: &str, authority: &Authority, certificate_node: &str, replacement: Option<String>) -> Self {
+        Self::open(bind, authority, certificate_node, &authority.pem, replacement)
+    }
+
+    fn open(bind: &str, authority: &Authority, certificate_node: &str, presented: &str, replacement: Option<String>) -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
         let key = KeyPair::generate().unwrap();
         let node_name =
@@ -200,11 +208,11 @@ impl AddressGate {
                 if first[0] == 0x16 {
                     let session = rustls::ServerConnection::new(config.clone()).unwrap();
                     let mut tls = rustls::StreamOwned::new(session, stream);
-                    Self::answer(&mut tls, &log, true, &pem);
+                    Self::answer(&mut tls, &log, true, &pem, replacement.as_deref());
                     tls.conn.send_close_notify();
                     let _ = tls.flush();
                 } else {
-                    Self::answer(stream, &log, false, &pem);
+                    Self::answer(stream, &log, false, &pem, replacement.as_deref());
                 }
             }
         });
@@ -221,6 +229,7 @@ impl AddressGate {
         log: &Mutex<Vec<(String, bool, bool)>>,
         tls: bool,
         pem: &str,
+        replacement: Option<&str>,
     ) {
         let mut reader = BufReader::new(&mut stream);
         let mut first = String::new();
@@ -231,6 +240,7 @@ impl AddressGate {
             return;
         };
         let mut credential = false;
+        let mut length = 0;
         loop {
             let mut line = String::new();
             if !reader.read_line(&mut line).is_ok_and(|n| n > 2) {
@@ -240,10 +250,27 @@ impl AddressGate {
                 credential |= ["authorization", "api-key", "x-api-key"]
                     .iter()
                     .any(|header| name.eq_ignore_ascii_case(header));
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = line.split_once(':').unwrap().1.trim().parse().unwrap_or_default();
+                }
             }
         }
         log.lock().unwrap().push((path.to_owned(), tls, credential));
+        let mut status = "200 OK";
         let body = match path {
+            "/oauth/token" if replacement.is_some() => {
+                let mut body = vec![0; length];
+                if std::io::Read::read_exact(&mut reader, &mut body).is_err() {
+                    return;
+                }
+                let grant: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                if grant.get("new_password").and_then(serde_json::Value::as_str) == replacement {
+                    r#"{"access_token":"fixture-access","refresh_token":"fixture-refresh","id_token":"e30.eyJzdWIiOiJ0LWxlZ2FjeSJ9.fixture"}"#
+                } else {
+                    status = "400 Bad Request";
+                    r#"{"error":"password_change_required"}"#
+                }
+            }
             "/ragon/v1/info" => {
                 r#"{"node_id":"one","node_name":"one","primary_id":"one","primary_name":"one","accounts":true,"tls":true}"#
             }
@@ -252,7 +279,7 @@ impl AddressGate {
         };
         let _ = write!(
             stream,
-            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         );
         let _ = stream.flush();
@@ -687,4 +714,89 @@ fn a_dns_name_accepts_the_confirmed_node() {
         "127.0.0.1:0",
         "dns",
     );
+}
+
+#[cfg(target_os = "linux")]
+fn terminal_replacement(name: &str, one_time: bool, stdin: bool) {
+    use crate::auth::commands::{Io, Login};
+    use std::os::fd::FromRawFd;
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "RAGON_TEST_TERMINAL_REPLACEMENT";
+    let home = tempfile::tempdir().unwrap();
+    if std::env::var(CHILD).as_deref() != Ok(name) {
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: openpty fills the two descriptors; the termios and window size use defaults.
+        let opened = unsafe {
+            libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null())
+        };
+        assert_eq!(opened, 0, "could not open a test terminal");
+        // SAFETY: openpty returned two new, owned descriptors.
+        let (_master, slave) = unsafe {
+            (std::fs::File::from_raw_fd(master), std::fs::File::from_raw_fd(slave))
+        };
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{}::{name}", module_path!().split_once("::").unwrap().1), "--nocapture"])
+            .env(CHILD, name)
+            .env("HOME", home.path())
+            .env("CODEX_HOME", home.path())
+            .env_remove("RAGON_API_KEY")
+            .env_remove("CODEX_API_KEY")
+            .env_remove("OPENAI_API_KEY")
+            .stdin(Stdio::from(slave))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+
+    crate::destination::without_vpn();
+    if !one_time {
+        let marker = ragon_node_locator::node_id_file().unwrap();
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(marker, "one\n").unwrap();
+    }
+    let authority = Authority::new("terminal fixture");
+    let replacement = format!("fixture-{}", std::process::id());
+    let gate = AddressGate::start_with_replacement("127.0.0.1:0", &authority, "one", Some(replacement.clone()));
+    let url = format!("https://localhost:{}", gate.address.port());
+    let mut args = vec!["--username".into(), "t-legacy".into(), "--fingerprint".into(), pin::fingerprint(&authority.pem)];
+    if stdin {
+        args.push("--password-stdin".into());
+    }
+    let old = if one_time { "temporary-fixture" } else { "" };
+    let input = format!("{old}\n{replacement}\nmismatch-fixture\n{replacement}\n{replacement}\n");
+    let mut out = Vec::new();
+    let mut io = Io { input: &mut input.as_bytes(), out: &mut out, tty: !stdin };
+    let exit = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+        .block_on(Login::parse(&args).unwrap().run(&url, home.path(), &mut io)).unwrap().code;
+    let said = String::from_utf8(out).unwrap();
+    let grants = gate.requests.lock().unwrap().iter().filter(|(path, _, _)| path == "/oauth/token").count();
+    assert!(!said.contains(&replacement) && !said.contains("mismatch-fixture") && !said.contains("temporary-fixture"));
+    if stdin {
+        assert_eq!((exit, grants), (1, 1));
+        assert!(said.contains("terminal without --password-stdin"));
+    } else {
+        assert_eq!((exit, grants), (0, 2));
+        assert_eq!(said.matches("New password: ").count(), 2);
+        assert_eq!(said.matches("Confirm new password: ").count(), 2);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_terminal_repeats_mismatched_empty_password_replacements() {
+    terminal_replacement("the_terminal_repeats_mismatched_empty_password_replacements", false, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_terminal_replaces_a_one_time_password() {
+    terminal_replacement("the_terminal_replaces_a_one_time_password", true, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn password_stdin_tells_the_user_how_to_replace_an_empty_password() {
+    terminal_replacement("password_stdin_tells_the_user_how_to_replace_an_empty_password", false, true);
 }
