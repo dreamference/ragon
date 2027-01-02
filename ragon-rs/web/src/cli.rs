@@ -4326,6 +4326,7 @@ for line in sys.stdin:
         assert!(tls.is_some(), "an existing LAN configuration must provision TLS");
 
         std::fs::remove_file(tls_dir.join("server.pem")).unwrap();
+        let _ = std::fs::remove_dir_all(tls_dir.join("generations"));
         assert!(open(0, true, false, &tls_dir, "fixture", &names).await.is_err());
         let OpenListeners { tls, .. } = open(0, false, false, &tls_dir, "fixture", &names).await.unwrap();
         assert!(tls.is_none(), "direct loopback remains usable without the LAN certificate");
@@ -4384,9 +4385,14 @@ for line in sys.stdin:
         assert!(lan);
         let tls_dir = home.join(crate::tls::TLS_DIR);
         let names = crate::node_tls::names("fixture", None);
-        crate::node_tls::ensure(&tls_dir, "fixture", &names).unwrap();
-        let lan_names = ["fixture.local".into(), "uncertified.local".into()];
-        let opened = open(0, lan, false, &tls_dir, "fixture", &lan_names).await.unwrap();
+        // A clock that went back renews nothing, so the certificate lacks one of the names.
+        let time = crate::node_tls::tests::SharedTime::new();
+        time.set(time::OffsetDateTime::now_utc());
+        crate::node_tls::ensure_at(&tls_dir, "fixture", &|| names.clone(), &time.clock()).unwrap();
+        time.advance(time::Duration::minutes(-1));
+        let lan_names: [String; 2] = ["fixture.local".into(), "uncertified.local".into()];
+        let wanted = lan_names.to_vec();
+        let opened = open_listeners(0, lan, false, &tls_dir, "fixture", move || wanted.clone(), &time.clock()).await.unwrap();
         let port = opened.listeners[0].local_addr().unwrap().port();
         assert_eq!(https_urls(port, &opened.names), [
             format!("https://fixture.local:{port}/"),
@@ -4489,6 +4495,36 @@ for line in sys.stdin:
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A Linux node makes no first certificate of its own, but the one that is there is looked at.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_gates_certificate_is_renewed_when_the_server_starts() {
+        use crate::node_tls::tests::{SharedTime, der};
+
+        for lan in [true, false] {
+            let fixture = tempfile::tempdir().unwrap();
+            let (dir, time) = (fixture.path(), SharedTime::new());
+            let names = crate::node_tls::names("fixture", None);
+            crate::node_tls::ensure_at(dir, "fixture", &|| names.clone(), &time.clock()).unwrap();
+            let (ca, leaf) = (der(&dir.join(crate::node_tls::CA_CERT)), der(&dir.join(crate::node_tls::SERVER_CERT)));
+            time.advance(time::Duration::days(800));
+            let opened = open_listeners(0, lan, false, dir, "fixture", move || names.clone(), &time.clock()).await.unwrap();
+            assert!(opened.tls.is_some(), "lan: {lan}");
+            assert_ne!(der(&dir.join(crate::node_tls::SERVER_CERT)), leaf, "lan: {lan}");
+            assert_eq!(der(&dir.join(crate::node_tls::CA_CERT)), ca, "lan: {lan}");
+        }
+    }
+
+    #[test]
+    fn the_computers_earlier_name_is_not_kept_as_an_overlay_name() {
+        let home = scratch("earlier-name");
+        let tls = home.join("tls");
+        let old = "old.example.org";
+        crate::node_tls::ensure(&tls, old, &crate::node_tls::names(old, None)).unwrap();
+        let names = certificate_names("new.example.org", Err("damaged".to_string()), &tls);
+        assert!(!names.contains(&old.to_string()), "{names:?}");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn a_damaged_record_leaves_the_certificates_overlay_name_served() {
@@ -4574,6 +4610,8 @@ for line in sys.stdin:
         crate::node_tls::ensure(&tls, "office", &names).unwrap();
         let files = || -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
             let paths = std::fs::read_dir(&tls).unwrap().map(|entry| entry.unwrap().path());
+            // The record of the last look moves with each one.
+            let paths = paths.filter(|path| path.is_file() && !path.ends_with("last-look"));
             paths.map(|path| (path.clone(), std::fs::read(path).unwrap())).collect()
         };
         let before = files();

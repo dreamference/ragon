@@ -531,6 +531,7 @@ pub async fn peer_as_socket_addr(mut request: Request) -> Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::node_tls::tests::{Served, flatten, leaf_of, serial};
 
     #[tokio::test]
     async fn lan_listener_uses_replaced_leaf_on_later_handshake() {
@@ -567,6 +568,7 @@ mod tests {
         let old_leaf = leaf("first.local").await.unwrap();
         let old_cert = std::fs::read(dir.join(SERVER_CERT)).unwrap();
         assert!(crate::node_tls::ensure(dir, "first", &names).unwrap());
+        flatten(dir);
         let new_cert = std::fs::read(dir.join(SERVER_CERT)).unwrap();
         let expected = CertificateDer::from_pem_slice(&new_cert).unwrap();
         assert_ne!(expected, old_leaf);
@@ -593,6 +595,7 @@ mod tests {
     fn node_folder() -> (tempfile::TempDir, CertificateDer<'static>) {
         let fixture = tempfile::tempdir().unwrap();
         crate::node_tls::ensure(fixture.path(), "first", &["first.local".to_owned()]).unwrap();
+        flatten(fixture.path());
         let leaf = CertificateDer::from_pem_file(fixture.path().join(SERVER_CERT)).unwrap();
         (fixture, leaf)
     }
@@ -656,6 +659,7 @@ mod tests {
         std::fs::remove_file(&cert).unwrap();
         let names = ["first.local".to_owned(), "second.local".to_owned()];
         assert!(crate::node_tls::ensure(fixture.path(), "first", &names).unwrap());
+        flatten(fixture.path());
         let new = CertificateDer::from_pem_file(&cert).unwrap();
         let elsewhere = fixture.path().join("elsewhere.pem");
         std::fs::rename(&cert, &elsewhere).unwrap();
@@ -678,6 +682,7 @@ mod tests {
             let certificate = Arc::new(NodeCertificate::open(fixture.path(), &Clock::machine()).unwrap().unwrap());
             let names = ["first.local".to_owned(), "second.local".to_owned()];
             assert!(crate::node_tls::ensure(fixture.path(), "first", &names).unwrap());
+            flatten(fixture.path());
             let good = std::fs::read(fixture.path().join(name)).unwrap();
             let mut long = good.clone();
             long.resize(good.len() + 300 * 1024, b'\n');
@@ -724,6 +729,106 @@ mod tests {
         service.abort();
         assert_eq!(generic.current().cert[0], other, "a listener that advertises no names takes any sound pair");
         assert_eq!(served.expect("the advertised name is no longer covered"), old);
+    }
+
+    /// CT-5: what was opened before the change goes on, and the next connection gets the new one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stream_opened_before_the_renewal_goes_on() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let served = Served::start().await;
+        let mut stream = served.connect().await.unwrap();
+        let old = leaf_of(&stream);
+        let mut echoed = async |text: &[u8]| {
+            stream.write_all(text).await.unwrap();
+            stream.flush().await.unwrap();
+            let mut back = vec![0; text.len()];
+            stream.read_exact(&mut back).await.unwrap();
+            assert_eq!(back, text);
+        };
+        echoed(b"before").await;
+        served.time.advance(time::Duration::days(800));
+        let new = served.renewed(&old).await;
+        assert_ne!(serial(&new), serial(&old));
+        echoed(b"after the change").await;
+        served.time.advance(time::Duration::days(30));
+        echoed(b"after the end of the old one").await;
+    }
+
+    /// Certificate and key come from the generation that is current at the look, in both forms of the
+    /// folder; links of somebody else's making that appear in place of the files lead nowhere.
+    #[cfg(unix)]
+    #[test]
+    fn a_later_generation_is_served_whole_and_a_later_foreign_link_is_not() {
+        use std::os::unix::fs::symlink;
+
+        let issued = || {
+            let store = tempfile::tempdir().unwrap();
+            crate::node_tls::ensure(store.path(), "first", &["first.local".to_owned()]).unwrap();
+            store
+        };
+        let (first, second, foreign) = (issued(), issued(), issued());
+        let leaf = |store: &Path| CertificateDer::from_pem_file(store.join(SERVER_CERT)).unwrap();
+        for windows in [false, true] {
+            crate::node_tls::tests::WINDOWS_FORM.set(windows);
+            let fixture = tempfile::tempdir().unwrap();
+            let dir = fixture.path();
+            // What a writer leaves when it is cut right after its switch: Windows' copies are then
+            // still those of the generation before.
+            let publish = |store: &Path, name: &str| {
+                let generation = dir.join("generations").join(name);
+                std::fs::create_dir_all(&generation).unwrap();
+                for file in [crate::node_tls::CA_CERT, "ca.key", SERVER_CERT, SERVER_KEY] {
+                    std::fs::copy(store.join(file), generation.join(file)).unwrap();
+                    if windows && !dir.join(file).exists() {
+                        std::fs::copy(store.join(file), dir.join(file)).unwrap();
+                    } else if !windows && !dir.join(file).is_symlink() {
+                        symlink(Path::new("current").join(file), dir.join(file)).unwrap();
+                    }
+                }
+                let next = dir.join("next");
+                if windows {
+                    std::fs::write(&next, format!("{name}\n")).unwrap();
+                } else {
+                    symlink(Path::new("generations").join(name), &next).unwrap();
+                }
+                std::fs::rename(next, dir.join("current")).unwrap();
+            };
+            publish(first.path(), "0123456789abcdef0123456789abcdef");
+            let certificate = NodeCertificate::open(dir, &Clock::machine()).unwrap().unwrap();
+            let served = || {
+                until_the_next_look();
+                let pair = certificate.current();
+                // Of one generation: the key signs for the certificate.
+                pair.keys_match().unwrap();
+                pair.cert[0].clone()
+            };
+            assert_eq!(served(), leaf(first.path()), "windows form: {windows}");
+            publish(second.path(), "fedcba9876543210fedcba9876543210");
+            assert_eq!(served(), leaf(second.path()), "windows form: {windows}");
+            for name in [SERVER_CERT, SERVER_KEY] {
+                std::fs::remove_file(dir.join(name)).unwrap();
+                symlink(foreign.path().join(name), dir.join(name)).unwrap();
+            }
+            assert_eq!(served(), leaf(second.path()), "windows form: {windows}");
+        }
+        crate::node_tls::tests::WINDOWS_FORM.set(false);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_look_that_waits_for_the_lock_holds_up_no_handshake() {
+        let served = Served::start().await;
+        let old = leaf_of(&served.connect().await.unwrap());
+        let held = crate::node_tls::lock_generation(served.folder.path()).unwrap();
+        served.time.advance(time::Duration::days(800));
+        for _ in 0..5 {
+            tokio::time::sleep(CERTIFICATE_LOOK / 2).await;
+            let stream = tokio::time::timeout(Duration::from_secs(5), served.connect()).await
+                .expect("a handshake waited for the look").unwrap();
+            assert_eq!(leaf_of(&stream), old);
+        }
+        drop(held);
+        served.renewed(&old).await;
     }
 
     #[cfg(unix)]
