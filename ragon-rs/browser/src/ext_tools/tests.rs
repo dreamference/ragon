@@ -264,6 +264,8 @@ pub(crate) struct FakeState {
     pub refuse_click: Option<String>,
     /// Conversations whose window is gone, as the extension sees them.
     pub gone: std::collections::HashSet<String>,
+    /// Tabs detached to another window that the extension drops one per `tabs` call.
+    pub detached: usize,
     /// The conversations whose window was asked to close.
     pub closed_windows: Vec<String>,
 }
@@ -384,6 +386,12 @@ impl ExtTransport for Fake {
                 }
             }
             Command::Tabs => {
+                if s.detached > 0 {
+                    s.detached -= 1;
+                    return Err(LinkError::Refused(
+                        "tab left this thread's window".into(),
+                    ));
+                }
                 let tabs: Vec<Value> = s
                     .urls
                     .iter()
@@ -1406,4 +1414,137 @@ fn an_older_close_event_does_not_overwrite_a_fresh_tab_list() {
     rig.go("browser_snapshot", json!({}));
     let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
     assert!(l.contains("2: "), "the fresh list was overwritten: {l}");
+}
+
+#[test]
+fn a_popup_adopted_before_closing_the_listed_tab_stays_visible() {
+    let mut bad = Vec::new();
+    {
+        let rig = Rig::new(shop());
+        rig.go("browser_open", json!({"url": SHOP}));
+        {
+            let mut s = rig.fake.0.lock().unwrap();
+            s.urls_mut().insert(99, SHOP.into());
+            s.events.push(json!({"type": "event", "event": "popup_adopted", "thread": "thr-1", "tab": 99}));
+        }
+        rig.go("browser_snapshot", json!({}));
+        rig.fake.clear_log();
+        let closed = rig.go("browser_tabs", json!({"action": "close", "index": 0}));
+        let extra_tabs = rig.fake.sent(|c| matches!(c, Command::Tabs));
+        let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+        if is_error(&closed) || extra_tabs != 0 || !l.contains("0: ") {
+            bad.push(format!("case 9/10 caller popup_adopted: closed={closed} extra_tabs={extra_tabs} list={l}"));
+        }
+    }
+    {
+        let rig = Rig::new(shop());
+        rig.go("browser_open", json!({"url": SHOP}));
+        for _ in 0..2 {
+            rig.go("browser_open", json!({"url": SHOP, "new_tab": true}));
+        }
+        {
+            let mut s = rig.fake.0.lock().unwrap();
+            s.urls_mut().remove(&1);
+            s.urls_mut().insert(99, SHOP.into());
+            s.events.push(json!({"type": "event", "event": "popup_adopted", "thread": "thr-1", "tab": 99}));
+        }
+        rig.go("browser_snapshot", json!({}));
+        let sel = rig.go("browser_tabs", json!({"action": "select", "index": 2}));
+        let tabs = rig.disp.hold("thr-1").ok().unwrap().tabs.clone();
+        if is_error(&sel) || !tabs.contains(&99) {
+            bad.push(format!("case 9 3-tab cap recheck: sel={sel} tabs={tabs:?}"));
+        }
+    }
+    for in_flight in [false, true] {
+        let rig = Rig::new(shop());
+        let other = |tool: &str, args: Value| rig.call("thr-2", tool, args, |_| json!({"action": "decline"})).0;
+        rig.go("browser_open", json!({"url": SHOP}));
+        other("browser_open", json!({"url": SHOP}));
+        let held = in_flight.then(|| rig.disp.hold("thr-2").ok().unwrap());
+        {
+            let mut s = rig.fake.0.lock().unwrap();
+            s.urls_mut().insert(99, SHOP.into());
+            s.events.push(json!({"type": "event", "event": "popup_adopted", "thread": "thr-2", "tab": 99}));
+        }
+        rig.go("browser_snapshot", json!({}));
+        rig.fake.0.lock().unwrap().urls_mut().remove(&1);
+        drop(held);
+        other("browser_snapshot", json!({}));
+        let adopted = rig.disp.hold("thr-2").ok().unwrap().tabs.contains(&99);
+        let closed = other("browser_tabs", json!({"action": "close", "index": 0}));
+        let l = text_of(&other("browser_tabs", json!({"action": "list"})));
+        if !adopted || is_error(&closed) || !l.contains("0: ") {
+            bad.push(format!(
+                "case 9/10 sibling popup_adopted (in_flight={in_flight}): adopted={adopted} closed={closed} list={l}"
+            ));
+        }
+    }
+    {
+        let rig = Rig::new(shop());
+        rig.go("browser_open", json!({"url": SHOP}));
+        rig.fake.0.lock().unwrap().urls_mut().insert(99, SHOP.into());
+        let sel = rig.go("browser_tabs", json!({"action": "select", "index": 1}));
+        let closed = rig.go("browser_tabs", json!({"action": "close", "index": 0}));
+        let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+        if is_error(&sel) || is_error(&closed) || !l.contains("0: ") {
+            bad.push(format!("case 11 select index 1 without event/list: sel={sel} closed={closed} list={l}"));
+        }
+    }
+    {
+        let rig = Rig::new(shop());
+        rig.go("browser_open", json!({"url": SHOP}));
+        rig.fake.0.lock().unwrap().urls_mut().insert(99, SHOP.into());
+        let closed = rig.go("browser_tabs", json!({"action": "close", "index": 0}));
+        let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+        if is_error(&closed) || !l.contains("0: ") {
+            bad.push(format!("case 10 close index 0 without event/list: closed={closed} list={l}"));
+        }
+    }
+    assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+}
+
+#[test]
+fn listing_or_opening_after_the_window_or_last_tab_closed_recovers() {
+    let mut bad = Vec::new();
+    {
+        let rig = Rig::new(shop());
+        rig.go("browser_open", json!({"url": SHOP}));
+        rig.fake.0.lock().unwrap().gone.insert("thr-1".into());
+        let l = rig.go("browser_tabs", json!({"action": "list"}));
+        if is_error(&l) || text_of(&l) != "no tabs are open" {
+            bad.push(format!("case 12 closed window before list: {l}"));
+        }
+    }
+    for detached in [0, 3] {
+        let rig = Rig::new(shop());
+        rig.go("browser_open", json!({"url": SHOP}));
+        {
+            let mut s = rig.fake.0.lock().unwrap();
+            s.urls_mut().clear();
+            s.detached = detached;
+        }
+        let l = rig.go("browser_tabs", json!({"action": "list"}));
+        rig.fake.clear_log();
+        let opened = rig.go("browser_open", json!({"url": SHOP}));
+        let used_open_tab = rig.fake.sent(|c| matches!(c, Command::OpenTab { .. })) == 1;
+        if is_error(&l) || text_of(&l) != "no tabs are open" || is_error(&opened) || !used_open_tab {
+            bad.push(format!(
+                "case 12 zero tabs (detached={detached}): list={l} opened={opened} open_tab={used_open_tab}"
+            ));
+        }
+    }
+    {
+        let rig = Rig::new(shop());
+        rig.go("browser_open", json!({"url": SHOP}));
+        {
+            let mut s = rig.fake.0.lock().unwrap();
+            s.down = true;
+            s.events.push(json!({"type": "event", "event": "window_closed", "thread": "thr-1"}));
+        }
+        let closed = rig.go("browser_tabs", json!({"action": "close", "index": 0}));
+        if !is_error(&closed) || text_of(&closed) != LINK_GONE {
+            bad.push(format!("case 13 link drop with window_closed on CloseTab: {closed}"));
+        }
+    }
+    assert!(bad.is_empty(), "\n{}", bad.join("\n"));
 }
