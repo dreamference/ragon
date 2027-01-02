@@ -22,6 +22,8 @@ Finish active work before updating. An update can restart the model server, brie
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
 ```
 
+On a DGX Spark, leave the model server running while the node installer downloads and checks the release files. If the installer asks you to stop the server, run `ragon-admin server stop` and then run the continuation command it prints. That command checks and reuses the staged release files.
+
 **Apple silicon Mac.** From the account that installed the client, quit the desktop app and run:
 
 ```bash
