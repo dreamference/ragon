@@ -13,6 +13,7 @@ import pathlib
 import shlex
 import sys
 import time
+import urllib.parse
 from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.cli.adapter_command import ADAPTER_COMMAND, AdapterCommand
@@ -280,6 +281,17 @@ def _set_up_forge(args: argparse.Namespace) -> bool:
     else:
         ForgeService.setup()
     return ForgeService.last_outcome != REFUSED
+
+
+def _read_only_database(path: pathlib.PurePath) -> str:
+    """The address by which SQLite opens the file at the absolute `path` for reading only.
+
+    SQLite refuses an address with a server name, which `as_uri` gives a Windows network path.
+    """
+    name = path.as_posix()
+    return (
+        f"file://{'' if name.startswith('/') else '/'}{urllib.parse.quote(name, safe='/:')}?mode=ro"
+    )
 
 
 def _start_node_monitor() -> None:
@@ -6437,7 +6449,7 @@ class DreamferenceCLIController:
                 sys.exit(1)
             try:
                 with contextlib.closing(
-                    sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+                    sqlite3.connect(_read_only_database(db.absolute()), uri=True)
                 ) as conn:
                     rows = list(conn.execute("SELECT * FROM logs ORDER BY rowid DESC LIMIT 8000"))
             except sqlite3.Error as e:
