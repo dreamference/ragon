@@ -158,6 +158,12 @@ def test_restored_host_and_gate_with_links_followed(tmp_path, monkeypatch):
     folder = ModelGateTls.ensure(tmp_path / "source", NAMES)
     gate = tmp_path / "gate"
     assert ModelGateTls.stage(folder, gate)
+    ModelGateTls.ensure(folder, [*NAMES, "prior-renewal.local"])
+    assert ModelGateTls.stage(folder, gate)
+    # Backups can also materialize the recovery pointer and a prepared switch.
+    for root in (folder, gate / "tls"):
+        assert (root / ".current.rollback").is_symlink()
+        (root / ".current.new").symlink_to((root / "current").readlink())
     host_copy = shutil.copytree(folder, tmp_path / "host-copy")
     gate_copy = shutil.copytree(gate, tmp_path / "gate-copy")
     original_key = (folder / "ca.key").read_bytes()
