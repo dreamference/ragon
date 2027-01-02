@@ -1010,6 +1010,10 @@ async fn finish_sign_in(primary: &Primary, result: anyhow::Result<Result<(), Str
 
 async fn account_form(primary: &Primary, io: &mut Io<'_>, create: bool) -> anyhow::Result<i32> {
     let username = prompt(io.out, io.input, "Username: ", false, io.tty)?;
+    account_form_for(primary, io, &username, create).await
+}
+
+async fn account_form_for(primary: &Primary, io: &mut Io<'_>, username: &str, create: bool) -> anyhow::Result<i32> {
     let password = prompt(io.out, io.input, "Password: ", true, io.tty)?;
     if create {
         let again = prompt(io.out, io.input, "Confirm password: ", true, io.tty)?;
@@ -1023,10 +1027,10 @@ async fn account_form(primary: &Primary, io: &mut Io<'_>, create: bool) -> anyho
                 return Ok(1);
             }
         }
-        let result = primary.create_account(&username, &password).await;
+        let result = primary.create_account(username, &password).await;
         return finish_sign_in(primary, result, io, true).await;
     }
-    let result = primary.sign_in(&username, &password).await;
+    let result = primary.sign_in(username, &password).await;
     finish_sign_in(primary, result, io, false).await
 }
 
@@ -1045,6 +1049,13 @@ pub async fn run_login(primary: &Primary, cmd: Cmd, io: &mut Io<'_>) -> anyhow::
             writeln!(io.out, "Sign in to {}", primary.node_name())?;
             if primary.primary_name() != primary.node_name() {
                 writeln!(io.out, "(accounts kept by {})", primary.primary_name())?;
+            }
+            if super::client_password_first() {
+                writeln!(io.out, "{}", strings::t(Key::OtherSignInWaysLine))?;
+                let username = prompt(io.out, io.input, "Username: ", false, io.tty)?;
+                if username != "\x1b" {
+                    return Ok(Outcome::done(account_form_for(primary, io, &username, false).await?));
+                }
             }
             let setup = primary.setup().await;
             let create = setup.as_ref().is_none_or(|setup| setup.create_account);

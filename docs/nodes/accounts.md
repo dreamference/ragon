@@ -79,7 +79,7 @@ removing the session from the account's session list ends it at once.
 ## Sign in from the command line
 
 ```bash
-ragon login                                        # the same choices, as a plain prompt
+ragon login                                        # a plain prompt; Esc then Enter for more choices
 printf '%s' "$PASSWORD" | ragon login --username alice --password-stdin
 ragon login --device-auth                          # a one-time code, approved on another device
 printf '%s' "$KEY" | ragon login --with-api-key    # an sk-ragon- key from stdin
