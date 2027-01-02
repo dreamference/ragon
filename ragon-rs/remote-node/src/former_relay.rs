@@ -89,6 +89,10 @@ look() {
   # A former service that is off was moved only when a finished move says so.
   case $state:$(systemctl is-active "$1"):$(systemctl is-enabled "$1" 2>/dev/null) in
     moved:inactive:disabled|moved:failed:disabled) return 0;;
+    moved:*)
+      refused "it was moved but its former service ($1) is running or enabled at boot" \
+        'to switch the former service off'
+      return;;
   esac
   refused "it was set up under its former service, $1, and was not moved" 'to move it first'
 }"#;

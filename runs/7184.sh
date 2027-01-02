@@ -13,5 +13,5 @@ start_run 7184 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 cd "$RUN_REPO"
 [[ $(git rev-parse HEAD) == "$RUN_HEAD" ]]
 python3 -m pytest -q tests/test_remote_old_relay_service.py | tee "$RUN_EVIDENCE/pytest.log"
-grep -Eq '^111 passed in ' "$RUN_EVIDENCE/pytest.log"
+grep -Eq '^112 passed in ' "$RUN_EVIDENCE/pytest.log"
 finish_run
