@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""File-backed code host for outside-copy action tests."""
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+host = Path(os.environ["FAKE_HOST"])
+
+
+def option(flag):
+    return args[args.index(flag) + 1]
+
+
+if args[:2] == ["run", "list"] and option("--workflow") == "outside-copies.yml":
+    print((host / "runs.json").read_text())
+elif args[:2] == ["run", "download"] and args[2] == "101":
+    if option("--name") != "outside-copies":
+        sys.exit("unknown artifact")
+    destination = Path(option("--dir"))
+    if os.environ.get("FAKE_CUT_DOWNLOAD"):
+        destination.mkdir(parents=True, exist_ok=True)
+        (destination / "unfinished").write_text("interrupted artifact transfer")
+        sys.exit(1)
+    shutil.copytree(host / "artifact", destination, dirs_exist_ok=True)
+elif args[:3] == ["release", "upload", "outside-copies"] and option("--repo") == "example/vault":
+    assert os.environ.get("GH_TOKEN") == "fixture-private-token"
+    shutil.copyfile(args[3], host / "private-upload")
+else:
+    sys.exit("unexpected code-host command")

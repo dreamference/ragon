@@ -4045,6 +4045,8 @@
 /runs/5285.sh @dreamference/web
 
 /tests/test_outside_copies.py @dreamference/release
+/tests/test_outside_copies_job.py @dreamference/release
+/tests/fixtures/outside_copies_job/ @dreamference/release
 /.github/outside-copies.toml @dreamference/release
 /scripts/outside_copies.py @dreamference/release
 /runs/7274-wave-a3.sh @dreamference/release
