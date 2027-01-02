@@ -3,7 +3,11 @@
 # Run script for #6675: a repository turn keeps its bounds after the last page following it closes.
 # A stand-in app-server and forge: no model, no network.
 set -euo pipefail
-[[ -n ${RUN_REPO:-} ]] || exit 1
+export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
+export RUN_PLATFORM="${RUN_PLATFORM:-$(uname -s)}"
+export RUN_ISSUE=6675
+export RUN_HEAD="${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}"
+export RUN_EVIDENCE="${RUN_EVIDENCE:-$(mktemp -d)}"
 source "$RUN_REPO/runs/common.bash" || exit 1
 start_run 6675 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
@@ -23,11 +27,16 @@ names=(a_turn_keeps_its_bounds_when_the_last_page_following_it_closes
     an_item_another_page_saw_start_is_on_the_watch
     pages_that_close_together_leave_the_watch_to_the_server
     a_failed_connection_keeps_the_watch
-    nothing_listening_sweep_after_sweep_ends_the_watch
+    repeated_connection_refusals_do_not_end_an_orphaned_watch
+    a_confirmed_app_server_exit_ends_an_orphaned_watch
     a_refused_turn_list_keeps_the_watch_of_a_loaded_thread
     a_turn_list_refused_every_time_still_holds_the_bounds
     both_lists_refused_every_time_still_hold_the_bounds
     a_turn_list_never_answered_still_holds_the_bounds
+    an_unanswered_loaded_thread_list_still_holds_the_bounds
+    a_thread_missing_from_an_incomplete_loaded_page_keeps_its_bounds
+    an_unanswered_resume_still_holds_the_bounds
+    an_older_listed_turn_without_an_answered_resume_still_holds_the_bounds
     tool_calls_count_while_the_turn_list_is_refused
     a_refused_turn_list_of_a_thread_not_loaded_ends_the_watch
     a_refused_resume_is_tried_again

@@ -269,6 +269,22 @@ impl AppServer {
         Ok(upstream)
     }
 
+    /// A failed connection proves nothing about an independently started server. For one
+    /// started here, the child handle can confirm an exit without waiting on a concurrent start.
+    pub(crate) fn child_has_exited(&self) -> bool {
+        self.child.try_lock().ok().is_some_and(|mut child| {
+            child.as_mut().is_some_and(|running| matches!(running.child.try_wait(), Ok(Some(_))))
+        })
+    }
+
+    /// Tests: this process's app-server child, already exited.
+    #[cfg(all(test, unix))]
+    pub(crate) async fn adopt_exited_child(&self) {
+        let mut child = tokio::process::Command::new("/bin/true").spawn().expect("spawn /bin/true");
+        child.wait().await.expect("wait for /bin/true");
+        *self.child.lock().await = Some(Running { child, stderr: None });
+    }
+
     /// Connects, starting the server first when nothing answers. Returns the connection and
     /// whether this call started the server. Ends at once when [`Self::stop_child`] is called.
     pub async fn connect(&self) -> Result<(Upstream, bool), String> {
@@ -887,6 +903,19 @@ mod tests {
         let server = AppServer::new(path, launch("/nonexistent/ragon", root.join("log")));
         let (_upstream, started) = server.connect().await.expect("connects to the running server");
         assert!(!started);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_exit_is_confirmed_by_its_handle() {
+        let root = scratch("confirmed-exit");
+        let server = AppServer::new(root.join("s.sock"), launch("/bin/true", root.join("log")));
+        assert!(!server.child_has_exited());
+        let mut running = server.spawn().await.unwrap();
+        running.child.wait().await.unwrap();
+        *server.child.lock().await = Some(running);
+        assert!(server.child_has_exited());
         let _ = std::fs::remove_dir_all(root);
     }
 

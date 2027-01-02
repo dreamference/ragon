@@ -1207,7 +1207,6 @@ impl ChatRepos {
                     repo: record.repo.clone(),
                     owner_tab: tab,
                     unfollowed: false,
-                    unreached: 0,
                     watch,
                 },
             );
@@ -1414,19 +1413,6 @@ impl ChatRepos {
                 (follower, entry.thread_id.clone(), entry.turn_id.clone())
             })
             .collect()
-    }
-
-    /// Notes whether a follower of `turn` found anything listening; ends the watch, and returns `true`, once
-    /// `UNREACHED_SWEEPS` in a row found nothing: the app-server is gone, and its turns with it.
-    fn note_reached(&self, turn: &str, listening: bool) -> bool {
-        let mut watches = self.watches.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(entry) = watches.get_mut(turn) else { return false };
-        entry.unreached = if listening { 0 } else { entry.unreached + 1 };
-        let gone = entry.unreached >= UNREACHED_SWEEPS;
-        if gone {
-            watches.remove(turn);
-        }
-        gone
     }
 
     fn owns_a_watch(&self, tab: u64) -> bool {
@@ -5907,10 +5893,6 @@ const RESET_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// The `owner_tab` of a turn watch whose last tab closed, until the sweep claims it.
 const NO_TAB: u64 = u64::MAX;
 
-/// How many sweeps in a row must find nothing listening before a turn counts as ended with its app-server:
-/// one refused connection can be a full queue (Windows) or an endpoint file being written.
-const UNREACHED_SWEEPS: u32 = 3;
-
 /// How often the server checks that every Full Access grant still stands (`sweep_full_access`).
 pub const FULL_ACCESS_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -6015,9 +5997,9 @@ async fn initialize_own(upstream: &mut crate::app_server::Upstream, name: &str) 
 }
 
 /// Holds the bounds of `turn` after its last tab closed, over a connection of the server's own,
-/// until the turn ends. The watch goes only when the app-server says that the turn does not run or that
-/// its thread is not loaded, or when nothing listens sweep after sweep (`UNREACHED_SWEEPS`); a follower
-/// that fails to connect, loses its connection, or gets an error or no answer leaves it for the next sweep.
+/// until the turn ends. A watch ends when the app-server says the turn is no longer running, its
+/// thread is not loaded, or the web process observes that its app-server child exited. When it cannot
+/// establish what happened, the follower leaves the watch to the next sweep.
 /// While the resume or the turn list fails, each sweep holds the turn to its bounds once.
 async fn follow_orphaned_turn(server: Arc<Server>, follower: crate::relay::Shared, thread: String, turn: String) {
     follow_turn(&server, &follower, &thread, &turn).await;
@@ -6034,12 +6016,13 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     // None is started for this.
     let mut upstream = match server.app_server.connect_once().await {
         Ok(upstream) => upstream,
-        Err(err) => {
-            let absent = matches!(err.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound);
-            return server.chat_repos.note_reached(turn, !absent).then_some(());
+        Err(_) => {
+            if server.app_server.child_has_exited() {
+                server.chat_repos.remove_turn_watch(Some(turn), thread);
+            }
+            return None;
         }
     };
-    server.chat_repos.note_reached(turn, true);
     let mut next_id = initialize_own(&mut upstream, "ragon-web-bounds").await?;
     // What the app-server says while it is being asked is applied after the list, never dropped.
     let mut missed = Vec::new();
@@ -6047,25 +6030,26 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     // commands among its items. A turn list of a paginated thread holds only what is stored, not those.
     let page = json!({ "limit": 1, "sortDirection": "desc", "itemsView": "full" });
     let resume = json!({ "threadId": thread, "excludeTurns": true, "initialTurnsPage": page });
-    let resumed = ask_keeping(&mut upstream, &mut next_id, "thread/resume", resume, &mut missed).await?;
+    let resumed = ask_keeping(&mut upstream, &mut next_id, "thread/resume", resume, &mut missed).await;
     // Asked after the resume, so a turn that ends from here on is reported by a notification.
     let list = json!({ "threadId": thread, "limit": 1, "sortDirection": "desc" });
     let turns = ask_keeping(&mut upstream, &mut next_id, "thread/turns/list", list, &mut missed).await;
     let listed = turns.as_ref().and_then(|turns| turns.pointer("/result/data")).and_then(Value::as_array);
     let is_turn = |found: &&Value| found.get("id").and_then(Value::as_str) == Some(turn);
-    let live = resumed.pointer("/result/initialTurnsPage/data/0").filter(is_turn);
-    let running = match listed {
-        // The turn may run and not be stored yet: then only the resume has it.
-        Some(listed) => listed
-            .first()
-            .filter(is_turn)
-            .or(live)
-            .is_some_and(|found| found.get("status").and_then(Value::as_str) == Some("inProgress")),
+    let live = resumed.as_ref().and_then(|resumed| resumed.pointer("/result/initialTurnsPage/data/0")).filter(is_turn);
+    let answered = resumed.as_ref().is_some_and(|resumed| resumed.get("result").is_some());
+    // The turn may run and not be stored yet: then only the resume has it.
+    let found = listed.and_then(|listed| listed.first().filter(is_turn).or(live));
+    let running = match found {
+        Some(found) => found.get("status").and_then(Value::as_str) == Some("inProgress"),
+        None if listed.is_some() && answered => false,
         // A refusal or no answer says nothing of the turn. A thread that is not loaded runs none.
         None => {
-            let loaded = ask_keeping(&mut upstream, &mut next_id, "thread/loaded/list", json!({}), &mut missed).await?;
-            let loaded = loaded.pointer("/result/data").and_then(Value::as_array);
-            loaded.is_none_or(|ids| ids.iter().any(|id| id.as_str() == Some(thread)))
+            let loaded = ask_keeping(&mut upstream, &mut next_id, "thread/loaded/list", json!({}), &mut missed).await;
+            let result = loaded.as_ref().and_then(|loaded| loaded.get("result"));
+            let partial = result.and_then(|result| result.get("nextCursor")).is_some_and(|cursor| !cursor.is_null());
+            let ids = result.and_then(|result| result.get("data")).and_then(Value::as_array);
+            partial || ids.is_none_or(|ids| ids.iter().any(|id| id.as_str() == Some(thread)))
         }
     };
     if !running {
@@ -6081,7 +6065,7 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     for value in &missed {
         apply_notification(server, follower, value, &send);
     }
-    if resumed.get("result").is_none() || listed.is_none() {
+    if resumed.as_ref().and_then(|resumed| resumed.get("result")).is_none() || listed.is_none() {
         // Without the resume no notification comes, and without the list nothing shows that the turn still runs:
         // hold it to its bounds now, and the next sweep asks again.
         crate::relay::check_repo_watches(server, follower, &send);
@@ -11845,16 +11829,26 @@ mod tests {
         NoHandshake,
         /// Refuses `thread/resume`.
         ResumeError,
+        /// Never answers `thread/resume`.
+        ResumeSilent,
         /// Refuses `thread/turns/list`; the thread is loaded.
         ListError,
         /// Refuses `thread/turns/list`; the thread is not loaded.
         ListErrorNotLoaded,
         /// Refuses `thread/turns/list` and `thread/loaded/list`.
         ListsError,
+        /// Refuses the turn list and never answers the loaded-thread list.
+        LoadedListSilent,
+        /// Refuses the turn list and returns a first page without the watched thread.
+        LoadedListFirstPage,
         /// Never answers `thread/turns/list`.
         ListSilent,
         /// Lists the turn before this one: the running one is not stored yet.
         ListBehind,
+        /// Lists the turn before this one and never answers `thread/resume`.
+        ListBehindResumeSilent,
+        /// Lists the turn before this one and refuses `thread/resume`.
+        ListBehindResumeError,
         /// Goes away with `turn/interrupt` unread.
         LosesInterrupt,
     }
@@ -11929,10 +11923,14 @@ mod tests {
                             let method = request["method"].as_str().unwrap_or("");
                             let refused = match fault {
                                 Some(Fault::LosesInterrupt) if method == "turn/interrupt" => return,
+                                Some(Fault::ResumeSilent | Fault::ListBehindResumeSilent) if method == "thread/resume" => continue,
+                                Some(Fault::LoadedListSilent) if method == "thread/loaded/list" => continue,
                                 Some(Fault::ListSilent) if method == "thread/turns/list" => continue,
                                 Some(Fault::ListsError) => matches!(method, "thread/turns/list" | "thread/loaded/list"),
-                                Some(Fault::ResumeError) => method == "thread/resume",
-                                Some(Fault::ListError | Fault::ListErrorNotLoaded) => method == "thread/turns/list",
+                                Some(Fault::ResumeError | Fault::ListBehindResumeError) => method == "thread/resume",
+                                Some(Fault::ListError | Fault::ListErrorNotLoaded | Fault::LoadedListSilent | Fault::LoadedListFirstPage) => {
+                                    method == "thread/turns/list"
+                                }
                                 _ => false,
                             };
                             if refused {
@@ -11941,11 +11939,24 @@ mod tests {
                                 continue;
                             }
                             let (result, then) = match method {
+                                "thread/loaded/list" if fault == Some(Fault::LoadedListFirstPage) => {
+                                    let result = if request["params"]["cursor"] == "later" {
+                                        json!({ "data": ["thr-r1"], "nextCursor": null })
+                                    } else {
+                                        json!({ "data": ["another-thread"], "nextCursor": "later" })
+                                    };
+                                    (result, Vec::new())
+                                }
                                 "thread/loaded/list" => {
                                     let loaded = if fault == Some(Fault::ListErrorNotLoaded) { json!([]) } else { json!(["thr-r1"]) };
                                     (json!({ "data": loaded, "nextCursor": null }), Vec::new())
                                 }
-                                "thread/turns/list" if fault == Some(Fault::ListBehind) => {
+                                "thread/turns/list"
+                                    if matches!(
+                                        fault,
+                                        Some(Fault::ListBehind | Fault::ListBehindResumeSilent | Fault::ListBehindResumeError)
+                                    ) =>
+                                {
                                     (json!({ "data": [{ "id": "turn-r0", "status": "completed" }] }), after.clone())
                                 }
                                 "thread/resume" => {
@@ -12220,17 +12231,32 @@ mod tests {
         assert!(o.steered_as_time_passes(700_000).await, "the turn has no bound after a failed handshake");
     }
 
-    /// Bug #6675: an app-server that is gone for good does not keep the thread busy for ever.
+    /// Repeated connection refusals do not establish that the independently started server exited.
     #[tokio::test]
-    async fn nothing_listening_sweep_after_sweep_ends_the_watch() {
-        let mut o = Orphan::start("orphan-gone", "", json!([]), vec![], vec![]).await;
+    async fn repeated_connection_refusals_do_not_end_an_orphaned_watch() {
+        let mut o = Orphan::start("orphan-disconnected", "", json!([]), vec![], vec![]).await;
         o.page(101, "turn/started", turn_started());
         o.server.forget_tab(101);
         o.app_server.abort();
         let _ = (&mut o.app_server).await;
-        assert!(o.sweep_leaves_the_watch().await, "one refused connection ended the watch");
-        assert!(o.sweep_leaves_the_watch().await, "two refused connections ended the watch");
-        assert!(!o.sweep_leaves_the_watch().await, "the watch of a dead app-server stays");
+        for _ in 0..3 {
+            assert!(o.sweep_leaves_the_watch().await, "a refused connection was treated as a confirmed exit");
+        }
+    }
+
+    /// Bug #6675: an app-server child of this process that exited took its turns with it: the watch ends and
+    /// the thread is no longer busy.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_confirmed_app_server_exit_ends_an_orphaned_watch() {
+        let mut o = Orphan::start("orphan-exited", "", json!([]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.server.forget_tab(101);
+        o.app_server.abort();
+        let _ = (&mut o.app_server).await;
+        o.server.app_server.adopt_exited_child().await;
+        assert!(!o.sweep_leaves_the_watch().await, "the watch of an exited app-server stays");
+        sweep_full_access(&o.server).await; // writes the busy marker from the watches left
         assert!(!o.server.marker_path().exists(), "the thread stays busy");
     }
 
@@ -12265,6 +12291,36 @@ mod tests {
     async fn a_turn_list_never_answered_still_holds_the_bounds() {
         let mut o = Orphan::start("orphan-list-silent", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
         o.is_held_to_its_bounds_under(Fault::ListSilent).await;
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_loaded_thread_list_still_holds_the_bounds() {
+        let mut o = Orphan::start("orphan-loaded-silent", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+        o.is_held_to_its_bounds_under(Fault::LoadedListSilent).await;
+    }
+
+    #[tokio::test]
+    async fn a_thread_missing_from_an_incomplete_loaded_page_keeps_its_bounds() {
+        let mut o = Orphan::start("orphan-loaded-next", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+        o.is_held_to_its_bounds_under(Fault::LoadedListFirstPage).await;
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_resume_still_holds_the_bounds() {
+        let mut o = Orphan::start("orphan-resume-silent", "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+        o.is_held_to_its_bounds_under(Fault::ResumeSilent).await;
+    }
+
+    /// Bug #6675: a list that ends with an older turn shows an end only beside the answer of the resume, which
+    /// alone has a turn that is not stored yet.
+    #[tokio::test]
+    async fn an_older_listed_turn_without_an_answered_resume_still_holds_the_bounds() {
+        for (name, fault) in
+            [("orphan-behind-silent", Fault::ListBehindResumeSilent), ("orphan-behind-refused", Fault::ListBehindResumeError)]
+        {
+            let mut o = Orphan::start(name, "work_answer_seconds = 600", json!([]), vec![], vec![]).await;
+            o.is_held_to_its_bounds_under(fault).await;
+        }
     }
 
     /// Bug #6675: with the turn list refused, the tool calls of the resume and of the notifications after it count.
