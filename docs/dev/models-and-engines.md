@@ -111,9 +111,10 @@ Speculation reaches vLLM only as `--speculative-config` JSON, built by `resolve_
 ### Picture input on a Mac node
 
 Picture input is off by default. On a Mac with at least 64 GB of memory, turn on
-`pictureInput` in **Admin → Settings → Server**, or run `ragon server pictures on`
-as the node account. Use `off` to turn it off again. The change takes effect at the
-next engine start. On a 64 GB Mac the node then holds one conversation at a time instead of two.
+`pictureInput` in **Admin → Settings → Server** on the Mac node, or run
+`sudo -u _ragon /usr/local/lib/ragon/bin/ragon server pictures on` on an installed
+daemon node. Use `off` to turn it off again. Run `ragon server pictures` to read
+the setting. The change takes effect at the next engine start. On a 64 GB Mac the node then holds one conversation at a time instead of two.
 If the installed engine does not support picture input yet, it starts with pictures off.
 
 ## The torch.compile cache is persistent and only partly self-invalidating
