@@ -30,29 +30,53 @@ fn workers_and_restart_share_one_hour_across_reasons() {
         [send(SignInAfterUpdate), send(SignInAfterReset)].map(|worker| worker.join().unwrap())
     });
     initial.sort();
-    assert_eq!(initial, [false, true], "one of two workers reserves the hour");
+    assert_eq!(
+        initial,
+        [false, true],
+        "one of two workers reserves the hour"
+    );
     for elapsed in [1, 120, 3599] {
         assert!(
-            !WaitStore::new(path).reserve(CHAT, &pairing(), SignInEnded, START + elapsed).unwrap(),
+            !WaitStore::new(path)
+                .reserve(CHAT, &pairing(), SignInEnded, START + elapsed)
+                .unwrap(),
             "a newly opened store keeps the reservation"
         );
     }
-    assert!(WaitStore::new(path).reserve(CHAT, &pairing(), SignInEnded, START + 3600).unwrap());
-    assert!(WaitStore::new(path).reserve("matrix:42", &pairing(), SignInEnded, START + 3600).unwrap());
+    assert!(
+        WaitStore::new(path)
+            .reserve(CHAT, &pairing(), SignInEnded, START + 3600)
+            .unwrap()
+    );
+    assert!(
+        WaitStore::new(path)
+            .reserve("matrix:42", &pairing(), SignInEnded, START + 3600)
+            .unwrap()
+    );
 }
 
 #[test]
 fn recovery_survives_restart_until_delivery() {
     let dir = tempfile::tempdir().unwrap();
     let store = || WaitStore::new(dir.path());
-    assert!(store().reserve(CHAT, &pairing(), SignInEnded, START).unwrap());
+    assert!(
+        store()
+            .reserve(CHAT, &pairing(), SignInEnded, START)
+            .unwrap()
+    );
     {
         let attempt = store().pending(CHAT, &pairing()).unwrap();
         assert!(attempt.is_some(), "a wait creates a recovery line");
     }
-    let retry = store().pending(CHAT, &pairing()).unwrap().expect("keep it across restart");
+    let retry = store()
+        .pending(CHAT, &pairing())
+        .unwrap()
+        .expect("keep it across restart");
     store().delivered(retry).unwrap();
-    assert!(store().pending(CHAT, &pairing()).unwrap().is_none(), "remove after acceptance");
+    assert!(
+        store().pending(CHAT, &pairing()).unwrap().is_none(),
+        "remove after acceptance"
+    );
 }
 
 #[test]
@@ -61,7 +85,11 @@ fn recovery_acknowledgement_does_not_remove_a_newer_wait() {
     let store = WaitStore::new(dir.path());
     assert!(store.reserve(CHAT, &pairing(), SignInEnded, START).unwrap());
     let old = store.pending(CHAT, &pairing()).unwrap().unwrap();
-    assert!(store.reserve(CHAT, &pairing(), SignInAfterReset, START + 3600).unwrap());
+    assert!(
+        store
+            .reserve(CHAT, &pairing(), SignInAfterReset, START + 3600)
+            .unwrap()
+    );
     store.delivered(old).unwrap();
     assert!(store.pending(CHAT, &pairing()).unwrap().is_some());
 }
@@ -75,32 +103,67 @@ fn account_and_pairing_bound_rows_can_be_discarded() {
     assert!(store.reserve(CHAT, &pairing(), SignInEnded, START).unwrap());
     assert!(store.pending(CHAT, &other_account).unwrap().is_none());
     assert!(store.pending(CHAT, &other_pairing).unwrap().is_none());
-    assert!(store.reserve(CHAT, &other_account, SignInEnded, START).unwrap());
-    assert!(store.reserve(CHAT, &other_pairing, SignInEnded, START).unwrap());
+    assert!(
+        store
+            .reserve(CHAT, &other_account, SignInEnded, START)
+            .unwrap()
+    );
+    assert!(
+        store
+            .reserve(CHAT, &other_pairing, SignInEnded, START)
+            .unwrap()
+    );
     store.discard(CHAT, &pairing()).unwrap();
-    assert!(store.pending(CHAT, &other_pairing).unwrap().is_some(), "ignore stale unpair");
+    assert!(
+        store.pending(CHAT, &other_pairing).unwrap().is_some(),
+        "ignore stale unpair"
+    );
     store.discard(CHAT, &other_pairing).unwrap();
     assert!(store.pending(CHAT, &other_pairing).unwrap().is_none());
-    assert!(store.reserve(CHAT, &other_pairing, SignInEnded, START).unwrap());
+    assert!(
+        store
+            .reserve(CHAT, &other_pairing, SignInEnded, START)
+            .unwrap()
+    );
 }
 
 #[test]
 fn backwards_clock_restarts_the_hour_without_indefinite_suppression() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
-    assert!(WaitStore::new(path).reserve(CHAT, &pairing(), SignInEnded, START).unwrap());
+    assert!(
+        WaitStore::new(path)
+            .reserve(CHAT, &pairing(), SignInEnded, START)
+            .unwrap()
+    );
     for now in [10, 11, 3609] {
-        assert!(!WaitStore::new(path).reserve(CHAT, &pairing(), SignInEnded, now).unwrap());
+        assert!(
+            !WaitStore::new(path)
+                .reserve(CHAT, &pairing(), SignInEnded, now)
+                .unwrap()
+        );
     }
-    assert!(WaitStore::new(path).reserve(CHAT, &pairing(), SignInEnded, 3610).unwrap());
+    assert!(
+        WaitStore::new(path)
+            .reserve(CHAT, &pairing(), SignInEnded, 3610)
+            .unwrap()
+    );
 }
 
 #[test]
 fn damaged_record_is_replaced_once_and_the_replacement_counts() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("sign-in-wait.json"), b"[{").unwrap();
-    assert!(WaitStore::new(dir.path()).reserve(CHAT, &pairing(), SignInEnded, START).unwrap());
-    assert!(!WaitStore::new(dir.path()).reserve(CHAT, &pairing(), SignInAfterReset, START + 1).unwrap());
+    assert!(
+        WaitStore::new(dir.path())
+            .reserve(CHAT, &pairing(), SignInEnded, START)
+            .unwrap()
+    );
+    assert!(
+        !WaitStore::new(dir.path())
+            .reserve(CHAT, &pairing(), SignInAfterReset, START + 1)
+            .unwrap()
+    );
 }
 
 #[test]
@@ -109,12 +172,21 @@ fn record_bytes_contain_only_the_five_wait_fields() {
     let path = dir.path().join("sign-in-wait.json");
     let message = "This is fixture prose that must never reach the record.";
     let _sentence = wait_line(SignInAfterReset, message, None, None);
-    assert!(WaitStore::new(dir.path()).reserve(CHAT, &pairing(), SignInAfterReset, START).unwrap());
+    assert!(
+        WaitStore::new(dir.path())
+            .reserve(CHAT, &pairing(), SignInAfterReset, START)
+            .unwrap()
+    );
     let bytes = fs::read(&path).unwrap();
-    assert!(!bytes.windows(message.len()).any(|part| part == message.as_bytes()));
+    assert!(
+        !bytes
+            .windows(message.len())
+            .any(|part| part == message.as_bytes())
+    );
     assert!(!bytes.windows(24).any(|part| part == [65; 24]));
     let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let row = record[0].as_object().unwrap();
+    assert!(record["cooldown"].as_array().unwrap().is_empty());
+    let row = record["waiting"][0].as_object().unwrap();
     assert_eq!(row.len(), 5);
     assert_eq!(row["conversation_id"], CHAT);
     assert_eq!(row["user_id"], "account-a");
@@ -125,7 +197,10 @@ fn record_bytes_contain_only_the_five_wait_fields() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }
 
@@ -143,7 +218,10 @@ fn fixed_english_lines_match_the_spec() {
         wait_line(SignInEnded, "", None, None),
         "I cannot answer yet: your sign-in has ended, so sign in to Ragon again on the computer this bridge runs on. If your password does not work, ask your administrator."
     );
-    assert_eq!(back_line(None), "I can answer again. Please send your question once more.");
+    assert_eq!(
+        back_line(None),
+        "I can answer again. Please send your question once more."
+    );
 }
 
 #[test]
@@ -164,9 +242,18 @@ fn script_then_messenger_then_node_then_english_select_the_lines() {
         assert_ne!(back_line(Some(locale)), back_line(None));
     }
     let line = |text, messenger, node| wait_line(SignInEnded, text, messenger, node);
-    assert_eq!(line("질문", Some("zh"), Some("pt")), line("", None, Some("ko")));
-    assert_eq!(line("𠀀", Some("ko"), Some("es")), line("", None, Some("zh")));
-    assert_eq!(line("mixed 漢 한", Some("zh"), None), line("", None, Some("ko")));
+    assert_eq!(
+        line("질문", Some("zh"), Some("pt")),
+        line("", None, Some("ko"))
+    );
+    assert_eq!(
+        line("𠀀", Some("ko"), Some("es")),
+        line("", None, Some("zh"))
+    );
+    assert_eq!(
+        line("mixed 漢 한", Some("zh"), None),
+        line("", None, Some("ko"))
+    );
     assert_eq!(line("", Some("ru"), Some("fr")), line("", None, Some("fr")));
     assert_eq!(line("", None, Some("C")), line("", None, None));
     assert_eq!(back_line(Some("unsupported")), back_line(None));
@@ -178,47 +265,93 @@ fn damage_does_not_reopen_the_hour_for_previously_reserved_conversations() {
     let path = dir.path();
     let store = WaitStore::new(path);
     for chat in [CHAT, "matrix:43"] {
-        assert!(store.reserve(chat, &pairing(), SignInEnded, START).unwrap(), "seed a reservation");
+        assert!(
+            store.reserve(chat, &pairing(), SignInEnded, START).unwrap(),
+            "seed a reservation"
+        );
     }
     fs::write(path.join("sign-in-wait.json"), b"[{").unwrap();
     let recovered = WaitStore::new(path);
     for chat in [CHAT, "matrix:43"] {
-        assert!(!recovered.reserve(chat, &pairing(), SignInEnded, START + 1).unwrap());
+        assert!(
+            !recovered
+                .reserve(chat, &pairing(), SignInEnded, START + 1)
+                .unwrap()
+        );
         assert!(recovered.pending(chat, &pairing()).unwrap().is_some());
     }
-    assert!(recovered.reserve(CHAT, &pairing(), SignInEnded, START + 3600).unwrap());
+    assert!(
+        recovered
+            .reserve(CHAT, &pairing(), SignInEnded, START + 3600)
+            .unwrap()
+    );
 }
 
 #[test]
 fn acknowledged_recovery_keeps_cooldown_without_another_back_line() {
     let dir = tempfile::tempdir().unwrap();
     let store = WaitStore::new(dir.path());
-    assert!(store.reserve(CHAT, &pairing(), SignInEnded, START).unwrap(), "seed the wait");
+    assert!(
+        store.reserve(CHAT, &pairing(), SignInEnded, START).unwrap(),
+        "seed the wait"
+    );
     let recovery = store.pending(CHAT, &pairing()).unwrap().expect("back line");
     assert_eq!(
         store.pending(CHAT, &pairing()).err().unwrap().kind(),
         std::io::ErrorKind::WouldBlock
     );
     store.delivered(recovery).unwrap();
-    assert!(WaitStore::new(dir.path()).pending(CHAT, &pairing()).unwrap().is_none());
-    assert!(!store.reserve(CHAT, &pairing(), SignInAfterReset, START + 1).unwrap());
-    assert!(store.reserve(CHAT, &pairing(), SignInAfterReset, START + 3600).unwrap());
+    assert!(
+        WaitStore::new(dir.path())
+            .pending(CHAT, &pairing())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !store
+            .reserve(CHAT, &pairing(), SignInAfterReset, START + 1)
+            .unwrap()
+    );
+    assert!(
+        store
+            .reserve(CHAT, &pairing(), SignInAfterReset, START + 3600)
+            .unwrap()
+    );
 
-    store.delivered(store.pending(CHAT, &pairing()).unwrap().unwrap()).unwrap();
+    store
+        .delivered(store.pending(CHAT, &pairing()).unwrap().unwrap())
+        .unwrap();
     store.discard(CHAT, &pairing()).unwrap();
-    assert!(store.reserve(CHAT, &pairing(), SignInEnded, START + 3601).unwrap());
+    assert!(
+        store
+            .reserve(CHAT, &pairing(), SignInEnded, START + 3601)
+            .unwrap()
+    );
 }
 
 #[test]
 fn a_group_reservation_counts_the_hour_without_creating_a_back_line() {
     let dir = tempfile::tempdir().unwrap();
     let store = WaitStore::new(dir.path());
-    assert_eq!(ragon_bridge_wait::GENERIC_LINE, "I cannot answer at the moment.");
+    assert_eq!(
+        ragon_bridge_wait::GENERIC_LINE,
+        "I cannot answer at the moment."
+    );
     assert!(
-        store.reserve_group(CHAT, &pairing(), SignInEnded, START).unwrap(),
+        store
+            .reserve_group(CHAT, &pairing(), SignInEnded, START)
+            .unwrap(),
         "the first group wait reserves a generic line"
     );
-    assert!(!WaitStore::new(dir.path()).reserve_group(CHAT, &pairing(), SignInAfterReset, START + 1).unwrap());
+    assert!(
+        !WaitStore::new(dir.path())
+            .reserve_group(CHAT, &pairing(), SignInAfterReset, START + 1)
+            .unwrap()
+    );
     assert!(store.pending(CHAT, &pairing()).unwrap().is_none());
-    assert!(store.reserve_group(CHAT, &pairing(), SignInAfterReset, START + 3600).unwrap());
+    assert!(
+        store
+            .reserve_group(CHAT, &pairing(), SignInAfterReset, START + 3600)
+            .unwrap()
+    );
 }

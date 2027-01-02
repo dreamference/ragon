@@ -1080,7 +1080,12 @@
 /runs/5507.sh                                   @dreamference/messengers
 /runs/6491.sh                                     @dreamference/quality
 /ragon-rs/chat/                                  @dreamference/messengers
-/ragon-rs/bridge-wait/                            @dreamference/messengers
+/ragon-rs/bridge-wait/Cargo.toml                    @dreamference/messengers
+/ragon-rs/bridge-wait/src/lib.rs                    @dreamference/messengers
+/ragon-rs/bridge-wait/src/lines.rs                  @dreamference/messengers
+/ragon-rs/bridge-wait/src/store.rs                  @dreamference/messengers
+/ragon-rs/bridge-wait/tests/sign_in_wait.rs         @dreamference/messengers
+/runs/7302-lines.sh                                 @dreamference/messengers
 /ragon-rs/chat/deploy/ragon-kakao-relay.service      @dreamference/messengers
 /ragon-rs/chat/deploy/relay.conf.example             @dreamference/messengers
 /ragon-rs/chat/src/bin/ragon-kakao-relay.rs          @dreamference/messengers

@@ -1,30 +1,25 @@
-//! Shared bridge sign-in wait contract.
+//! Shared bridge sign-in wait text and durable notification reservations.
+//!
+//! The bridge supplies the status code from the server and checks the live pairing,
+//! conversation privacy, and sender permissions. This crate never accepts message
+//! content at its storage boundary and never contacts a messenger.
 
-use std::{io, path::Path};
+mod lines;
+mod store;
 
-#[derive(Clone, Copy)]
+use serde::{Deserialize, Serialize};
+
+pub use lines::{back_line, wait_line};
+pub use store::{Pairing, Recovery, WaitStore};
+
+/// A wait reason supplied by the bridge status route.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WaitCode {
     SignInAfterUpdate,
     SignInAfterReset,
     SignInEnded,
 }
 
-pub fn wait_line(_: WaitCode, _: &str, _: Option<&str>, _: Option<&str>) -> &'static str { "" }
-pub fn back_line(_: Option<&str>) -> &'static str { "" }
-
-pub struct Pairing;
-impl Pairing {
-    pub fn new(_: &str, _: &[u8]) -> Self { Self }
-}
-
-pub struct Recovery;
+/// The line for an allowed group question or an older bridge without an account-bound key.
 pub const GENERIC_LINE: &str = "I cannot answer at the moment.";
-pub struct WaitStore;
-impl WaitStore {
-    pub fn new(_: &Path) -> Self { Self }
-    pub fn reserve(&self, _: &str, _: &Pairing, _: WaitCode, _: u64) -> io::Result<bool> { Ok(false) }
-    pub fn reserve_group(&self, _: &str, _: &Pairing, _: WaitCode, _: u64) -> io::Result<bool> { Ok(false) }
-    pub fn pending(&self, _: &str, _: &Pairing) -> io::Result<Option<Recovery>> { Ok(None) }
-    pub fn delivered(&self, _: Recovery) -> io::Result<()> { Ok(()) }
-    pub fn discard(&self, _: &str, _: &Pairing) -> io::Result<()> { Ok(()) }
-}
