@@ -173,8 +173,13 @@ def test_an_old_a_damaged_and_an_unlisted_copy_are_refused(store, server):
     data = saved.read_bytes()
     os.utime(saved, (0, 0))
     passed(run(store, "check", directory, "--present-only", now=NOW + timedelta(days=30)))
-    refused(run(store, "check", directory, "--present-only", now=NOW + timedelta(days=30, seconds=1)), "old")
-    refused(run(store, "check", directory, "--present-only", now=NOW - timedelta(seconds=1)), "future")
+    refused(
+        run(store, "check", directory, "--present-only", now=NOW + timedelta(days=30, seconds=1)),
+        "old",
+    )
+    refused(
+        run(store, "check", directory, "--present-only", now=NOW - timedelta(seconds=1)), "future"
+    )
     saved.write_bytes(data.replace(BODY, b"damaged archive\n"))
     refused(run(store, "check", directory, "--present-only"), "sum")
     saved.write_bytes(data.replace(b"2026-01-01", b"2025-12-31"))
@@ -226,7 +231,10 @@ def test_release_archives_are_listed():
         assert sources[f"{firefox}/firefox-153.9.0esr.tar.xz"]["sha256"] == browser_sum
         assert sources[f"{gecko}/geckodriver-v0.37.1-{driver}.tar.gz"]["sha256"] == driver_sum
     gradle = "https://services.gradle.org/distributions/gradle-8.10.2-bin.zip"
-    assert sources[gradle]["sha256"] == re.search(r'echo "([0-9a-f]{64})', workflow.split(gradle)[1])[1]
+    assert (
+        sources[gradle]["sha256"]
+        == re.search(r'echo "([0-9a-f]{64})', workflow.split(gradle)[1])[1]
+    )
 
 
 def missing_workflow_pins(path, listed):
@@ -240,7 +248,11 @@ def test_every_release_build_digest_has_a_copy(tmp_path):
     listed = listed_copies()
     assert not missing_workflow_pins(workflow, listed)
     modified = tmp_path / "release-build.yml"
-    modified.write_text(workflow.read_text() + f'        run: |\n          curl -o new https://example.invalid/new\n          echo "{SUM}  new" | sha256sum -c -\n')
+    modified.write_text(
+        workflow.read_text()
+        + "        run: |\n          curl -o new https://example.invalid/new\n"
+        + f'          echo "{SUM}  new" | sha256sum -c -\n'
+    )
     assert missing_workflow_pins(modified, listed) == {SUM}
 
 
@@ -603,7 +615,10 @@ def test_check_requires_every_named_copy(store, server):
     assert "only present copies" in result.stdout.lower()
     passed(run(store, "check", directory, "a"))
     refused(run(store, "check", directory, "a", "--present-only"), "--present-only")
-    for folder, missing in ((directory, ["b", "unknown"]), (directory / "absent", ["a", "b", "unknown"])):
+    for folder, missing in (
+        (directory, ["b", "unknown"]),
+        (directory / "absent", ["a", "b", "unknown"]),
+    ):
         result = run(store, "check", folder, "a", "b", "unknown")
         assert result.returncode == 1
         assert [line.split(": ")[:2] for line in result.stderr.splitlines()] == [
@@ -635,8 +650,11 @@ def test_other_pinned_release_downloads_are_listed():
         data = json.loads((pins / f"{runtime}.json").read_text())
         for archive in data["archives"].values():
             assert files[archive["url"]]["sha256"] == archive["sha256"]
-    wheels = {(row["source"], row["platform"], row["sha256"]) for row in listed
-              if row["kind"] == "pypi-wheel"}
+    wheels = {
+        (row["source"], row["platform"], row["sha256"])
+        for row in listed
+        if row["kind"] == "pypi-wheel"
+    }
     for lock in pins.glob("python-*.txt"):
         platform = lock.stem.removeprefix("python-")
         for line in lock.read_text().splitlines():
@@ -644,12 +662,19 @@ def test_other_pinned_release_downloads_are_listed():
                 package, version, digest = re.fullmatch(
                     r"(\S+)==(\S+) --hash=sha256:([a-f0-9]{64}) # license: .+", line
                 ).groups()
-                assert (f"https://pypi.org/pypi/{package}/{version}/json", platform, digest) in wheels
+                assert (
+                    f"https://pypi.org/pypi/{package}/{version}/json",
+                    platform,
+                    digest,
+                ) in wheels
     for path, pattern in (
-        (".github/workflows/windows.yml", r'Invoke-WebRequest -Uri "(https://[^"]+/nsis-bundle-[^"]+)"'),
+        (
+            ".github/workflows/windows.yml",
+            r'Invoke-WebRequest -Uri "(https://[^"]+/nsis-bundle-[^"]+)"',
+        ),
         (".github/workflows/unrun-tests.yml", r"VSCODE_URL: (https://\S+)"),
         ("ide/jetbrains/signer.lock", r"SIGNER_URL=(https://\S+)"),
     ):
         text = (ROOT / path).read_text()
         match = re.search(pattern, text)
-        assert files[match[1]]["sha256"] == re.search(r"[a-f0-9]{64}", text[match.end():])[0]
+        assert files[match[1]]["sha256"] == re.search(r"[a-f0-9]{64}", text[match.end() :])[0]

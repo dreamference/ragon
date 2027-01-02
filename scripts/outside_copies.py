@@ -49,6 +49,7 @@ BEARER: Final = "bearer"
 UNAUTHORIZED: Final = 401
 LIST: Final = "list"
 CHECK: Final = "check"
+TAKE: Final = "take"
 BLOCK: Final = 1024 * 1024
 HEADER_LIMIT: Final = 4096
 SUM_LENGTH: Final = 64
@@ -626,24 +627,18 @@ def check(directory: Path, entries: dict[str, Copy], names: list[str], present_o
     paths = sorted(directory.iterdir())
     now = now_utc()
     present = {path.name for path in paths}
+    if STAGING in present:
+        inspect_path(directory / STAGING, directory=True)
     failed = False
     for name in dict.fromkeys(names):
-        if name not in entries or name + COPY_SUFFIX not in present:
+        if name + COPY_SUFFIX not in present:
             refuse_copy(name, "unlisted copy" if name not in entries else "missing file")
             failed = True
-    found = False
-    for path in paths:
-        if path.name in MARKERS:
-            continue
+    stored = [path for path in paths if path.name not in MARKERS and path.name != STAGING]
+    for path in stored:
         name = path.name.removesuffix(COPY_SUFFIX)
         try:
-            if path.name == STAGING:
-                inspect_path(path, directory=True)
-                continue
-            found = True
             if not path.name.endswith(COPY_SUFFIX) or name not in entries:
-                if path.name.endswith(COPY_SUFFIX) and name in names:
-                    continue  # Already reported as an unknown requested name.
                 raise CopyError("unlisted copy")
             require_access(entries[name], private)
             check_file(path, entries[name], now)
@@ -651,8 +646,8 @@ def check(directory: Path, entries: dict[str, Copy], names: list[str], present_o
             refuse_copy(name, error)
             failed = True
     if present_only:
-        print("Checked only present copies.")
-        if not found and not failed:
+        sys.stdout.write("Checked only present copies.\n")
+        if not stored:
             raise CopyError("empty copy directory")
     return int(failed)
 
@@ -721,8 +716,10 @@ def main(argv: list[str] | None = None) -> int:
     check_parser = commands.add_parser(CHECK, help="verify the stored copies offline")
     check_parser.add_argument("directory", type=Path)
     check_parser.add_argument("names", metavar="NAME", nargs="*")
-    check_parser.add_argument("--present-only", action="store_true", help="check only present copies")
-    take_parser = commands.add_parser("take", help="refresh one copy in an existing directory")
+    check_parser.add_argument(
+        "--present-only", action="store_true", help="check only present copies"
+    )
+    take_parser = commands.add_parser(TAKE, help="refresh one copy in an existing directory")
     take_parser.add_argument("name")
     take_parser.add_argument("directory", type=Path)
     args = parser.parse_args(argv)
@@ -753,7 +750,7 @@ def main(argv: list[str] | None = None) -> int:
         http.client.HTTPException,
         tarfile.TarError,
     ) as error:
-        if args.command == "take":
+        if args.command == TAKE:
             refuse_copy(args.name, error)
         elif args.command == CHECK and args.names:
             for name in dict.fromkeys(args.names):
