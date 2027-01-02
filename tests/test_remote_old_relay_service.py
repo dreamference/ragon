@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any, Final
 
@@ -578,7 +579,11 @@ def leaf(record: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 @pytest.mark.usefixtures("leaf")
 @pytest.mark.parametrize(
     "command",
-    [RemoteAccess.certificate_relay, RemoteAccess.certificate_relay_off, RemoteAccess.certificate_renew],
+    [
+        RemoteAccess.certificate_relay,
+        RemoteAccess.certificate_relay_off,
+        RemoteAccess.certificate_renew,
+    ],
     ids=["issue", "off", "renew"],
 )
 def test_a_certificate_command_that_is_refused_late_is_no_failed_change(
@@ -648,7 +653,7 @@ def test_a_finished_move_with_the_former_service_back_on_is_refused(
         marker.touch()
         before = box.files()
         for change in (_deploy, _update):
-            sentences.append(_refusal(lambda: change(tmp_path)))
+            sentences.append(_refusal(partial(change, tmp_path)))
             assert box.files() == before
         marker.unlink()
     assert sentences == [expected] * 4
