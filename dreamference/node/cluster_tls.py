@@ -149,7 +149,21 @@ class ClusterTls:
         with contextlib.suppress(OSError):
             if (good / VALIDITY).read_text("ascii").strip() == REVOKED:
                 raise ClusterTlsError("the cluster certificate is revoked")
-        return good / name, good / TRUST_FILE, chain[0] / TRUST_FILE
+        paths = good / name, good / TRUST_FILE, chain[0] / TRUST_FILE
+        if good != home:
+            return paths
+
+        # Flat files have no validity marker. Older trust files may have no list either.
+        with contextlib.suppress(OSError, ValueError):
+            _, begin, tail = paths[2].read_bytes().partition(CRL_BEGIN.encode("ascii"))
+            if begin:
+                from cryptography import x509
+
+                listed = x509.load_pem_x509_crl(begin + tail)
+                leaf = x509.load_pem_x509_certificate(paths[0].read_bytes())
+                if listed.get_revoked_certificate_by_serial_number(leaf.serial_number) is not None:
+                    raise ClusterTlsError("the cluster certificate is revoked")
+        return paths
 
     @classmethod
     def has_node_files(cls, folder: Path | None = None) -> bool:

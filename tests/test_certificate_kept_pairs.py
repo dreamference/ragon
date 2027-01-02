@@ -290,7 +290,6 @@ def test_a_pair_that_the_list_in_use_revokes_is_not_used(house):
     assert "internal error" in answers, "the port that is open already"
 
 
-
 def test_a_pair_that_the_list_in_use_revokes_is_not_used_with_flat_files(
     house, monkeypatch, tmp_path
 ):
