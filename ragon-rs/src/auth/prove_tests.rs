@@ -752,11 +752,15 @@ fn terminal_replacement(name: &str, one_time: bool, stdin: bool, recreated: bool
         return;
     }
 
+    // The same local address, but the node behind it is not this machine (a tunnel).
+    let elsewhere = name.starts_with("a_local_address_of_another_node");
+    // `ragon login` with no name: the numbered screen and its form.
+    let screen = name.starts_with("the_sign_in_screen");
     crate::destination::without_vpn();
     if !one_time {
         let marker = ragon_node_locator::node_id_file().unwrap();
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-        std::fs::write(marker, "one\n").unwrap();
+        std::fs::write(marker, if elsewhere { "another\n" } else { "one\n" }).unwrap();
     }
     let authority = Authority::new("terminal fixture");
     if recreated {
@@ -774,7 +778,11 @@ fn terminal_replacement(name: &str, one_time: bool, stdin: bool, recreated: bool
         args.push("--password-stdin".into());
     }
     let old = if one_time { "temporary-fixture" } else { "" };
-    let input = format!("{old}\n{replacement}\nmismatch-fixture\n{replacement}\n{replacement}\n");
+    let mut input = format!("{old}\n{replacement}\nmismatch-fixture\n{replacement}\n{replacement}\n");
+    if screen {
+        args.drain(..2); // --username t-legacy
+        input = format!("1\nt-legacy\n{input}");
+    }
     let mut out = Vec::new();
     let mut io = Io { input: &mut input.as_bytes(), out: &mut out, tty: !stdin };
     let exit = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
@@ -782,7 +790,10 @@ fn terminal_replacement(name: &str, one_time: bool, stdin: bool, recreated: bool
     let said = String::from_utf8(out).unwrap();
     let grants = gate.requests.lock().unwrap().iter().filter(|(path, _, _)| path == "/oauth/token").count();
     assert!(!said.contains(&replacement) && !said.contains("mismatch-fixture") && !said.contains("temporary-fixture"));
-    if stdin {
+    if elsewhere {
+        assert_eq!((exit, grants), (1, 0), "{said}");
+        assert!(said.contains("works only on the node itself"), "{said}");
+    } else if stdin {
         assert_eq!((exit, grants), (1, 1), "{said}");
         assert!(said.contains("terminal without --password-stdin"));
     } else {
@@ -816,4 +827,16 @@ fn a_taken_new_password_is_not_called_refused_when_another_account_is_stored() {
 #[test]
 fn password_stdin_tells_the_user_how_to_replace_an_empty_password() {
     terminal_replacement("password_stdin_tells_the_user_how_to_replace_an_empty_password", false, true, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_local_address_of_another_node_gets_no_empty_password_grant() {
+    terminal_replacement("a_local_address_of_another_node_gets_no_empty_password_grant", false, false, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sign_in_screen_replaces_an_empty_password() {
+    terminal_replacement("the_sign_in_screen_replaces_an_empty_password", false, false, false);
 }
