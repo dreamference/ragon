@@ -24,9 +24,26 @@ try {
   if ($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host 'this window is elevated: start the script in a plain one'
   } else {
-    # An explicit base bypasses pytest's numbered directories and its pytest-current link.
+    # pytest makes a `<name>current` link beside every tmp_path, also under an explicit base, and follows each at the
+    # end of the session: Windows over ssh refuses that (WinError 448). The links go before pytest looks at them.
     $TempRoot = Join-Path $env:TEMP ("ragon-4914-" + [guid]::NewGuid())
-    & $Python -m pytest -q -p no:cacheprovider --basetemp $TempRoot `
+    $Pytest = @'
+import sys
+
+import pytest
+
+
+class DropAliases:
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_sessionfinish(self, session):
+        for alias in session.config._tmp_path_factory.getbasetemp().glob('*current'):
+            if alias.is_symlink():
+                alias.unlink()
+
+
+sys.exit(pytest.main(['-q', '-p', 'no:cacheprovider', '--basetemp', *sys.argv[1:]], plugins=[DropAliases()]))
+'@
+    & $Python -c $Pytest $TempRoot `
       'tests/test_advisor_real.py::test_a_purge_during_the_download_ends_it' `
       'tests/test_advisor_command.py::test_an_entry_exchanged_at_its_deletion_is_kept' | Tee-Object -Variable Lines | Out-Host
     # Seven cases: one that is gone, skipped or renamed is no pass.
