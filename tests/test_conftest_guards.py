@@ -981,9 +981,42 @@ def test_a_container_mark_without_its_opt_in_reads_no_real_docker(outside_the_te
 
 
 @pytest.mark.overlay_containers
-def test_a_container_mark_with_its_opt_in_reads_the_real_docker(outside_the_test, monkeypatch):
+@pytest.mark.parametrize("opt_in", ["1", "yes"])
+def test_overlay_opt_in_without_a_lease_reads_no_real_docker(opt_in, outside_the_test, monkeypatch):
+    monkeypatch.setenv(OVERLAY_LIVE_ENV, opt_in)
+    assert _docker_ps("machine", monkeypatch, outside_the_test) == ""
+
+
+@pytest.mark.overlay_containers
+def test_overlay_reads_docker_only_during_its_exact_opt_in_and_lease(
+    request, tmp_path, outside_the_test, monkeypatch
+):
+    lease = _make_test_lease(tmp_path)
     monkeypatch.setenv(OVERLAY_LIVE_ENV, "1")
-    assert _docker_ps("machine", monkeypatch, outside_the_test) == "machine"
+    monkeypatch.setenv("DOCKER_CONFIG", str(lease.owned_roots[0] / ".docker"))
+    for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"):
+        monkeypatch.delenv(name, raising=False)
+
+    with register_overlay_fixture(request, lease):
+        assert _docker_ps("machine", monkeypatch, outside_the_test) == "machine"
+        monkeypatch.setenv(OVERLAY_LIVE_ENV, "yes")
+        assert _docker_ps("machine", monkeypatch, outside_the_test) == ""
+        monkeypatch.setenv(OVERLAY_LIVE_ENV, "1")
+    assert _docker_ps("machine", monkeypatch, outside_the_test) == ""
+
+
+@pytest.mark.parametrize("program", ["docker", "docker.exe"])
+def test_windows_missing_child_docker_never_reaches_the_parent_path(
+    program, request, tmp_path, monkeypatch
+):
+    import conftest
+
+    monkeypatch.setattr(conftest, "sys", SimpleNamespace(platform="win32"))
+    child_dir = tmp_path / "empty"
+    child_dir.mkdir()
+    argv = [program, "ps"]
+    with pytest.raises(FileNotFoundError):
+        conftest._without_docker(request, program, argv, (argv,), {"env": {"PATH": str(child_dir)}})
 
 
 def test_an_empty_path_reads_no_docker_at_all(monkeypatch):
