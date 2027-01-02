@@ -1260,6 +1260,58 @@ const RUNNER_DIFFERS: [&str; 5] = [
     "explicit_dtstart_with_tzid",
 ];
 
+#[test]
+#[ignore = "bug #5869: the scheduler still inherits seconds in an hourly BYMINUTE expansion"]
+fn hourly_byminute_expansion_matches_the_preview() {
+    // The desktop preview asserts this same vector against expected_utc.
+    let doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../vectors/automations/rrule_vectors.json"
+    ))
+    .expect("shared recurrence vectors");
+    let vector = doc["vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "hourly_interval_2_expand_byminute_non_aligned_anchor")
+        .expect("hourly expansion vector");
+    let millis = |value: &serde_json::Value| {
+        chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap())
+            .unwrap()
+            .timestamp_millis()
+    };
+    let rule = vector["rrule"].as_str().unwrap();
+    let zone = vector["timezone"].as_str().unwrap();
+    let created = millis(&vector["created_at"]);
+    let after = millis(&vector["after"]);
+    let expected: Vec<_> = vector["expected_utc"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(millis)
+        .collect();
+    let limit = vector["limit"].as_u64().unwrap() as usize;
+
+    // As in the original desktop regression, both explicit seconds rules already agree.
+    for seconds in [0, 27] {
+        let explicit = format!("{rule};BYSECOND={seconds}");
+        assert_eq!(
+            next_occurrences(&explicit, zone, created, after, limit, None).unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        next_occurrences(rule, zone, created, after, limit, None).unwrap(),
+        expected
+    );
+
+    // A stored cursor after the old first occurrence must not replay that occurrence.
+    let old_first_due = expected[0] + created.rem_euclid(60_000);
+    assert_eq!(
+        next_occurrences(rule, zone, created, old_first_due, limit - 1, None).unwrap(),
+        expected[1..]
+    );
+}
+
 /// The vectors that the preview of the Scheduled form is tested against (`desktop/ui/src/rrule.ts`):
 /// a rule must run when its preview said it would.
 #[test]
