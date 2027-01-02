@@ -12,6 +12,7 @@ import ssl
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -262,7 +263,71 @@ def test_a_helper_that_hangs_does_not_keep_the_door_shut(house, monkeypatch):
     began = time.monotonic()
     with house.door() as shown:
         assert time.monotonic() - began < 4
-        assert "BEGIN CERTIFICATE" in shown
+        assert shown.startswith("no certificate"), "a pair that ended is not served"
+        assert house.shown().startswith("no certificate"), "also not when the door is open"
+
+
+def _hello(name: str) -> bytes:
+    """The first message of a client that asks for `name`."""
+    asked = ssl.MemoryBIO()
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).wrap_bio(ssl.MemoryBIO(), asked, False, name)
+    with pytest.raises(ssl.SSLWantReadError):
+        client.do_handshake()
+    return asked.read()
+
+
+def _closed(links: list[socket.socket]) -> int:
+    """How many of the connections the other side has closed by now."""
+    closed = 0
+    for link in links:
+        link.setblocking(False)
+        try:
+            closed += link.recv(1) == b""
+        except BlockingIOError:
+            pass
+        except ConnectionResetError:
+            closed += 1
+    return closed
+
+
+@pytest.mark.parametrize("says", ["ragon.local", ""], ids=["the cluster's name", "nothing"])
+def test_connections_that_wait_for_the_first_look_are_limited(house, monkeypatch, says):
+    """The gate runs in the same process, and a quarter of its files is 256 by default."""
+    house.pair(NODE)
+    ModelGateTls.ensure(names=["spark-1.local", "localhost"])
+    house.clock.advance(OFF)
+    ensure, entered, release = ClusterAuthority.ensure, threading.Event(), threading.Event()
+
+    def slow():
+        entered.set()
+        release.wait(60)
+        return ensure()
+
+    def crowd() -> tuple[bool, str]:
+        links = []
+        try:
+            assert entered.wait(30)
+            for _ in range(300):
+                links.append(socket.create_connection(house.address, timeout=5))
+                links[-1].sendall(_hello(says) if says else b"")
+            few = until(lambda: 300 - _closed(links) < 256)
+            link = socket.create_connection(house.address, timeout=5)
+            return few, house.shown(link, "localhost")
+        finally:
+            for link in links:
+                link.close()
+            release.set()
+
+    monkeypatch.setattr(ClusterAuthority, "ensure", slow)
+    with ThreadPoolExecutor(1) as beside:
+        asked = beside.submit(crowd)
+        with house.door() as shown:
+            few, page = asked.result()
+            assert few, "one more than the limit is closed at once"
+            assert page.startswith("-----BEGIN"), "a model request is answered"
+            if says:
+                assert house.cluster.refusal(house.trust(), shown) == "", "the first one waited"
+            assert house.cluster.refusal(house.trust(), house.shown()) == ""
 
 
 def test_only_the_clusters_names_wait_for_the_first_look(house, monkeypatch):

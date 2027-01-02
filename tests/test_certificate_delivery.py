@@ -4,14 +4,17 @@ A removal, or a removal and a new pairing, comes while a certificate, a trust te
 a waiting key is on its way. The machines are those of `test_certificate_clock_cluster`.
 """
 
+import contextlib
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 
 import pytest
 from certificate_clock import certificate_clock as certificate_clock
 
+from dreamference.node.cluster_authority import ClusterAuthority
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_pairing import PAIRING_PREFIX, NodePairing
 from tests.test_certificate_authority_life import DAY
@@ -19,7 +22,7 @@ from tests.test_certificate_authority_life import cluster as cluster
 from tests.test_certificate_clock_cluster import House
 from tests.test_certificate_clock_cluster import authority as authority
 from tests.test_certificate_clock_cluster import house as house
-from tests.test_certificate_revocations import _lose_the_answer
+from tests.test_certificate_revocations import _list, _lose_the_answer, _serial
 from tests.test_cluster_certificates import NODE, OTHER
 from tests.test_cluster_certificates import nodes as nodes
 from tests.test_cluster_certificates import pairing_key as pairing_key
@@ -120,6 +123,64 @@ def test_a_certificate_signed_before_the_pairing_ended_is_not_sent(house, monkey
     before = house.kept(NODE)
     assert NodeCertificate.ensure(record) != ""
     assert house.kept(NODE) == before
+
+
+@pytest.mark.parametrize("owed", OWED)
+def test_a_removal_between_the_last_check_and_the_send_waits_or_wins(house, monkeypatch, owed):
+    """Another process removes the node then: the send ends first, or there is none."""
+    _pair(house, FIRST)
+    OWED[owed](house, monkeypatch)
+    [record] = NodePairing.paired()
+    reach, steps, removals, kept = NodePairing.run, [], [], []
+
+    def remove() -> None:
+        _remove(house)
+        steps.append("removed")
+
+    def run(asked, request, **named):
+        if request != "certificate-install":
+            return reach(asked, request, **named)
+        if not removals:
+            removals.append(threading.Thread(target=remove))
+            removals[0].start()
+            removals[0].join(timeout=3)  # all the time it needs, when nothing holds it
+        said = reach(asked, request, **named)
+        steps.append("sent")
+        with contextlib.suppress(FileNotFoundError):  # a waiting key that it let go
+            kept.append(_serial(house.kept(NODE)[0]))
+        return said
+
+    monkeypatch.setattr(NodePairing, "run", run)
+    NodeCertificate.ensure(record)
+    removals[0].join(timeout=60)
+    assert steps[-1] == "removed", "sent to a node that was removed already"
+    assert set(kept) <= _list(house.trust())[1], "and the removal revoked what the node has"
+    assert kept or owed == "waiting key"
+
+
+def test_a_request_of_an_earlier_pairing_is_not_signed(house, monkeypatch):
+    """The node has the same number in its next pairing, and is a member again."""
+    _pair(house, FIRST)
+    house.clock.advance(800 * DAY)
+    [record] = NodePairing.paired()
+    monkeypatch.setattr(NodeCertificate, "after_pairing", lambda *_, **__: None)
+    reach, sign, signed = NodePairing.run, ClusterAuthority.sign_node, []
+
+    def run(asked, request, **named):
+        said = reach(asked, request, **named)
+        if request == "certificate-read":
+            monkeypatch.setattr(NodePairing, "run", reach)
+            _pair_again(house)
+        return said
+
+    def sign_node(*arguments):
+        signed.append(arguments)
+        return sign(*arguments)
+
+    monkeypatch.setattr(NodePairing, "run", run)
+    monkeypatch.setattr(ClusterAuthority, "sign_node", sign_node)
+    assert NodeCertificate.ensure(record) != ""
+    assert signed == []
 
 
 def test_a_node_refuses_what_was_made_for_its_earlier_pairing(house, monkeypatch):
