@@ -1287,14 +1287,12 @@ const cases = {
     const common = path.join(f.home, ".git");
     const admin = path.join(common, "worktrees", "fixture");
     const tree = "b".repeat(40);
-    const setAside = (args: string[]) => {
-      const aside = args[args.length - 1];
+    const setAside = (aside: string) => {
       expect(path.basename(aside)).toBe("fixture");
       expect(path.dirname(path.dirname(aside))).toBe(path.dirname(checkout));
       expect(path.basename(path.dirname(aside))).toMatch(/^\.ragon-remove-/);
       expect(fs.existsSync(checkout)).toBe(false);
       expect(fs.existsSync(aside)).toBe(true);
-      return aside;
     };
     const { base, checkout, commands } = worktreeFixture(f,
       [["rev-parse", "HEAD"], `${sha}\n`],
@@ -1309,11 +1307,12 @@ const cases = {
       [["show-ref", "--head", "--hash"], `${sha}\n`],
       [["rev-list", "--max-count=1", "--single-worktree", "--all", "HEAD", "--stdin"], ""],
       [["worktree", "repair", "*"], (_cwd, args) => {
-        setAside(args);
+        setAside(args[args.length - 1]);
         return "";
       }],
-      [["worktree", "remove", "--force", "--force", "*"], (_cwd, args) => {
-        fs.rmSync(setAside(args), { recursive: true });
+      [["--work-tree=.", "clean", "-ffdxq"], (aside) => {
+        setAside(aside);
+        for (const name of fs.readdirSync(aside)) if (name !== ".git") fs.rmSync(path.join(aside, name), { recursive: true });
         return "";
       }],
     );
@@ -1325,8 +1324,9 @@ const cases = {
     return [{ ...base, checkout, snapshot: null }, value(null, () => {
       expect(commands).toHaveBeenCalledWith(["write-tree"], checkout);
       expect(commands.mock.calls.slice(-2)).toEqual([
-        [["worktree", "repair", "*"], f.home], [["worktree", "remove", "--force", "--force", "*"], f.home],
+        [["worktree", "repair", "*"], f.home], [["--work-tree=.", "clean", "-ffdxq"], expect.stringContaining(".ragon-remove-")],
       ]);
+      expect(fs.existsSync(admin)).toBe(false);
       expect(fs.existsSync(path.dirname(checkout))).toBe(false);
     })];
   },
@@ -1787,7 +1787,7 @@ it("refuses another window's Send while the clean-up removes its checkout (bug #
   const program = desktop.execFile.getMockImplementation()!;
   const answers: string[] = [];
   desktop.execFile.mockImplementation((file, args: string[], options, reply) => {
-    if (!args.includes("worktree") || !args.includes("remove")) return program(file, args, options, reply);
+    if (!args.includes("clean")) return program(file, args, options, reply);
     // The snapshot is made and nothing is deleted yet: what a turn writes from here on is in neither.
     void Promise.all([use("unused", []), use(null, [checkout]), use("started", [links.started.checkout])].map((claim) =>
       claim.then(() => "granted", (error: Error) => error.message))).then((found) => {

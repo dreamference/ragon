@@ -706,9 +706,9 @@ describe("managed worktrees", () => {
     // Use a script extension on Linux too, so bare Git lookup cannot find the fixture by accident.
     const standIn = nodeScript(shim, process.platform === "win32" ? "git" : "git.cmd", `
       const args = process.argv.slice(2);
-      if (args.includes("worktree") && args.includes("remove") && args.includes("--force")) {
-        // The checkout was moved aside: git gets its place there.
-        require("node:fs").unlinkSync(require("node:path").join(args.at(-1), "src", "main.py"));
+      if (args.includes("clean") && args.includes("-ffdxq")) {
+        // The checkout was moved aside: git works in its place there.
+        require("node:fs").unlinkSync(require("node:path").join(process.cwd(), "src", "main.py"));
         require("node:fs").writeFileSync(${JSON.stringify(intercepted)}, "removed");
         process.stderr.write("simulated interrupted worktree removal\\n");
         process.exit(1);
@@ -1019,9 +1019,9 @@ describe("managed worktrees", () => {
     const tracked = path.join(checkout, "src", "main.py");
     const realGit = gitModule.git;
     const interrupted = vi.spyOn(gitModule, "git").mockImplementation(async (cwd, args, ...rest) => {
-      if (args[0] === "worktree" && args[1] === "remove") {
-        // The checkout was moved aside: git gets its place there.
-        fs.unlinkSync(path.join(args[args.length - 1], "src", "main.py"));
+      if (args.includes("clean")) {
+        // The checkout was moved aside: git works in its place there.
+        fs.unlinkSync(path.join(cwd, "src", "main.py"));
         throw new gitModule.GitError("simulated interrupted worktree removal");
       }
       return realGit(cwd, args, ...rest);
@@ -1102,7 +1102,7 @@ describe("managed worktrees", () => {
       return result;
     });
     const calls = vi.spyOn(gitModule, "git").mockImplementation(async (...args) => {
-      if (moment === "destroy" && args[1][0] === "worktree" && args[1][1] === "remove") stage();
+      if (moment === "destroy" && args[1].includes("clean")) stage();
       return realGit(...args);
     });
     try {

@@ -471,9 +471,10 @@ export async function remove(sourceCwd: string, checkout: string, worktreeRoot: 
   checkout = await userFs.realPath(checkout);
   await requireIdle(home, checkout);
   // Until the files are gone no other Git process can stage anything: the index that is checked is the one that goes.
-  const unlock = await lockIndex(checkout, (await managedDirectories(sourceRoot, checkout)).admin);
+  const { admin, sourceCommon } = await managedDirectories(sourceRoot, checkout);
+  const unlock = await lockIndex(checkout, admin);
   try {
-    return await removeLocked(sourceRoot, checkout, name, home);
+    return await removeLocked(sourceRoot, checkout, admin, sourceCommon, name, home);
   } finally {
     await unlock();
   }
@@ -498,7 +499,7 @@ async function lockIndex(checkout: string, admin: string): Promise<() => Promise
   };
 }
 
-async function removeLocked(sourceRoot: string, checkout: string, name: string | null, home: string | null): Promise<string | null> {
+async function removeLocked(sourceRoot: string, checkout: string, admin: string, sourceCommon: string, name: string | null, home: string | null): Promise<string | null> {
   const before = await checkoutEntries(checkout);
   const { saved, links, beginDeletion } = await saveAndCheck(sourceRoot, checkout, name ?? `removal-${crypto.randomUUID()}`, name !== null);
 
@@ -516,14 +517,14 @@ async function removeLocked(sourceRoot: string, checkout: string, name: string |
     if (after.size !== before.size || [...after].some(([file, stat]) => before.get(file) !== stat)) {
       throw new GitError(`${checkout} changed during removal. Try again when work has stopped.`);
     }
-    // Repair the backlink so Git removes only the directory we moved, never a new entry at the old path.
+    // Repair the backlink so Git works on only the directory we moved, never a new entry at the old path.
     repairAttempted = true;
     await git(sourceRoot, ["worktree", "repair", aside]);
     await requireIdle(home, checkout);
     await requireIdle(home, aside);
     await beginDeletion();
     // Inside the rollback: what an interrupted deletion leaves goes back to its place, where removing it can be tried again.
-    await deleteCheckout(sourceRoot, aside, new Set([...links].map((link) => path.join(aside, path.relative(checkout, link)))));
+    await deleteLocked(aside, admin, sourceCommon, [...links].map((link) => path.join(aside, path.relative(checkout, link))));
   } catch (error) {
     if (moved && (await userFs.present(aside)) !== false) {
       try {
@@ -835,6 +836,29 @@ async function saveAndCheck(sourceRoot: string, checkout: string, name: string |
     }
   };
   return { saved, links: removal.checkoutLinks, beginDeletion };
+}
+
+/**
+ * Deletes a checkout whose index lock this process holds. `git worktree remove` would delete the Git directory file by
+ * file, the lock perhaps before the index, and another process could then stage what goes with it. So Git deletes only
+ * the files, and the Git directory leaves Git's list in one step, lock and all.
+ */
+async function deleteLocked(checkout: string, admin: string, sourceCommon: string, links: string[]): Promise<void> {
+  if (!(await userFs.samePath(path.dirname(admin), path.join(sourceCommon, "worktrees")))) throw new GitError(`cannot verify the Git directory of ${checkout}: it is not removed`);
+  // Git for Windows leaves junctions.
+  for (const link of links) await userFs.removeLink(link);
+  const retired = path.join(sourceCommon, `ragon-removed-${crypto.randomUUID()}`);
+  // With an index that does not exist every file is an untracked one.
+  await git(checkout, ["--work-tree=.", "clean", "-ffdxq"], undefined, 300_000, { GIT_INDEX_FILE: retired });
+  const left = (await userFs.readdir(checkout)).find((entry) => entry.name !== ".git");
+  if (left) throw new GitError(`Git left an unexpected entry in the removed worktree: ${path.join(checkout, left.name)}`);
+  await fsp.rename(admin, retired);
+  // The worktree is gone. What cannot be deleted now is only a remnant, and no reason to report a failure.
+  await fsp.rm(path.join(checkout, ".git"), { force: true }).catch(() => {});
+  await fsp.rmdir(checkout).catch(() => {});
+  await fsp.rm(retired, { recursive: true, force: true }).catch(() => {});
+  // As Git does after the last worktree; a folder that holds another one stays.
+  await fsp.rmdir(path.dirname(admin)).catch(() => {});
 }
 
 async function deleteCheckout(sourceRoot: string, checkout: string, links: Set<string>): Promise<void> {
