@@ -5827,52 +5827,6 @@ def _public_release(release_server, assets, fault):
 PUBLIC_REFUSALS = ["wrong-tag", "wrong-host", "no-redirect", "bad-signature"]
 
 
-def _public_install_sh(home, api, public, *args):
-    installer = home / "install.sh"
-    installer.write_text(
-        KEYS["installer"]
-        .read_text(encoding="utf-8")
-        .replace("https://api.github.com", api.url)
-        .replace("https://github.com", public.url),
-        encoding="utf-8",
-    )
-    return run_install(
-        home,
-        api,
-        *args,
-        installer=installer,
-        env_extra={"RAGON_RELEASE_API": "", "RAGON_RELEASE_REPO": "dreamference/ragon"},
-    )
-
-
-def test_a_public_release_installs_while_the_api_answers_403(tmp_path, release_server):
-    assets = sign(binaries() | {"dreamference-9.9.9-py3-none-any.whl": b"wheel"})
-    api, public = _public_release(release_server, assets, None)
-    result = _public_install_sh(tmp_path, api, public, "--role", "client")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert (tmp_path / ".local/bin/ragon").is_file()
-    assert api.requests == []
-    assert public.requests[0][0] == "/dreamference/ragon/releases/latest"
-    assert not any("/releases/tag/" in path for path, _ in public.requests)
-
-
-@pytest.mark.parametrize("fault", PUBLIC_REFUSALS)
-def test_a_refused_public_release_changes_no_node_program(tmp_path, release_server, fault):
-    assets = sign(binaries(node_fit=True) | {"dreamference-9.9.9-py3-none-any.whl": b"wheel"})
-    api, public = _public_release(release_server, assets, fault)
-    installed = tmp_path / "installed"
-    installed.mkdir()
-    program = installed / "ragon"
-    program.write_bytes(b"old release")
-    result = _public_install_sh(tmp_path, api, public, "--role", "node")
-    assert result.returncode != 0
-    assert program.read_bytes() == b"old release"
-    assert not (tmp_path / ".local/bin/ragon").exists()
-    assert "retry" in result.stderr.lower(), result.stdout + result.stderr
-    assert public.requests[0][0] == "/dreamference/ragon/releases/latest"
-    assert not any("/releases/tag/" in path for path, _ in public.requests)
-
-
 @pytest.mark.parametrize("fault", [None, *PUBLIC_REFUSALS])
 def test_admin_names_only_a_verified_public_release(monkeypatch, tmp_path, release_server, fault):
     from dreamference.admin import update_power_actions as actions
@@ -5882,7 +5836,7 @@ def test_admin_names_only_a_verified_public_release(monkeypatch, tmp_path, relea
     monkeypatch.setattr(actions, "GITHUB_RELEASES_API", api.url)
     monkeypatch.setattr(actions, "GITHUB_RELEASES_WEB", public.url, raising=False)
     monkeypatch.setattr(
-        actions,
+        release_signature,
         "RELEASE_KEYS",
         (KEYS["release"].with_suffix(".pub").read_text(encoding="utf-8"),),
         raising=False,
@@ -5904,105 +5858,3 @@ def test_admin_names_only_a_verified_public_release(monkeypatch, tmp_path, relea
         assert api.requests == []
     assert public.requests[0][0] == "/dreamference/ragon/releases/latest"
     assert not any("/releases/tag/" in path for path, _ in public.requests)
-
-
-@pytest.mark.parametrize("fault", [None, *PUBLIC_REFUSALS])
-def test_powershell_names_only_a_verified_public_release(tmp_path, release_server, fault):
-    shell = shutil.which("pwsh") or shutil.which("powershell")
-    if not shell:
-        pytest.skip("PowerShell is required")
-    target = "x86_64-pc-windows-msvc"
-    assets = sign(binaries(target=target) | {"dreamference-9.9.9-py3-none-any.whl": b"wheel"})
-    api, public = _public_release(release_server, assets, fault)
-    installer = tmp_path / "install.ps1"
-    text = INSTALL_SH.with_suffix(".ps1").read_text(encoding="utf-8-sig")
-    public_key = KEYS["release"].with_suffix(".pub").read_text(encoding="utf-8").strip()
-    text = re.sub(r"ssh-ed25519 [A-Za-z0-9+/=]+ ragon-release-[0-9-]+", public_key, text)
-    text = text.replace("https://api.github.com", api.url).replace("https://github.com", public.url)
-    # End at the release announcement, before the Windows registry or installation is touched.
-    marker = '    Say "Installing Ragon $Tag for $Target (preview)"'
-    assert marker in text
-    installer.write_text(text.replace(marker, marker + "\n    return", 1), encoding="utf-8")
-    tool_dir = tmp_path / "tools"
-    tool_dir.mkdir()
-    shutil.copyfile(shutil.which("ssh-keygen"), tool_dir / "ssh-keygen.exe")
-    (tool_dir / "ssh-keygen.exe").chmod(0o755)
-    install_dir = tmp_path / "bin"
-    install_dir.mkdir()
-    original = install_dir / "ragon.exe"
-    original.write_bytes(b"old release")
-    env = os.environ | {
-        "RAGON_INSTALL_DIR": str(install_dir),
-        "RAGON_RELEASE_REPO": "dreamference/ragon",
-        "RAGON_RELEASE_API": "",
-        "GH_TOKEN": "",
-        "GITHUB_TOKEN": "",
-        "PROCESSOR_ARCHITECTURE": "AMD64",
-        "PROCESSOR_ARCHITEW6432": "",
-        "PATH": f"{tool_dir}{os.pathsep}{os.environ['PATH']}",
-    }
-    result = subprocess.run(
-        [shell, "-NoProfile", "-File", str(installer), "-NoApp"],
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
-    assert original.read_bytes() == b"old release"
-    assert list(install_dir.iterdir()) == [original]
-    printed = result.stdout + result.stderr
-    if fault:
-        assert result.returncode != 0 and "retry" in printed.lower(), printed
-    else:
-        assert result.returncode == 0 and "Installing Ragon v9.9.9" in printed, printed
-        assert api.requests == []
-    assert public.requests[0][0] == "/dreamference/ragon/releases/latest"
-    assert not any("/releases/tag/" in path for path, _ in public.requests)
-
-
-def test_spark_downloads_before_asking_for_a_model_server_stop(tmp_path, release_server):
-    assets = {name: body for name, body in node_release().items() if not name.endswith(".whl")}
-    assets = sign(assets | {"dreamference-9.9.9-py3-none-any.whl": b"wheel"})
-    api, public = _public_release(release_server, assets, None)
-    installer = tmp_path / "install.sh"
-    installer.write_text(
-        KEYS["installer"]
-        .read_text(encoding="utf-8")
-        .replace("https://api.github.com", api.url)
-        .replace("https://github.com", public.url),
-        encoding="utf-8",
-    )
-    old = tmp_path / ".local/share/dreamference/ragon/bin/ragon"
-    old.parent.mkdir(parents=True)
-    old.write_bytes(b"old release")
-    (old.parent.parent / "VERSION").write_text("v9.9.8\n")
-    tools = tmp_path / "fakebin"
-    tools.mkdir()
-    docker = tools / "docker"
-    docker.write_text(
-        '#!/bin/sh\n[ "$1" = ps ] || exit 99\n'
-        '[ ! -f "$HOME/model-stopped" ] && echo dreamference-vllm-fixture\n'
-    )
-    docker.chmod(0o755)
-    options = {
-        "RAGON_RELEASE_API": "",
-        "RAGON_RELEASE_REPO": "dreamference/ragon",
-        "TMPDIR": str(tmp_path),
-        "FAKE_GROUPS": "tester docker",
-    }
-    args = ("--role", "node", "--no-app", "--no-advertise")
-    result = run_install(
-        tmp_path, api, *args, gpu="NVIDIA GB10", env_extra=options, installer=installer
-    )
-    assert result.returncode != 0 and "ragon-admin server stop" in result.stdout, (
-        result.stdout + result.stderr
-    )
-    assert old.read_bytes() == b"old release"
-    assert public.requested_assets().index("dreamference-9.9.9-py3-none-any.whl") > (
-        public.requested_assets().index("SHA256SUMS.sig")
-    )
-    assert "dreamference-9.9.9-py3-none-any.whl" in {
-        item.name for item in tmp_path.glob("tmp.*/dreamference-*.whl")
-    }
-    assert api.requests == []

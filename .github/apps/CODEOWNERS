@@ -4256,3 +4256,6 @@
 /runs/7308.sh @dreamference/web
 /runs/7309.sh @dreamference/web
 /runs/7259.sh                                    @dreamference/messengers
+/tests/test_install_sh.py @dreamference/quality
+/runs/7292.sh @dreamference/release
+/runs/7292.ps1 @dreamference/release
