@@ -1,4 +1,4 @@
-"""More of the F10 command: several entries of a name, hostile archives, stops and the token."""
+"""More of the F10 command: settings, several entries of a name, hostile archives, stops, token."""
 
 import importlib
 import io
@@ -21,8 +21,10 @@ from test_build_store import (
     LIFE,
     NOW,
     PROGRAMS,
+    ROOT,
     RUN,
     SCRIPT,
+    VERSION,
     ArtifactHost,
     ArtifactRequest,
     sha,
@@ -523,3 +525,413 @@ def test_what_was_written_comes_back_the_same_and_can_be_started(store):  # noqa
     assert (store.output / "lib/Notes.txt").read_bytes() == b"text\n"
     assert stat.S_IMODE((store.output / "ragon").stat().st_mode) == 0o755
     assert stat.S_IMODE((store.output / "lib/Notes.txt").stat().st_mode) == 0o644
+
+
+# The settings of this build.
+
+# The answer of a program without these arguments is judged, not its refusal to read them.
+TAKES_SETTINGS = '"--shown-id"' in SCRIPT.read_text(encoding="utf-8") if SCRIPT.is_file() else False
+FLAGS = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")
+
+
+def shown_by(commit, version=VERSION):
+    return f"{version}+g{commit[:12]}"
+
+
+def chosen(world, **changes):
+    """Give the settings of this call, as a release job does."""
+    settings = {
+        "target": "linux-x64",
+        "features": "web",
+        "profile": "release",
+        "shown-id": shown_by(world.head),
+    }
+    return settings | changes if TAKES_SETTINGS else {}
+
+
+def fingerprint(world, **changes):
+    """Run F6 for the head of the world and keep its answer as the input and as the entry."""
+    settings = {
+        "target": "linux-x64",
+        "version": VERSION,
+        "features": "web",
+        "profile": "release",
+        "shown-id": shown_by(world.head),
+        "commit": world.head,
+        "repo": world.repo,
+    } | changes
+    words = [f"--{name}={value}" for name, value in settings.items()]
+    program = str(ROOT / "scripts/build_fingerprint.py")
+    made = subprocess.check_output(
+        [sys.executable, program, "--explain", *words], env=world.env, timeout=10
+    )
+    world.inputs.write_bytes(made)
+    parts = json.loads(made)
+    world.list = parts | {"version": VERSION, "compiled_at": NOW - 60}
+    world.name = world.record["name"] = f"built-{parts['target']}-{parts['name']}"
+    world.archive()
+    world.page([world.record])
+
+
+def declare(world, *, shown=True, probe=None):
+    """Commit a list as the product has it: the shown ID names the commit, and flags count."""
+    manifest = world.repo / ".github/build-inputs.toml"
+    text = manifest.read_text(encoding="utf-8")
+    text = text.replace("shown_id = false", f"shown_id = {str(shown).lower()}")
+    text = text.replace("environment = []", f"environment = {json.dumps(FLAGS)}")
+    if probe:
+        text = text.replace(json.dumps([sys.executable, "--version"]), json.dumps([str(probe)]), 1)
+    manifest.write_text(text, encoding="utf-8")
+    world.git("add", ".")
+    advance(world)
+    fingerprint(world)
+
+
+def advance(world):
+    """Add a commit, from which the calling runs and the entry are made."""
+    world.made_on, world.head = world.head, world.commit("next")
+    world.producer["commit"] = world.head
+    for number in (20, 21):
+        world.host.answers[f"/runs/{number}"][1]["commit"] = world.head
+
+
+def skips(world, **options):
+    world.page([])
+    world.skip(**options)
+
+
+def test_a_release_build_finds_and_stores_by_its_own_settings(store):  # noqa: F811
+    declare(store)
+    assert store.call("lookup", **chosen(store)) == {"decision": "use"}
+    store.page([])
+    assert store.call("write", **chosen(store)) == {"decision": "stored"}
+    assert list(store.host.uploads) == [store.name]
+
+
+def test_a_fingerprint_of_the_commit_before_is_not_used(store):  # noqa: F811
+    """Equal sources, but the program shows the ID of the other commit."""
+    declare(store)
+    advance(store)
+    store.producer["commit"] = store.made_on
+    assert store.call("lookup", **chosen(store)) == {"decision": "build", "question": 5}
+    skips(store, **chosen(store))
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["given", "left-out"])
+def test_a_fingerprint_of_another_version_is_not_used(store, given):  # noqa: F811
+    fingerprint(store, version="1.0.0")
+    store.list["version"] = VERSION
+    store.archive()
+    settings = chosen(store) if given else {}
+    assert store.call("lookup", **settings) == {"decision": "build", "question": 5}
+    skips(store, **settings)
+
+
+@pytest.mark.parametrize(
+    "stale",
+    [{"features": "web,more"}, {"profile": "debug"}, {"shown-id": "1.2.3+gba9876543210"}],
+    ids=lambda stale: next(iter(stale)),
+)
+def test_a_fingerprint_with_another_setting_is_not_used(store, stale):  # noqa: F811
+    declare(store)
+    fingerprint(store, **stale)
+    assert store.call("lookup", **chosen(store)) == {"decision": "build", "question": 5}
+    skips(store, **chosen(store))
+
+
+@pytest.mark.parametrize("name", FLAGS)
+def test_a_declared_name_with_another_value_is_not_used(store, name):  # noqa: F811
+    declare(store)
+    store.env[name] = "-Cdebug-assertions"
+    assert store.call("lookup", **chosen(store)) == {"decision": "build", "question": 5}
+    skips(store, **chosen(store))
+
+
+@pytest.mark.parametrize("gone", ["target", "features", "profile", "shown-id", "all"])
+def test_settings_left_out_mean_build_while_the_id_names_the_commit(store, gone):  # noqa: F811
+    declare(store)
+    settings = chosen(store)
+    settings = {} if gone == "all" else settings | {gone: None}
+    assert store.call("lookup", **settings) == {"decision": "build", "question": 5}
+    skips(store, **settings)
+
+
+def test_a_shown_id_of_another_commit_is_not_taken_from_the_caller(store):  # noqa: F811
+    declare(store)
+    other = shown_by(store.made_on)
+    fingerprint(store, **{"shown-id": other})
+    settings = chosen(store, **{"shown-id": other})
+    assert store.call("lookup", **settings) == {"decision": "build", "question": 5}
+    skips(store, **settings)
+
+
+@pytest.mark.parametrize("form", [0, 2, True, 1.0, "1"])
+def test_a_form_that_is_not_written_is_not_read(store, form):  # noqa: F811
+    store.list["form"] = form
+    store.archive()
+    store.inputs.write_text(
+        json.dumps(json.loads(store.inputs.read_bytes()) | {"form": form}), encoding="utf-8"
+    )
+    store.miss(5)
+    skips(store)
+
+
+@pytest.mark.parametrize(
+    ("declared", "shown", "used"),
+    [(True, "+g", False), (False, "+g", False), (False, "+b0123456789ab", True)],
+    ids=["today", "half-switched", "id-of-the-sources"],
+)
+def test_an_ancestor_serves_only_when_the_id_no_longer_names_a_commit(
+    store,  # noqa: F811
+    declared,
+    shown,
+    used,
+):
+    declare(store, shown=declared)
+    shown = shown_by(store.head) if shown == "+g" else VERSION + shown
+    settings = chosen(store, **{"shown-id": shown})
+    store.producer["commit"] = store.made_on
+    wanted = {"decision": "use"} if used else {"decision": "build", "question": 2}
+    assert store.call("lookup", **settings) == wanted
+
+
+# One uploader.
+
+
+@pytest.mark.parametrize("good_first", [True, False])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"run": 60},
+        {"job": 61},
+        {"attempt": 1},
+        {"digest": "sha256:" + "a" * 64},
+        {"expired": True},
+        {"name": "built-linux-x64-other"},
+        {"id": "12"},
+        {"more": 1},
+    ],
+    ids=lambda change: next(iter(change)),
+)
+def test_an_upload_with_two_stories_is_no_candidate(store, change, good_first):  # noqa: F811
+    store.archive()
+    older = more(store, 5, {"ragon": b"the older build\n"})
+    records = [store.record, store.record | change]
+    store.page(records if good_first else records[::-1], next_page=2)
+    store.page([], page=2)
+    store.miss(3)
+    assert DOWNLOAD not in store.host.reads
+    store.page([older], page=2)
+    assert store.call("lookup") == {"decision": "use"}
+    assert (store.output / "ragon").read_bytes() == b"the older build\n"
+
+
+@pytest.mark.parametrize(
+    ("field", "asked", "named"),
+    [
+        ("attempt", 2, 1),
+        ("run_attempt", 2, 3),
+        ("job", 11, 12),
+        ("id", 11, 12),
+        ("run", 10, 60),
+        ("run_id", 10, "10"),
+    ],
+)
+def test_an_answer_about_another_job_does_not_vouch(store, field, asked, named):  # noqa: F811
+    store.job[field] = named
+    store.miss(3)
+    store.job[field] = asked
+    store.hit()
+
+
+def test_an_answer_about_another_run_does_not_vouch(store):  # noqa: F811
+    store.producer["id"] = 60
+    store.miss(1)
+    store.producer["id"] = 10
+    store.hit()
+    store.host.answers["/runs/20"][1]["id"] = 60
+    skips(store)
+
+
+def test_an_answer_about_another_job_does_not_speak_for_the_caller(store):  # noqa: F811
+    store.host.answers[OWN_JOB][1]["attempt"] = 2
+    store.miss(6)
+    skips(store)
+
+
+# The whole answer.
+
+
+class Framed(Watched):
+    """The same host with every byte of its answers, but a promise about them that is not kept."""
+
+    protocol_version = "HTTP/1.1"
+
+    def reply(self, status, data):
+        route = self.path.removeprefix(API).partition("?name=")[0]
+        framing = self.server.framing.get(route)
+        if not framing:
+            super().reply(status, data)
+            return
+        body = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.send_response(status)
+        size = len(body)
+        for value in {"short": [size + 9], "two": [size, size + 9]}.get(framing, []):
+            self.send_header("Content-Length", str(value))
+        if framing in {"chunks", "last-chunk-cut", "no-last-chunk"}:
+            self.send_header("Transfer-Encoding", "chunked")
+            body = b"".join(
+                b"%x\r\n%s\r\n" % (len(part), part) for part in (body[:20], body[20:]) if part
+            )
+            body += {"chunks": b"0\r\n\r\n", "last-chunk-cut": b"0"}.get(framing, b"")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+        self.close_connection = True
+
+
+def framed(world, route, framing):
+    watch(world.host).RequestHandlerClass = Framed
+    world.host.framing = {route: framing}
+
+
+UNKEPT = ["short", "open-end", "two", "last-chunk-cut", "no-last-chunk"]
+
+
+@pytest.mark.parametrize("framing", UNKEPT)
+@pytest.mark.parametrize(
+    ("route", "question"),
+    [("/artifacts?page=1", 5), (RUN, 1), (JOB, 3), (OWN_JOB, 6), (DOWNLOAD, 4)],
+    ids=["listing", "run", "job", "own-job", "download"],
+)
+def test_an_answer_that_is_not_proven_whole_is_an_error(
+    store,  # noqa: F811
+    route,
+    question,
+    framing,
+):
+    framed(store, route, framing)
+    store.miss(question)
+
+
+@pytest.mark.parametrize("framing", UNKEPT)
+@pytest.mark.parametrize("route", ["/artifacts?page=1", "/runs/20", OWN_JOB, "/artifacts"])
+def test_nothing_is_called_stored_after_an_answer_not_proven_whole(
+    store,  # noqa: F811
+    route,
+    framing,
+):
+    store.page([])
+    framed(store, route, framing)
+    assert store.call("write") == {"decision": "skip"}
+
+
+@pytest.mark.parametrize("route", ["/artifacts?page=1", RUN, JOB, OWN_JOB, DOWNLOAD])
+def test_an_answer_in_whole_chunks_is_read(store, route):  # noqa: F811
+    framed(store, route, "chunks")
+    store.hit()
+
+
+# The token and the programs started here.
+
+
+@pytest.mark.parametrize("command", ["lookup", "write"])
+def test_no_program_started_here_sees_the_token(store, command):  # noqa: F811
+    """Two real children keep what they were given: git, and a tool that the list names."""
+    tools = store.path / "tools"
+    tools.mkdir()
+    real = subprocess.check_output(["sh", "-c", "command -v git"], env=store.env, text=True)
+    for name, last in (("git", f'exec {real.strip()} "$@"'), ("tool", "echo tool 1")):
+        seen = store.path / f"{name}-saw"
+        file = tools / name
+        file.write_text(f"#!/bin/sh\nenv >> '{seen}'\n{last}\n", encoding="utf-8")
+        file.chmod(0o755)
+    declare(store, probe=tools / "tool")
+    (store.path / "tool-saw").unlink()
+    store.env["PATH"] = f"{tools}{os.pathsep}{store.env['PATH']}"
+    store.env["BUILD_STORE_TOKEN"] = TOKEN
+    watch(store.host)
+    if command == "write":
+        store.page([])
+    wanted = {"lookup": "use", "write": "stored"}[command]
+    assert store.call(command, **chosen(store)) == {"decision": wanted}
+    for name in ("git", "tool"):
+        text = (store.path / f"{name}-saw").read_text(encoding="utf-8")
+        assert "ImageVersion=" in text
+        assert TOKEN not in text
+        assert "BUILD_STORE_TOKEN" not in text
+    assert set(store.host.tokens) == {f"Bearer {TOKEN}"}
+
+
+# The folder of the programs.
+
+
+@pytest.fixture
+def stale(store):  # noqa: F811
+    """Programs of another build, each as long as the one of this build."""
+    store.page([])
+    folder = store.path / "stale"
+    folder.mkdir()
+    for name, data in PROGRAMS.items():
+        (folder / name).write_bytes(b"x" * len(data))
+    return folder
+
+
+@pytest.mark.parametrize("end", ["", "/", "/."])
+def test_a_link_to_programs_is_not_packed(store, stale, end):  # noqa: F811
+    alias = store.path / "alias"
+    alias.symlink_to(stale)
+    store.skip(programs=f"{alias}{end}")
+
+
+@pytest.mark.parametrize("kind", ["link", "folder", "changed"])
+def test_programs_swapped_before_they_are_packed_are_not_stored(store, stale, kind):  # noqa: F811
+    def swap():
+        if kind == "changed":
+            (stale / "ragon").replace(store.programs / "ragon")
+            return
+        store.programs.rename(store.path / "aside")
+        if kind == "link":
+            store.programs.symlink_to(stale)
+        else:
+            stale.rename(store.programs)
+
+    watch(store.host).hooks["/artifacts?page=1"] = swap
+    store.skip()
+
+
+@pytest.mark.parametrize("back", [True, False], ids=["and-back", "for-good"])
+@pytest.mark.parametrize("kind", ["link", "folder"])
+def test_programs_swapped_while_they_are_packed_are_not_stored(
+    store,  # noqa: F811
+    stale,
+    kind,
+    back,
+):
+    """The swap is made in the command itself, at the moment it opens the first program."""
+    hook = store.path / "hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text(
+        f"""
+import os, sys
+programs, stale, aside = {str(store.programs)!r}, {str(stale)!r}, {str(store.path / "aside")!r}
+opened = []
+
+def watch(event, args):
+    if event != "open" or not str(args[0]).startswith(programs + os.sep):
+        return
+    opened.append(args[0])
+    if len(opened) == 1:
+        os.rename(programs, aside)
+        os.symlink(stale, programs) if {kind == "link"} else os.rename(stale, programs)
+    elif len(opened) == 2 and {back}:
+        os.unlink(programs) if {kind == "link"} else os.rename(programs, stale)
+        os.rename(aside, programs)
+
+sys.addaudithook(watch)
+""",
+        encoding="utf-8",
+    )
+    store.env["PYTHONPATH"] = str(hook)
+    store.skip()
+    assert (store.path / "aside").exists() or back
