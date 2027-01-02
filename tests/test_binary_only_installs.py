@@ -170,6 +170,24 @@ def test_python_lock_rejects_direct_source_references_and_wrong_hashes(
     assert "Source compilation refused" not in tampered.stderr
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5566: colored pip errors hide the package refusal")
+def test_colored_pip_error_names_the_missing_binary(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_pip = runpy.run_path(str(HELPER))["run_pip"]
+    stderr = "\x1b[31mERROR: No matching distribution found for no-wheel-pkg==0.1.0\x1b[0m\n"
+
+    def pip_result(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], 1, "", stderr)
+
+    monkeypatch.setattr(subprocess, "run", pip_result)
+    assert not run_pip(["--only-binary=:all:"], locked=True)
+    assert (
+        "Source compilation refused on test box (P7): pypi package 'no-wheel-pkg@0.1.0'"
+        in capsys.readouterr().err
+    )
+
+
 def test_npm_entry_prefers_javascript_cli_over_windows_shell_shim(tmp_path: Path) -> None:
     npm_entry = runpy.run_path(str(HELPER))["npm_entry"]
     node = tmp_path / "node.exe"
