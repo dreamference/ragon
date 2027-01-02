@@ -4,9 +4,12 @@ import asyncio
 import dataclasses
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import conftest
@@ -32,6 +35,8 @@ from conftest import (
 
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import GATE_DIR
+
+_REAL_POPEN = subprocess.Popen
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="directory symlinks may require privileges")
@@ -921,3 +926,278 @@ def test_a_path_taken_from_the_product_by_name_lies_in_the_tests_home():
     # Paths only: where this fails, the folder is the machine's own.
     assert model_gate.GATE_DIR.is_relative_to(pathlib.Path.home())
     assert GATE_DIR == model_gate.GATE_DIR
+
+
+def test_a_real_docker_read_is_answered_without_the_machines_docker():
+    """A test sees a docker with nothing in it, whatever this machine has (tracker #4470)."""
+    from dreamference.chat.searxng_sidecar import SearxngSidecar
+
+    looked = subprocess.run(
+        ["docker", "inspect", "dreamference-searxng"], capture_output=True, text=True, check=False
+    )
+    assert (looked.returncode, looked.stdout) == (1, "")
+    assert "a test never reaches the real docker" in looked.stderr
+    listed = subprocess.run(
+        ["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, check=False
+    )
+    assert (listed.returncode, listed.stdout) == (0, "")
+    assert SearxngSidecar.published_address() == ""
+    with pytest.raises(subprocess.CalledProcessError):
+        subprocess.check_output(["docker", "inspect", "x"], stderr=subprocess.DEVNULL)
+
+
+def _docker_stand_in(folder, word: str) -> None:
+    """A `docker` in `folder` that says `word`; on Windows a batch file, found by PATHEXT."""
+    if sys.platform == "win32":
+        (folder / "docker.cmd").write_text(f"@echo {word}\n")
+        return
+    (folder / "docker").write_text(f"#!/bin/sh\necho {word}\n")
+    (folder / "docker").chmod(0o755)
+
+
+def _docker_ps(word: str, monkeypatch, folder) -> str:
+    """`docker ps` with `folder`'s stand-in saying `word` first on the PATH."""
+    _docker_stand_in(folder, word)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return subprocess.check_output(["docker", "ps"], text=True).strip()
+
+
+def test_a_stand_in_docker_of_the_test_is_still_run(tmp_path, monkeypatch):
+    assert _docker_ps("stand-in", monkeypatch, tmp_path) == "stand-in"
+
+
+@pytest.fixture
+def outside_the_test():
+    """A folder of the temporary folder that no test of this run owns."""
+    with tempfile.TemporaryDirectory(prefix="ragon-machine-") as folder:
+        yield Path(folder)
+
+
+def test_a_docker_below_the_temp_folder_is_the_machines(outside_the_test, monkeypatch):
+    assert _docker_ps("machine", monkeypatch, outside_the_test) == ""
+
+
+@pytest.mark.overlay_containers
+def test_a_container_mark_without_its_opt_in_reads_no_real_docker(outside_the_test, monkeypatch):
+    monkeypatch.delenv(OVERLAY_LIVE_ENV, raising=False)
+    assert _docker_ps("machine", monkeypatch, outside_the_test) == ""
+
+
+@pytest.mark.overlay_containers
+@pytest.mark.parametrize("opt_in", ["1", "yes"])
+def test_overlay_opt_in_without_a_lease_reads_no_real_docker(opt_in, outside_the_test, monkeypatch):
+    monkeypatch.setenv(OVERLAY_LIVE_ENV, opt_in)
+    assert _docker_ps("machine", monkeypatch, outside_the_test) == ""
+
+
+@pytest.mark.overlay_containers
+@pytest.mark.skipif(sys.platform == "win32", reason="the Overlay fixture uses a Unix daemon")
+def test_overlay_reads_docker_only_during_its_exact_opt_in_and_lease(
+    request, tmp_path, outside_the_test, monkeypatch
+):
+    lease = _make_test_lease(tmp_path)
+    monkeypatch.setenv(OVERLAY_LIVE_ENV, "1")
+    monkeypatch.setenv("DOCKER_CONFIG", str(lease.owned_roots[0] / ".docker"))
+    for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"):
+        monkeypatch.delenv(name, raising=False)
+
+    with register_overlay_fixture(request, lease):
+        assert _docker_ps("machine", monkeypatch, outside_the_test) == "machine"
+        monkeypatch.setenv(OVERLAY_LIVE_ENV, "yes")
+        assert _docker_ps("machine", monkeypatch, outside_the_test) == ""
+        monkeypatch.setenv(OVERLAY_LIVE_ENV, "1")
+    assert _docker_ps("machine", monkeypatch, outside_the_test) == ""
+
+
+def _simulate_windows_child_lookup(outside_the_test: Path, monkeypatch) -> None:
+    """Make subprocess calls follow Windows parent-PATH bare lookup and `_PYTHON3_FOLDER`."""
+    windows = SimpleNamespace(**vars(sys))
+    windows.platform = "win32"
+    monkeypatch.setattr(conftest, "sys", windows)
+    if not conftest._PYTHON3_FOLDER:
+        python3_dir = outside_the_test / "python3"
+        python3_dir.mkdir(exist_ok=True)
+        monkeypatch.setattr(conftest, "_PYTHON3_FOLDER", str(python3_dir))
+    if os.name == "nt":
+        return
+    real_execute = _REAL_POPEN._execute_child
+
+    def win32_execute_child(self, args, executable, *rest):
+        target = (
+            executable
+            if executable is not None
+            else (args if isinstance(args, (str, bytes, os.PathLike)) else args[0])
+        )
+        text = os.fsdecode(target)
+        shell = rest[7]
+        if not shell and os.sep not in text:
+            executable = conftest.REAL_WHICH(text, path=os.environ.get("PATH")) or executable
+        return real_execute(self, args, executable, *rest)
+
+    monkeypatch.setattr(_REAL_POPEN, "_execute_child", win32_execute_child)
+
+
+def _write_docker_exe_standin(folder: Path, word: str) -> None:
+    standin = write_python_standin(folder, "docker", f'print("{word}")')
+    if os.name != "nt":
+        (folder / "docker.exe").symlink_to(standin)
+
+
+@pytest.mark.parametrize("program", ["docker", "docker.exe"])
+def test_windows_child_docker_resolves_only_on_the_child_path(
+    program, outside_the_test, tmp_path, monkeypatch
+):
+    _write_docker_exe_standin(outside_the_test, "machine")
+    monkeypatch.setenv("PATH", f"{outside_the_test}{os.pathsep}{os.environ['PATH']}")
+    _simulate_windows_child_lookup(outside_the_test, monkeypatch)
+
+    owned_dir = tmp_path / "owned"
+    _write_docker_exe_standin(owned_dir, "owned")
+    got = subprocess.check_output([program, "ps"], env={"PATH": str(owned_dir)}, text=True).strip()
+    assert got == "owned"
+
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    with pytest.raises(FileNotFoundError):
+        subprocess.run(
+            [program, "ps"], env={"PATH": str(empty_dir)}, capture_output=True, check=False
+        )
+
+
+def test_a_mutating_docker_exe_command_fails_the_test():
+    for program in ("docker.exe", "DOCKER.EXE", "docker.cmd", "docker.bat"):
+        with pytest.raises(AssertionError, match="real docker command"):
+            subprocess.run([program, "rm", "-f", "x"], capture_output=True, check=False)
+
+
+def test_an_empty_path_reads_no_docker_at_all(monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    assert subprocess.check_output(["docker", "ps"], text=True) == ""
+
+
+def test_a_path_of_the_tests_own_folders_has_no_docker(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(FileNotFoundError):
+        subprocess.run(["docker", "ps"], capture_output=True, check=False)
+
+
+@pytest.mark.public_door_containers
+def test_the_opted_in_public_door_rig_reads_its_own_docker(outside_the_test, monkeypatch):
+    monkeypatch.setenv("RAGON_PUBLIC_DOOR_RIG", "1")
+    assert _docker_ps("machine", monkeypatch, outside_the_test) == "machine"
+    for disabled in ("yes", "0"):
+        monkeypatch.setenv("RAGON_PUBLIC_DOOR_RIG", disabled)
+        assert _docker_ps("machine", monkeypatch, outside_the_test) == ""
+    monkeypatch.delenv("RAGON_PUBLIC_DOOR_RIG")
+    assert _docker_ps("machine", monkeypatch, outside_the_test) == ""
+
+
+def _marks_read_by(function, seen: set) -> set[str]:
+    """The container marks that `function` of conftest looks at, itself or through its helpers."""
+    marks = set()
+    for name in function.__code__.co_names:
+        value = getattr(conftest, name, None)
+        if name.endswith("_MARK"):
+            marks.add(value)
+        elif (
+            name not in seen
+            and hasattr(value, "__code__")
+            and value.__module__ == conftest.__name__
+        ):
+            seen.add(name)
+            marks |= _marks_read_by(value, seen)
+    return marks
+
+
+class _FakeNode:
+    """Hashable, weakref-capable pytest node stub for lease dictionaries."""
+
+    def __init__(self, **attrs):
+        self.__dict__.update(attrs)
+
+
+def _guard_request(mark: str, tmp_path: Path, originalname: str | None = None):
+    scenario = originalname or next(iter(conftest.UPDATE_CONTAINER_BINARIES))
+    node = _FakeNode(
+        originalname=scenario,
+        stash={},
+        funcargs={"tmp_path": tmp_path},
+        getparent=lambda _kind: None,
+        get_closest_marker=lambda name: True if name == mark else None,
+    )
+    return SimpleNamespace(node=node)
+
+
+def _assert_guards_deny(marks, requests, guards) -> None:
+    probe = ["docker", "rm", "-f", "x"]
+    for mark in sorted(marks):
+        req = requests[mark]
+        enabled, allow = guards[mark]
+        assert not enabled(req) and not conftest._holds_containers(req)
+        assert not allow(req, probe)
+
+
+def test_every_mark_that_may_change_docker_may_read_it(tmp_path, monkeypatch):
+    """A new container mark is let through both guards with identical opt-in conditions."""
+    non_container = {conftest.INSTALLED_BINARY_MARK, conftest.OWN_LAN_ADDRESS_MARK}
+    defined_marks = {
+        value
+        for name, value in vars(conftest).items()
+        if name.endswith("_MARK") and value not in non_container
+    }
+    assert conftest.PUBLIC_DOOR_MARK in defined_marks
+
+    source = Path(conftest.__file__).read_text(encoding="utf-8")
+    opt_ins = sorted(set(re.findall(r'"(RAGON_[A-Z0-9_]+)"', source)))
+    for opt_in in opt_ins:
+        monkeypatch.setenv(opt_in, "1")
+
+    requests = {mark: _guard_request(mark, tmp_path) for mark in sorted(defined_marks)}
+    lease_marks = {conftest.OVERLAY_CONTAINER_MARK, conftest.NIGHT_SYSTEMD_CONTAINER_MARK}
+    assert not conftest._holds_containers(_guard_request("another_mark", tmp_path))
+    assert {m for m, r in requests.items() if not conftest._holds_containers(r)} == lease_marks
+
+    dummy_lease = SimpleNamespace(owned_roots=(tmp_path.resolve(),))
+    monkeypatch.setitem(
+        conftest._ACTIVE_OVERLAY_LEASES,
+        requests[conftest.OVERLAY_CONTAINER_MARK].node,
+        dummy_lease,
+    )
+    monkeypatch.setitem(
+        conftest._ACTIVE_NIGHT_SYSTEMD_LEASES,
+        requests[conftest.NIGHT_SYSTEMD_CONTAINER_MARK].node,
+        dummy_lease,
+    )
+    assert [m for m, r in requests.items() if not conftest._holds_containers(r)] == []
+
+    guards = {}
+    for enabled, allow in conftest._CONTAINER_GUARDS:
+        found = _marks_read_by(enabled, set())
+        assert len(found) == 1, f"{enabled.__name__} must read one *_MARK, got {found}"
+        assert enabled.__name__ in allow.__code__.co_names
+        guards[next(iter(found))] = (enabled, allow)
+    assert set(guards) == defined_marks
+
+    probe = ["docker", "rm", "-f", "x"]
+    for mark in sorted(lease_marks):
+        unleased = _guard_request(mark, tmp_path)
+        assert not conftest._holds_containers(unleased) and not guards[mark][1](unleased, probe)
+
+    update_req = requests[conftest.UPDATE_CONTAINER_MARK]
+    _, update_allow = guards[conftest.UPDATE_CONTAINER_MARK]
+    for bad_image in ("--help", ""):
+        with monkeypatch.context() as env:
+            env.setenv("RAGON_E2E_NODE_IMAGE", bad_image)
+            assert not conftest._holds_containers(update_req)
+            assert not update_allow(update_req, probe)
+    other_update = _guard_request(conftest.UPDATE_CONTAINER_MARK, tmp_path, "test_other")
+    assert not conftest._holds_containers(other_update) and not update_allow(other_update, probe)
+
+    boolean_marks = defined_marks - {conftest.UPDATE_CONTAINER_MARK}
+    for disabled in ("yes", "0"):
+        for opt_in in opt_ins:
+            monkeypatch.setenv(opt_in, disabled)
+        _assert_guards_deny(boolean_marks, requests, guards)
+    for opt_in in opt_ins:
+        monkeypatch.delenv(opt_in, raising=False)
+    _assert_guards_deny(defined_marks, requests, guards)

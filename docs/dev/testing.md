@@ -12,7 +12,7 @@ HOME alone does not reach paths a module computed at import (`VLLM_CACHE_HOME`, 
 
 Without a guard, an offline test run would recreate the live Gmail sidecar with a temp folder and a test secret, and Gmail search would answer "unauthorised".
 
-conftest now fails any real `docker` command that changes something (reads like `docker info` stay allowed), stubs `GoogleService.start`; a test of it restores it from the `REAL_*` names in conftest. The sidecar tests (`test_image_search_sidecar.py`) put a recorder in place of `subprocess.run`. A test needing a real path must opt in explicitly.
+conftest now fails any real `docker` command that changes something and never runs one that reads (`info`, `version`, `ps`, `images` and `ls` answer empty, every other read "No such object"; a stand-in `docker` in the run's own temporary folder, and the tests with a container mark whose exact opt-in is set, run as written. Overlay and night-systemd tests also require an active fixture lease), stubs `GoogleService.start`; a test of it restores it from the `REAL_*` names in conftest. The sidecar tests (`test_image_search_sidecar.py`) put a recorder in place of `subprocess.run`. A test needing a real path must opt in explicitly.
 
 ## The same rule elsewhere
 

@@ -138,6 +138,22 @@ def primary(authority, tmp_path, monkeypatch):
     return calls
 
 
+def _empty_docker(folder: Path) -> Path:
+    """A folder with a `docker` that has no containers."""
+    program = folder / "docker"
+    if not program.exists():
+        folder.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=folder) as staging:
+            executable = Path(staging) / program.name
+            executable.write_text(
+                '#!/bin/sh\ncase "$1" in ps|images) exit 0 ;; esac\n'
+                "echo 'Error: No such object' >&2\nexit 1\n"
+            )
+            executable.chmod(0o755)
+            executable.replace(program)
+    return folder
+
+
 class Node:
     """A node of its own: a home folder, and processes that run in it."""
 
@@ -161,7 +177,9 @@ class Node:
             self.pin.parent.mkdir(parents=True)
             shutil.copy(config / "node-id", self.pin.parent)
             command = [program, str(self.kept), "service", str(home)]
-            self.keeper = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+            self.keeper = subprocess.Popen(
+                command, stdout=subprocess.PIPE, text=True, env=self.environment()
+            )
             assert self.keeper.stdout.readline() == "ready\n"
 
     def close(self):
@@ -201,7 +219,14 @@ class Node:
 
     def environment(self):
         service = {"RAGON_NODE_SERVICE": str(self.kept)} if self.keeper else {}
-        return {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(REPO), **service}
+        env = {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(REPO), **service}
+        # The guard of tests/conftest.py does not reach the node's own process, so its PATH does:
+        # an empty docker, unless the test put a stand-in of its own first (tracker #4470).
+        own = self.home.parent.resolve()
+        found = shutil.which("docker", path=env["PATH"])
+        if not found or not Path(found).resolve().is_relative_to(own):
+            env["PATH"] = f"{_empty_docker(own / 'empty-docker')}{os.pathsep}{env['PATH']}"
+        return env
 
     def serve(self, operation, input_text=None):
         if self.program:
@@ -447,6 +472,70 @@ def test_pairing_leaves_the_node_with_a_certificate(nodes, primary, pairing_key,
     # Asked again, nothing is due: the same certificate stays.
     assert node.certify() == ""
     assert (node.folder / "node.pem").read_text() == held
+
+
+def test_pairing_never_asks_the_machines_docker(
+    nodes, primary, pairing_key, tmp_path_factory, monkeypatch, capsys
+):
+    """The node runs in a process of its own, which the guard does not reach (tracker #4470)."""
+    machine = tmp_path_factory.mktemp("machine")
+    program = machine / "docker"
+    program.write_text(f"#!/bin/sh\necho \"$*\" >> '{machine / 'asked'}'\necho 0.0.0.0\n")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{machine}{os.pathsep}{os.environ['PATH']}")
+
+    NodePairing.pair_over_session(Session(answer(out=f"{NODE}\nspark-1\n")))
+
+    assert "has its cluster certificate" in capsys.readouterr().out
+    assert not (machine / "asked").exists()
+
+
+def test_pairing_with_no_docker_on_path(nodes, primary, pairing_key, tmp_path, monkeypatch, capsys):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("openssl", "sh"):
+        executable = shutil.which(name)
+        assert executable, name
+        (tools / name).symlink_to(executable)
+    monkeypatch.setenv("PATH", str(tools))
+    assert shutil.which("docker") is None
+
+    NodePairing.pair_over_session(Session(answer(out=f"{NODE}\nspark-1\n")))
+
+    assert "has its cluster certificate" in capsys.readouterr().out
+
+
+def test_node_keeper_uses_the_test_docker_path(tmp_path, tmp_path_factory, monkeypatch):
+    machine = tmp_path_factory.mktemp("machine")
+    asked = machine / "asked"
+    docker = machine / "docker"
+    docker.write_text(f"#!/bin/sh\ntouch '{asked}'\n")
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{machine}{os.pathsep}{os.environ['PATH']}")
+    keeper = tmp_path / "keeper"
+    keeper.write_text("#!/bin/sh\ndocker ps\nprintf 'ready\\n'\n")
+    keeper.chmod(0o755)
+
+    node = Node(tmp_path / "node", NODE, str(keeper), service=True)
+    try:
+        assert not asked.exists()
+    finally:
+        node.close()
+
+
+def test_node_docker_is_executable_before_it_is_published(tmp_path, monkeypatch):
+    folder = tmp_path / "empty-docker"
+    program = folder / "docker"
+    chmod = Path.chmod
+
+    def check_publication(path, mode):
+        assert not program.exists()
+        chmod(path, mode)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "chmod", check_publication)
+        assert _empty_docker(folder) == folder
+    assert os.access(program, os.X_OK)
 
 
 DOCKER = """#!/bin/sh
