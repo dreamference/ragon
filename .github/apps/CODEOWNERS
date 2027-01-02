@@ -4056,3 +4056,5 @@
 /runs/7280-k3.sh @dreamference/release
 /tests/test_rights_evidence.py @dreamference/release
 /tests/fixtures/rights_evidence/ @dreamference/release
+/scripts/rights_evidence.py @dreamference/release @dreamference/security
+/runs/7280-k6.sh @dreamference/release

@@ -495,3 +495,191 @@ def test_native_signing_integration(native):
     pytest.skip(
         f"{native} requires an isolated native runner and an approved disposable code-signing identity"
     )
+
+
+def install(lab, body):
+    """Replace the signing tool by one written for a single hostile case."""
+    tool = lab[0] / "tools/ssh-keygen"
+    tool.write_text(f"#!{sys.executable}\n" + body)
+
+
+def change_plan(invocation, **fields):
+    """Change the first row, or the plan itself where the row has no such field."""
+    path = Path(invocation[0][3])
+    plan = json.loads(path.read_bytes())
+    for name, value in fields.items():
+        (plan["rows"][0] if name in plan["rows"][0] else plan)[name] = value
+    path.write_text(json.dumps(plan))
+    return invocation
+
+
+def test_tool_that_never_ends_is_ended_with_its_children(lab):
+    """The socket closes only when the tool and the process it started are both gone."""
+    install(
+        lab,
+        """import os, socket
+control = socket.socket(socket.AF_UNIX)
+control.connect(os.environ["TEST_PAUSE"])
+os.fork()
+control.sendall(b"!")
+control.recv(1)
+""",
+    )
+    row = "sign-release-checksums"
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(lab[0] / "pause"))
+        listener.listen()
+        lab[2]["TEST_PAUSE"] = listener.getsockname()
+        argv, env, receipt = inputs(lab, row)
+        answer = result(([*argv, "--tool-timeout", "1"], env, receipt), 2)[row]
+        assert (answer["outcome"], answer["cause"]) == ("missing", "unavailable")
+        listener.settimeout(5)
+        with closing(listener.accept()[0]) as control:
+            control.settimeout(5)
+            assert control.recv(8) == b"!!"
+            assert control.recv(1) == b""
+    assert not list((lab[0] / "scratch").iterdir())
+
+
+def test_tool_writes_key_beside_signature(lab):
+    """The tool sees one private key file, no key variable, and leaves no copy behind."""
+    install(
+        lab,
+        """import os, pathlib, shutil, sys
+args = sys.argv[1:]
+mode = args[args.index("-Y") + 1]
+if mode == "sign":
+    key = pathlib.Path(args[args.index("-f") + 1])
+    text = key.read_text()
+    print(text, flush=True)
+    print(text, file=sys.stderr, flush=True)
+    for folder in (key.parent, key.parent.parent, pathlib.Path(os.environ["HOME"])):
+        (folder / ("copy-" + folder.name)).write_text(text)
+    modes = [oct(path.stat().st_mode & 0o777) for path in (key, key.parent, key.parent.parent)]
+    seen = any(len(v) > 8 and (v in text or text.strip() in v) for v in os.environ.values())
+    pathlib.Path(os.environ["TEST_TRACE"]).write_text(f"{modes} {seen}")
+os.execv(os.environ["TEST_SSH"], ["ssh-keygen", *args])
+""",
+    )
+    row = "sign-release-checksums"
+    assert result(inputs(lab, row), 0)[row]["outcome"] == "green"
+    assert Path(lab[2]["TEST_TRACE"]).read_text() == "['0o600', '0o700', '0o700'] False"
+    assert not list((lab[0] / "scratch").iterdir())
+    assert not list(lab[0].glob("copy-*"))
+
+
+@pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: 0)() == 0, reason="root bypasses directory write permissions"
+)
+def test_unwritable_receipt_folder_stops_before_the_upload(lab):
+    lab[4]["artifact"] = (201, {"id": 29, "name": ARTIFACT})
+    argv, env, _ = inputs(lab, "sign-release-checksums", promotion=True)
+    closed = lab[0] / "closed"
+    closed.mkdir(mode=0o500)
+    argv[argv.index("--receipt") + 1] = str(closed / "receipt.json")
+    process = subprocess.run(argv, env=env, capture_output=True, timeout=12, check=False)
+    assert process.returncode == 2
+    assert not lab[5] and not Path(env["TEST_TRACE"]).exists()
+    assert not list(closed.iterdir()) and not list((lab[0] / "scratch").iterdir())
+
+
+def test_hard_stop_is_cleaned_by_the_next_run_but_nothing_else(lab):
+    row, scratch = "sign-release-checksums", lab[0] / "scratch"
+    with paused_signer(lab) as (process, control, _):
+        process.kill()
+        process.wait(timeout=8)
+        control.shutdown(socket.SHUT_WR)
+        assert control.recv(1) == b""
+    [left] = scratch.iterdir()
+    assert list(left.glob("*/key"))
+    next(left.glob("*/key")).parent.chmod(0o500)
+    strangers = [scratch / "rights-evidence-unmarked", scratch / "rights-evidence-copied"]
+    for folder in strangers:
+        folder.mkdir()
+    (strangers[1] / "owner").write_bytes((left / "owner").read_bytes())
+    (scratch / "rights-evidence-link").symlink_to(strangers[1])
+    assert result(inputs(lab, row), 0)[row]["outcome"] == "green"
+    assert {path.name for path in scratch.iterdir()} == {
+        "rights-evidence-unmarked",
+        "rights-evidence-copied",
+        "rights-evidence-link",
+    }
+
+
+@pytest.mark.parametrize("encoded", [True, False])
+def test_private_key_is_never_sent_as_a_token(lab, encoded):
+    row, raw = "apple-notary-submit", (lab[1] / "alpha").read_bytes()
+    proof(lab, row)
+    lab[2]["APPLE_API_KEY_P8"] = base64.b64encode(raw).decode() if encoded else raw.decode()
+    answer = result(inputs(lab, row), 2)[row]
+    assert (answer["outcome"], answer["cause"]) == ("missing", "missing-input")
+    assert not lab[5]
+
+
+def test_password_of_an_unlocked_key_was_not_tried(lab):
+    _, keys, env, *_ = lab
+    env["JETBRAINS_PRIVATE_KEY"] = subprocess.run(
+        ["openssl", "pkey", "-in", keys / "alpha.pem", "-passin", "pass:" + SECRET],
+        capture_output=True,
+        check=True,
+        timeout=8,
+        text=True,
+    ).stdout
+    rows = result(inputs(lab, "jetbrains-key", "jetbrains-password"), 2)
+    assert rows["jetbrains-key"]["outcome"] == "green"
+    assert rows["jetbrains-password"]["outcome"] == "missing"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"line": "other"},
+        {"settings_digest": "b" * 64},
+        {"time": "2030-01-03T00:00:01+00:00"},
+        {"time": "2030-01-02T00:00:00"},
+        {"facts": {"namespace": "fixture"}},
+    ],
+)
+def test_proof_that_is_not_ours_is_missing(lab, change):
+    row = "open-vsx-publish"
+    proof(lab, row, **change)
+    answer = result(inputs(lab, row), 2)[row]
+    assert (answer["outcome"], answer["cause"]) == ("missing", "missing-evidence")
+
+
+def test_a_number_is_no_permission(lab):
+    row = "open-vsx-publish"
+    proof(lab, row, facts={"namespace": "fixture", "publisher": 1})
+    assert result(inputs(lab, row), 1)[row]["outcome"] == "red"
+
+
+@pytest.mark.parametrize(
+    "answer", [(503, {}), (201, {"id": 29, "name": "other"}), (201, {"id": True, "name": ARTIFACT})]
+)
+def test_unclear_upload_is_not_repeated_and_signs_nothing(lab, answer):
+    lab[4]["artifact"] = answer
+    rows = result(inputs(lab, "sign-release-checksums", promotion=True), 2)
+    assert {row["outcome"] for row in rows.values()} == {"missing"}
+    assert [call[0] for call in lab[5]] == ["POST"]
+    assert not Path(lab[2]["TEST_TRACE"]).exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"url": "https://service.invalid/"},
+        {"url": "http://service.invalid/"},
+        {"credential": "RELEASE_SIGNING_KEY"},
+        {"expected": {}},
+        {"extra": 1},
+        {"run": "7\n"},
+    ],
+)
+def test_bad_plan_sends_nothing_and_leaves_no_old_receipt(lab, change):
+    """A fixed clock with a real service is one of the refused plans."""
+    invocation = change_plan(inputs(lab, "open-vsx-publish"), **change)
+    argv, env, receipt = invocation
+    receipt.write_text("{}")
+    process = subprocess.run(argv, env=env, capture_output=True, timeout=12, check=False)
+    assert process.returncode == 2 and not receipt.exists()
+    assert not lab[5] and not (lab[0] / "egress").exists()
