@@ -482,3 +482,35 @@ def test_workflow_pins_have_reviewed_registry_media_types():
     assert json.loads(workflow["env"]["RIGHTS_IMAGE_TYPES"]) == expected, (
         "Review the registry media types and update the release-rights workflow with the image pins"
     )
+
+
+def test_one_busy_answer_alone_defers(monkeypatch):
+    """Each of the questions counts by itself: one busy workflow and state is enough."""
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import rights_night
+
+    monkeypatch.setenv("GITHUB_TOKEN", CANARY)
+    for busy in [(w, s) for w in rights_night.RELEASE_WORKFLOWS for s in rights_night.STATES]:
+        monkeypatch.setattr(rights_night, "_workflow_idle", lambda _c, w, s, _h, b=busy: (w, s) != b)
+        assert not rights_night.quiet(), busy
+
+
+@pytest.mark.parametrize("before, after", [("queued", "in_progress"), ("requested", "queued")])
+def test_a_run_moving_forward_between_two_questions_is_seen(monkeypatch, before, after):
+    """A run that exists all along moves on right after the first of the two states is asked."""
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import rights_night
+
+    monkeypatch.setenv("GITHUB_TOKEN", CANARY)
+    run = {"state": before}
+
+    def answer(_conn, workflow, state, _headers):
+        if workflow != "release.yml":
+            return True
+        idle = run["state"] != state
+        if state == after:
+            run["state"] = after
+        return idle
+
+    monkeypatch.setattr(rights_night, "_workflow_idle", answer)
+    assert not rights_night.quiet()
