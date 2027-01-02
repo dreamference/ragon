@@ -369,6 +369,11 @@ impl ExtTransport for Fake {
                 plain(json!({"tab": id}))
             }
             Command::Navigate { tab, url } => {
+                if !s.urls.contains_key(tab) {
+                    return Err(LinkError::Refused(
+                        "tab is not in this thread's window".into(),
+                    ));
+                }
                 let u = route(&s, url);
                 s.urls.insert(*tab, u);
                 plain(json!({}))
@@ -1494,6 +1499,23 @@ fn a_popup_adopted_before_closing_the_listed_tab_stays_visible() {
         let rig = Rig::new(shop());
         rig.go("browser_open", json!({"url": SHOP}));
         rig.fake.0.lock().unwrap().urls_mut().insert(99, SHOP.into());
+        rig.fake.clear_log();
+        let closed = rig.go("browser_tabs", json!({"action": "close", "index": 1}));
+        let closed_99 = rig
+            .fake
+            .sent(|c| matches!(c, Command::CloseTab { tab: 99 }))
+            == 1;
+        let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+        if is_error(&closed) || !closed_99 || !l.contains("0: ") || l.contains("1: ") {
+            bad.push(format!(
+                "case 11 close index 1 without event/list: closed={closed} closed_99={closed_99} list={l}"
+            ));
+        }
+    }
+    {
+        let rig = Rig::new(shop());
+        rig.go("browser_open", json!({"url": SHOP}));
+        rig.fake.0.lock().unwrap().urls_mut().insert(99, SHOP.into());
         let closed = rig.go("browser_tabs", json!({"action": "close", "index": 0}));
         let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
         if is_error(&closed) || !l.contains("0: ") {
@@ -1530,6 +1552,23 @@ fn listing_or_opening_after_the_window_or_last_tab_closed_recovers() {
         if is_error(&l) || text_of(&l) != "no tabs are open" || is_error(&opened) || !used_open_tab {
             bad.push(format!(
                 "case 12 zero tabs (detached={detached}): list={l} opened={opened} open_tab={used_open_tab}"
+            ));
+        }
+    }
+    for detached in [0, 3] {
+        let rig = Rig::new(shop());
+        rig.go("browser_open", json!({"url": SHOP}));
+        {
+            let mut s = rig.fake.0.lock().unwrap();
+            s.urls_mut().clear();
+            s.detached = detached;
+        }
+        rig.fake.clear_log();
+        let opened = rig.go("browser_open", json!({"url": SHOP}));
+        let used_open_tab = rig.fake.sent(|c| matches!(c, Command::OpenTab { .. })) == 1;
+        if is_error(&opened) || !used_open_tab {
+            bad.push(format!(
+                "case 12 direct open with zero tabs (detached={detached}): opened={opened} open_tab={used_open_tab}"
             ));
         }
     }
