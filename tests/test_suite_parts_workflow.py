@@ -821,6 +821,141 @@ def test_an_unknown_name_in_a_selection_does_not_free_the_part_it_replaced(secon
     assert code == 1 and "web-candidate: missing in attempt 3" in text, text
 
 
+def job_entry(host, name, attempt):
+    """The host's entry of one job in one attempt."""
+    (found,) = (j for j in host.starts if (j["name"], j["run_attempt"]) == (name, attempt))
+    return found
+
+
+def test_a_job_that_says_a_later_attempt_than_the_host_shows_stops_the_join(second):
+    second.attempt(3, "live-sidecars")
+    (second.store / folder_of(SIDECARS, 3) / "rows.jsonl").write_text("")
+    second.starts.remove(job_entry(second, "suites / live-sidecars / conformance", 3))
+    code, text = second.join(3)
+    assert code == 1 and "live-sidecars ran in attempt 3, the host shows attempt 1" in text, text
+
+
+def test_a_matrix_that_says_an_attempt_the_host_does_not_show_stops_the_join(
+    started_again, tmp_path
+):
+    host = host_with(started_again, INSTANCES[0], tmp_path / "run")
+    host.attempt(3, "live-sidecars")
+    for part, name in zip(INSTANCES, ("alpha", "beta"), strict=True):
+        (host.store / folder_of(part, 3) / "rows.jsonl").write_text("")
+        host.starts.remove(job_entry(host, f"suites / live-sidecars ({name}) / conformance", 3))
+    code, text = host.join(3)
+    assert code == 1 and "live-sidecars ran in attempt 3, the host shows attempt 2" in text, text
+
+
+@pytest.mark.parametrize("kind", ["called job", "matrix instance", "suite"])
+def test_an_artifact_of_a_later_attempt_than_the_host_shows_stops_the_join(
+    started_again, tmp_path, kind
+):
+    """`needs` names an attempt that the host shows; only the artifact says that there was a later one."""
+    part = KINDS[kind]
+    host = host_with(started_again, part, tmp_path / "run")
+    if kind == "matrix instance":  # the other instance did start again, so `needs` may say 3
+        host.sidecars = {"alpha": "untouched", "beta": "success"}
+        _, code, text = host.attempt(3, "live-sidecars")
+        assert receipt(code, text)[part] == 2
+    late = host.store / folder_of(part, 3)
+    shutil.copytree(host.store / folder_of(part, 2), late)
+    (late / "rows.jsonl").write_text("")
+    code, text = host.join(3)
+    assert code == 1 and "has an artifact of attempt 3, the host shows attempt 2" in text, text
+
+
+@pytest.mark.parametrize("fault", ["whole", "another end", "same id"])
+def test_a_job_that_is_twice_in_the_list_stops_the_join(second, fault):
+    """As many entries as the host says, and one of them stands where another should."""
+    shown = job_entry(second, "suites / suites", 2)
+    if fault == "same id":
+        shown["id"] = job_entry(second, "suites / suites", 1)["id"] = 7
+    else:
+        second.starts.append(shown | ({"completed_at": "later"} if fault == "another end" else {}))
+    code, text = second.join(2)
+    assert code == 1 and "twice" in text, text
+
+
+def test_an_artifact_that_is_twice_in_the_list_stops_the_join(second):
+    def repeat(_):
+        path = second.base / "listing.json"
+        other = {"name": "something-else", "expired": False}
+        (page,) = json.loads(path.read_text())
+        page["artifacts"] = [a for a in page["artifacts"] if a["name"] != other["name"]]
+        page["artifacts"] += [other, other | {"expired": True}]
+        page["total_count"] = len(page["artifacts"])
+        path.write_text(json.dumps([page]))
+
+    code, text = second.join(2, repeat)
+    assert code == 1 and "twice" in text, text
+
+
+def selection_of(host, attempt):
+    path = host.store / f"suite-parts-{attempt}" / "pending.json"
+    return path, json.loads(path.read_text())
+
+
+def test_a_selection_says_which_run_it_is_of(second):
+    """The step of the workflow writes it, and the join takes what it leaves out from attempt 1."""
+    _, value = selection_of(second, 2)
+    assert {key: value[key] for key in ("run", "commit", "attempt")} == {
+        "run": "120",
+        "commit": "a" * 40,
+        "attempt": 2,
+    }
+    assert value["manifest_digest"] == second.rows(2)[0]["manifest_digest"]
+    assert set(value["parts"]) == second.ran(2)
+    assert receipt(*second.join(2))["good"] == 1
+
+
+NAMES = {
+    "a name twice": lambda parts: [*parts, parts[0]],
+    "an unknown name more": lambda parts: [*parts, "unknown-part"],
+}
+FIELDS = {
+    "only the names": lambda value: value["parts"],
+    "a name that is no text": lambda value: value | {"parts": [*value["parts"], 7]},
+    "another run": lambda value: value | {"run": "121"},
+    "another commit": lambda value: value | {"commit": "b" * 40},
+    "another manifest": lambda value: value | {"manifest_digest": "0" * 64},
+    "another attempt": lambda value: value | {"attempt": 1},
+    "an attempt that is no whole number": lambda value: value | {"attempt": 2.0},
+    **{
+        f"without {key}": lambda value, key=key: {k: value[k] for k in value if k != key}
+        for key in ("run", "commit", "manifest_digest", "attempt", "parts")
+    },
+}
+
+
+def names_every_part(host):
+    """The join wants a row of every part in attempt 2, and attempt 3 runs them all."""
+    code, text = host.join(2)
+    assert code == 1 and "good: missing in attempt 2" in text, text
+    ran, code, text = host.attempt(3, "suites")
+    assert ran == MACHINE_PARTS
+    assert receipt(code, text)["good"] == 3
+
+
+@pytest.mark.parametrize("fault", NAMES)
+def test_a_selection_with_a_wrong_name_names_every_part(second, fault):
+    path, value = selection_of(second, 2)
+    if isinstance(value, dict):
+        value["parts"] = NAMES[fault](value["parts"])
+    else:
+        value = NAMES[fault](value)
+    path.write_text(json.dumps(value))
+    names_every_part(second)
+
+
+@pytest.mark.parametrize("fault", FIELDS)
+def test_a_selection_of_something_else_names_every_part(second, fault):
+    path, value = selection_of(second, 2)
+    assert isinstance(value, dict), "the selection does not say which run it is of"
+    path.write_text(json.dumps(FIELDS[fault](value)))
+    names_every_part(second)
+
+
 # --- refusal 2: the sums at the join, and the whole of the rows -----------------------------------
 
 
