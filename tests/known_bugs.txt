@@ -14,7 +14,6 @@
 4867 tests/test_native_service_port_conflicts.py::test_netbird_control_plane_conflict
 4901 ragon-rs/sync/tests/sync.rs::remote_delete_and_archive_are_retried_after_a_local_failure
 4909 ragon-rs/sync/tests/cli_commands.rs::enable_moves_existing_pairing_to_new_port
-5400 ragon-rs/web/src/public_log.rs::restoring_counts_keeps_complete_rows_before_a_cut_last_line
 5461 ragon-web-rs/src/fetch.rs::a_short_page_about_human_checks_is_read
 4758 tests/test_release_install.py::test_install_stops_before_a_download_when_the_shared_update_lock_is_held
 4446 ragon-rs/image-search/src/config.rs::unnamed_image_search_does_not_take_a_port_from_either_of_two_services
