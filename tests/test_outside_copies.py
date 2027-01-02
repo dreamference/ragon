@@ -263,11 +263,15 @@ def missing_workflow_pins(path, listed):
             continue
         sources = workflow_sources(step)
         matched = {row["sha256"] for row in listed if row["source"] in sources}
-        for row in listed:
-            if row["source"].startswith("https://registry-1.docker.io/v2/"):
-                image = row["source"].split("/v2/")[1]
-                if f"{image}:{row['version']}@sha256:{row['sha256']}" in step:
-                    matched.add(row["sha256"])
+        for repo, tag, digest in re.findall(
+            r"(?<!\S)(?:docker\.io/)?([\w-]+/[\w.-]+):([\w.-]+)@sha256:([a-f0-9]{64})", step
+        ):
+            source = f"https://registry-1.docker.io/v2/{repo}"
+            if any(
+                (row["source"], row["version"], row["sha256"]) == (source, tag, digest)
+                for row in listed
+            ):
+                matched.add(digest)
         missing.update(pin.lower() for pin in pins if pin.lower() not in matched)
     return missing
 
