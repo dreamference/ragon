@@ -619,3 +619,57 @@ fn a_removal_changes_nothing_while_the_old_relay_runs() {
         assert_eq!(left, before, "purge {purge}");
     }
 }
+
+/// A box whose first look finds nothing, and which refuses when the change itself looks again.
+#[derive(Default)]
+struct RefusesLate(Vec<String>);
+
+impl Ssh for RefusesLate {
+    fn run(&mut self, argv: &[String], input: Option<&[u8]>, _timeout: Duration) -> RunOutput {
+        if input.is_some_and(|script| script.ends_with(b"\nlook\n") || script.ends_with(b"\nlook removal\n")) {
+            return RunOutput { code: 0, stdout: String::new(), stderr: String::new() };
+        }
+        self.0.push(argv.join(" "));
+        refused()
+    }
+}
+
+#[test]
+#[ignore = "bug #7184: a late refusal is handled as a failed clean-up"]
+fn a_removal_that_is_refused_late_stops_and_clears_nothing() {
+    for purge in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = RemoteDirs::unix(root.path());
+        placed(&dirs, Some(r#"{"dns_name": "remote.example.org", "ssh": "the-box"}"#), None);
+        setup_run::keep_unfinished(&dirs, vec![setup_run::named_box("other.example.org", Some("other-box"))]).unwrap();
+        std::fs::write(dirs.server.join("config.yaml"), "x").unwrap();
+        let before = held(&dirs);
+        let supervisor = root.path().join("supervisor").join("node");
+        let settings = switch::data_root(&supervisor).join(switch::SETTINGS_FILE);
+        let (mut ssh, mut renewal, mut left) = (RefusesLate::default(), 0, 0);
+        let outcome = remove_here(
+            &RemoveArgs { purge, yes: true },
+            Machine {
+                dirs: &dirs,
+                switches: &[],
+                supervisor: Ok(supervisor),
+                program: PathBuf::from("ssh"),
+                ssh: &mut ssh,
+                remove_renewal: &mut || {
+                    renewal += 1;
+                    Ok(())
+                },
+                leave: &mut |_| {
+                    left += 1;
+                    Ok(())
+                },
+            },
+        );
+        let (code, why) = outcome.unwrap_err();
+        assert!(code == 1 && why.contains("former service, formername-relay.service"), "purge {purge}: {why}");
+        assert_eq!((ssh.0.len(), renewal, left), (1, 0, 0), "purge {purge}: it went on after the refusal");
+        assert!(!settings.exists() && dirs.server.join("config.yaml").is_file(), "purge {purge}");
+        let now: Vec<_> = held(&dirs).into_iter().filter(|(name, _)| !name.ends_with(".lock")).collect();
+        assert_eq!(now, before, "purge {purge}");
+    }
+}

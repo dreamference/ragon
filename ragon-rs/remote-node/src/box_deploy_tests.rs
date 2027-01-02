@@ -461,11 +461,12 @@ impl FormerBox {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
         let real = |name: &str| ["/usr/bin", "/bin"].iter().map(|at| Path::new(at).join(name)).find(|at| at.is_file()).unwrap();
-        for name in ["cat", "chmod", "cp", "cut", "find", "flock", "grep", "mkdir", "mktemp", "mv", "rm", "sed"] {
+        for name in ["cat", "chmod", "cp", "cut", "find", "flock", "grep", "mkdir", "mktemp", "mv", "rm", "sed", "sort"] {
             std::os::unix::fs::symlink(real(name), root.join("bin").join(name)).unwrap();
         }
         let states = r#"at=${0%/bin/*}; verb=$1; shift; status=0
 case $verb in is-active) yes=active no=inactive;; is-enabled) yes=enabled no=disabled;; *) exit 0;; esac
+[ "$1" != --quiet ] || { shift; exec >/dev/null; }
 for unit in "$@"; do
   if [ -e "$at/$yes/${unit%.service}" ]; then echo "$yes"; else echo "$no"; status=3; fi
 done
@@ -587,6 +588,88 @@ fn a_removal_after_a_move_by_hand_leaves_the_old_files() {
     remove(Path::new("ssh"), "mybox", &mut at).unwrap();
     assert!(old(&at) == before && !at.root.join("opt/ragon-relay").exists());
     let _ = fs::remove_dir_all(&at.scratch);
+}
+
+/// What the three changes of a box say, each on a box of its own that `lay` made; an Ok is "".
+#[cfg(target_os = "linux")]
+fn each_change(lay: fn(&FormerBox), held: bool) -> Vec<(&'static str, String, bool)> {
+    let ssh = Path::new("ssh");
+    ["deploy", "update", "remove"]
+        .into_iter()
+        .map(|what| {
+            let mut at = FormerBox::new();
+            lay(&at);
+            let before = at.files();
+            let lock = fs::File::open(at.root.join("etc/systemd/system")).unwrap();
+            if held {
+                lock.lock().unwrap();
+            }
+            let said = match what {
+                "deploy" => deploy(ssh, "mybox", &files(), &mut at).map_err(|why| why.to_string()),
+                "update" => update_relay(ssh, "mybox", DNS, b"C", b"K", &mut at).map_err(|why| why.to_string()),
+                _ => remove(ssh, "mybox", &mut at).map_err(|why| why.to_string()),
+            };
+            let same = at.files() == before;
+            let _ = fs::remove_dir_all(&at.scratch);
+            (what, said.err().unwrap_or_default(), same)
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "bug #7184: a former service that is off passes for a moved one"]
+fn a_former_service_that_is_off_counts_until_a_finished_move_says_so() {
+    let put_back: fn(&FormerBox) = |at| {
+        at.relay("formername-relay", false);
+        fs::create_dir_all(at.root.join("var/lib/ragon-relay-move")).unwrap();
+        fs::write(at.root.join("var/lib/ragon-relay-move/state"), "back\n").unwrap();
+    };
+    for lay in [|at: &FormerBox| at.relay("formername-relay", false), put_back] {
+        for (what, said, same) in each_change(lay, false) {
+            assert!(said.contains("its former service, formername-relay.service") && same, "{what}: {said}");
+        }
+    }
+}
+
+/// The way back needs the new relay's service, folder and keys as well as the old ones.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "bug #7184: a removal takes away what the way back needs"]
+fn after_a_finished_move_only_a_removal_is_refused() {
+    for (what, said, same) in each_change(|at| at.moved("moved"), false) {
+        if what == "remove" {
+            assert!(said.contains("way back") && same, "{said}");
+        } else {
+            assert_eq!(said, "", "{what}");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "bug #7184: a refusal is not one sentence with the next step"]
+fn each_refusal_is_one_sentence_with_the_next_step() {
+    let situations: [(fn(&FormerBox), bool, &str); 4] = [
+        (|at| at.relay("formername-relay", true), false, "formername-relay.service"),
+        (
+            |at| {
+                at.relay("formername-relay", true);
+                at.relay("othername-relay", false);
+            },
+            false,
+            "more than one",
+        ),
+        (|at| at.moved("want-new"), false, "not finished"),
+        (|at| at.relay("ragon-relay", true), true, "at work"),
+    ];
+    for (lay, held, named) in situations {
+        for (what, said, same) in each_change(lay, held) {
+            let inner = [". ", "! ", "? ", "; ", "\n"].iter().any(|end| said.contains(end));
+            assert!(said.ends_with('.') && !inner && same, "{what}: {said}");
+            assert!(said.contains(named) && said.contains("ask the administrator of the relay box"), "{what}: {said}");
+        }
+    }
 }
 
 /// What the box's command answers, and what status is to know of each relay service.

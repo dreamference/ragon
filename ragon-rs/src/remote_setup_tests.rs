@@ -548,8 +548,8 @@ impl Ssh for CutOff {
     }
 }
 
-/// `install_box` on `dirs` for a box reached as `ssh_to`, stopped inside the box's script.
-fn failed_first_deploy(dirs: &RemoteDirs, ssh_to: &str) {
+/// `install_box` on `dirs` for a box reached as `ssh_to`.
+fn first_deploy(dirs: &RemoteDirs, ssh_to: &str, ssh: &mut dyn Ssh) -> Result<(), String> {
     let run = Inputs {
         dns_name: "remote.example.org".into(),
         scope: "example.org".into(),
@@ -568,8 +568,13 @@ fn failed_first_deploy(dirs: &RemoteDirs, ssh_to: &str) {
         tunnel_public_key: "ssh-ed25519 AAAA ragon-remote-tunnel",
         relay_binary: b"relay",
     };
+    install_box(dirs, &run, &[], &files, ssh)
+}
+
+/// The same, stopped inside the box's script.
+fn failed_first_deploy(dirs: &RemoteDirs, ssh_to: &str) {
     let mut ssh = CutOff(Vec::new());
-    let why = install_box(dirs, &run, &[], &files, &mut ssh).unwrap_err();
+    let why = first_deploy(dirs, ssh_to, &mut ssh).unwrap_err();
     assert!(why.contains("cannot bind port 443") && ssh.0.len() == 2, "{why}");
 }
 
@@ -752,4 +757,24 @@ fn a_setup_changes_nothing_on_a_box_that_was_not_moved() {
     assert!(code == 1 && why.contains("former service, formername-relay.service. Ask whoever runs the relay box"), "{why}");
     assert_eq!(ssh.0.len(), 2, "{:?}", ssh.0);
     assert!(!dirs.record().exists() && !dirs.server.join("config.yaml").exists());
+}
+
+/// The files are copied, then the box's script looks again and refuses.
+#[test]
+#[ignore = "bug #7184: a late refusal leaves the box noted as half set up"]
+fn a_setup_that_is_refused_late_leaves_the_note_as_it_was() {
+    use super::super::remove::tests::{held, placed};
+    for noted in [None, Some("other-box"), Some("the-box")] {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = RemoteDirs::unix(root.path());
+        placed(&dirs, None, None);
+        if let Some(noted) = noted {
+            failed_first_deploy(&dirs, noted);
+        }
+        let before = held(&dirs);
+        let mut ssh = NotMoved(Vec::new());
+        let why = first_deploy(&dirs, "the-box", &mut ssh).unwrap_err();
+        assert!(why.contains("former service, formername-relay.service") && ssh.0.len() == 2, "{noted:?}: {why}");
+        assert_eq!(held(&dirs), before, "{noted:?}");
+    }
 }

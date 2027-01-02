@@ -25,9 +25,11 @@ from dreamference.remote.remote_certificate_authority import RemoteCertificateAu
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_former_relay import RemoteFormerRelay
 from dreamference.remote.remote_hooks import RemoteHooks
+from dreamference.remote.remote_public_certificate import RemotePublicCertificate
 from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
 from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.remote.remote_tunnel import RemoteTunnel
+from dreamference.remote.remote_unfinished_box import RemoteUnfinishedBox
 
 BOX: Final[str] = "remote.example.org"
 NEW: Final[str] = "ragon-relay"
@@ -52,6 +54,7 @@ MANIFEST: Final[str] = "haproxy=installed\nfirewall=ufw\n"
 KEEP: Final[str] = "var/lib/ragon-relay-move"
 GUARD_LINK: Final[str] = "etc/systemd/system/multi-user.target.wants/ragon-relay-move.service"
 ASK: Final[str] = "Ask whoever runs the relay box"
+ADMINISTRATOR: Final[str] = "ask the administrator of the relay box"
 # Where the box's scripts write; each becomes a folder of the stand-in.
 BOX_PATHS: Final[re.Pattern[str]] = re.compile(r"(?<![\w.-])/(?=(?:etc|opt|var/lib)/)")
 SYSTEMCTL: Final[str] = """#!/bin/bash
@@ -104,6 +107,10 @@ ACCOUNTS: Final[dict[str, str]] = {
     "useradd": 'touch "$box/accounts/${!#}"',
     "userdel": 'unlink "$box/accounts/${!#}"',
 }
+
+
+class RemoteBoxRefusedError(Exception):
+    """Stands in for the product's own error, which comes with the repair."""
 
 
 class Box:
@@ -428,6 +435,230 @@ def test_a_removal_keeps_the_boxs_record_while_the_old_relay_runs(
     assert OLD_UNIT in said and ASK in said and "removed" not in said.replace("not removed", "")
     assert box.files() == before
     assert RemoteSettings.read() == record
+
+
+# -- a former service that is off, the way back, late refusals and the sentences ---------------------
+
+
+def _refusal(change: Callable[[], object], caplog: pytest.LogCaptureFixture) -> str:
+    """What a change says that the box refuses."""
+    try:
+        done = change()
+    except RemoteBoxRefusedError as error:
+        return str(error)
+    assert not done, "the box was changed"
+    return caplog.messages[-1]
+
+
+
+def _stopped_and_disabled(box: Box) -> None:
+    box.add_relay(OLD, active=False, enabled=False)
+
+
+def _put_back_and_off(box: Box) -> None:
+    _stopped_and_disabled(box)
+    box.leave_state("back")
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7184: a former service that is off passes for a moved one")
+@pytest.mark.parametrize("change", [_deploy, _update, _remove])
+@pytest.mark.parametrize("arrange", [_stopped_and_disabled, _put_back_and_off])
+def test_a_former_service_that_is_off_counts_until_a_finished_move_says_so(
+    box: Box,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    arrange: Callable[[Box], None],
+    change: Callable[[Path], bool],
+) -> None:
+    arrange(box)
+    before = box.files()
+    assert OLD_UNIT in _refusal(lambda: change(tmp_path), caplog)
+    assert box.files() == before
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7184: a removal takes away what the way back needs")
+def test_a_removal_after_a_finished_move_is_refused_too(
+    box: Box, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The way back needs the new relay's service, folder and keys as well as the old ones."""
+    box.moved_by_hand()
+    before = box.files()
+    assert "way back" in _refusal(lambda: RemoteBox.remove(BOX), caplog)
+    assert box.files() == before
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7184: a removal takes away what the way back needs")
+@pytest.mark.parametrize("purge", [False, True])
+def test_the_remove_command_keeps_everything_after_a_finished_move(
+    box: Box,
+    record: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    purge: bool,
+) -> None:
+    box.moved_by_hand()
+    before, kept = box.files(), _kept_here()
+    _never(monkeypatch, RemoteHooks, "off_if_on")
+    _never(monkeypatch, RemoteTunnel, "remove")
+    _never(monkeypatch, RemoteControlPlane, "stop")
+    assert RemoteAccess.remove(purge=purge, yes=True) == 1
+    assert "way back" in capsys.readouterr().out
+    assert box.files() == before and _kept_here() == kept
+
+
+def _kept_here() -> dict[str, bytes]:
+    """This node's own records, without the lock."""
+    folder = RemoteSettings.path("remote.json").parent
+    files = (path for path in folder.iterdir() if path.is_file())
+    return {path.name: path.read_bytes() for path in files if path.suffix != ".lock"}
+
+
+def _refuses_late(box: Box, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first look finds nothing; the old service is there before the change itself looks."""
+    box.add_relay(NEW)
+    run = box.run
+
+    def late(argv: list[str], data: bytes | None) -> subprocess.CompletedProcess[str]:
+        looks = data is not None and data.endswith((b"\nlook\n", b"\nlook removal\n"))
+        if argv[-1] == remote_box.AS_ROOT and not looks and OLD not in box.names("active"):
+            box.add_relay(OLD)
+        return run(argv, data)
+
+    monkeypatch.setattr(box, "run", late)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7184: a late refusal is handled as a failed clean-up")
+@pytest.mark.parametrize("purge", [False, True])
+def test_a_removal_that_is_refused_late_stops_and_clears_nothing(
+    box: Box,
+    record: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    purge: bool,
+) -> None:
+    _refuses_late(box, monkeypatch)
+    RemoteUnfinishedBox.add("other.example.org", "other-box")
+    kept = _kept_here()
+    _never(monkeypatch, RemoteTunnel, "remove")
+    _never(monkeypatch, RemoteControlPlane, "stop")
+    assert RemoteAccess.remove(purge=purge, yes=True) == 1
+    said = capsys.readouterr().out
+    assert OLD_UNIT in said and "Not removed" not in said and "answers" not in said
+    assert _kept_here() == kept
+    assert box.relay_file("relay.key") == f"{NEW} relay.key\n"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7184: a late refusal is handled as a failed clean-up")
+@pytest.mark.parametrize("noted", [None, BOX, "other.example.org"])
+@pytest.mark.parametrize("stage", ["_stage_box", "_setup_box_only"])
+def test_a_setup_that_is_refused_late_leaves_the_note_as_it_was(
+    box: Box,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    stage: str,
+    noted: str | None,
+) -> None:
+    _refuses_late(box, monkeypatch)
+    if noted:
+        RemoteUnfinishedBox.add(noted, "first-login")
+    kept = _kept_here() if noted else {}
+    certificate = (tmp_path / "relay.crt", tmp_path / "relay.key")
+    for path in certificate:
+        path.write_text("NEW")
+    for owner, name, answer in (
+        (RemoteTunnel, "public_key", "ssh-ed25519 A"),
+        (RemoteRelayCertificate, "box_files", certificate),
+    ):
+        monkeypatch.setattr(owner, name, lambda *_words, _answer=answer: _answer)
+    _never(monkeypatch, RemoteTunnel, "write_known_host")
+    facts = {"root": "yes", "arch": "amd64", "packages": "apt", "host_key": "ssh-ed25519 A"}
+    run: dict[str, Any] = {"dns_name": BOX, "ssh_to": None, "facts": facts, "secret": "secret"}
+    run |= {"existing": None, "relay": certificate, "overlay_name": "ragon.example.internal"}
+    assert OLD_UNIT in _refusal(lambda: getattr(RemoteAccess, stage)(run) == 0, caplog)
+    assert _kept_here() == kept
+
+
+@pytest.fixture
+def leaf(record: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A recorded relay whose next certificate is at hand without a network."""
+    assert record["relay_name"]
+    files = (tmp_path / "leaf.crt", tmp_path / "leaf.key")
+    for path in files:
+        path.write_text("LEAF")
+    for owner, name, answer in (
+        (RemoteAccess, "_judge_control_plane_secrets", None),
+        (RemoteRelayCertificate, "ensure_addresses", True),
+        (RemoteRelayCertificate, "obtain", True),
+        (RemotePublicCertificate, "files", files),
+        (RemotePublicCertificate, "fingerprint", "leaf"),
+        (RemotePublicCertificate, "describe", {"issuer": "a CA", "days": 90}),
+        (RemotePublicCertificate, "refresh_alert", None),
+        (RemoteCertificateAuthority, "issue", files),
+    ):
+        monkeypatch.setattr(owner, name, lambda *_words, _answer=answer, **_named: _answer)
+
+
+@pytest.mark.usefixtures("leaf")
+@pytest.mark.xfail(strict=True, reason="bug #7184: a late refusal is handled as a failed clean-up")
+@pytest.mark.parametrize(
+    "command",
+    [RemoteAccess.certificate_relay, RemoteAccess.certificate_relay_off, RemoteAccess.certificate_renew],
+    ids=["issue", "off", "renew"],
+)
+def test_a_certificate_command_that_is_refused_late_is_no_failed_change(
+    box: Box,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    command: Callable[[], int],
+) -> None:
+    _refuses_late(box, monkeypatch)
+    kept = _kept_here()
+    _never(monkeypatch, RemoteRelayCertificate, "_point_management")
+    assert command() == 1
+    said = capsys.readouterr().out
+    assert f"❌ {_sentence(OLD_UNIT)}" in said.splitlines()
+    assert "put back" not in said and "Could not" not in said and not caplog.messages
+    assert _kept_here() == kept
+    assert box.relay_file("relay.key") == f"{NEW} relay.key\n"
+
+
+def _sentence(former: str) -> str:
+    return (
+        "The relay on the box was left as it is because it was set up under its former service, "
+        f"{former}, and was not moved: {ADMINISTRATOR} to move it first."
+    )
+
+
+def _one_sentence(text: str) -> bool:
+    """One line, one full stop, and the next step in it."""
+    ends = re.findall(r"[.!?;](?=\s|$)", text)
+    return ends == ["."] and text.endswith(".") and "\n" not in text and ADMINISTRATOR in text
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7184: a refusal is not one sentence with the next step")
+@pytest.mark.parametrize("change", [_deploy, _update, _remove])
+@pytest.mark.parametrize("situation", [*SITUATIONS, "at-work"])
+def test_each_refusal_is_one_sentence_with_the_next_step(
+    box: Box,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    situation: str,
+    change: Callable[[Path], bool],
+) -> None:
+    arrange, named = SITUATIONS.get(situation, (lambda at: at.add_relay(NEW), "at work"))
+    arrange(box)
+    held = os.open(box.root / "etc/systemd/system", os.O_RDONLY)
+    try:
+        if situation == "at-work":
+            fcntl.flock(held, fcntl.LOCK_EX)
+        said = _refusal(lambda: change(tmp_path), caplog)
+        first = RemoteBox.refusal(BOX)
+    finally:
+        os.close(held)
+    assert named in said and _one_sentence(said), said
+    assert first == said, "the look before the change says the same"
 
 
 # -- the status -------------------------------------------------------------------------------------
