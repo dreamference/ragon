@@ -4132,3 +4132,6 @@
 /scripts/search_standin.py @dreamference/release
 /tests/test_search_standin.py @dreamference/release
 /runs/7274-wave-a2.sh @dreamference/release
+
+/tests/test_outside_wall.py @dreamference/quality
+/tests/outside_wall_lab.py @dreamference/quality
