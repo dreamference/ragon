@@ -1638,3 +1638,20 @@ def test_marketplace_checks_the_separately_approved_signed_zip(tmp_path, case):
     assert " verify -in plugin-signed.zip" in commands
     assert 'publish plugin-signed.zip --version "$VERSION" --upload' in commands
     assert " sign -in " not in commands
+
+
+def test_marketplace_smokes_the_approved_input_on_each_platform_before_upload():
+    publish = jobs("release-promote.yml")
+    smoke = publish["jetbrains-smoke"]
+    main = jobs("jetbrains-plugin.yml")["smoke"]
+    assert smoke["strategy"] == main["strategy"]
+    assert smoke["runs-on"] == main["runs-on"]
+    assert smoke["needs"] == "jetbrains-input"
+    assert smoke["if"] == "needs.jetbrains-input.outputs.enabled == 'true'"
+    assert publish["jetbrains-marketplace"]["needs"] == ["jetbrains-input", "jetbrains-smoke"]
+    for job in (smoke, publish["jetbrains-marketplace"]):
+        download = next(s for s in job["steps"] if "download-artifact@" in s.get("uses", ""))
+        assert download["with"]["artifact-ids"] == "${{ needs.jetbrains-input.outputs.artifact }}"
+    assert smoke["steps"][-1]["run"] == main["steps"][-1]["run"].replace(
+        '"dist/ragon-jetbrains-$VERSION.zip"', "plugin-signed.zip"
+    )
