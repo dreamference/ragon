@@ -1461,6 +1461,16 @@ mod tests {
         assert!(ok, "git {args:?}");
     }
 
+    /// Point `RAGON_CODE_SCRATCH_DIR` at `dir` until the guard goes. The variable belongs to the whole
+    /// process and the tests run beside each other: without the lock one of them worked in the folder
+    /// of another, which that one removed at its end.
+    fn own_scratch(dir: &Path) -> std::sync::MutexGuard<'static, ()> {
+        static OWNER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let guard = OWNER.lock().unwrap_or_else(|failed| failed.into_inner());
+        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir);
+        guard
+    }
+
     /// A git repository holding `files` (path, content), committed.
     fn make_repo(files: &[(&str, &str)]) -> (tempfile::TempDir, Repo) {
         let dir = tempfile::tempdir().unwrap();
@@ -1580,7 +1590,7 @@ mod tests {
             )
         );
         // The run names the file, and its documents map back to it and to what it imports.
-        std::env::set_var("RAGON_CODE_SCRATCH_DIR", _dir.path().join("scratch"));
+        let _scratch = own_scratch(&_dir.path().join("scratch"));
         let tools = Tools {
             scip_python: Some((
                 _dir.path().join("node/bin/node"),
@@ -1626,7 +1636,7 @@ mod tests {
     #[test]
     fn a_unit_name_is_one_systemd_accepts_whatever_the_file_is_called() {
         let (dir, repo) = make_repo(&[("plot (v2)+résumé@home.py", "x = 1\n")]);
-        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let _scratch = own_scratch(&dir.path().join("scratch"));
         let tools = Tools {
             scip_python: Some((
                 dir.path().join("node/bin/node"),
@@ -1745,7 +1755,7 @@ mod tests {
     #[test]
     fn executing_indexers_get_the_memory_ceiling_and_static_ones_the_small_one() {
         let (dir, repo) = make_repo(&[("a/tsconfig.json", "{}"), ("a/x.ts", "export {};\n")]);
-        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let _scratch = own_scratch(&dir.path().join("scratch"));
         let tools = fake_tools(dir.path());
         let settings = Settings {
             memory_ceiling_mb: 9000,
@@ -1805,7 +1815,7 @@ mod tests {
     #[test]
     fn every_run_writes_only_into_its_scratch_directory() {
         let (dir, repo) = make_repo(&[("a/tsconfig.json", "{}"), ("a/x.ts", "export {};\n")]);
-        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let _scratch = own_scratch(&dir.path().join("scratch"));
         let tools = fake_tools(dir.path());
         let targets = [
             Target::new(Kind::Static, "scip-typescript", "a"),
@@ -1865,7 +1875,7 @@ mod tests {
             ("svc/go.mod", "module example.com/svc\n\ngo 1.99\n"),
             ("svc/main.go", "package main\n"),
         ]);
-        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let _scratch = own_scratch(&dir.path().join("scratch"));
         let run = run_for(
             &repo,
             &fake_tools(dir.path()),
@@ -1901,7 +1911,7 @@ mod tests {
             ("a.py", "x = 1\n"),
             ("dreamference.toml", "ragon_code_semantic = true\n"),
         ]);
-        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let _scratch = own_scratch(&dir.path().join("scratch"));
         let tools = Tools {
             codebase_memory: Some(dir.path().join("bin/codebase-memory-mcp")),
             ..fake_tools(dir.path())
@@ -1934,7 +1944,7 @@ mod tests {
     #[test]
     fn codebase_memory_gets_its_own_cache_four_workers_and_three_quarters_of_its_cap() {
         let (dir, repo) = make_repo(&[("a.py", "x = 1\n")]);
-        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let _scratch = own_scratch(&dir.path().join("scratch"));
         let tools = Tools {
             codebase_memory: Some(dir.path().join("bin/codebase-memory-mcp")),
             ..fake_tools(dir.path())
@@ -1960,7 +1970,7 @@ mod tests {
             ("web/package.json", "{}"),
             ("web/index.js", "module.exports = 1;\n"),
         ]);
-        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let _scratch = own_scratch(&dir.path().join("scratch"));
         let run = run_for(
             &repo,
             &fake_tools(dir.path()),
@@ -1999,7 +2009,7 @@ mod tests {
             ("jvm/pom.xml", "<project/>"),
             ("net/App.csproj", "<Project/>"),
         ]);
-        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let _scratch = own_scratch(&dir.path().join("scratch"));
         let tools = fake_tools(dir.path());
         let java = run_for(
             &repo,
@@ -2102,7 +2112,7 @@ mod tests {
             ("net/App.csproj", "<Project><ItemGroup><ProjectReference Include=\"../lib/Lib.csproj\" /></ItemGroup></Project>"),
         ]);
         std::fs::write(repo.root.join("lib/untracked.txt"), "leave in checkout").unwrap();
-        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let _scratch = own_scratch(&dir.path().join("scratch"));
         let tools = fake_tools(dir.path());
         let targets = detect(&repo);
         let mut missing = Vec::new();
@@ -2155,7 +2165,7 @@ mod tests {
         );
         git(&repo.root, &["commit", "-qm", "library"]);
         std::fs::write(repo.root.join("vendor/lib/untracked.txt"), "leave in checkout").unwrap();
-        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let _scratch = own_scratch(&dir.path().join("scratch"));
         let tools = fake_tools(dir.path());
         let targets = detect(&repo);
         let mut missing = Vec::new();
@@ -2246,7 +2256,7 @@ mod tests {
             ("own/Cargo.toml", "[package]\nname = \"own\"\n"),
             ("vendor/geo/Cargo.toml", "[package]\nname = \"geo\"\n"),
         ]);
-        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let _scratch = own_scratch(&dir.path().join("scratch"));
         let tools = Tools {
             rust_analyzer: Some((
                 dir.path().join("rust/bin/rust-analyzer"),
