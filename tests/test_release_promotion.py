@@ -1178,9 +1178,26 @@ def promotion_runner(tmp_path):
     (signing / "release-signing.pub").write_bytes(key.with_suffix(".pub").read_bytes())
     remote = tmp_path / "remote"
     remote.mkdir()
-    (remote / "cli.gz").write_bytes(b"packaged")
-    manifest = f"{hashlib.sha256(b'packaged').hexdigest()}  cli.gz\n".encode()
-    (remote / "SHA256SUMS").write_bytes(manifest)
+    names = {
+        "cli.gz",
+        "ragon-engine-0.9.13-windows-gfx1151.zip",
+        "ragon-engine-macos-arm64-0.9.13.tar.gz",
+        "ragon-sidecars-0.9.13-windows-x86_64.zip",
+        "ragon_0.9.13_amd64.deb",
+        "ragon_0.9.13_arm64.deb",
+    }
+    for arch in ("aarch64", "x86_64"):
+        names.add(f"ragon-rescue-{arch}-unknown-linux-gnu.gz")
+    for target in ("aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"):
+        names.update(f"ragon-{tool}-{target}.gz" for tool in ("rescue", "telemetry-export"))
+    for name in names:
+        (remote / name).write_bytes(b"packaged")
+    manifest = tmp_path / "manifest"
+    subprocess.run(
+        [sys.executable, ROOT / "scripts/promotion_checksums.py", "write", remote, manifest],
+        check=True,
+    )
+    (remote / "SHA256SUMS").write_bytes(manifest.read_bytes())
     tag = "candidate-0.9.13-" + "b" * 12
     program(
         tmp_path,
@@ -1197,12 +1214,22 @@ case "$1 $2" in
       test "$(ls remote | wc -l)" != "${STOP_AT:-0}" || exit 78
     done;;
   'attestation verify') echo "$3" >> verified; test -s "$3";;
-  'release edit') test ! -f public; touch public;;
+  'release edit')
+    case "$4" in
+      --tag) test ! -f public; touch public;;
+      --notes-file) cp "$5" notes-on-release;;
+      *) exit 99;;
+    esac;;
   'api repos/example/product/releases/latest') echo v0.9.12;;
   'api repos/example/product/commits/v0.9.13') echo "$CANDIDATE_SHA";;
   'release download') cp remote/* "$7/" ;;
-  'release view') echo "$METADATA";;
-  'api --paginate') case "$*" in *matching-refs*) ;; *) echo "$LISTING";; esac;;
+  'release view')
+    case "$*" in
+      *--jq*.assets*) echo cli.gz;;
+      *--json*body*) if test -f notes-on-release; then cat notes-on-release; fi;;
+      *) echo "$METADATA";;
+    esac;;
+  'api --paginate') case "$*" in *matching-refs*) ;; *--slurp*) echo "$LISTING";; *) echo v0.9.12;; esac;;
   *) exit 99;;
 esac
 """,
@@ -1223,6 +1250,8 @@ esac
             tmp_path,
             "0.9.13",
             GH_REPO="example/product",
+            GITHUB_REPOSITORY="example/product",
+            VERSION="0.9.13",
             LISTING=json.dumps([[listing]]),
             METADATA=json.dumps(
                 {
@@ -1233,7 +1262,7 @@ esac
                 }
             ),
             RELEASE_SIGNING_KEY=key.read_text(),
-            PROVEN_SUMS=hashlib.sha256(manifest).hexdigest(),
+            PROVEN_SUMS=hashlib.sha256(manifest.read_bytes()).hexdigest(),
             **extra,
         )
 
@@ -1241,6 +1270,24 @@ esac
         return run(next(s["run"] for s in publish if s.get("name") == name), **extra)
 
     return run, step
+
+
+def _assert_promotion_subjects(tmp_path, publish, sums):
+    attestation = next(s for s in publish if s.get("name") == "Attest the final candidate")
+    assert attestation["uses"] == next(
+        s["uses"]
+        for s in jobs("release.yml")["release"]["steps"]
+        if s.get("name") == "Attest build provenance"
+    )
+    subjects = tmp_path / attestation["with"]["subject-checksums"]
+    hashes = {
+        name: digest
+        for digest, name in (line.split() for line in subjects.read_text().splitlines())
+    }
+    for name in sums:
+        assert (
+            hashes[name] == hashlib.sha256((tmp_path / "candidate" / name).read_bytes()).hexdigest()
+        )
 
 
 @linux_only
@@ -1259,30 +1306,26 @@ def test_interrupted_digest_publication(tmp_path, uploaded, promotion_runner):
         result = step("Verify the signed manifest digest")
         assert result.returncode == 0, result.stderr
         sums = {"SHA256SUMS" + suffix for suffix in ("", ".sig", ".digest", ".digest.sig")}
-        attestation = next(s for s in publish if s.get("name") == "Attest the final candidate")
-        assert attestation["uses"] == next(
-            s["uses"]
-            for s in jobs("release.yml")["release"]["steps"]
-            if s.get("name") == "Attest build provenance"
-        )
-        subjects = tmp_path / attestation["with"]["subject-checksums"]
-        hashes = {
-            name: digest
-            for digest, name in (line.split() for line in subjects.read_text().splitlines())
-        }
-        for name in sums:
-            assert (
-                hashes[name]
-                == hashlib.sha256((tmp_path / "candidate" / name).read_bytes()).hexdigest()
-            )
+        _assert_promotion_subjects(tmp_path, publish, sums)
+        assert step("Check the assets against the previous release").returncode == 0
         if attempt or uploaded:
-            result = step("Upload missing checksum files", STOP_AT="3" if not attempt else "0")
+            result = step(
+                "Upload missing checksum files",
+                STOP_AT=str(1 + len(list(remote.iterdir()))) if not attempt else "0",
+            )
             assert result.returncode == (0 if attempt else 78), result.stderr
         if not attempt:
             (tmp_path / "candidate").rename(tmp_path / "interrupted")
     assert sums <= {p.name for p in remote.iterdir()}
     assert step("Confirm the attached signature").returncode == 0
     signed_bytes = {p.name: p.read_bytes() for p in remote.iterdir()}
+    receipt = "AMD_LINUX_RELEASE_RECEIPT PASS version=0.9.13 head=" + "b" * 40 + " install=ok"
+    assert step("Require AMD install proof", AMD_RECEIPT=receipt).returncode == 0
+    assert (
+        step("Reserve the single attestation or verify the prior one", PHASE="draft").returncode
+        == 0
+    )
+    assert (tmp_path / "outputs").read_text().splitlines()[-1] == "create=true"
     assert step("Publish the verified draft").returncode == 0
     assert step("Verify the published downloads").returncode == 0
     assert run("bash scripts/verify_promotion.sh resume completed").returncode == 0
@@ -1302,8 +1345,6 @@ def test_interrupted_digest_publication(tmp_path, uploaded, promotion_runner):
         assert run(f"bash scripts/verify_promotion.sh resume incomplete-{index}").returncode != 0
         asset.write_bytes(signed_bytes[name])
     # A changed signature and a changed digest both fail verification before publication.
-    (tmp_path / "candidate/assets").mkdir()
-    (tmp_path / "candidate/assets/cli.gz").write_bytes(b"packaged")
     signature = tmp_path / "candidate/SHA256SUMS.digest.sig"
     signature.write_bytes(b"invalid")
     assert step("Verify the signed manifest digest").returncode != 0
