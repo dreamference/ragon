@@ -250,7 +250,7 @@ def test_the_test_release_runs_the_row_and_bundle_gates(tmp_path):
         if step.get("uses", "").startswith("actions/download-artifact@")
     )
     assert download["with"]["pattern"] == (
-        "!{release-note-row-*,plugins-mirror-egress,windows-sidecars-part-*,desk-windows-runtime-part}"
+        "!{release-note-row-*,suite-parts-*,plugins-mirror-egress,windows-sidecars-part-*,desk-windows-runtime-part}"
     )
     assert download["with"]["merge-multiple"] is True
     assert "release-note-row" in jobs["python-dist"]["needs"]

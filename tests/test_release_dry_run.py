@@ -460,7 +460,7 @@ def test_dry_run_attestation_is_opt_in_and_carries_the_signed_bundle() -> None:
     assert download["uses"].startswith("actions/download-artifact@")
     assert download["with"] == {
         "path": "build-output",
-        "pattern": "!{release-note-row-*,windows-sidecars-part-*,desk-windows-runtime-part}",
+        "pattern": "!{release-note-row-*,suite-parts-*,windows-sidecars-part-*,desk-windows-runtime-part}",
     }
     assert attest["id"] == "provenance"
     assert attest["uses"] == (

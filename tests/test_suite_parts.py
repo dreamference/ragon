@@ -167,7 +167,7 @@ def checkout(tmp_path):
         destination = fixture / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / relative, destination)
-    for workflow in (ROOT / WORKFLOW.parent).glob("*.yml"):
+    for workflow in (ROOT / WORKFLOW.parent).glob("*.y*ml"):
         if workflow.name != WORKFLOW.name:
             shutil.copyfile(workflow, fixture / WORKFLOW.parent / workflow.name)
     return fixture
