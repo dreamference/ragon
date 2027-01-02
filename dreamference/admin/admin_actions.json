@@ -3543,8 +3543,7 @@
       "numSchedulerSteps": "int:1..64",
       "enablePrefixCaching": "bool",
       "enableChunkedPrefill": "bool",
-      "maxAgentRuns": "int:0..64",
-      "pictureInput": "bool"
+      "maxAgentRuns": "int:0..64"
     },
     "web": {},
     "nightShift": {
