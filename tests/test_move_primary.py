@@ -1275,7 +1275,8 @@ def test_move_checks_an_open_primary_retirement(group, monkeypatch, tmp_path, no
     from dreamference.node.node_serve import NodeServe
 
     # Reproduce Windows service selection without consulting the real service manager.
-    monkeypatch.setenv("SYSTEMROOT", str(tmp_path))
+    if os.name != "nt":
+        monkeypatch.setenv("SYSTEMROOT", str(tmp_path))
     monkeypatch.setattr(WindowsServiceManager, "exists", lambda _service: False)
     # The simulated Advisor stage below uses the process backend.
     monkeypatch.setattr(WindowsServiceManager, "here", lambda: False)
