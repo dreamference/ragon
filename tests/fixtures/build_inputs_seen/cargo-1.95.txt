@@ -1,0 +1,24 @@
+=== TARGET/aarch64-unknown-linux-gnu/release/build/probe-one-43fa2cbbe7e2caf5/output
+cargo:rerun-if-changed=sample input
+cargo::rerun-if-env-changed=PROBE_MODE
+cargo::rustc-env=PROBE_MODE=example
+=== TARGET/aarch64-unknown-linux-gnu/release/deps/probe_one-b196c5da66a26a4f.d
+TARGET/aarch64-unknown-linux-gnu/release/deps/probe_one-b196c5da66a26a4f.d: src/lib.rs src/../sample\ input
+
+TARGET/aarch64-unknown-linux-gnu/release/deps/libprobe_one-b196c5da66a26a4f.rlib: src/lib.rs src/../sample\ input
+
+TARGET/aarch64-unknown-linux-gnu/release/deps/libprobe_one-b196c5da66a26a4f.rmeta: src/lib.rs src/../sample\ input
+
+src/lib.rs:
+src/../sample\ input:
+
+# env-dep:PROBE_EXTRA
+# env-dep:PROBE_MODE=example
+=== TARGET/aarch64-unknown-linux-gnu/release/libprobe_one.d
+TARGET/aarch64-unknown-linux-gnu/release/libprobe_one.rlib: CHECKOUT/build.rs CHECKOUT/sample\ input CHECKOUT/src/lib.rs
+=== TARGET/release/build/probe-one-f910d275a59d02fb/build_script_build-f910d275a59d02fb.d
+TARGET/release/build/probe-one-f910d275a59d02fb/build_script_build-f910d275a59d02fb.d: build.rs
+
+TARGET/release/build/probe-one-f910d275a59d02fb/build_script_build-f910d275a59d02fb: build.rs
+
+build.rs:

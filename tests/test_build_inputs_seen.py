@@ -486,3 +486,38 @@ def test_a_changed_unpacked_source_is_red_against_the_cached_archive(build: Buil
     assert run(build.arguments(), build.top) == (0, "", "")
     put(source, "changed")
     assert run(build.arguments(), build.top) == (1, f"undeclared file: {source}\n", "")
+
+
+def materialize_products(target: Path, dep: Path, contents: str) -> None:
+    """Stand in the artifacts referenced by the captured Cargo rules."""
+    for line in contents.splitlines():
+        if line.startswith("TARGET/"):
+            product = target / line.removeprefix("TARGET/").split(": ", 1)[0]
+            if product != dep:
+                put(product)
+
+
+def test_relative_c_dependencies_under_script_out_have_no_known_base(build: Build) -> None:
+    # Replay the captured crate in the fixture workspace before adding a C dep-info file.
+    put(build.list, LIST.replace("PROBE_UNSET", "PROBE_EXTRA"))
+    samples = (SCRIPT.parent.parent / "tests/fixtures/build_inputs_seen/cargo-1.95.txt").read_text()
+    shutil.rmtree(build.target)
+    put(build.lock, 'version = 4\n[[package]]\nname = "probe-one"\nversion = "0.1.0"\n')
+    put(build.lock.parent / "Cargo.toml", '[package]\nname = "probe-one"\nversion = "0.1.0"\n')
+    for source in ("build.rs", "src/lib.rs", "sample input"):
+        put(build.lock.parent / source)
+    for record in samples.split("=== TARGET/")[1:]:
+        relative, _, contents = record.partition("\n")
+        path = build.target / relative
+        put(
+            path,
+            contents.replace("TARGET/", blanks(build.target) + "/").replace(
+                "CHECKOUT/", blanks(build.lock.parent) + "/"
+            ),
+        )
+        if path.suffix == ".d":
+            materialize_products(build.target, path, contents)
+    assert run(build.arguments(), build.top) == (0, "", "")
+    out = next(build.target.rglob("output")).parent / "out"
+    put(out / "native.d", "native.o: relative.h\n")
+    refused(run(build.arguments(), build.top), "native.d")
