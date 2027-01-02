@@ -1303,3 +1303,20 @@ def test_one_function_alone_says_denied():
         )
     ]
     assert not said
+
+
+@pytest.mark.parametrize("namespace", SSH_ROWS["resign-release-sources"])
+def test_another_key_for_one_use_alone_is_denied(lab, namespace):
+    """Each signature is valid; the order of the good and the foreign one changes nothing."""
+    install(
+        lab,
+        f"""import os, sys
+args = sys.argv[1:]
+if args[args.index("-n") + 1] == {namespace!r}:
+    args[args.index("-f") + 1] = {str(lab[1] / "beta")!r}
+os.execv(os.environ["TEST_SSH"], ["ssh-keygen", *args])
+""",
+    )
+    row = "resign-release-sources"
+    answer = result(inputs(lab, row), 1)[row]
+    assert (answer["outcome"], answer["cause"]) == ("red", "denied")
