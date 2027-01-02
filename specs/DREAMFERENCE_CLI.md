@@ -599,15 +599,16 @@ created, renewed or held because the clock needs checking. A certificate that is
 stays in place. In air-gapped mode it says so and checks the private certificate locally.
 The command exits 0 when all checks succeed, 1 when any fails, or 2 for invalid usage.
 
-The Linux node installer runs `ragon-admin certificates schedule` as the node user on
-a new install and on an update. This installs the systemd user timer
+The Linux node installer runs `ragon-admin certificates schedule` on a new install
+and on an update. This installs the systemd user timer
 `ragon-certificates.timer`, which runs the same renewal command daily and at boot.
 A failed check is recorded in the user journal for `ragon-certificates.service`.
 At boot the model gate waits up to 30 seconds for the check, or up to 5 seconds
 if the staged certificate is valid now. After the wait it logs how to run renewal
 and opens with the staged certificate. It picks up a later renewal at the next
 TLS handshake. If the staged certificate has expired, clients refuse it and both
-the gate log and `ragon-admin server status` report the expiry.
+the gate log and `ragon-admin server status` report the expiry and name
+`ragon-admin certificates renew`.
 `ragon uninstall --node` removes both units.
 
 ---
