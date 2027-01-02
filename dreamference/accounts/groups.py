@@ -188,26 +188,26 @@ class AccountsGroups:
             self._save(data)
         return dict(saved)
 
-    def add_member(self, name: str, username: str) -> bool:
-        """Adds a user who is in no group to an existing group.
+    def add_member(self, name: str, user_id: str) -> bool:
+        """Adds an account that is in no group to an existing group.
 
         Args:
             name: The group name.
-            username: The user name.
+            user_id: The account's ID.
 
         Returns:
-            bool: False, with nothing changed, when the group is gone or full or the user is in
-            another one.
+            bool: False, with nothing changed, when the group is gone or full or the account is
+            in another one.
         """
-        self._check_name(username)
+        self._check_id(user_id)
         with exclusive(self._path):
             data = self._load()
             group = data["groups"].get(name)
             if group is None or len(group["members"]) >= MAX_MEMBERS:
                 return False
-            if any(username in o["members"] for n, o in data["groups"].items() if n != name):
+            if any(user_id in o["members"] for n, o in data["groups"].items() if n != name):
                 return False
-            group["members"] = sorted({*group["members"], username})
+            group["members"] = sorted({*group["members"], user_id})
             self._save(data)
         return True
 
