@@ -1184,6 +1184,32 @@ def test_a_failed_check_names_the_first_reply(tmp_path, monkeypatch, ok):
         assert kept.stat().st_mode & 0o777 == 0o600
 
 
+def test_a_notice_is_never_a_topics_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr("mlive.paths.telegram_dir", lambda: tmp_path / "state")
+    run = report.Run()
+    suite = telegram_suite.TelegramSuite(SimpleNamespace(listeners=[]), 1, 2, tmp_path, tmp_path, run)
+    at = time.monotonic() + 1
+    suite.driver = SimpleNamespace(send_text=lambda text, topic: at)
+    suite.tracker.wait_answer = lambda topic, after: suite.tracker.bot_messages(topic, after)
+    for ident, topic, body in (
+        (1, 11, "(Ragon finished without writing an answer.)"),
+        (2, 22, "The answer failed: provider error"),
+    ):
+        suite.tracker.messages[ident] = telegram_suite.Seen(
+            ident,
+            topic,
+            True,
+            at + ident,
+            {"@type": "messageText", "text": {"text": body}},
+            None,
+        )
+    suite.check_two_topics(11, 22)
+    (result,) = run.results
+    assert result.status == "fail"
+    assert "topic 1 first reply: " in result.detail
+    assert "topic 2 first reply: " in result.detail
+
+
 @pytest.mark.parametrize("first_fails", [False, True])
 def test_failure_diagnostic_is_correlated_and_body_free(tmp_path, monkeypatch, capsys, first_fails):
     live_run = _load_suite_run()
