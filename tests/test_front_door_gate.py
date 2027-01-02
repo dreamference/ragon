@@ -1407,7 +1407,8 @@ def start_all(front, *others):
 def accounts_ready(port):
     try:
         url = f"http://127.0.0.1:{port}/internal/airgap-level"
-        with urllib.request.urlopen(url, timeout=2) as reply:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=2) as reply:
             return reply.status == 200
     except OSError:
         return False
@@ -1429,15 +1430,22 @@ def chatting(machines, tmp_path):
     front.reference = store.key_references(user["user_id"])["work"]
     front.store = store
     accounts = AccountsService.server(AccountsService.build(store), port=0)
-    threading.Thread(target=accounts.serve_forever, daemon=True).start()
-    front.accounts = accounts.server_address[1]
-    front.until(lambda: accounts_ready(front.accounts))
-    front.others = machines[1:]
-    settings = json.loads((front.folder / "node.json").read_text())
-    (front.folder / "node.json").write_text(json.dumps({**settings, "claude_api": True}))
-    yield machines
-    accounts.shutdown()
-    accounts.server_close()
+    thread = threading.Thread(target=accounts.serve_forever, daemon=True)
+    serving = False
+    try:
+        thread.start()
+        serving = True
+        front.accounts = accounts.server_address[1]
+        front.until(lambda: accounts_ready(front.accounts))
+        front.others = machines[1:]
+        settings = json.loads((front.folder / "node.json").read_text())
+        (front.folder / "node.json").write_text(json.dumps({**settings, "claude_api": True}))
+        yield machines
+    finally:
+        if serving:
+            accounts.shutdown()
+            thread.join()
+        accounts.server_close()
 
 
 @pytest.fixture
@@ -1674,6 +1682,59 @@ def test_a_messages_request_beside_a_busy_primary_is_answered_by_a_node(messages
     assert len(asked) == 2
     streamed = next(each for each in asked if each["stream"])
     assert streamed["tool_stream"] is True
+
+
+def test_accounts_ready_bypasses_http_proxy(monkeypatch):
+    """#5121: loopback readiness checks must ignore http_proxy when no exclusion is set."""
+    accounts_paths: list[str] = []
+    proxy_paths: list[str] = []
+
+    class Accounts(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            accounts_paths.append(self.path)
+            self.send_response(200 if self.path == "/internal/airgap-level" else 404)
+            self.end_headers()
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            proxy_paths.append(self.path)
+            self.send_response(502)
+            self.end_headers()
+
+    with (
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), Accounts) as accounts,
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as proxy,
+    ):
+        servers = (accounts, proxy)
+        threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in servers]
+        for thread in threads:
+            thread.start()
+        try:
+            proxy_vars = (
+                "http_proxy",
+                "HTTP_PROXY",
+                "all_proxy",
+                "ALL_PROXY",
+                "no_proxy",
+                "NO_PROXY",
+            )
+            for name in proxy_vars:
+                monkeypatch.delenv(name, raising=False)
+            monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy.server_port}")
+            assert accounts_ready(accounts.server_port) is True
+            assert accounts_paths == ["/internal/airgap-level"]
+            assert proxy_paths == []
+        finally:
+            for server in servers:
+                server.shutdown()
+            for thread in threads:
+                thread.join()
 
 
 def test_messages_waits_for_a_loaded_accounts_service(chatting, monkeypatch):
