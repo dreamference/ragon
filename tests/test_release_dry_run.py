@@ -29,6 +29,7 @@ ROOT: Final = Path(__file__).resolve().parent.parent
 WORKFLOWS: Final = ROOT / ".github" / "workflows"
 BUILD_JOBS: Final = {
     "test",
+    "release-note-sources",
     "release-note-row",
     "messengers-e2e",
     "python-dist",

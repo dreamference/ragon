@@ -380,9 +380,9 @@ def test_generated_notes_waive_only_the_localized_asset(tmp_path):
 def test_committed_rows_use_hosted_runners_and_pass_the_row_gate(tmp_path):
     jobs = _release_build_jobs()
     row_job = jobs["release-note-row"]
-    assert row_job["needs"] == "test"
+    assert row_job["needs"] == "release-note-sources"
     assert (
-        "!contains(fromJSON(needs.test.outputs.committed_locales), matrix.locale)"
+        "!contains(fromJSON(needs.release-note-sources.outputs.committed_locales), matrix.locale)"
         in row_job["runs-on"]
     )
     assert "vars.RAGON_RELEASE_NOTES_RUNNER || 'ubuntu-latest'" in row_job["runs-on"]
@@ -391,7 +391,10 @@ def test_committed_rows_use_hosted_runners_and_pass_the_row_gate(tmp_path):
     (folder / "ja.md").unlink()
     output = tmp_path / "outputs"
     result = _run_release_step(
-        jobs["test"], "Find committed release notes", tmp_path, GITHUB_OUTPUT=str(output)
+        jobs["release-note-sources"],
+        "Find committed release notes",
+        tmp_path,
+        GITHUB_OUTPUT=str(output),
     )
     assert result.returncode == 0, result.stderr
     locales = json.loads(output.read_text(encoding="utf-8").split("=", 1)[1])
