@@ -307,7 +307,11 @@ def store(tmp_path):
 
 @pytest.mark.parametrize("workflow", ["release.yml", "release-candidate.yml"])
 def test_good_entry_from_approved_history_is_used(store, workflow):
-    store.producer.update(workflow=workflow, branch="release/1.2.3")
+    store.producer["workflow"] = workflow
+    if workflow == "release.yml":
+        store.producer["commit"] = store.head
+    else:
+        store.producer["branch"] = "release/1.2.3"
     store.set_clock(store.list["compiled_at"] + LIFE - 1)
     store.hit()
 
@@ -440,6 +444,7 @@ def test_default_own_or_unknown_image_cannot_use_or_store(store, runner):
     result = store.call("lookup", runner=runner)
     assert (result["decision"], result["question"]) == ("build", 6)
     assert not store.output.exists()
+    store.page([])
     store.skip(runner=runner)
 
 
