@@ -76,7 +76,7 @@ index 7fc45ba..ad19407 100644
  ///
  /// Prompt normalization can run repeatedly without persisting its synthetic
 diff --git a/codex-rs/rollout/src/policy.rs b/codex-rs/rollout/src/policy.rs
-index c82b5ce..3a2e255 100644
+index c82b5ce..b6198a2 100644
 --- a/codex-rs/rollout/src/policy.rs
 +++ b/codex-rs/rollout/src/policy.rs
 @@ -110,6 +110,11 @@ pub fn should_persist_event_msg(ev: &EventMsg, history_mode: ThreadHistoryMode)
@@ -91,6 +91,22 @@ index c82b5ce..3a2e255 100644
          EventMsg::TokenCount(_)
          | EventMsg::ThreadGoalUpdated(_)
          | EventMsg::ThreadRolledBack(_)
+@@ -126,6 +131,7 @@ pub fn should_persist_event_msg(ev: &EventMsg, history_mode: ThreadHistoryMode)
+         | EventMsg::AgentReasoningRawContent(_)
+         | EventMsg::EnteredReviewMode(_)
+         | EventMsg::ExitedReviewMode(_)
++        | EventMsg::PatchApplyBegin(_)
+         | EventMsg::PatchApplyEnd(_)
+         | EventMsg::ContextCompacted(_)
+         | EventMsg::McpToolCallEnd(_)
+@@ -179,7 +185,6 @@ pub fn should_persist_event_msg(ev: &EventMsg, history_mode: ThreadHistoryMode)
+         | EventMsg::ElicitationRequest(_)
+         | EventMsg::ApplyPatchApprovalRequest(_)
+         | EventMsg::StreamError(_)
+-        | EventMsg::PatchApplyBegin(_)
+         | EventMsg::PatchApplyUpdated(_)
+         | EventMsg::TurnDiff(_)
+         | EventMsg::RealtimeConversationListVoicesResponse(_)
 @@ -189,7 +194,6 @@ pub fn should_persist_event_msg(ev: &EventMsg, history_mode: ThreadHistoryMode)
          | EventMsg::PlanUpdate(_)
          | EventMsg::ShutdownComplete
