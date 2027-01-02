@@ -412,8 +412,9 @@ def test_the_release_requires_the_real_engine_web_proof_of_its_own_candidate(
     found = [s for s in steps if "--only web-candidate" in s.get("run", "")]
     assert len(found) == 1, "the release check does not run the web-candidate suite"
     (step,) = found
-    # nothing skips it, softens its exit or points it at another build than the unpacked one
-    assert set(step) == {"name", "run"}
+    # The prepared candidate remains required even if an earlier check failed.
+    assert set(step) == {"name", "if", "run"}
+    assert step["if"] == "${{ !cancelled() && steps.ready.outcome == 'success' }}"
     unpack = next(s for s in steps if s.get("name") == "Unpack the candidate")
     block = _github_env_block(unpack["run"])
     assert 'echo "RAGON_E2E_RAGON=$RUNNER_TEMP/candidate/ragon"' in block
