@@ -68,7 +68,7 @@ fn door(cluster: &Authority, own: &Authority, says: &str, machine: &str) -> crat
             let _ = stream.flush();
         }
     });
-    crate::auth::Door { gate: format!("https://127.0.0.1:{port}"), info: info(), presented: cluster.pem.clone() }
+    crate::auth::Door { gate: format!("https://localhost:{port}"), info: info(), presented: cluster.pem.clone() }
 }
 
 fn attested(door: &crate::auth::Door) -> anyhow::Result<String> {
@@ -153,6 +153,10 @@ struct AddressGate {
 
 impl AddressGate {
     fn start(bind: &str, authority: &Authority, certificate_node: &str) -> Self {
+        Self::showing(bind, authority, certificate_node, &authority.pem)
+    }
+
+    fn showing(bind: &str, authority: &Authority, certificate_node: &str, presented: &str) -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
         let key = KeyPair::generate().unwrap();
         let node_name =
@@ -177,7 +181,7 @@ impl AddressGate {
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
-        let (log, stop, pem) = (requests.clone(), shutdown.clone(), authority.pem.clone());
+        let (log, stop, pem) = (requests.clone(), shutdown.clone(), presented.to_owned());
         let worker = std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 if stop.load(Ordering::Acquire) {
@@ -262,6 +266,137 @@ impl Drop for AddressGate {
         let _ = std::net::TcpStream::connect(self.address);
         self.worker.take().unwrap().join().unwrap();
     }
+}
+
+fn reissued_machine(old_end: i32) -> (String, Authority) {
+    let mut params = CertificateParams::default();
+    params.distinguished_name.push(DnType::CommonName, "machine fixture");
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    params.not_after = rcgen::date_time_ymd(old_end, 1, 1);
+    let key = KeyPair::generate().unwrap();
+    let old = params.self_signed(&key).unwrap().pem();
+    params.not_after = rcgen::date_time_ymd(2055, 1, 1);
+    let pem = params.clone().self_signed(&key).unwrap().pem();
+    (old, Authority { pem, issuer: Issuer::new(params, key) })
+}
+
+#[tokio::test]
+async fn first_vpn_contact_keeps_the_saved_sign_in() {
+    crate::destination::without_vpn();
+    for has_cluster in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let (old, renewed) = reissued_machine(2000);
+        let cluster = Authority::new("cluster fixture");
+        let primary = pin::path(home.path(), "one");
+        std::fs::create_dir_all(primary.parent().unwrap()).unwrap();
+        std::fs::write(&primary, if has_cluster { &cluster.pem } else { &old }).unwrap();
+        let file = if has_cluster {
+            pin::keep_machine(home.path(), "localhost", "one", &cluster.pem, &old).unwrap().0
+        } else {
+            primary.clone()
+        };
+        let old_digest = pin::fingerprint(&old);
+        let mut previous = record(&cluster, None);
+        if has_cluster {
+            previous.machine_sha256 = Some(old_digest);
+        } else {
+            previous.authority_sha256 = old_digest;
+        }
+        let entry = json!({"OPENAI_API_KEY": "sk-fixture"});
+        let saved = store::replace(home.path(), None, previous, &entry, false).unwrap();
+        let gate = AddressGate::start("127.0.0.1:0", &renewed, "one");
+        let url = format!("https://localhost:{}", gate.address.port());
+        let mut overlay = crate::proxy::OverlayBinding {
+            node_id: "one".into(), name: "localhost".into(), addresses: vec![gate.address],
+            ca_pem: old.into_bytes(), ca_path: file.clone(),
+        };
+        for _ in 0..2 {
+            let previous = store::primary(home.path()).unwrap().unwrap();
+            let peer = Candidate::discover_with_overlay(home.path(), &url, Some(overlay.clone())).await.unwrap().prove(previous).unwrap();
+            let binding = peer.binding();
+            let digest = pin::fingerprint(&renewed.pem);
+            assert_eq!(binding.authority_sha256, if has_cluster { saved.authority_sha256.clone() } else { digest.clone() });
+            assert_eq!(binding.machine_sha256.as_deref(), Some(digest.as_str()));
+            assert_eq!(binding.generation, saved.generation);
+            let entry = store::read_bound(home.path(), &binding).unwrap().unwrap();
+            assert!(peer.request(Method::GET, "/ragon/v1/users/me").unwrap()
+                .bearer_auth(entry["OPENAI_API_KEY"].as_str().unwrap()).send().await.unwrap().status().is_success());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), renewed.pem);
+            overlay.ca_pem = std::fs::read(&file).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn vpn_refuses_a_different_authority_with_a_way_to_confirm_it() {
+    crate::destination::without_vpn();
+    let home = tempfile::tempdir().unwrap();
+    let held = Authority::new("machine fixture");
+    let other = Authority::new("machine fixture");
+    let file = pin::path(home.path(), "one");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, &held.pem).unwrap();
+    let gate = AddressGate::showing("127.0.0.1:0", &held, "one", &other.pem);
+    let url = format!("https://localhost:{}", gate.address.port());
+    let overlay = crate::proxy::OverlayBinding {
+        node_id: "one".into(), name: "localhost".into(), addresses: vec![gate.address],
+        ca_pem: held.pem.as_bytes().to_vec(), ca_path: file.clone(),
+    };
+    let error = Candidate::discover_with_overlay(home.path(), &url, Some(overlay)).await.err().unwrap();
+    assert!(error.to_string().contains("ragon login --replace"), "{error:#}");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), held.pem);
+    assert!(gate.requests.lock().unwrap().iter().all(|(_, _, credential)| !credential));
+}
+
+#[tokio::test]
+async fn an_ended_machine_pin_only_vouches_for_its_successor_at_the_door() {
+    let home = tempfile::tempdir().unwrap();
+    let (old, renewed) = reissued_machine(2000);
+    let other = Authority::new("machine fixture");
+    let cluster = Authority::new("cluster fixture");
+    let file = pin::path(home.path(), "one");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, &old).unwrap();
+
+    let ended = door(&cluster, &renewed, &cluster.pem, &old);
+    assert!(ended.pinned(home.path()).await.unwrap().is_none());
+    assert!(ended.attested_machine("one").await.is_err());
+    let replaced = door(&cluster, &other, &cluster.pem, &other.pem);
+    assert!(replaced.pinned(home.path()).await.unwrap().is_none());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+
+    let genuine = door(&cluster, &renewed, &cluster.pem, &renewed.pem);
+    let held = genuine.pinned(home.path()).await.unwrap().flatten().expect("same machine was asked to confirm");
+    let kept = genuine.keep(home.path(), &held).unwrap();
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), cluster.pem);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), renewed.pem);
+    assert_eq!(genuine.attested_machine("one").await.unwrap(), renewed.pem);
+}
+
+#[tokio::test]
+async fn meet_rechecks_the_exact_renewal_before_updating_the_pin() {
+    crate::destination::without_vpn();
+    let home = tempfile::tempdir().unwrap();
+    let (old, renewed) = reissued_machine(2040);
+    pin::check_or_pin(home.path(), "one", &old).unwrap();
+    let gate = AddressGate::showing("127.0.0.1:0", &renewed, "one", &old);
+    let url = format!("https://localhost:{}", gate.address.port());
+    let error = crate::auth::meet(home.path(), &url, &info(), &renewed.pem, false).await.unwrap_err();
+    assert!(error.to_string().contains("changed its identity during the connection"), "{error:#}");
+    assert_eq!(pin::held(home.path(), "one").unwrap().unwrap(), old);
+}
+
+#[tokio::test]
+async fn door_pinned_rechecks_the_exact_renewal_before_accepting_it() {
+    crate::destination::without_vpn();
+    let home = tempfile::tempdir().unwrap();
+    let (old, renewed) = reissued_machine(2040);
+    pin::check_or_pin(home.path(), "one", &old).unwrap();
+    let gate = AddressGate::showing("127.0.0.1:0", &renewed, "one", &old);
+    let door = crate::auth::Door { gate: format!("https://localhost:{}", gate.address.port()), info: info(), presented: renewed.pem };
+    let error = door.pinned(home.path()).await.unwrap_err();
+    assert!(error.to_string().contains("changed its identity during the connection"), "{error:#}");
+    assert_eq!(pin::held(home.path(), "one").unwrap().unwrap(), old);
 }
 
 fn renewed_sign_in(same_key: bool, old_end: i32, interrupted: bool) {

@@ -26,13 +26,18 @@ pub struct Candidate {
 impl Candidate {
     /// Read the public identity, then read it again over TLS under the presented CA alone.
     pub async fn discover(home: &Path, gate: &str) -> anyhow::Result<Self> {
+        let overlay = crate::proxy::overlay_binding();
+        Self::discover_with_overlay(home, gate, overlay).await
+    }
+
+    async fn discover_with_overlay(home: &Path, gate: &str, overlay: Option<crate::proxy::OverlayBinding>) -> anyhow::Result<Self> {
         let initial = reqwest::Url::parse(gate)?;
         anyhow::ensure!(initial.scheme() == "https", "This primary requires HTTPS.");
         anyhow::ensure!(initial.username().is_empty() && initial.password().is_none() && initial.path() == "/" && initial.query().is_none() && initial.fragment().is_none(), "Expected a gate origin.");
         let gate = gate.trim_end_matches('/');
         let route = crate::destination::require_direct(gate, home)?;
         let base = || route.apply(Client::builder()).no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(super::start_timeout(gate));
-        let overlay = crate::proxy::overlay_binding().filter(|bound| bound.covers(gate));
+        let overlay = overlay.filter(|bound| bound.covers(gate));
         if crate::proxy::is_overlay_host(gate) && overlay.is_none() {
             bail!("{}", super::NO_PIN_OVERLAY);
         }

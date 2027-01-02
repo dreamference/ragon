@@ -928,6 +928,20 @@ fn copy_warning(
     copy_notice(&path.display().to_string(), std::str::from_utf8(&copy).ok()?, presented, now, remedy)
 }
 
+#[cfg(any(test, not(target_os = "linux")))]
+fn refresh_user_store(
+    _home: &Path,
+    _presented: &str,
+    _can_ask: bool,
+    _wait: std::time::Duration,
+    work: impl FnOnce() -> anyhow::Result<bool> + Send + 'static,
+) -> bool {
+    if let Err(why) = work() {
+        eprintln!("Could not refresh the authority copy in this account's trust store: {why:#}. Retry on the next connection.");
+    }
+    true
+}
+
 fn refresh_copies(_codex_home: &Path, id: &str, presented: &str) {
     // Unit tests explicitly place stand-ins under their private launcher home.
     #[cfg(test)]
@@ -1292,10 +1306,100 @@ mod name_tests {
         let home = tempfile::tempdir().unwrap();
         let file = path(home.path(), "fixture");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, old).unwrap();
+        std::fs::write(&file, &old).unwrap();
 
         assert_eq!(meet(home.path(), "fixture.local", "fixture", &renewed).unwrap(), Outcome::Known(file.clone()));
         assert_eq!(std::fs::read_to_string(file).unwrap(), renewed);
+        let archive = authority_cache(home.path(), &fingerprint(&old));
+        assert_eq!(std::fs::read_to_string(archive).unwrap(), old);
+    }
+
+    #[test]
+    fn a_join_file_refreshes_only_the_same_machine_authority() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "fixture";
+        let mut params = rcgen::CertificateParams::default();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        let key = rcgen::KeyPair::generate().unwrap();
+        let old = params.clone().self_signed(&key).unwrap().pem();
+        params.not_after = rcgen::date_time_ymd(2055, 1, 1);
+        let renewed = params.clone().self_signed(&key).unwrap().pem();
+        let other = params.self_signed(&rcgen::KeyPair::generate().unwrap()).unwrap().pem();
+        let cluster = rcgen::generate_simple_self_signed(vec!["fixture.local".into()]).unwrap().cert.pem();
+        check_or_pin(home.path(), id, &cluster).unwrap();
+        let (file, _) = keep_machine(home.path(), "fixture.local", id, &cluster, &old).unwrap();
+
+        assert!(bundle_pins(home.path(), id, &other, "").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+        check_bundle_pins(home.path(), id, &renewed, "").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+        bundle_pins(home.path(), id, &renewed, "").unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), renewed);
+        assert_eq!(held(home.path(), id).unwrap().unwrap(), cluster);
+    }
+
+    #[test]
+    fn store_refresh_remembers_refusal_and_reads_back_a_later_success() {
+        use std::sync::{Arc, Mutex};
+        let home = tempfile::tempdir().unwrap();
+        let accepted = Arc::new(Mutex::new(Vec::new()));
+        assert!(refresh_user_store(home.path(), OLD, true, TRUST_STORE_WAIT, || Ok(false)));
+        let store = accepted.clone();
+        let (asked, result) = std::sync::mpsc::channel();
+        assert!(refresh_user_store(home.path(), OLD, true, TRUST_STORE_WAIT, move || {
+            asked.send(()).unwrap();
+            Ok(false)
+        }));
+        assert!(result.try_recv().is_err(), "asked again for a refused authority");
+        assert!(refresh_user_store(home.path(), NEW, true, TRUST_STORE_WAIT, move || {
+            store.lock().unwrap().push(NEW);
+            Ok(store.lock().unwrap().contains(&NEW))
+        }));
+        assert_eq!(*accepted.lock().unwrap(), [NEW]);
+    }
+
+    #[test]
+    fn store_refresh_does_not_ask_without_an_interactive_session() {
+        let home = tempfile::tempdir().unwrap();
+        let (asked, result) = std::sync::mpsc::channel();
+        assert!(refresh_user_store(home.path(), NEW, false, TRUST_STORE_WAIT, move || {
+            asked.send(()).unwrap();
+            Ok(true)
+        }));
+        assert!(result.try_recv().is_err());
+    }
+
+    #[test]
+    fn slow_store_refresh_releases_the_start_and_shares_an_in_flight_prompt() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let home = tempfile::tempdir().unwrap();
+        let at = home.path().to_path_buf();
+        let (started, inside) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (returned, result) = mpsc::channel();
+        let first = std::thread::spawn(move || {
+            let ended = refresh_user_store(&at, NEW, true, Duration::from_millis(20), move || {
+                started.send(std::thread::current().id()).unwrap();
+                gate.recv_timeout(Duration::from_secs(3))?;
+                Ok(true)
+            });
+            returned.send(ended).unwrap();
+        });
+        let store_thread = inside.recv_timeout(Duration::from_secs(3)).unwrap();
+        let outcome = result.recv_timeout(Duration::from_millis(500));
+        let (asked, twice) = mpsc::channel();
+        assert!(refresh_user_store(home.path(), NEW, true, TRUST_STORE_WAIT, move || {
+            asked.send(()).unwrap();
+            Ok(true)
+        }));
+        let _ = release.send(());
+        let start_thread = first.thread().id();
+        first.join().unwrap();
+        assert_ne!(store_thread, start_thread);
+        assert!(!outcome.unwrap());
+        assert!(twice.try_recv().is_err());
     }
 
     #[test]
