@@ -1198,6 +1198,9 @@ case "$1 $2" in
       cp "$file" "$dest"
       test "$(ls remote | wc -l)" != "${STOP_AT:-0}" || exit 78
     done;;
+  'release edit') test ! -f public; touch public;;
+  'api repos/dreamference/ragon/releases/latest') echo v0.9.12;;
+  'api repos/dreamference/ragon/commits/v0.9.13') echo "$CANDIDATE_SHA";;
   'release download') cp remote/* "$7/" ;;
   'release view') echo "$METADATA";;
   'api --paginate') case "$*" in *matching-refs*) ;; *) echo "$LISTING";; esac;;
@@ -1208,10 +1211,12 @@ esac
     publish = jobs("release-promote.yml")["publish"]["steps"]
 
     def run(command, **extra):
+        draft = not (tmp_path / "public").exists()
+        current = tag if draft else "v0.9.13"
         listing = {
-            "tag_name": tag,
+            "tag_name": current,
             "target_commitish": "b" * 40,
-            "draft": True,
+            "draft": draft,
             "assets": [{"name": p.name} for p in remote.iterdir()],
         }
         return bash(
@@ -1222,8 +1227,8 @@ esac
             METADATA=json.dumps(
                 {
                     "targetCommitish": "b" * 40,
-                    "tagName": tag,
-                    "isDraft": True,
+                    "tagName": current,
+                    "isDraft": draft,
                     "isPrerelease": False,
                 }
             ),
@@ -1252,6 +1257,26 @@ esac
             (tmp_path / "candidate").rename(tmp_path / "interrupted")
     assert sums <= {p.name for p in remote.iterdir()}
     assert step("Confirm the attached signature").returncode == 0
+    signed_bytes = {p.name: p.read_bytes() for p in remote.iterdir()}
+    assert step("Publish the verified draft").returncode == 0
+    assert step("Verify the published downloads").returncode == 0
+    assert run("bash scripts/verify_promotion.sh resume completed").returncode == 0
+    assert (tmp_path / "outputs").read_text().splitlines()[-1] == "phase=published"
+    assert signed_bytes == {p.name: p.read_bytes() for p in remote.iterdir()}
+    attach = next(s for s in publish if s.get("name") == "Attach the detached signature")
+    assert attach["if"] == "steps.receipt.outputs.phase == 'draft'"
+    for index, name in enumerate(sorted(sums)):
+        asset = remote / name
+        asset.unlink()
+        assert run(f"bash scripts/verify_promotion.sh resume incomplete-{index}").returncode != 0
+        asset.write_bytes(signed_bytes[name])
+    # A changed signature and a changed digest both fail verification before publication.
+    (tmp_path / "candidate/assets").mkdir()
+    (tmp_path / "candidate/assets/cli.gz").write_bytes(b"packaged")
+    signature = tmp_path / "candidate/SHA256SUMS.digest.sig"
+    signature.write_bytes(b"invalid")
+    assert step("Verify the detached signature against the trusted release key").returncode != 0
+    signature.write_bytes(signed_bytes[signature.name])
     digest = tmp_path / "candidate/SHA256SUMS.digest"
     digest.write_bytes(b"changed\n")
     assert step("Verify the detached signature against the trusted release key").returncode != 0
