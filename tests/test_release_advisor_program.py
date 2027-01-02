@@ -51,6 +51,13 @@ def test_the_pin_of_this_checkout_is_whole():
     assert pin["staged_release"].startswith("engine-stage-spark-")
 
 
+@pytest.mark.parametrize("platform", ["macos", "windows"])
+def test_the_pin_names_the_draft_of_the_version_being_prepared(platform):
+    """Every engine package of one release is staged under one version; an older draft does not hold this file."""
+    other = json.loads((stage.PIN.parent / f"release-engine-{platform}.json").read_text())
+    assert stage.load_pin()["staged_release"] == f"engine-stage-spark-{other['version']}"
+
+
 @pytest.mark.parametrize(
     ("change", "said"),
     [
