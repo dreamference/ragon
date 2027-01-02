@@ -895,6 +895,11 @@ pub fn read_sign_in_update(home: &Path) -> io::Result<Option<SignInUpdate>> {
     store_read(home, UPDATE)
 }
 
+/// A snapshot takes over the inherited entries of its home, so others may be able to write it too.
+fn snapshot_unsafe(home: &Path) -> io::Result<bool> {
+    Ok(observe(home, Path::new(UPDATE))? == ObservedFile::Unsafe)
+}
+
 /// The record as every reader takes it, without the file rules of an adoption.
 fn adoption_record(home: &Path) -> io::Result<Option<Primary>> {
     let path = home.join("primary.json");
@@ -1489,7 +1494,10 @@ pub fn snapshot_sign_in_update(
     let _guard = lock(&home)?;
     recover_adoption(&home)?;
     let binding = adoption_record(&home)?;
-    if binding.is_some() || settled(&home, None).is_some() || read_sign_in_update(&home)?.is_some()
+    if binding.is_some()
+        || settled(&home, None).is_some()
+        || snapshot_unsafe(&home)?
+        || read_sign_in_update(&home)?.is_some()
     {
         return Ok(());
     }
@@ -1514,6 +1522,9 @@ pub fn adopt_sign_in_update(
         let binding = adoption_record(&home)?;
         if let Some(outcome) = settled(&home, binding.as_ref()) {
             return Ok(outcome);
+        }
+        if snapshot_unsafe(&home)? {
+            return Ok(Refused);
         }
         let files = AdoptionFiles::read(&home)?;
         let snapshot = match read_sign_in_update(&home)? {
@@ -1563,8 +1574,13 @@ pub fn adopt_sign_in_update(
     let _old_guard = LegacyLock::take(&home)?;
     recover_adoption(&home)?;
     let now = AdoptionFiles::read(&home)?;
-    if adoption_record(&home)? != binding
-        || read_sign_in_update(&home)?.as_ref() != Some(&snapshot)
+    if adoption_record(&home)? != binding {
+        return Ok(Superseded);
+    }
+    if snapshot_unsafe(&home)? {
+        return Ok(Refused);
+    }
+    if read_sign_in_update(&home)?.as_ref() != Some(&snapshot)
         || now.home_safe != files.home_safe
         || now.auth != files.auth
         || now.pin != files.pin
