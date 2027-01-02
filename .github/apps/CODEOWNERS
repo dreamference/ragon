@@ -4267,6 +4267,3 @@
 /runs/7292.ps1 @dreamference/release
 /runs/7318.sh                                      @dreamference/nodes
 /runs/6235.ps1 @dreamference/agent
-/runs/7233.sh @dreamference/code-index
-/runs/7231.sh @dreamference/code-index
-/runs/7225.sh @dreamference/code-index
