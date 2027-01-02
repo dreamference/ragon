@@ -72,7 +72,8 @@ jobs:
       windows_x64_runner: github
       macos_runner: github
       build_ide_extension: true
-      sign: false
+      # Sign before sealing. A trial never selects a signing environment.
+      sign: ${{ !inputs.trial && !(inputs.version == '0.9.12') }}
       check_no_codex_signin: true
       check_airgapped_sandbox_network: true
       check_sandbox_host_sockets: true

@@ -33,6 +33,9 @@ for name in 'test_the_same_verifier_serves_a_version[draft-0.9.13]' \
     'test_an_older_version_never_takes_the_stable_channel[0.9.12-v0.9.13---latest=false]' \
     'test_an_unknown_stable_release_stops_the_publish_step[]' \
     'test_a_newer_release_is_not_the_one_before_a_candidate[0.9.12-v0.9.13]' \
+    'test_platform_signing_before_the_candidate_is_sealed[False-0.9.13]' \
+    'test_marketplace_checks_the_separately_approved_signed_zip[approved]' \
+    'test_marketplace_checks_the_separately_approved_signed_zip[changed]' \
     'test_interrupted_digest_publication[0]' \
     'test_interrupted_digest_publication[1]' \
     'test_separate_promotion_requires_exact_amd_install[head]' \
