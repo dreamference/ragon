@@ -399,6 +399,116 @@ fn an_air_gapped_node_starts_no_task_and_works_it_once_the_gap_is_off() {
     assert!(calls().contains("exec -c"), "{}", calls());
 }
 
+#[cfg(unix)]
+#[test]
+fn the_window_end_sets_the_deadline_of_a_run() {
+    use chrono::Timelike as _;
+    use std::io::{BufRead, BufReader};
+
+    if std::env::var_os("RAGON_NIGHT_NODE_WINDOW_CHILD").is_none() {
+        let utc_sec = chrono::Utc::now().time().second();
+        let shift = (52 + 60 - utc_sec) % 60;
+        let child = Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "night_node::tests::the_window_end_sets_the_deadline_of_a_run",
+                "--include-ignored",
+                "--nocapture",
+            ])
+            .env("RAGON_NIGHT_NODE_WINDOW_CHILD", "1")
+            .env("TZ", format!("WIN-00:00:{shift:02}"))
+            .output()
+            .expect("spawn window subtest");
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert!(child.status.success(), "{said}");
+        return;
+    }
+
+    let (root, places, base) = node("window-closes");
+    let now = Local::now();
+    let start_text = (now - chrono::TimeDelta::minutes(5)).format("%H:%M").to_string();
+    let end_text = (now + chrono::TimeDelta::minutes(1)).format("%H:%M").to_string();
+    std::fs::write(&places.config, format!("[night]\nwindow = \"{start_text}-{end_text}\"\n")).unwrap();
+    let (win_start, win_end, _) = window(&places);
+
+    let gate = root.path().join("window-closed");
+    let mut first_req = request(ID, &base, "First task inside window");
+    first_req["test"] = json!(format!("while [ ! -f '{}' ]; do sleep 0.02; done", gate.display()));
+    let second = "20261214-0901-def";
+    let second_req = request(second, &base, "Second task after window");
+    assert_eq!(ask(&places, "night-submit", &encoded(&first_req)).0, 0);
+    assert_eq!(ask(&places, "night-submit", &encoded(&second_req)).0, 0);
+    import(&places);
+    assert!(due(&places, Local::now().time()), "first task starts inside the window");
+
+    let gate_for_clock = gate.clone();
+    let clock_guard = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while inside(Local::now().time(), win_start, win_end) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::write(gate_for_clock, b"closed");
+    });
+
+    let server = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let host = format!("http://{}", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in server.incoming().flatten() {
+            let mut writer = match stream.try_clone() {
+                Ok(w) => w,
+                Err(_) => continue,
+            };
+            let mut reader = BufReader::new(stream);
+            let mut req_line = String::new();
+            let _ = reader.read_line(&mut req_line);
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            if content_len > 0 {
+                let mut discard = vec![0u8; content_len];
+                let _ = std::io::Read::read_exact(&mut reader, &mut discard);
+            }
+            let body = if req_line.contains("/v1/chat/completions") {
+                r#"{"choices":[{"message":{"content":"RATING_A: 8\nRATING_B: 6\n"}}]}"#
+            } else {
+                r#"{"object":"list","data":[{"id":"m"}]}"#
+            };
+            let _ = write!(
+                writer,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+
+    let fake = fake_ragon(root.path());
+    let said = run_once(&places, &fake, &Handed { host, airgapped: false }, &|| Ok(false));
+    clock_guard.join().unwrap();
+
+    assert!(!inside(Local::now().time(), win_start, win_end), "window should be closed now");
+    let first_status = night::text(&ask(&places, "night-status", ID).1, "status");
+    let second_status = night::text(&ask(&places, "night-status", second).1, "status");
+    assert_eq!(first_status, "interrupted", "running task should stop at the window end: {said:?}");
+    assert_eq!(
+        second_status,
+        "queued",
+        "second task started after window closed: {said:?}"
+    );
+}
+
 #[test]
 #[ignore = "spawned only by the window deadline regression"]
 fn window_deadline_worker() {

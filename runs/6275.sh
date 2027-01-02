@@ -16,4 +16,12 @@ export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-6}
 name=night_node::tests::no_task_starts_after_the_window_closes
 cargo test --profile ci-test -p ragon-launcher --lib "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/6275.log"
 expect_cargo_pass "$RUN_EVIDENCE/6275.log" "$name"
+case $(uname -s) in
+    MINGW* | MSYS*) ;;
+    *)
+        name=night_node::tests::the_window_end_sets_the_deadline_of_a_run
+        cargo test --profile ci-test -p ragon-launcher --lib "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/6275-window.log"
+        expect_cargo_pass "$RUN_EVIDENCE/6275-window.log" "$name"
+        ;;
+esac
 finish_run
