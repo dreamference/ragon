@@ -1983,7 +1983,7 @@ class SweBenchRunner:
         Returns:
             list[SweBenchRelay]: The relays opened.
         """
-        configured = [lane for lane in lanes if lane["node"] is None]
+        configured = [lane for lane in lanes if lane.get("node") is None]
         if remote_host is not None and configured:
             _say(
                 f"   The model server is another machine's ({remote_host}): reached through a relay "
@@ -1994,7 +1994,7 @@ class SweBenchRunner:
         for lane in configured:
             lane["model_url"] = model_url
             lane["fingerprint"] = fingerprint
-        return cls.open_relays(gateway, [lane for lane in lanes if lane["node"] is not None])
+        return cls.open_relays(gateway, [lane for lane in lanes if lane.get("node") is not None])
 
     @classmethod
     def run_groups(
