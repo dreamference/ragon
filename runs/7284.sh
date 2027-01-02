@@ -47,6 +47,7 @@ tests=(
     host::tests::resolver_reports_its_smaller_output_limit
     host::tests::disk_probe_reports_output_limit_before_deadline
     nvme::tests::controllers_reads_large_busctl_output
+    nvme::tests::reads_cached_smart_with_empty_options
     gpu::tests::xids_reads_large_kernel_journal
 )
 cargo test --manifest-path "$manifest" --lib -- --exact "${tests[@]}" \

@@ -132,6 +132,7 @@ pub fn probe(host: &dyn Host) -> Vec<Item> {
                     CONTROLLER,
                     "SmartGetAttributes",
                     "a{sv}",
+                    "0",
                 ],
                 t,
             );
@@ -182,7 +183,7 @@ mod tests {
             LIST,
         )
         .command(
-            &format!("busctl --system --json=short call org.freedesktop.UDisks2 {PATH} org.freedesktop.UDisks2.NVMe.Controller SmartGetAttributes a{{sv}}"),
+            &format!("busctl --system --json=short call org.freedesktop.UDisks2 {PATH} org.freedesktop.UDisks2.NVMe.Controller SmartGetAttributes a{{sv}} 0"),
             attrs_json,
         )
     }
