@@ -422,7 +422,9 @@ def main(argv: list[str] | None = None) -> int:
         work = args.promotion_directory
         (work / "source").symlink_to(args.root.resolve())
         (work / "artifacts").symlink_to("assets")
-        inputs = dict.fromkeys(("build_windows", "build_desktop", "build_ragon", "build_clients"), True)
+        inputs = dict.fromkeys(
+            ("build_windows", "build_desktop", "build_ragon", "build_clients"), True
+        )
         inputs.update(desktop_runner="ubuntu-24.04-arm", prerelease=False, allow_fewer_assets=False)
         done = _run_asset_check(args.root, work, args.version, inputs, False)
         _say(done.stdout + done.stderr)

@@ -33,7 +33,15 @@ def test_release_cannot_build():
     assert "validate" in dispatch["build"]["needs"]
     assert "if" not in dispatch["build"] and "if" not in dispatch["mac-clients"]
     release = jobs("release-promote.yml")
-    assert set(release) == {"verify", "publish"}
+    assert set(release) == {
+        "verify",
+        "publish",
+        "previous-package-release",
+        "package-channels",
+        "open-vsx",
+        "winget",
+        "jetbrains-marketplace",
+    }
     assert release["publish"]["needs"] == "verify"
     assert "!inputs.rehearsal" in release["publish"]["if"]
     assert release["publish"]["environment"] == "release"
@@ -46,6 +54,7 @@ def test_release_cannot_build():
         "promote_engine_tags.sh",
         "promotion_checksums.py",
         "release_workflow_files.py",
+        "release_asset_plan.py",
         "stable_release_channel.sh",
         "messenger_release_gate.py",
     ):
@@ -55,7 +64,7 @@ def test_release_cannot_build():
         ):  # A checkout there may hold CRLF; the pin is of the committed text.
             data = data.replace(b"\r\n", b"\n")
         digest.update(data)
-    assert digest.hexdigest() == "7193b888b97cf469d967c1d7d15fbbbf31b994b58cf59147f8d2260b36ae06d5"
+    assert digest.hexdigest() == "9904c18ae53b689a30f0281a13db9dbd98498727734ae420008e040878cfe0c3"
 
 
 @pytest.mark.skipif(
@@ -154,7 +163,9 @@ def test_resume_requires_one_release_at_the_proven_commit(tmp_path, phase):
             "GITHUB_OUTPUT": str(output),
             "FIXTURE": str(assets),
             "LISTING": json.dumps([[listing] * (2 if phase == "ambiguous" else 1)]),
-            "METADATA": json.dumps({"targetCommitish": head, "tagName": tag, "isDraft": draft, "isPrerelease": False}),
+            "METADATA": json.dumps(
+                {"targetCommitish": head, "tagName": tag, "isDraft": draft, "isPrerelease": False}
+            ),
         },
         check=False,
     )
@@ -743,7 +754,9 @@ def test_the_same_verifier_serves_a_version(tmp_path, version, phase):
     if phase == "published":
         (assets / "SHA256SUMS.sig").write_bytes(b"detached")
         if version != "0.9.12":
-            (assets / "SHA256SUMS.digest").write_text(hashlib.sha256(manifest).hexdigest() + "  SHA256SUMS\n")
+            (assets / "SHA256SUMS.digest").write_text(
+                hashlib.sha256(manifest).hexdigest() + "  SHA256SUMS\n"
+            )
             (assets / "SHA256SUMS.digest.sig").write_bytes(b"detached digest")
     draft = phase == "draft"
     listing = {
@@ -769,7 +782,9 @@ def test_the_same_verifier_serves_a_version(tmp_path, version, phase):
         version,
         PROVEN_SUMS=hashlib.sha256(manifest).hexdigest(),
         LISTING=json.dumps([[listing]]),
-        METADATA=json.dumps({"targetCommitish": "b" * 40, "tagName": tag, "isDraft": draft, "isPrerelease": False}),
+        METADATA=json.dumps(
+            {"targetCommitish": "b" * 40, "tagName": tag, "isDraft": draft, "isPrerelease": False}
+        ),
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "outputs").read_text() == f"phase={phase}\n"
@@ -1169,7 +1184,10 @@ def test_interrupted_digest_publication(tmp_path, uploaded):
     manifest = f"{hashlib.sha256(b'packaged').hexdigest()}  cli.gz\n".encode()
     (remote / "SHA256SUMS").write_bytes(manifest)
     tag = "candidate-0.9.13-" + "b" * 12
-    program(tmp_path, "gh", """
+    program(
+        tmp_path,
+        "gh",
+        """
 set -eu
 case "$1 $2" in
   'release upload')
@@ -1185,17 +1203,38 @@ case "$1 $2" in
   'api --paginate') case "$*" in *matching-refs*) ;; *) echo "$LISTING";; esac;;
   *) exit 99;;
 esac
-""")
+""",
+    )
     publish = jobs("release-promote.yml")["publish"]["steps"]
+
     def run(command, **extra):
-        listing = {"tag_name": tag, "target_commitish": "b" * 40, "draft": True,
-                   "assets": [{"name": p.name} for p in remote.iterdir()]}
-        return bash(["-ec", command], tmp_path, "0.9.13", LISTING=json.dumps([[listing]]),
-                    METADATA=json.dumps({"targetCommitish": "b" * 40, "tagName": tag, "isDraft": True, "isPrerelease": False}),
-                    RELEASE_SIGNING_KEY=key.read_text(), PROVEN_SUMS=hashlib.sha256(manifest).hexdigest(),
-                    **extra)
+        listing = {
+            "tag_name": tag,
+            "target_commitish": "b" * 40,
+            "draft": True,
+            "assets": [{"name": p.name} for p in remote.iterdir()],
+        }
+        return bash(
+            ["-ec", command],
+            tmp_path,
+            "0.9.13",
+            LISTING=json.dumps([[listing]]),
+            METADATA=json.dumps(
+                {
+                    "targetCommitish": "b" * 40,
+                    "tagName": tag,
+                    "isDraft": True,
+                    "isPrerelease": False,
+                }
+            ),
+            RELEASE_SIGNING_KEY=key.read_text(),
+            PROVEN_SUMS=hashlib.sha256(manifest).hexdigest(),
+            **extra,
+        )
+
     def step(name, **extra):
         return run(next(s["run"] for s in publish if s.get("name") == name), **extra)
+
     for attempt in range(2):
         result = run("bash scripts/verify_promotion.sh resume candidate")
         assert result.returncode == 0, result.stderr
@@ -1203,7 +1242,9 @@ esac
         result = step("Verify the detached signature against the trusted release key")
         assert result.returncode == 0, result.stderr
         sums = {"SHA256SUMS" + suffix for suffix in ("", ".sig", ".digest", ".digest.sig")}
-        assert sums <= {line.split()[1] for line in (tmp_path / "subjects").read_text().splitlines()}
+        assert sums <= {
+            line.split()[1] for line in (tmp_path / "subjects").read_text().splitlines()
+        }
         if attempt or uploaded:
             result = step("Attach the detached signature", STOP_AT="3" if not attempt else "0")
             assert result.returncode == (0 if attempt else 78), result.stderr
@@ -1222,31 +1263,48 @@ def test_separate_promotion_requires_exact_amd_install(tmp_path, receipt):
     steps = jobs("release-promote.yml")["publish"]["steps"]
     names = [s.get("name") for s in steps]
     name = "Require AMD install proof"
-    assert name in names[:names.index("Publish the verified draft")]
+    assert name in names[: names.index("Publish the verified draft")]
     step = steps[names.index(name)]
     assert step["run"] == step_text("release.yml", "validate", name)
     assert step["env"]["AMD_RECEIPT"] == "${{ vars.AMD_LINUX_RELEASE_RECEIPT }}"
     version, head = "0.9.13", "b" * 40
     good = f"AMD_LINUX_RELEASE_RECEIPT PASS version={version} head={head} install=ok"
-    values = {"valid": good, "": "", "version": good.replace(version, "0.9.12"),
-              "head": good.replace(head, "0" * 40), "failed": good.replace("PASS", "FAIL"),
-              "unreadable": "unreadable"}
-    result = bash(["-ec", step["run"]], tmp_path, version, AMD_RECEIPT=values[receipt], VERSION=version)
+    values = {
+        "valid": good,
+        "": "",
+        "version": good.replace(version, "0.9.12"),
+        "head": good.replace(head, "0" * 40),
+        "failed": good.replace("PASS", "FAIL"),
+        "unreadable": "unreadable",
+    }
+    result = bash(
+        ["-ec", step["run"]], tmp_path, version, AMD_RECEIPT=values[receipt], VERSION=version
+    )
     assert (result.returncode == 0) == (receipt == "valid")
 
 
 @linux_only
-@pytest.mark.parametrize(("version", "state", "rehearsal", "expected"), [
-    ("0.9.13", "success", False, True), ("0.9.13-beta.1", "success", False, False),
-    ("0.9.13", "skipped", False, False), ("0.9.13", "failure", False, False),
-    ("0.9.13", "cancelled", False, False), ("0.9.13", "success", True, False),
-    ("0.9.12", "success", False, False)])
+@pytest.mark.parametrize(
+    ("version", "state", "rehearsal", "expected"),
+    [
+        ("0.9.13", "success", False, True),
+        ("0.9.13-beta.1", "success", False, False),
+        ("0.9.13", "skipped", False, False),
+        ("0.9.13", "failure", False, False),
+        ("0.9.13", "cancelled", False, False),
+        ("0.9.13", "success", True, False),
+        ("0.9.12", "success", False, False),
+    ],
+)
 def test_separate_promotion_package_checks(tmp_path, version, state, rehearsal, expected):
     main = jobs("release.yml")
     promotion = jobs("release-promote.yml")
     previous = promotion["previous-package-release"]
     assert previous["needs"] == "publish"
-    assert _job_should_run(previous, {"publish": state}, {"version": version, "rehearsal": rehearsal}) == expected
+    assert (
+        _job_should_run(previous, {"publish": state}, {"version": version, "rehearsal": rehearsal})
+        == expected
+    )
     assert previous["steps"] == main["previous-package-release"]["steps"]
     assert promotion["package-channels"] == main["package-channels"]
     program(tmp_path, "gh", "printf '%s\\n' v0.9.9 v0.9.12 v0.9.14")
@@ -1255,11 +1313,13 @@ def test_separate_promotion_package_checks(tmp_path, version, state, rehearsal, 
 
 
 @linux_only
-@pytest.mark.parametrize("name", ["Check the benchmark entry", "Check the assets against the previous release"])
+@pytest.mark.parametrize(
+    "name", ["Check the benchmark entry", "Check the assets against the previous release"]
+)
 def test_separate_promotion_runs_main_prepublication_checks(tmp_path, name):
     steps = jobs("release-promote.yml")["publish"]["steps"]
     names = [s.get("name") for s in steps]
-    assert name in names[:names.index("Publish the verified draft")]
+    assert name in names[: names.index("Publish the verified draft")]
     step = steps[names.index(name)]
     if name == "Check the benchmark entry":
         assert step["run"] == step_text("release.yml", "validate", name)
@@ -1269,9 +1329,18 @@ def test_separate_promotion_runs_main_prepublication_checks(tmp_path, name):
         (tmp_path / "scripts").symlink_to(ROOT / "scripts")
         (tmp_path / ".github").symlink_to(ROOT / ".github")
         (tmp_path / "candidate/assets").mkdir(parents=True)
-        program(tmp_path, "gh", 'case "$1" in api) echo v0.9.12;; release) echo omitted.bin;; *) exit 99;; esac')
-    result = bash(["-ec", step["run"]], tmp_path, "0.9.13", VERSION="0.9.13",
-                  GITHUB_REPOSITORY="example/product")
+        program(
+            tmp_path,
+            "gh",
+            'case "$1" in api) echo v0.9.12;; release) echo omitted.bin;; *) exit 99;; esac',
+        )
+    result = bash(
+        ["-ec", step["run"]],
+        tmp_path,
+        "0.9.13",
+        VERSION="0.9.13",
+        GITHUB_REPOSITORY="example/product",
+    )
     assert result.returncode != 0
     if name == "Check the assets against the previous release":
         assert "omitted.bin" in result.stdout + result.stderr
@@ -1283,7 +1352,9 @@ def test_separate_promotion_runs_stable_publishers(job):
     new = jobs("release-promote.yml")[job]
     assert new["needs"] == "publish"
     for status in ("success", "failure", "skipped", "cancelled"):
-        assert _job_should_run(new, {"publish": status}, {"version": "0.9.13", "rehearsal": False}) == (status == "success")
+        assert _job_should_run(
+            new, {"publish": status}, {"version": "0.9.13", "rehearsal": False}
+        ) == (status == "success")
     assert not _job_should_run(new, {"publish": "success"}, {"version": "0.9.12"})
     assert not _job_should_run(new, {"publish": "success"}, {"version": "0.9.13-beta.1"})
     if job == "open-vsx":
@@ -1292,7 +1363,11 @@ def test_separate_promotion_runs_stable_publishers(job):
         assert new["with"]["version"] == publisher["with"]["version"]
         assert new["secrets"] == publisher["secrets"]
     elif "uses" in main:
-        assert (new["uses"], new["with"], new["secrets"]) == (main["uses"], main["with"], main["secrets"])
+        assert (new["uses"], new["with"], new["secrets"]) == (
+            main["uses"],
+            main["with"],
+            main["secrets"],
+        )
     else:
         assert new["steps"] == main["steps"]
 
@@ -1301,10 +1376,12 @@ def test_separate_promotion_runs_stable_publishers(job):
 def test_separate_promotion_updates_channels_after_publication(name):
     steps = jobs("release-promote.yml")["publish"]["steps"]
     names = [s.get("name") for s in steps]
-    assert name in names[names.index("Verify the published downloads") + 1:]
+    assert name in names[names.index("Verify the published downloads") + 1 :]
     step = steps[names.index(name)]
     assert step["continue-on-error"]
-    assert step["run"].replace("scripts/", "source/scripts/") == step_text("release.yml", "release", name)
+    assert step["run"].replace("scripts/", "source/scripts/") == step_text(
+        "release.yml", "release", name
+    )
 
 
 @linux_only
@@ -1312,11 +1389,25 @@ def test_separate_promotion_updates_channels_after_publication(name):
 def test_separate_promotion_refuses_prerelease_metadata(tmp_path, metadata):
     """A stable-looking tag cannot turn an actual prerelease into a stable publication."""
     tag = "candidate-0.9.13-" + "b" * 12
-    response = {"tagName": tag, "isDraft": True, "targetCommitish": "b" * 40, "isPrerelease": metadata}
-    program(tmp_path, "gh", 'case "$1 $2" in "release view") echo "$METADATA";; '
-            '"release download") touch download-attempted; exit 97;; *) exit 99;; esac')
-    result = bash([ROOT / "scripts/verify_promotion.sh", "draft", "candidate"], tmp_path, "0.9.13",
-                  PROVEN_SUMS="a" * 64, METADATA=json.dumps(response))
+    response = {
+        "tagName": tag,
+        "isDraft": True,
+        "targetCommitish": "b" * 40,
+        "isPrerelease": metadata,
+    }
+    program(
+        tmp_path,
+        "gh",
+        'case "$1 $2" in "release view") echo "$METADATA";; '
+        '"release download") touch download-attempted; exit 97;; *) exit 99;; esac',
+    )
+    result = bash(
+        [ROOT / "scripts/verify_promotion.sh", "draft", "candidate"],
+        tmp_path,
+        "0.9.13",
+        PROVEN_SUMS="a" * 64,
+        METADATA=json.dumps(response),
+    )
     assert result.returncode != 0
     assert not (tmp_path / "download-attempted").exists()
 
@@ -1326,3 +1417,45 @@ def test_standalone_marketplace_permissions_fit_the_legacy_caller():
     for job in jobs("release-promote.yml").values():
         for scope, right in job.get("permissions", {}).items():
             assert right == "none" or caller.get(scope) in {right, "write"}
+
+
+def test_legacy_dispatch_keeps_the_base_jobs_rights_and_steps():
+    """Compare every job reachable for 0.9.12, including rejection and WinGet refresh."""
+    main = jobs("release.yml")
+    # These are all the base jobs that can run when validate is skipped for this version.
+    names = (
+        "reject-promoted-prerelease",
+        "promote",
+        "previous-package-release",
+        "package-channels",
+        "winget",
+    )
+    legacy = {key: main[key] for key in names}
+    assert legacy["promote"]["with"].pop("version") == "${{ inputs.version }}"
+    plan = json.dumps(legacy, sort_keys=True).encode()
+    assert (
+        hashlib.sha256(plan).hexdigest()
+        == "b6e8f7be3c52a14a5e1d4b08e0ab8713ce4dab892914a348e5fd33e3c802e8b3"
+    )
+    for job in (
+        "validate",
+        "mac-clients",
+        "advisor-program",
+        "build",
+        "suites",
+        "release",
+        "open-vsx",
+        "jetbrains-marketplace",
+    ):
+        assert not _job_should_run(
+            main[job],
+            {
+                n: "skipped"
+                for n in (
+                    [main[job]["needs"]]
+                    if isinstance(main[job].get("needs"), str)
+                    else main[job].get("needs", [])
+                )
+            },
+            {"version": "0.9.12", "prerelease": False, "draft": False, "winget_refresh": False},
+        )
