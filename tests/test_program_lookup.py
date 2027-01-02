@@ -65,6 +65,8 @@ KNOWN: dict[tuple[str, str], tuple[int, str]] = {
         r'Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe")',
     ): (1, SYSTEM_ROOT),
     ("ragon-rs/model-transfer/src/windows.rs", "std::env::current_exe()?"): (1, CALLER),
+    ("ragon-rs/names/src/renewal.rs", "&self.lego"): (2, RECORDED),
+    ("ragon-rs/names/src/renewal.rs", "program"): (1, FOUND),
     ("ragon-rs/names/src/tls.rs", "program"): (1, FOUND),
     ("ragon-rs/node-locator/src/lib.rs", 'find_program("netbird")?'): (1, FOUND),
     ("ragon-rs/node-locator/src/lib.rs", "program"): (1, FOUND),
