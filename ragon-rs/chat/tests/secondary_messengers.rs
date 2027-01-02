@@ -46,21 +46,36 @@ fn tree(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
 async fn every_messenger_setup_is_refused_with_the_primarys_name() {
     if let (Ok(home), Ok(words)) = (std::env::var(HOME), std::env::var(WORDS)) {
         let home = PathBuf::from(home);
-        let env = Environment { codex_home: home.join(".ragon"), ragon: home.join("bin/ragon"), home, accounts: None };
+        let env = Environment {
+            codex_home: home.join(".ragon"),
+            ragon: home.join("bin/ragon"),
+            home,
+            accounts: None,
+        };
         let args: Vec<String> = words.lines().map(str::to_string).collect();
-        std::process::exit(run_cli_with_browse(&args, env, &|_| Some("primary-box".to_string())).await);
+        std::process::exit(
+            run_cli_with_browse(&args, env, &|_| Some("primary-box".to_string())).await,
+        );
     }
 
-    let scratch = Scratch(std::env::temp_dir().join(format!("ragon-chat-sec-all-{}", std::process::id())));
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("ragon-chat-sec-all-{}", std::process::id())));
     let role = "{\"primary\": \"7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001\"}\n";
     // Supervised Matrix has its role in the node's own web home, beside its data.
     let node = scratch.0.join("node");
-    write(node.join("web/.config/dreamference/node-advertise.json"), role);
+    write(
+        node.join("web/.config/dreamference/node-advertise.json"),
+        role,
+    );
     let (data, state) = (node.join("matrix"), node.join("state"));
     let (data, state) = (data.to_str().unwrap(), state.to_str().unwrap());
     let mut wrong = Vec::new();
     for groups in ["", "[features]\nmessenger_groups = true\n"] {
-        let home = scratch.0.join(if groups.is_empty() { "groups-off" } else { "groups-on" });
+        let home = scratch.0.join(if groups.is_empty() {
+            "groups-off"
+        } else {
+            "groups-on"
+        });
         write(home.join(".config/dreamference/node-advertise.json"), role);
         write(home.join(".config/dreamference/config.toml"), groups);
         for words in [
@@ -76,7 +91,12 @@ async fn every_messenger_setup_is_refused_with_the_primarys_name() {
         ] {
             let before = tree(&scratch.0);
             let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "every_messenger_setup_is_refused_with_the_primarys_name", "--nocapture", "--include-ignored"])
+                .args([
+                    "--exact",
+                    "every_messenger_setup_is_refused_with_the_primarys_name",
+                    "--nocapture",
+                    "--include-ignored",
+                ])
                 .env(HOME, &home)
                 .env(WORDS, words.join("\n"))
                 .env_remove("DREAMFERENCE_CONFIG_PATH")
@@ -85,11 +105,16 @@ async fn every_messenger_setup_is_refused_with_the_primarys_name() {
                 .unwrap();
             let said = String::from_utf8_lossy(&out.stderr).into_owned();
             let command = words.join(" ");
-            let refusal = format!("Phone bridges run only on the primary node, primary-box; run `ragon chat {command}` there.\n");
+            let refusal = format!(
+                "Phone bridges run only on the primary node, primary-box; run `ragon chat {command}` there.\n"
+            );
             if (out.status.code(), &said) != (Some(2), &refusal) || tree(&scratch.0) != before {
                 wrong.push((groups, command, out.status.code(), said));
             }
         }
     }
-    assert!(wrong.is_empty(), "not refused as on a secondary: {wrong:#?}");
+    assert!(
+        wrong.is_empty(),
+        "not refused as on a secondary: {wrong:#?}"
+    );
 }
