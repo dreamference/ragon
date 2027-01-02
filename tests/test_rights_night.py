@@ -360,10 +360,12 @@ def test_workflow_question_covers_all_publish_callers(monkeypatch):
                 isinstance(permissions, dict) and permissions.get("packages") == "write"
             ):
                 needed.add(name)
-                assert job["environment"] == "release"
-                assert permissions == "write-all" or permissions.get("contents") == "write"
-                assert write["concurrency"] != job.get("concurrency")
-                assert write["concurrency"] != doc.get("concurrency")
+    for name, key in (("release-promote.yml", "publish"), ("release.yml", "release")):
+        doc = workflows[name]
+        job = doc["jobs"][key]
+        assert job["environment"] == "release" and job["permissions"]["contents"] == "write"
+        assert write["concurrency"] != job.get("concurrency")
+        assert write["concurrency"] != doc.get("concurrency")
     while True:
         callers = {
             name
