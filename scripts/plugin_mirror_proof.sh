@@ -1,24 +1,28 @@
 #!/usr/bin/env bash
-# T18 with a real Codex (spec RS6): an UNMODIFIED codex lists the plugin catalogue and installs one plugin from a
-# primary that serves the built mirror, inside a network namespace with loopback only (no route to the vendor).
-#   scripts/plugin_mirror_proof.sh CODEX_BINARY [MIRROR_ARCHIVE]
-# Without MIRROR_ARCHIVE the mirror is built from .github/release-plugins-mirror.json, as release-build.yml does.
-# Needs bwrap (unprivileged), zstd and git; exit 0 = proof passed.
+# T18 with a real Codex (spec RS6, F13): an UNMODIFIED codex lists the plugin catalogue and installs
+# one plugin from a primary that serves the checked mirror archive, inside a network namespace with
+# loopback only (no route to the vendor, no implicit build or fetch).
+#   scripts/plugin_mirror_proof.sh CODEX_BINARY MIRROR_ARCHIVE
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-codex="${1:?usage: plugin_mirror_proof.sh CODEX_BINARY [MIRROR_ARCHIVE]}"
-python="${PYTHON:-python3}"
-out="$(mktemp -d)"
-mkdir "$out/dist" "$out/notes"
-trap 'rm -rf "$out"' EXIT
-archive="${2:-}"
-if [ -z "$archive" ]; then
-  "$python" "$here/scripts/plugin_mirror.py" build --pins "$here/.github/release-plugins-mirror.json" \
-    --out "$out/dist" --notes-out "$out/notes/plugins-mirror-egress.txt" >/dev/null
-  archive="$out/dist/plugins-mirror.tar.zst"
+if [ "$#" -ne 2 ] || [ -z "${1:-}" ] || [ -z "${2:-}" ]; then
+  echo "own copy missing, old or damaged: plugins-copy (usage: plugin_mirror_proof.sh CODEX_BINARY MIRROR_ARCHIVE)" >&2
+  exit 1
 fi
-"$python" "$here/scripts/plugin_mirror.py" verify "$archive"
+codex="$1"
+archive="$2"
+if [ ! -f "$archive" ] || [ -L "$archive" ]; then
+  echo "own copy missing, old or damaged: plugins-copy (archive missing or link)" >&2
+  exit 1
+fi
+python="${PYTHON:-python3}"
+if ! verify_err="$("$python" "$here/scripts/plugin_mirror.py" verify "$archive" 2>&1)"; then
+  printf 'own copy missing, old or damaged: plugins-copy (%s)\n' "${verify_err:-archive verification failed}" >&2
+  exit 1
+fi
+codex_path="$(readlink -f "$codex")"
+archive_path="$(readlink -f "$archive")"
 bwrap --unshare-net --ro-bind / / --tmpfs /tmp --dev /dev --proc /proc \
-  --ro-bind "$(dirname "$(readlink -f "$codex")")" "$(dirname "$(readlink -f "$codex")")" \
-  --ro-bind "$(dirname "$(readlink -f "$archive")")" "$(dirname "$(readlink -f "$archive")")" \
-  "$python" -I "$here/scripts/plugin_mirror_proof.py" --codex "$(readlink -f "$codex")" --archive "$(readlink -f "$archive")"
+  --ro-bind "$(dirname "$codex_path")" "$(dirname "$codex_path")" \
+  --ro-bind "$(dirname "$archive_path")" "$(dirname "$archive_path")" \
+  "$python" -I "$here/scripts/plugin_mirror_proof.py" --codex "$codex_path" --archive "$archive_path"

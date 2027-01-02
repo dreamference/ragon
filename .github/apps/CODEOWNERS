@@ -626,9 +626,11 @@
 /scripts/package_windows_engine.ps1             @dreamference/release
 /scripts/ci/windows_engine_zip_check.py         @dreamference/release
 /tests/test_windows_engine_zip_check.py         @dreamference/release
+/scripts/plugin_copy.py                         @dreamference/release
 /scripts/plugin_mirror.py                       @dreamference/release
 /scripts/plugin_mirror_proof.sh                 @dreamference/release
 /scripts/plugin_mirror_proof.py                 @dreamference/release
+/.github/workflows/plugin-copy.yml              @dreamference/release
 /tests/test_plugin_copy.py                      @dreamference/release
 /tests/test_plugin_mirror.py                    @dreamference/release
 /tests/test_plugin_mirror_proof.py             @dreamference/release
@@ -4036,3 +4038,4 @@
 /tests/test_release_build_order.py @dreamference/release
 /tests/test_release_check_steps.py @dreamference/release
 /runs/7274-wave-a1.sh @dreamference/release
+/runs/7274-f13.sh @dreamference/release
