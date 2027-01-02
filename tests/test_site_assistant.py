@@ -2671,9 +2671,9 @@ def test_the_telugu_mac_clause_does_not_hide_another_figure(
 
     def answer(telugu: str) -> str:
         said = {
-            "en": "Mac (M3 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5). "
+            "en": "Mac (M2 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5). "
             "Vela 61 GB, Corvus 83 GB.",
-            "te": f"Mac (M3 లేదా కొత్తది, 48 GB+; M5: 32 GB+ చేత్తో; M5 పై పూర్తి వేగం). {telugu}",
+            "te": f"Mac (M2 లేదా కొత్తది, 48 GB+; M5: 32 GB+ చేత్తో; M5 పై పూర్తి వేగం). {telugu}",
         }
 
         def changed(code: str) -> dict[str, str]:
