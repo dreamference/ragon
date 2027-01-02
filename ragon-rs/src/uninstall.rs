@@ -2747,7 +2747,7 @@ mod tests {
         assert_eq!(platform::not_an_install(&bin), None);
         let options = Options { yes: true, ..Options::default() };
         assert_eq!(run_at(Some(&home), &options, &bin, None), 0);
-        assert_eq!(tree(&dir), ["bin/codex-code-mode-host", "bin/ragon-search"]);
+        assert_eq!(tree(&dir), ["bin/.install.lock", "bin/codex-code-mode-host", "bin/ragon-search"]);
         assert!(std::fs::symlink_metadata(home.join(".local/bin/ragon")).is_err());
         assert!(home.join(".local/bin/ragon-search").exists(), "what stays keeps its link");
         // One that cannot be read says nothing, so nothing goes.
@@ -2777,7 +2777,7 @@ mod tests {
             let options = Options { yes: true, ..Options::default() };
             assert_eq!(run_at(Some(&home), &options, &bin, None), 0);
             if changed {
-                assert_eq!(tree(dir), ["bin/ragon"]);
+                assert_eq!(tree(dir), ["bin/.install.lock", "bin/ragon"]);
             } else {
                 assert!(!dir.exists(), "the folder goes with the last of its files");
             }
@@ -2870,5 +2870,43 @@ mod tests {
         assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 0);
         assert!(!bin.exists());
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #4533: the lock's file stays while something of the release does: a launcher that was changed since the
+    /// install, or a file that could not be removed. So does a link of that name, whose lock was not taken.
+    #[cfg(unix)]
+    #[test]
+    fn the_install_lock_stays_while_something_of_the_release_does() {
+        use crate::install_record;
+        if this_machine_trusts_a_primary() {
+            return;
+        }
+        let mut gone = Vec::new();
+        for case in ["node, changed launcher", "client, changed launcher", "client, stuck file", "client, link"] {
+            let name = format!("lock-{}", case.replace([' ', ','], "-"));
+            let node = case.starts_with("node");
+            let (home, bin) = if node { node_home(&name, "no such command") } else { client_home(&name) };
+            let lock = bin.join(crate::update::DESTINATION_LOCK_FILE);
+            if case.ends_with("changed launcher") {
+                let sum = |file: &str| install_record::sha256(&bin.parent().unwrap().join(file)).unwrap();
+                let record = format!("{}\nfile\t{}\tbin/ragon\nfile\t{}\tVERSION\n", install_record::HEADER, sum("bin/ragon"), sum("VERSION"));
+                std::fs::write(bin.with_file_name(install_record::NAME), record).unwrap();
+                std::fs::write(bin.join("ragon"), "built here").unwrap();
+            } else if case.ends_with("stuck file") {
+                std::fs::create_dir(bin.join("ragon-search")).unwrap();
+            } else {
+                std::fs::write(home.join("elsewhere"), "").unwrap();
+                std::os::unix::fs::symlink(home.join("elsewhere"), &lock).unwrap();
+            }
+            let options = Options { node, yes: true, ..Options::default() };
+            let code = run_at(Some(&home), &options, &bin, Some(&home.join(".ragon")));
+            assert_eq!(code, i32::from(case.ends_with("stuck file")), "{case}");
+            assert_eq!(bin.join("ragon").exists(), case.ends_with("changed launcher"), "{case}");
+            if std::fs::symlink_metadata(&lock).is_err() {
+                gone.push(case);
+            }
+            let _ = std::fs::remove_dir_all(&home);
+        }
+        assert!(gone.is_empty(), "the lock went, the install did not: {gone:?}");
     }
 }
