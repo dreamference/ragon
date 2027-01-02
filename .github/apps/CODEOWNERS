@@ -4049,4 +4049,6 @@
 /tests/fixtures/outside_copies_job/ @dreamference/release
 /.github/outside-copies.toml @dreamference/release
 /scripts/outside_copies.py @dreamference/release
+/.github/actions/outside-copies/ @dreamference/release
+/.github/workflows/outside-copies.yml @dreamference/release
 /runs/7274-wave-a3.sh @dreamference/release

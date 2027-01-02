@@ -1,0 +1,133 @@
+# Our own copies of everything on .github/outside-copies.toml (release-train 18.5 and 18.10).
+# One generation is one green run on main: a run with one thing that cannot be fetched or checked
+# uploads nothing, so the run before it stays the last good copy. What may not be passed on goes only
+# to the private repository; without it and its token every such thing stops the run by name.
+name: Outside copies
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  push:
+    branches: [main]
+    paths:
+      - .github/outside-copies.toml
+      - codex-patches/Cargo.lock
+      - ragon-code-rs/Cargo.lock
+      - ragon-docs-rs/Cargo.lock
+      - ragon-web-rs/Cargo.lock
+      - ragon-rs/image-search/Cargo.lock
+      - ragon-rs/search-service/Cargo.lock
+      - ragon-rs/update-rollback/Cargo.lock
+      - forge/windows/ragon-forge/Cargo.lock
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: outside-copies
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch, check, and store what is private
+        shell: bash
+        env:
+          PRIVATE_REPOSITORY: ${{ vars.OUTSIDE_COPIES_PRIVATE_REPOSITORY }}
+          PRIVATE_TOKEN: ${{ secrets.OUTSIDE_COPIES_PRIVATE_TOKEN }}
+        run: |
+          python3 -P - <<'PY'
+          import hashlib, json, os, shutil, subprocess, sys, tarfile, tempfile, urllib.parse
+          from pathlib import Path
+
+          workspace = Path(os.environ["GITHUB_WORKSPACE"])
+          sys.path.insert(0, str(workspace / "scripts"))
+          import outside_copies as oc
+
+          env = dict(os.environ)
+          token = env.pop("PRIVATE_TOKEN", "")
+          repository = env.get("PRIVATE_REPOSITORY", "")
+          keeps_private = bool(token and repository) and repository.casefold() != env["GITHUB_REPOSITORY"].casefold()
+
+
+          def tool(*args, **kwargs):
+              command = [sys.executable, "-P", str(workspace / "scripts/outside_copies.py"), *args]
+              return subprocess.run(command, env=env, check=False, **kwargs)
+
+
+          listed = tool("list", capture_output=True, text=True)
+          if listed.returncode:
+              sys.exit("own copy missing, old or damaged: the list cannot be read\n" + listed.stderr)
+          rows = sorted(json.loads(listed.stdout), key=lambda row: row["name"])
+          identity = hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+          # The parents of a checked folder may hold no link.
+          temp = Path(os.path.realpath(env["RUNNER_TEMP"]))
+          work = Path(tempfile.mkdtemp(prefix="outside-copies-private-", dir=temp))
+          roots = {True: temp / "outside-copies-public", False: work / "bundle"}
+          try:
+              for public, root in roots.items():
+                  (root / "copies").mkdir(parents=True)
+                  (root / "copies" / (".public" if public else ".private")).touch()
+              taken, wheels, failed = {True: [], False: []}, {True: {}, False: {}}, False
+              for row in rows:
+                  name, public = row["name"], row["redistributable"]
+                  if not public and not keeps_private:
+                      oc.refuse_copy(name, "private, and there is no private repository and token to keep it")
+                      failed = True
+                      continue
+                  if tool("take", name, str(roots[public] / "copies")).returncode:
+                      failed = True
+                      continue
+                  taken[public].append(name)
+                  if row["kind"] == "pypi-wheel":
+                      try:
+                          path = urllib.parse.urlsplit(oc.wheel_url(oc.Copy(**row))).path
+                          wheels[public][name] = urllib.parse.unquote(path.rsplit("/", 1)[-1])
+                      except Exception as error:
+                          oc.refuse_copy(name, f"no wheel file name: {type(error).__name__}")
+                          failed = True
+              if failed:
+                  sys.exit(1)
+
+              for public, root in roots.items():
+                  if not taken[public]:
+                      continue
+                  if tool("check", str(root / "copies"), *taken[public]).returncode:
+                      sys.exit(1)
+                  shutil.rmtree(root / "copies/.staging", ignore_errors=True)
+
+              for public, root in roots.items():
+                  (root / "inventory-sha256").write_text(identity)
+                  licences = {row["name"]: row["licence"] for row in rows if row["redistributable"] == public}
+                  (root / "licences.json").write_text(json.dumps(licences, sort_keys=True))
+                  if wheels[public]:
+                      (root / "wheel-filenames.json").write_text(json.dumps(wheels[public], sort_keys=True))
+
+              if taken[False]:
+                  archive = work / f"outside-copies-{int(env['GITHUB_RUN_ID'])}.tar"
+                  with tarfile.open(archive, "w") as out:
+                      for path in sorted(roots[False].rglob("*")):
+                          if path.is_file():
+                              out.add(path, path.relative_to(roots[False]).as_posix())
+                  upload = ["gh", "release", "upload", "outside-copies", str(archive), "--repo", repository, "--clobber"]
+                  if subprocess.run(upload, env=env | {"GH_TOKEN": token}, check=False).returncode:
+                      for name in taken[False]:
+                          oc.refuse_copy(name, "the private store did not take it")
+                      sys.exit(1)
+          finally:
+              shutil.rmtree(work, ignore_errors=True)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: outside-copies
+          path: ${{ runner.temp }}/outside-copies-public
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 45

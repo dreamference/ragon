@@ -1,0 +1,283 @@
+name: Put our own copies in place
+description: >-
+  Takes the checked copies of the copy job (release-train 18.10), puts the requested ones in place
+  and sets the tool of each kind to ask nobody. Needs the checkout at the workspace root and a job
+  with "actions: read".
+inputs:
+  names:
+    description: Names from .github/outside-copies.toml, separated by spaces.
+    required: true
+  destination:
+    description: Folder that becomes the copy tree (new, empty or made by this step). Default under runner.temp.
+    required: false
+  private-repository:
+    description: Repository that holds the copies that may not be passed on.
+    required: false
+  private-token:
+    description: Token that reads the releases of that repository.
+    required: false
+outputs:
+  directory:
+    description: The copy tree, with files/, oci/ and wheels/.
+    value: ${{ steps.place.outputs.directory }}
+runs:
+  using: composite
+  steps:
+    - id: place
+      shell: bash
+      env:
+        NAMES: ${{ inputs.names }}
+        DESTINATION: ${{ inputs.destination }}
+        PRIVATE_REPOSITORY: ${{ inputs.private-repository }}
+        PRIVATE_TOKEN: ${{ inputs.private-token }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        python3 -P - <<'PY'
+        import hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile
+        from pathlib import Path
+
+        workspace = Path(os.environ["GITHUB_WORKSPACE"])
+        sys.path.insert(0, str(workspace / "scripts"))
+        import outside_copies as oc
+
+        MARKER = ".own-copies"
+        OFFLINE = {
+            "CARGO_NET_OFFLINE": "true",
+            "npm_config_offline": "true",
+            "HF_HUB_OFFLINE": "1",
+            "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1",
+            "OUTSIDE_COPIES_OCI_PULL_ARGS": "--pull=never",
+            "PIP_NO_INDEX": "1",
+        }
+        env = dict(os.environ)
+        private_token = env.pop("PRIVATE_TOKEN", "")
+        private_repository = env.get("PRIVATE_REPOSITORY", "")
+        repository = env["GITHUB_REPOSITORY"]
+        names = env.get("NAMES", "").split()
+
+
+        def stop(reason, refused=None):
+            for name in refused or names or ["(no name)"]:
+                oc.refuse_copy(name, reason)
+            sys.exit(1)
+
+
+        def tool(*args, **kwargs):
+            command = [sys.executable, "-P", str(workspace / "scripts/outside_copies.py"), *args]
+            return subprocess.run(command, env=env, check=False, **kwargs)
+
+
+        def gh(*args, token=None):
+            own = env if token is None else env | {"GH_TOKEN": token}
+            done = subprocess.run(["gh", *args], env=own, capture_output=True, text=True, check=False)
+            sys.stderr.write(done.stderr)
+            if done.returncode:
+                stop(f"the code host refused: gh {args[0]} {args[1]}")
+            return done.stdout
+
+
+        def read_json(path):
+            return oc.metadata(path.read_bytes())
+
+
+        def last_green_run():
+            listed = json.loads(gh(
+                "run", "list", "--repo", repository, "--workflow", "outside-copies.yml",
+                "--branch", "main", "--status", "success", "--limit", "20",
+                "--json", "databaseId,headBranch,headSha,status,conclusion,event",
+            ))
+            # A pull request may come from a branch that is also called main.
+            own = [r for r in listed if r.get("event", "schedule") in {"schedule", "push", "workflow_dispatch"}]
+            if not own:
+                stop("no green run of the copy job on main")
+            run = own[0]
+            if (run.get("headBranch"), run.get("status"), run.get("conclusion")) != ("main", "completed", "success"):
+                stop("the copy job's run is not a completed green run on main")
+            if type(run.get("databaseId")) is not int or not re.fullmatch(r"[0-9a-f]{40}", str(run.get("headSha"))):
+                stop("the copy job's run has no number or no commit")
+            return str(run["databaseId"])
+
+
+        def same_list(bundle, identity):
+            record = bundle / "inventory-sha256"
+            if not record.is_file() or record.read_text().strip() != identity:
+                stop("the copies are of another list, or of none")
+
+
+        def unpack_private(archive, bundle, wanted):
+            members = {f"copies/{name}.copy" for name in wanted}
+            members |= {"inventory-sha256", "licences.json", "wheel-filenames.json"}
+            with tarfile.open(archive, "r:") as source:
+                listed = source.getnames()
+                if len(listed) != len(set(listed)):
+                    stop("the private copies list an entry twice", wanted)
+                for member in source.getmembers():
+                    if member.name in members and member.isfile():
+                        with source.extractfile(member) as data, (bundle / member.name).open("xb") as out:
+                            shutil.copyfileobj(data, out)
+
+
+        def payload(envelope, out):
+            with envelope.open("rb") as source:
+                source.readline(oc.HEADER_LIMIT)
+                left = envelope.stat().st_size - source.tell() - oc.SUM_LENGTH
+                with out.open("xb") as target:
+                    while left:
+                        block = source.read(min(left, oc.BLOCK))
+                        if not block:
+                            stop("truncated copy", [envelope.stem])
+                        target.write(block)
+                        left -= len(block)
+
+
+        def contents(root):
+            seen = {}
+            for path in sorted(root.rglob("*")):
+                if path.is_symlink():
+                    seen[str(path.relative_to(root))] = "link"
+                elif path.is_file():
+                    with path.open("rb") as source:
+                        seen[str(path.relative_to(root))] = oc.stream_sum(source)
+                else:
+                    seen[str(path.relative_to(root))] = "folder"
+            return seen
+
+
+        def put_in_place(stage, destination):
+            if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+                stop("the destination is not a folder")
+            if not destination.exists() or not any(destination.iterdir()):
+                os.replace(stage, destination)
+                return
+            if not (destination / MARKER).is_file():
+                stop("the destination holds something that this step did not make")
+            if contents(destination) == contents(stage):
+                return
+            old = Path(tempfile.mkdtemp(prefix=".own-copies-old-", dir=destination.parent))
+            os.replace(destination, old)
+            try:
+                os.replace(stage, destination)
+            except OSError:
+                os.replace(old, destination)
+                raise
+            shutil.rmtree(old)
+
+
+        def place(work):
+            listed = tool("list", capture_output=True, text=True)
+            if listed.returncode:
+                sys.stderr.write(listed.stderr)
+                stop("the list cannot be read")
+            rows = {row["name"]: row for row in json.loads(listed.stdout)}
+            if not names or len(names) != len(set(names)):
+                stop("no name, or a name twice")
+            unknown = [name for name in names if name not in rows]
+            if unknown:
+                stop("not on the list", unknown)
+            identity = hashlib.sha256(json.dumps(
+                sorted(rows.values(), key=lambda row: row["name"]), sort_keys=True, separators=(",", ":")
+            ).encode()).hexdigest()
+
+            private = [name for name in names if not rows[name]["redistributable"]]
+            public = [name for name in names if rows[name]["redistributable"]]
+            if private and not (private_token and private_repository):
+                stop("private, and no private repository and token are given", private)
+            if private and private_repository.casefold() == repository.casefold():
+                stop("private, and the private repository is this one", private)
+
+            destination = env.get("DESTINATION") or str(Path(env["RUNNER_TEMP"]) / "outside-copies")
+            if "\n" in destination or "\r" in destination or not os.path.isabs(destination):
+                stop("the destination is not one absolute path")
+            destination = Path(destination)
+
+            run = last_green_run()
+            bundles = {"public": work / "public", "private": work / "private"}
+            gh("run", "download", run, "--repo", repository, "--name", "outside-copies", "--dir", str(bundles["public"]))
+            same_list(bundles["public"], identity)
+            if private:
+                (bundles["private"] / "copies").mkdir(parents=True)
+                asset = f"outside-copies-{run}.tar"
+                gh(
+                    "release", "download", "outside-copies", "--repo", private_repository,
+                    "--pattern", asset, "--dir", str(work / "asset"), token=private_token,
+                )
+                unpack_private(work / "asset" / asset, bundles["private"], private)
+                same_list(bundles["private"], identity)
+            for side, wanted in (("public", public), ("private", private)):
+                licences = bundles[side] / "licences.json"
+                licences = read_json(licences) if licences.is_file() else {}
+                for name in wanted:
+                    if licences.get(name) != rows[name]["licence"]:
+                        stop("no licence is recorded with the copy", [name])
+
+            stores, filenames = {}, {}
+            for side, wanted in (("public", public), ("private", private)):
+                if not wanted:
+                    continue
+                store = work / f"check-{side}"
+                store.mkdir()
+                (store / f".{side}").touch()
+                for name in wanted:
+                    source = bundles[side] / "copies" / f"{name}.copy"
+                    if source.is_file() and not source.is_symlink():
+                        shutil.copyfile(source, store / source.name)
+                if tool("check", str(store), *wanted).returncode:
+                    sys.exit(1)
+                stores.update(dict.fromkeys(wanted, store))
+                wheel_names = bundles[side] / "wheel-filenames.json"
+                if wheel_names.is_file():
+                    recorded = read_json(wheel_names)
+                    filenames.update({name: recorded[name] for name in wanted if name in recorded})
+
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            stage = Path(tempfile.mkdtemp(prefix=".own-copies-new-", dir=destination.parent))
+            try:
+                stage.chmod(0o755)
+                (stage / MARKER).touch()
+                for folder in ("files", "oci", "wheels"):
+                    (stage / folder).mkdir()
+                wheels = {}
+                for name in names:
+                    row, envelope = rows[name], stores[name] / f"{name}.copy"
+                    if row["kind"] == "file":
+                        payload(envelope, stage / "files" / name)
+                    elif row["kind"] == "oci":
+                        # check has proved every member's name and sum.
+                        image = work / "image.tar"
+                        payload(envelope, image)
+                        with tarfile.open(image, "r:") as source:
+                            source.extractall(stage / "oci" / name, filter="data")
+                        image.unlink()
+                    elif row["kind"] == "pypi-wheel":
+                        wheel = filenames.get(name)
+                        if not isinstance(wheel, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+!-]*\.whl", wheel):
+                            stop("no usable wheel file name", [name])
+                        if wheels.setdefault(wheel, row["sha256"]) != row["sha256"]:
+                            stop("two wheels with one file name", [name])
+                        if not (stage / "wheels" / wheel).exists():
+                            payload(envelope, stage / "wheels" / wheel)
+                    else:
+                        stop("a kind without a way to ask nobody", [name])
+                put_in_place(stage, destination)
+            finally:
+                shutil.rmtree(stage, ignore_errors=True)
+
+            settings = OFFLINE | {
+                "OUTSIDE_COPIES_DIR": str(destination),
+                "PIP_FIND_LINKS": str(destination / "wheels"),
+            }
+            with open(env["GITHUB_ENV"], "a") as out:
+                out.write("".join(f"{key}={value}\n" for key, value in settings.items()))
+            with open(env["GITHUB_OUTPUT"], "a") as out:
+                out.write(f"directory={destination}\n")
+
+
+        # The parents of a checked folder may hold no link.
+        work = Path(tempfile.mkdtemp(prefix="own-copies-", dir=os.path.realpath(env["RUNNER_TEMP"])))
+        try:
+            place(work)
+        except Exception as error:
+            stop(f"{type(error).__name__}: {error}")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        PY
