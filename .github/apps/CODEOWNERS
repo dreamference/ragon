@@ -4207,3 +4207,5 @@
 /runs/4805.sh @dreamference/quality
 /runs/4808.sh @dreamference/quality
 /runs/4965.sh                                   @dreamference/quality
+
+/tests/test_outside_copies.py @dreamference/release
