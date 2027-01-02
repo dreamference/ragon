@@ -683,7 +683,6 @@ fn index_state_damaged_only_status_gives_recovery() {
 }
 
 #[test]
-#[should_panic(expected = "#7162 C04: unreadable graph advertised as ready")]
 fn index_state_damaged_only_does_not_advertise_ready_tools() {
     let f = fixture();
     let (code, ready) = f.run(&["prompt-block", "--tools"]);
