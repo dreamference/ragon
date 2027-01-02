@@ -263,8 +263,9 @@ class ReleaseOnGreen:
     def not_green(self, head: str) -> str | None:
         """Say why main's head is not green, or None when it is.
 
-        Every page of the head's runs is read. A list that cannot be read in full (GitHub answers no
-        more than 1,000 runs for one head, and runs can move between pages) is not green.
+        Every page of the head's runs is read. A list that cannot be read in full is not green:
+        GitHub answers no more than 1,000 runs for one head, and when the total changes between
+        pages, runs have moved and one may have been passed over.
 
         Args:
             head: The head commit of main.
@@ -277,6 +278,13 @@ class ReleaseOnGreen:
         while True:
             answer = self.api(f"actions/runs?head_sha={head}&per_page={PAGE_SIZE}&page={page}")
             runs = answer["workflow_runs"]
+            if page == 1:
+                total = answer["total_count"]
+            elif answer["total_count"] != total:
+                return (
+                    f"the runs on {head[:10]} cannot be read in full"
+                    f" (the total changed from {total} to {answer['total_count']} between pages)"
+                )
             for r in runs:
                 seen.add(r["id"])
                 if r["path"].rsplit("/", 1)[-1] in NOT_A_GATE:
@@ -285,13 +293,13 @@ class ReleaseOnGreen:
                     return f"{r['name']} is still {r['status']} on {head[:10]}"
                 if r["conclusion"] in FAILED:
                     return f"{r['name']} {r['conclusion']} on {head[:10]}"
-            if len(runs) < PAGE_SIZE or len(seen) >= answer["total_count"]:
+            if len(runs) < PAGE_SIZE or len(seen) >= total:
                 break
             page += 1
-        if len(seen) < answer["total_count"]:
+        if len(seen) < total:
             return (
                 f"the runs on {head[:10]} cannot be read in full"
-                f" ({len(seen)} of {answer['total_count']})"
+                f" ({len(seen)} of {total})"
             )
         passed = self.workflow_runs(DRY_RUN_WORKFLOW, f"&head_sha={head}")
         if not any(r["conclusion"] == SUCCESS for r in passed):
