@@ -1,9 +1,11 @@
 """The suite is offline by construction (AGENTS.md): the guards of conftest.py, tested as rules."""
 
+import ast
 import asyncio
 import dataclasses
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
@@ -1029,3 +1031,56 @@ def test_a_path_of_the_tests_own_folders_has_no_docker(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.raises(FileNotFoundError):
         subprocess.run(["docker", "ps"], capture_output=True, check=False)
+
+
+@pytest.mark.public_door_containers
+def test_the_opted_in_public_door_rig_reads_its_own_docker(outside_the_test, monkeypatch):
+    monkeypatch.setenv("RAGON_PUBLIC_DOOR_RIG", "1")
+    assert _docker_ps("machine", monkeypatch, outside_the_test) == "machine"
+    monkeypatch.delenv("RAGON_PUBLIC_DOOR_RIG")
+    assert _docker_ps("machine", monkeypatch, outside_the_test) == ""
+
+
+def _marks_read_by(function, seen: set) -> set[str]:
+    """The container marks that `function` of conftest looks at, itself or through its helpers."""
+    marks = set()
+    for name in function.__code__.co_names:
+        value = getattr(conftest, name, None)
+        if name.endswith("_MARK"):
+            marks.add(value)
+        elif (
+            name not in seen
+            and hasattr(value, "__code__")
+            and value.__module__ == conftest.__name__
+        ):
+            seen.add(name)
+            marks |= _marks_read_by(value, seen)
+    return marks
+
+
+def test_every_mark_that_may_change_docker_may_read_it(monkeypatch):
+    """A new container mark is let through both guards: one alone answers its rig's docker as empty."""
+    source = Path(conftest.__file__).read_text(encoding="utf-8")
+    branch = next(
+        node.test
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.If) and "_changes_something(argv)" in ast.unparse(node.test)
+    )
+    marks = {}
+    for guard in re.findall(r"_throwaway_\w+", ast.unparse(branch)):
+        found = _marks_read_by(getattr(conftest, guard), set())
+        assert found, f"{guard} names no *_MARK of conftest"
+        marks |= dict.fromkeys(found, guard)
+    assert conftest.PUBLIC_DOOR_MARK in marks
+    # Overlay needs a lease as well; its own test above covers it.
+    marks.pop(conftest.OVERLAY_CONTAINER_MARK)
+
+    for opt_in in set(re.findall(r'"(RAGON_[A-Z0-9_]+)"', source)):
+        monkeypatch.setenv(opt_in, "1")
+
+    def holds(mark: str) -> bool:
+        node = SimpleNamespace(get_closest_marker=lambda name: name == mark or None)
+        return conftest._holds_containers(SimpleNamespace(node=node))
+
+    assert not holds("another_mark")
+    assert [mark for mark in sorted(marks) if not holds(mark)] == []
