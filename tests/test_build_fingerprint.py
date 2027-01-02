@@ -430,6 +430,7 @@ WINDOWS = (
 LINUX = (".github/workflows/release-build.yml",)
 TARGETS = {"linux-arm64": LINUX, "linux-x64": LINUX, "macos-arm64": MAC, "macos-x64": MAC}
 TARGETS |= {"windows-x64": WINDOWS, "windows-arm64": WINDOWS}
+CHECKOUT_ATTRIBUTES = (".gitattributes", "tests/desk/.gitattributes")
 EVERYWHERE = (
     "codex",
     "codex-patches",
@@ -439,6 +440,7 @@ EVERYWHERE = (
     "ragon-docs-rs",
 )
 EVERYWHERE += ("contracts", "desktop/ui", "setup.py", LIST, "scripts/build_fingerprint.py")
+EVERYWHERE += (".gitmodules", *CHECKOUT_ATTRIBUTES)
 
 
 def listed(made: MadeUp, target: str) -> set[str]:
@@ -450,14 +452,34 @@ def listed(made: MadeUp, target: str) -> set[str]:
 
 @pytest.mark.parametrize("target", TARGETS)
 def test_our_list_names_every_input_of_the_contract(made: MadeUp, target: str) -> None:
-    """Point 1: the whole folders, the target's own workflow and pins, and no test or page."""
+    """Point 1: the whole folders, checkout rules and the target's own workflow and pins."""
     files = listed(made, target)
     for path in (*EVERYWHERE, *TARGETS[target]):
         inside = git(ROOT, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", path).split("\0")
         assert inside[:-1], f"{path} is not in this commit"
         assert sorted(set(inside[:-1]) - files)[:5] == []
-    assert sorted(f for f in files if f.startswith(("tests/", "docs/", "specs/")))[:5] == []
+    assert sorted(
+        f for f in files - set(CHECKOUT_ATTRIBUTES) if f.startswith(("tests/", "docs/", "specs/"))
+    )[:5] == []
     assert tomllib.loads((ROOT / LIST).read_text(encoding="utf-8"))["shown_id"] is True
+
+
+@pytest.mark.parametrize("path", CHECKOUT_ATTRIBUTES)
+def test_changing_checkout_attributes_changes_the_source_hash(made: MadeUp, path: str) -> None:
+    """A committed checkout rule changes the source hash computed with the real input list."""
+    repo = made.folder / "checkout-rules"
+    git(made.folder, "clone", "--shared", "--no-checkout", str(ROOT), str(repo))
+    git(repo, "read-tree", "HEAD")
+    rules = repo / path
+    rules.parent.mkdir(parents=True, exist_ok=True)
+    rules.write_text("*.md text eol=crlf\n", encoding="utf-8")
+    git(repo, "add", "--", path)
+    git(repo, "commit", "-qm", "change checkout attributes")
+
+    settings = dict.fromkeys(SETTINGS) | {"target": "windows-x64"}
+    before = made.read("--source-only", repo=repo, commit="HEAD^", **settings)
+    after = made.read("--source-only", repo=repo, commit="HEAD", **settings)
+    assert before["source"] != after["source"]
 
 
 def python_imports(path: Path) -> Iterator[Path]:
