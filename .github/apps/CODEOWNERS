@@ -4131,4 +4131,5 @@
 /tests/test_real_services.py @dreamference/release
 /scripts/search_standin.py @dreamference/release
 /tests/test_search_standin.py @dreamference/release
+/tests/test_standin_compare.py @dreamference/release
 /runs/7274-wave-a2.sh @dreamference/release
