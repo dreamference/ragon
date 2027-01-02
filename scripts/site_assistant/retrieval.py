@@ -349,7 +349,7 @@ class Section:
                 [self.title, *self.blocks], style, [other.title, *other.blocks], other_style
             )
             and all(
-                figures.same_products(lines, style, theirs, names)
+                figures.same_products(lines, style, theirs, other_style, names)
                 for lines, theirs in zip(self.lines(), other.lines(), strict=True)
             )
         )

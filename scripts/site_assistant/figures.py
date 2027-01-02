@@ -593,17 +593,20 @@ def products(blocks: list[tuple[list[str], list[list[str]]]], style: Style) -> f
     return labels | {name for name in heads if kept[name] >= KEPT * every[name]}
 
 
-def same_products(lines: list[str], style: Style, others: list[str], names: frozenset[str]) -> bool:
+def same_products(
+    lines: list[str], style: Style, others: list[str], other_style: Style, names: frozenset[str]
+) -> bool:
     """Return True when each line of a translated block names the products of the English line.
 
     A bar of a table and a cell are lines of their own, so a figure keeps the product of its bar and of its row.
-    Within a line, products on two sides of a measurement stay on their sides: the languages turn "Linux on AMD
-    Ryzen" around, and may put a product before or behind its figure, but keep the order of two measurements.
+    Within a line, each matched measurement keeps its product even when a language writes the name
+    on the other side of the figure.
 
     Args:
         lines: The lines of the English block.
         style: How English writes figures.
         others: The lines of the translated one.
+        other_style: How the translation writes figures.
         names: The names of products.
     """
     if not any(c.isdigit() for line in lines for c in read(line, style)[1]):
@@ -618,12 +621,70 @@ def same_products(lines: list[str], style: Style, others: list[str], names: froz
         if len(ours) != len(theirs):
             return False
         at = 0
-        for end in [*(start for start, _ in measured(line, style)), len(line)]:
+        spans = measured(line, style)
+        for end in [*(start for start, _ in spans), len(line)]:
             group = [name for name, start in ours[at:] if start < end]
             if sorted(group) != sorted(theirs[at : at + len(group)]):
                 return False
             at += len(group)
+        if (
+            ours
+            and len(spans) > 1
+            and not same_figures(
+                read(line, style)[1],
+                style,
+                read(other, other_style)[1],
+                other_style,
+                product_names=said,
+            )
+        ):
+            return False
     return True
+
+
+def measurement_products(
+    text: str, measurements: list[Figure], names: re.Pattern[str], *, adjacent: bool = False
+) -> Counter[tuple[int, str]]:
+    """Return the unambiguous name and measurement pairs in a line.
+
+    The English text establishes the link when the name directly labels a figure. Other
+    mentions may be headings, descriptive prose, or names shared by several figures.
+    """
+    spans = sorted((figure.span, index) for index, figure in enumerate(measurements))
+    products: Counter[tuple[int, str]] = Counter()
+    for name in names.finditer(text):
+        before = [
+            (text[end : name.start()], index) for (_, end), index in spans if end <= name.start()
+        ]
+        after = [
+            (text[name.end() : start], index) for (start, _), index in spans if name.end() <= start
+        ]
+        nearby = [
+            (gap, index)
+            for gap, index in before[-1:] + after[:1]
+            if not SENTENCE.search(gap)
+            and not any(mark in gap for mark in ",\uff0c\u3001\u061b\u060c|")
+        ]
+        if adjacent or len(nearby) > 1:
+            # A name between two measurements needs to sit next to exactly one.
+            nearby = [
+                (gap, index) for gap, index in nearby if not gap.strip(" \t\u00a0\u202f:\uff1a")
+            ]
+        if len(nearby) == 1:
+            products[(nearby[0][1], name[1])] += 1
+    return products
+
+
+def same_measurement_products(
+    text: str, other: str, matched: list[tuple[Figure, Figure]], names: re.Pattern[str]
+) -> bool:
+    """Compare products by matched measurement, including measurements with no named product."""
+    measurements = [(one, its) for one, its in matched if one.units != {""}]
+    if len(measurements) <= 1:
+        return True
+    ours = measurement_products(text, [one for one, _ in measurements], names, adjacent=True)
+    theirs = measurement_products(other, [its for _, its in measurements], names)
+    return not (ours - theirs)
 
 
 def figures(
@@ -661,7 +722,14 @@ def figures(
     return found
 
 
-def same_figures(text: str, style: Style, other: str, other_style: Style) -> bool:
+def same_figures(
+    text: str,
+    style: Style,
+    other: str,
+    other_style: Style,
+    *,
+    product_names: re.Pattern[str] | None = None,
+) -> bool:
     """Return True when a translated text states the figures of the English one, in any order.
 
     Args:
@@ -669,6 +737,7 @@ def same_figures(text: str, style: Style, other: str, other_style: Style) -> boo
         style: How English writes figures.
         other: The translated one.
         other_style: How its language writes figures.
+        product_names: The products to bind to the matched measurements, when checking one line.
     """
     if other_style.code == TELUGU and (mac := MAC_REQUIREMENTS.search(text)):
         # Match both complete clauses, including which minimum belongs to which Mac, and compare the rest.
@@ -689,7 +758,10 @@ def same_figures(text: str, style: Style, other: str, other_style: Style) -> boo
             left.remove(match)
             matched.append((figure, match))
         else:
-            if not (left or exchanged(text, other, matched)):
+            if not (left or exchanged(text, other, matched)) and (
+                product_names is None
+                or same_measurement_products(text, other, matched, product_names)
+            ):
                 return True
     return False
 
