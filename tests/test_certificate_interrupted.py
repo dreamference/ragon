@@ -217,7 +217,7 @@ def test_damaged_current_and_last_look_fall_back(tmp_path, record):
     folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
     old = (folder / "current").resolve()
     old_leaf = (old / "server.pem").read_bytes()
-    ModelGateTls.ensure(folder, ["localhost"])
+    ModelGateTls.ensure(folder, [*NAMES, "new.local"])
     (folder / "current" / "ca.pem").write_bytes(b"")
     (folder / "last-look").write_text(record, encoding="ascii")
     ModelGateTls.ensure(folder, NAMES)
@@ -278,7 +278,7 @@ def test_replacement_retains_the_only_good_staged_flat_pair(tmp_path):
     for name in ("ca.pem", "server.pem", "server.key"):
         shutil.copyfile(folder / name, staged / name)
     original = (staged / "server.pem").read_bytes()
-    ModelGateTls.ensure(folder, ["localhost"])
+    ModelGateTls.ensure(folder, [*NAMES, "new.local"])
     assert ModelGateTls.stage(folder, gate)
     retained = list(ModelGateTls.snapshots(staged))[1:]
     assert any((snapshot / "server.pem").read_bytes() == original for snapshot in retained)
@@ -316,7 +316,6 @@ def test_windows_publishes_without_symlinks_or_flock(tmp_path, monkeypatch):
     assert locks == [(1, 1), (1, 1)]
     pointer = (folder / "current").read_text(encoding="ascii").strip()
     assert (folder / "generations" / pointer / "server.pem").is_file()
-
 
 
 def test_gate_start_survives_an_unreadable_tls_context(tmp_path, monkeypatch, capsys):

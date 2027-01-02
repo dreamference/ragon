@@ -104,7 +104,6 @@ def test_node_clock_correction_uses_the_retained_pair(tmp_path, issuer_clock, ca
     assert verify(clock, staged).returncode == 0
 
 
-
 def test_first_issue_before_build_date_then_hold_renewal(tmp_path, issuer_clock, caplog):
     folder = tmp_path / "tls"
     floor = datetime.fromtimestamp(model_gate_tls.BUILD_NOT_BEFORE, UTC)
