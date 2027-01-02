@@ -51,6 +51,8 @@ def test_the_test_workflow_ships_nothing_and_no_workflow_can_call_it():
     used = {step["uses"].partition("@")[0] for step in job["steps"] if "uses" in step}
     assert used == {"actions/checkout", "actions/setup-python"}
     assert "secrets." not in text
+    run_lines = [line.strip() for step in job["steps"] for line in step.get("run", "").splitlines()]
+    assert run_lines.count("bash runs/7227.sh") == 1
     # The run script then makes its own export and target directory.
     assert "RUN_EXPORT" not in text
     assert "CARGO_TARGET_DIR" not in text
