@@ -153,7 +153,7 @@ try {
         $Messages = Invoke-TestInstall "host preparation reached" ($Check + @("host")) -NoModel
         Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
 
-        $Messages = Invoke-TestInstall "has no ragon-" $Check -Role client
+        $Messages = Invoke-TestInstall "release $Tag has no ragon-" $Check -Role client
         Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
 
         # A signed incoming fit check recognizes the pinned files in the node's native model store.
