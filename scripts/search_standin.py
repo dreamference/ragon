@@ -30,6 +30,8 @@ MWMBL = "mwmbl"
 BRAVE_NEWS = "brave.news"
 MASTODON = "mastodon hashtags"
 RENDER = "settings"
+# The stock image sets these for every program in it, and they override `outgoing.verify`.
+CERTIFICATE_OVERRIDES = {"SSL_CERT_FILE", "SSL_CERT_DIR"}
 GENERAL = {
     "conformance": "Recorded conformance guide",
     "lisbon": "Recorded city guide",
@@ -205,7 +207,8 @@ def main() -> int:
         tls, cert = create_certificate(Path(directory))
         with serve(args.engine_port, tls) as origin:
             args.settings.write_text(settings(origin, cert))
-            env = {**os.environ, "SEARXNG_SETTINGS_PATH": str(args.settings)}
+            env = {k: v for k, v in os.environ.items() if k not in CERTIFICATE_OVERRIDES}
+            env["SEARXNG_SETTINGS_PATH"] = str(args.settings)
             return subprocess.run(program, env=env, check=False).returncode
 
 
