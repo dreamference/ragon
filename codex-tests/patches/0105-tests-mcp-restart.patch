@@ -1,0 +1,68 @@
+--- a/codex-rs/codex-mcp/src/connection_manager_tests.rs
++++ b/codex-rs/codex-mcp/src/connection_manager_tests.rs
+@@ -6753,2 +6753,65 @@ async fn tool_list_changed_refreshes_the_active_catalog() {
+     );
+ }
++
++#[cfg(unix)]
++async fn wait_until_closed(runtime: &crate::McpRuntime, server: &str) {
++    let connections = runtime.latest_connections();
++    let client = connections.test_client(server).ready_client().expect("client");
++    tokio::time::timeout(Duration::from_secs(10), async {
++        while !client.client.is_closed().await {
++            tokio::time::sleep(Duration::from_millis(20)).await;
++        }
++    })
++    .await
++    .expect("the server should have ended");
++}
++
++// bug #5843: a server that ended, or that failed its first start, stayed away from every later turn.
++#[cfg(unix)]
++#[tokio::test]
++#[should_panic(expected = "bug #5843")]
++async fn a_stdio_server_that_ended_is_back_on_a_later_turn() {
++    let home = tempdir().expect("tempdir");
++    let starts = |mode: &str| std::fs::read_to_string(home.path().join(mode)).unwrap().len();
++    let runtime = stdio_runtime(home.path(), &["exits", "healthy"]).await;
++    let first_turn = runtime.current_binding().await.expect("first turn");
++    assert_eq!(call_first(&first_turn, "exits").await.expect("first call"), "start 1");
++    wait_until_closed(&runtime, "exits").await;
++
++    let later_turn = runtime.current_binding().await.expect("later turn");
++    assert_eq!(
++        call_first(&later_turn, "exits").await.ok().as_deref(),
++        Some("start 2"),
++        "bug #5843: the server is not started again"
++    );
++    assert_eq!(
++        call_first(&later_turn, "healthy").await.expect("healthy call"),
++        "start 1",
++        "a healthy server keeps its process"
++    );
++
++    // It ends again at once: the next start waits for the longest backoff, whatever the turns do.
++    wait_until_closed(&runtime, "exits").await;
++    for _ in 0..3 {
++        runtime.current_binding().await.expect("next turn");
++    }
++    assert_eq!((starts("exits"), starts("healthy")), (2, 1));
++}
++
++#[cfg(unix)]
++#[tokio::test]
++#[should_panic(expected = "bug #5843")]
++async fn a_stdio_server_that_timed_out_is_back_on_a_later_turn() {
++    let home = tempdir().expect("tempdir");
++    let runtime = stdio_runtime(home.path(), &["slow"]).await;
++    let first_turn = runtime.current_binding().await.expect("first turn");
++    assert_eq!(offered(&first_turn), Vec::<String>::new());
++
++    let later_turn = runtime.current_binding().await.expect("later turn");
++    assert_eq!(
++        offered(&later_turn),
++        ["slow/first"],
++        "bug #5843: the server is not started again"
++    );
++    assert_eq!(call_first(&later_turn, "slow").await.expect("call"), "start 2");
++}
