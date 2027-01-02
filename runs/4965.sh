@@ -14,6 +14,7 @@ tests=(
     test_yes_or_no_question_checks_refuse_opposite_answers
     test_two_numbers_side_by_side_are_not_read_as_one
     test_a_measurement_given_to_the_wrong_thing_is_refused
+    test_a_figure_keeps_its_product_with_an_unnamed_baseline
     test_a_front_page_with_two_swapped_measurements_falls_back_to_english
     test_a_benchmark_bar_under_another_product_falls_back_to_english
     test_a_bar_that_names_another_machine_falls_back_to_english
@@ -31,5 +32,5 @@ tests=(
     test_a_footnote_between_two_tables_without_a_second_intro_stays_with_its_table
     test_the_guide_gives_the_number_of_passages_the_search_adds
 )
-run_pytest 152 "${tests[@]/#/tests/test_site_assistant.py::}"
+run_pytest 155 "${tests[@]/#/tests/test_site_assistant.py::}"
 finish_run

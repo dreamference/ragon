@@ -2329,6 +2329,21 @@ def test_a_measurement_given_to_the_wrong_thing_is_refused(
     assert not _agree(english, swapped, code)
 
 
+@pytest.mark.parametrize(
+    ("translated", "agrees"),
+    [
+        pytest.param("10 tok/s MLX; Basis 20 tok/s.", True, id="name-after-its-figure"),
+        pytest.param("Basis 10 tok/s; MLX 20 tok/s.", False, id="name-moved-to-the-baseline"),
+        pytest.param("10 tok/s MLX 20 tok/s.", False, id="name-between-two-figures"),
+    ],
+)
+def test_a_figure_keeps_its_product_with_an_unnamed_baseline(translated: str, agrees: bool) -> None:
+    styles = _styles()
+    english = retrieval.Section("Benchmarks", "/", ["MLX 10 tok/s; baseline 20 tok/s."])
+    other = retrieval.Section("Benchmarks", "/", [translated])
+    assert english.agrees(styles["en"], other, styles["de"], frozenset({"MLX"})) is agrees
+
+
 def test_a_front_page_with_two_swapped_measurements_falls_back_to_english(
     site: SiteIndex, monkeypatch: pytest.MonkeyPatch
 ) -> None:
