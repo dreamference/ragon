@@ -21,6 +21,7 @@ set -- tests/test_swe_bench.py::test_a_failed_pull_is_tried_again_on_resume \
     tests/test_swe_bench_coverage_runner.py \
     tests/test_swe_bench_night_script.py::test_a_round_with_failed_setup_resumes_with_a_bound_and_finishes_the_night \
     tests/test_swe_bench_night_script.py::test_best_of_resumes_the_same_incomplete_attempt_before_running_the_next \
-    tests/test_swe_bench_night_script.py::test_best_of_stops_after_two_resumes_if_a_round_is_still_incomplete
+    tests/test_swe_bench_night_script.py::test_best_of_stops_after_two_resumes_if_a_round_is_still_incomplete \
+    tests/test_swe_bench_night_script.py::test_an_incomplete_regrade_still_writes_all_night_reports
 "${PYTHON:-python3}" -m pytest -q "$@" || fail
 finish_run
