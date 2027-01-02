@@ -172,16 +172,16 @@ def test_an_old_a_damaged_and_an_unlisted_copy_are_refused(store, server):
     saved = directory / "archive.copy"
     data = saved.read_bytes()
     os.utime(saved, (0, 0))
-    passed(run(store, "check", directory, now=NOW + timedelta(days=30)))
-    refused(run(store, "check", directory, now=NOW + timedelta(days=30, seconds=1)), "old")
-    refused(run(store, "check", directory, now=NOW - timedelta(seconds=1)), "future")
+    passed(run(store, "check", directory, "--present-only", now=NOW + timedelta(days=30)))
+    refused(run(store, "check", directory, "--present-only", now=NOW + timedelta(days=30, seconds=1)), "old")
+    refused(run(store, "check", directory, "--present-only", now=NOW - timedelta(seconds=1)), "future")
     saved.write_bytes(data.replace(BODY, b"damaged archive\n"))
-    refused(run(store, "check", directory), "sum")
+    refused(run(store, "check", directory, "--present-only"), "sum")
     saved.write_bytes(data.replace(b"2026-01-01", b"2025-12-31"))
-    refused(run(store, "check", directory), "sum")
+    refused(run(store, "check", directory, "--present-only"), "sum")
     saved.write_bytes(data)
     saved.rename(directory / "unlisted.copy")
-    refused(run(store, "check", directory), "unlisted")
+    refused(run(store, "check", directory, "--present-only"), "unlisted")
     assert server.requests == ["/archive"]
 
 
@@ -248,11 +248,11 @@ def test_bad_sources_and_unsafe_destinations_refuse_before_fetch(store, server, 
     manifest, directory = store
     for name in ("../archive", "/archive", "ARCHIVE", "other"):
         refused(run(store, "take", name, directory), "name")
-    refused(run(store, "check", directory), "empty")
+    refused(run(store, "check", directory, "--present-only"), "empty")
     link = tmp_path / "alias"
     link.symlink_to(directory, target_is_directory=True)
     refused(run(store, "take", "archive", link), "link")
-    refused(run(store, "check", link), "link")
+    refused(run(store, "check", link, "--present-only"), "link")
 
     manifest.write_text(entry(server.url, sha256="unpinned"), encoding="utf-8")
     refused(run(store, "take", "archive", directory), "unpinned")
@@ -260,7 +260,7 @@ def test_bad_sources_and_unsafe_destinations_refuse_before_fetch(store, server, 
     refused(run(store, "list"), "duplicate")
     manifest.write_text(entry(server.url), encoding="utf-8")
     (directory / "archive.copy").symlink_to(manifest)
-    refused(run(store, "check", directory), "link")
+    refused(run(store, "check", directory, "--present-only"), "link")
     refused(run(store, "take", "archive", directory), "link")
     (directory / "archive.copy").unlink()
     (directory / ".staging").symlink_to(tmp_path, target_is_directory=True)
@@ -281,11 +281,11 @@ def test_private_copy_requires_a_private_destination(store, server):
     private = directory / ".private"
     private.touch()
     passed(run(store, "take", "archive", directory))
-    passed(run(store, "check", directory))
+    passed(run(store, "check", directory, "--present-only"))
     public.touch()
-    refused(run(store, "check", directory), "visibility")
+    refused(run(store, "check", directory, "--present-only"), "visibility")
     private.unlink()
-    refused(run(store, "check", directory), "private")
+    refused(run(store, "check", directory, "--present-only"), "private")
     assert server.requests == ["/archive"]
 
 
@@ -331,7 +331,7 @@ def test_retry_limit_and_wait_rule(store, server):
     assert [call.args[0] for call in sleep.call_args_list] == [5, 15, 45]
     assert server.requests == ["/archive"] * 8
     assert len(server.replies) == 1
-    passed(run(store, "check", directory))
+    passed(run(store, "check", directory, "--present-only"))
 
 
 def test_interrupted_writer_and_second_writer_share_only_whole_copies(store, server):
@@ -347,7 +347,7 @@ def test_interrupted_writer_and_second_writer_share_only_whole_copies(store, ser
             assert len(pending) == 1
             header = pending[0].read_bytes()
             assert header.endswith(b"\n") and json.loads(header)["name"] == "archive"
-            passed(run(store, "check", directory))
+            passed(run(store, "check", directory, "--present-only"))
             manifest.write_text(entry(server.url), encoding="utf-8")
             passed(run(store, "take", "archive", directory, now=NOW + timedelta(seconds=1)))
             first.kill()
@@ -357,9 +357,9 @@ def test_interrupted_writer_and_second_writer_share_only_whole_copies(store, ser
                 first.kill()
             server.release.set()
 
-    passed(run(store, "check", directory, now=NOW + timedelta(seconds=1)))
+    passed(run(store, "check", directory, "--present-only", now=NOW + timedelta(seconds=1)))
     passed(run(store, "take", "archive", directory, now=NOW + timedelta(seconds=2)))
-    passed(run(store, "check", directory, now=NOW + timedelta(seconds=2)))
+    passed(run(store, "check", directory, "--present-only", now=NOW + timedelta(seconds=2)))
     assert server.requests == ["/archive", "/hold", "/archive", "/archive"]
 
 
@@ -405,20 +405,20 @@ def test_directory_and_record_shape_refusals(store, server, tmp_path):
         (envelope(head.replace(b'"format":1', b'"format":1,"format":1'), BODY), "duplicate"),
     ):
         saved.write_bytes(blob)
-        refused(run(store, "check", directory), reason)
+        refused(run(store, "check", directory, "--present-only"), reason)
     saved.write_bytes(data)
     other = tmp_path / "hardlink"
     os.link(saved, other)
-    refused(run(store, "check", directory), "without links")
+    refused(run(store, "check", directory, "--present-only"), "without links")
     other.unlink()
     alias = directory / "Archive.copy"
     saved.rename(alias)
     refused(run(store, "take", "archive", directory), "conflicts")
-    refused(run(store, "check", directory), "unlisted")
+    refused(run(store, "check", directory, "--present-only"), "unlisted")
     alias.unlink()
     (directory / ".staging").rmdir()
     (directory / ".staging").touch()
-    refused(run(store, "check", directory), "expected a directory")
+    refused(run(store, "check", directory, "--present-only"), "expected a directory")
     assert server.requests == ["/archive"]
 
 
@@ -480,7 +480,7 @@ def test_pypi_metadata_can_only_select_a_wheel_by_hash(store, server):
     refused(run(store, "take", "archive", directory), "no unique wheel")
     server.routes["/index"] = (200, {}, json.dumps({"urls": [row, wrong]}).encode())
     passed(run(store, "take", "archive", directory))
-    passed(run(store, "check", directory))
+    passed(run(store, "check", directory, "--present-only"))
     assert server.requests == ["/index", "/index", "/archive"]
 
 
@@ -515,14 +515,14 @@ def test_oci_index_and_every_blob_are_proved_offline(store, server):
     manifest.write_text(entry(url, sha256=root, kind="oci"), encoding="utf-8")
     passed(run(store, "take", "archive", directory))
     assert len(server.requests) == 6
-    passed(run(store, "check", directory))
+    passed(run(store, "check", directory, "--present-only"))
     assert len(server.requests) == 6
     copy = directory / "archive.copy"
     head, _, payload = copy.read_bytes().partition(b"\n")
     with tarfile.open(fileobj=io.BytesIO(payload[:-64])) as archive:
         assert set(archive.getnames()) >= {"oci-layout", "index.json"}
     copy.write_bytes(envelope(head, payload[:-64].replace(BODY, b"x" * len(BODY))))
-    refused(run(store, "check", directory), "OCI sum differs")
+    refused(run(store, "check", directory, "--present-only"), "OCI sum differs")
     server.routes[f"/v2/example/blobs/{layer}"] = (200, {}, b"wrong")
     refused(run(store, "take", "archive", directory), "OCI sum differs")
 

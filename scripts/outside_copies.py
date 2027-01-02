@@ -611,28 +611,50 @@ def check_file(path: Path, entry: Copy, now: datetime) -> None:
             raise CopyError("payload sum differs from pin")
 
 
-def check(directory: Path, entries: dict[str, Copy]) -> None:
-    """Refuse any empty, unlisted, stale, or invalid stored copy."""
+def refuse_copy(name: str, reason: object) -> None:
+    """Emit the release train's cause on one line per refused copy."""
+    label = name if NAME.fullmatch(name) else ascii(name)
+    detail = " ".join(str(reason).splitlines())
+    sys.stderr.write(f"own copy missing, old or damaged: {label}: {detail}\n")
+
+
+def check(directory: Path, entries: dict[str, Copy], names: list[str], present_only: bool) -> int:
+    """Require the selected copies and verify every file found in the store."""
+    if bool(names) == present_only:
+        raise CopyError("supply required copy names or --present-only exclusively")
     private = inspect_directory(directory)
+    paths = sorted(directory.iterdir())
     now = now_utc()
+    present = {path.name for path in paths}
+    failed = False
+    for name in dict.fromkeys(names):
+        if name not in entries or name + COPY_SUFFIX not in present:
+            refuse_copy(name, "unlisted copy" if name not in entries else "missing file")
+            failed = True
     found = False
-    for path in sorted(directory.iterdir()):
+    for path in paths:
         if path.name in MARKERS:
             continue
-        if path.name == STAGING:
-            inspect_path(path, directory=True)
-            continue
         name = path.name.removesuffix(COPY_SUFFIX)
-        if not path.name.endswith(COPY_SUFFIX) or name not in entries:
-            raise CopyError(f"{path.name!r}: unlisted copy")
         try:
+            if path.name == STAGING:
+                inspect_path(path, directory=True)
+                continue
+            found = True
+            if not path.name.endswith(COPY_SUFFIX) or name not in entries:
+                if path.name.endswith(COPY_SUFFIX) and name in names:
+                    continue  # Already reported as an unknown requested name.
+                raise CopyError("unlisted copy")
             require_access(entries[name], private)
             check_file(path, entries[name], now)
-        except (OSError, ValueError, TypeError, KeyError, tarfile.TarError) as error:
-            raise CopyError(f"{name}: {error}") from error
-        found = True
-    if not found:
-        raise CopyError("empty copy directory")
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, tarfile.TarError) as error:
+            refuse_copy(name, error)
+            failed = True
+    if present_only:
+        print("Checked only present copies.")
+        if not found and not failed:
+            raise CopyError("empty copy directory")
+    return int(failed)
 
 
 def download_file(entry: Copy, target: IO[bytes]) -> None:
@@ -696,9 +718,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", type=Path, action="append", help="use a different inventory")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser(LIST, help="print the inventory as JSON")
-    commands.add_parser(CHECK, help="verify the stored copies offline").add_argument(
-        "directory", type=Path
-    )
+    check_parser = commands.add_parser(CHECK, help="verify the stored copies offline")
+    check_parser.add_argument("directory", type=Path)
+    check_parser.add_argument("names", metavar="NAME", nargs="*")
+    check_parser.add_argument("--present-only", action="store_true", help="check only present copies")
     take_parser = commands.add_parser("take", help="refresh one copy in an existing directory")
     take_parser.add_argument("name")
     take_parser.add_argument("directory", type=Path)
@@ -713,12 +736,12 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps([asdict(entry) for entry in entries.values()], indent=2) + "\n"
             )
         elif args.command == CHECK:
-            check(args.directory, entries)
+            return check(args.directory, entries, args.names, args.present_only)
         else:
             take(args.directory, entries, args.name)
     except urllib.error.HTTPError as error:
         error.close()
-        sys.stderr.write(f"own copy: HTTP {error.code}\n")
+        refuse_copy(args.name, f"HTTP {error.code}")
         return 1
     except (
         OSError,
@@ -730,7 +753,13 @@ def main(argv: list[str] | None = None) -> int:
         http.client.HTTPException,
         tarfile.TarError,
     ) as error:
-        sys.stderr.write(f"own copy: {error}\n")
+        if args.command == "take":
+            refuse_copy(args.name, error)
+        elif args.command == CHECK and args.names:
+            for name in dict.fromkeys(args.names):
+                refuse_copy(name, error)
+        else:
+            sys.stderr.write(f"{error}\n")
         return 1
     return 0
 
