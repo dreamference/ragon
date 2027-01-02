@@ -169,6 +169,7 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           PYTHONPATH: ${{ runner.temp }}/terminal-deps
+          RAGON_CONFORM_PLUGIN_ARCHIVE: ${{ runner.temp }}/candidate-dl/plugins-mirror.tar.zst
         run: python3 scripts/release_check_suites.py
       # Each case gets its own fresh primary in its own network namespace (accounts on; `local`: accounts off).
       # restart and cli must pass. company and local are known not to pass in 0.9.11 and ship so: there, and only

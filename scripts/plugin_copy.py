@@ -341,6 +341,20 @@ def _publish_staged(pairs: list[tuple[Path, Path]], clear_first: tuple[Path, ...
         staged.replace(target)
 
 
+def _copy_metadata(manifest: dict[str, Any], archive_sha: str) -> bytes:
+    metadata = {
+        "schema": manifest["schema"],
+        "created_at": manifest["created_at"],
+        "upstream_commit": manifest["upstream_commit"],
+        "archive_sha256": archive_sha,
+        "plugins": [
+            {key: entry[key] for key in ("name", "version", "license", "sha256")}
+            for entry in manifest["plugins"]
+        ],
+    }
+    return (json.dumps(metadata, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
 def make_copy(
     pins_path: Path,
     copy_dir: Path,
@@ -439,6 +453,7 @@ def make_copy(
         )
         manifest = {
             "schema": mirror.SCHEMA,
+            "created_at": _format_utc(now_dt),
             "pinned_date": pinned_date,
             "upstream_commit": commit,
             "catalogue_sha256": pins["upstream_tarball_sha256"].lower(),
@@ -457,29 +472,7 @@ def make_copy(
             staged_sum = stage_dir / SUM_NAME
             staged_sum.write_text(f"{archive_sha}  {mirror.ARCHIVE_NAME}\n", encoding="utf-8")
             staged_meta = stage_dir / META_NAME
-            staged_meta.write_text(
-                json.dumps(
-                    {
-                        "schema": mirror.SCHEMA,
-                        "created_at": _format_utc(now_dt),
-                        "upstream_commit": commit,
-                        "archive_sha256": archive_sha,
-                        "plugins": [
-                            {
-                                "name": entry["name"],
-                                "version": entry["version"],
-                                "license": entry["license"],
-                                "sha256": entry["sha256"],
-                            }
-                            for entry in manifest_entries
-                        ],
-                    },
-                    indent=2,
-                    sort_keys=True,
-                )
-                + "\n",
-                encoding="utf-8",
-            )
+            staged_meta.write_bytes(_copy_metadata(manifest, archive_sha))
             _publish_staged(
                 [
                     (staged_archive, copy_dir / mirror.ARCHIVE_NAME),
@@ -504,22 +497,19 @@ def check_copy(
     archive_bytes = _read_regular_bytes(
         copy_dir / mirror.ARCHIVE_NAME, limits.total_bytes, "archive"
     )
-    meta = _load_json(
-        _read_regular_bytes(copy_dir / META_NAME, limits.catalogue_bytes, "copy.json metadata"),
-        "copy.json metadata",
+    meta_bytes = _read_regular_bytes(
+        copy_dir / META_NAME, limits.catalogue_bytes, "copy.json metadata"
     )
-    sum_text = (
-        _read_regular_bytes(copy_dir / SUM_NAME, SUM_LIMIT, "sha256 sum file")
-        .decode("utf-8", errors="strict")
-        .rstrip("\r\n")
-    )
+    meta = _load_json(meta_bytes, "copy.json metadata")
+    sum_bytes = _read_regular_bytes(copy_dir / SUM_NAME, SUM_LIMIT, "sha256 sum file")
+    try:
+        sum_text = sum_bytes.decode("ascii").rstrip("\r\n")
+    except UnicodeDecodeError as error:
+        raise CopyError("sha256 sum file must contain ASCII") from error
     _require(
-        isinstance(meta, dict) and meta.get("schema", mirror.SCHEMA) == mirror.SCHEMA,
+        isinstance(meta, dict),
         "copy.json metadata is malformed",
     )
-    created_dt = _parse_utc(meta.get("created_at", ""), "copy.json metadata created_at")
-    _require(now_dt >= created_dt, "copy timestamp is in the future")
-    _require(now_dt - created_dt <= MAX_AGE, "copy is older than 30 days (too old)")
 
     _require(
         bool(sum_text) and "\n" not in sum_text and "\r" not in sum_text,
@@ -582,15 +572,24 @@ def check_copy(
         )
         _check_tar_safety(members[rel_path], limits.members, limits.source_bytes)
 
+    _require(isinstance(catalogue, dict), "archive catalogue must be an object")
     cat_plugins = catalogue.get("plugins")
-    cat_names = [item.get("name") for item in (cat_plugins or []) if isinstance(item, dict)]
+    _require(isinstance(cat_plugins, list), "archive catalogue plugins must be a list")
+    cat_names = [item.get("name") for item in cat_plugins if isinstance(item, dict)]
     _require(
         seen_plugins == set(expected_plugins)
-        and isinstance(cat_plugins, list)
+        and all(isinstance(name, str) for name in cat_names)
         and len(cat_names) == len(cat_plugins) == len(set(cat_names))
         and set(cat_names) == seen_plugins,
         "archive plugin set differs from pin file",
     )
+    created_dt = _parse_utc(manifest.get("created_at", ""), "archive copy metadata created_at")
+    _require(
+        meta_bytes == _copy_metadata(manifest, actual_sum),
+        "copy.json metadata differs from archive",
+    )
+    _require(now_dt >= created_dt, "copy timestamp is in the future")
+    _require(now_dt - created_dt <= MAX_AGE, "copy is older than 30 days (too old)")
     return archive_bytes
 
 
@@ -626,9 +625,11 @@ def check_run_receipt(receipt_path: Path, copy_dir: Path) -> None:
     _require(isinstance(receipt, dict), "run receipt must be a JSON object")
     _require(receipt.get("head_branch") == "main", "run receipt head_branch must be main")
     _require(receipt.get("conclusion") == "success", "run receipt conclusion must be success")
+    event = receipt.get("event", "schedule")
     _require(
         receipt.get("status", "completed") == "completed"
-        and receipt.get("event", "schedule") in TRUSTED_EVENTS
+        and isinstance(event, str)
+        and event in TRUSTED_EVENTS
         and _same_repository(receipt),
         "run receipt status, event or repository is not trusted",
     )
@@ -708,8 +709,11 @@ def main(argv: list[str] | None = None) -> int:
         install_copy(args.pins, args.copy_dir, args.run_receipt, args.out, now_dt)
         return 0
     except CopyError as error:
-        sys.stderr.write(f"own copy missing, old or damaged: plugins-copy ({error})\n")
-        return 1
+        cause = str(error)
+    except (OSError, OverflowError) as error:
+        cause = type(error).__name__
+    sys.stderr.write(f"own copy missing, old or damaged: plugins-copy ({cause})\n")
+    return 1
 
 
 if __name__ == "__main__":

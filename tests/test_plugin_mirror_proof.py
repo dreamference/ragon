@@ -63,7 +63,15 @@ def test_the_suite_gets_the_exact_archive_installed_for_shipping(
     tmp_path = rig.root
     made = rig.run("make")
     assert made.returncode == 0, made.stdout + made.stderr
-    receipt = write_json(tmp_path / "run.json", {"head_branch": "main", "conclusion": "success"})
+    receipt = write_json(
+        tmp_path / "run.json",
+        {
+            "path": ".github/workflows/plugin-copy.yml",
+            "head_branch": "main",
+            "head_sha": "0" * 40,
+            "conclusion": "success",
+        },
+    )
     out = tmp_path / "dist"
     build = rig.run("install", "--run-receipt", str(receipt), "--out", str(out))
     assert build.returncode == 0, build.stdout + build.stderr

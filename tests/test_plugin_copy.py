@@ -147,12 +147,10 @@ def child_environment(tmp_path: Path) -> dict[str, str]:
         "                and str(address[1]) == os.environ.get('FIXTURE_PORT')):\n"
         "            Path(os.environ['ATTEMPTS']).touch()\n"
         "            raise OSError('fixture refused connection')\n"
-        "    if event == 'open' and os.environ.get('PAUSE_COPY') and isinstance(args[0], str):\n"
-        f"        if Path(args[0]).name == {SUM!r} and args[2] & os.O_ACCMODE:\n"
-        f"            archive = Path(args[0]).with_name({ARCHIVE!r})\n"
-        "            if archive.is_file() and archive.stat().st_size:\n"
-        "                os.write(int(os.environ.pop('PAUSE_COPY')), b'1')\n"
-        "                sys.stdin.readline()\n"
+        "    if event == 'os.rename' and os.environ.get('PAUSE_COPY'):\n"
+        f"        if Path(args[1]).name == {SUM!r}:\n"
+        "            os.write(int(os.environ.pop('PAUSE_COPY')), b'1')\n"
+        "            sys.stdin.readline()\n"
         "sys.addaudithook(observe)\n",
     )
     return {
@@ -441,12 +439,15 @@ def paused_maker(rig: CopyRig) -> Iterator[subprocess.Popen[str]]:
 
 
 def read_stage_signal(read_fd: int) -> None:
-    assert select.select([read_fd], [], [], 5)[0], "maker did not stage archive before sum"
+    assert select.select([read_fd], [], [], 5)[0], "maker did not reach checksum publication"
     assert os.read(read_fd, 1) == b"1"
 
 
 def test_interrupted_make_is_refused_and_retry_publishes_one_complete_copy(rig: CopyRig) -> None:
+    succeeded(rig.run("make", now="2000-12-31T12:00:00Z"))
     with paused_maker(rig):
+        assert rig.archive.is_file()
+        assert not (rig.directory / SUM).exists()
         refused(rig.run("check"), "missing")
         rig.no_upstream_on_disk()
     rig.no_upstream_on_disk()
@@ -468,12 +469,10 @@ def test_two_makers_leave_one_verified_generation(rig: CopyRig) -> None:
         ) as second,
     ):
         try:
+            output, error = second.communicate(timeout=10)
+            assert second.returncode == 1 and "busy" in (output + error).lower(), output + error
             first.communicate(input="\n", timeout=10)
             assert first.returncode == 0
-            output, error = second.communicate(timeout=10)
-            assert second.returncode == 0 or (
-                second.returncode == 1 and "busy" in (output + error).lower()
-            ), output + error
         finally:
             if second.poll() is None:
                 second.kill()
