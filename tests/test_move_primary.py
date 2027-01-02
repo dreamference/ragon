@@ -1264,14 +1264,20 @@ def test_a_running_bridge_the_new_primary_has_not_set_up_stops_the_move_at_check
     assert refused.value.node == NEW and "matrix" in refused.value.reason
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #7232: selects the service backend")
 @pytest.mark.parametrize("node,busy", [(MEMBER, False), (MEMBER, True), (NEW, True)])
-def test_move_checks_an_open_primary_retirement(group, monkeypatch, node, busy):
+def test_move_checks_an_open_primary_retirement(group, monkeypatch, tmp_path, node, busy):
     from dreamference.advisor.link_authorization import STATE_REL
     from dreamference.advisor.link_binding import PEERS_NAME
     from dreamference.advisor.process_engine import ProcessAdvisorEngine
     from dreamference.advisor.state import AdvisorState
+    from dreamference.advisor.windows_service_manager import WindowsServiceManager
     from dreamference.node.node_pairing import NodePairing
     from dreamference.node.node_serve import NodeServe
+
+    # Reproduce Windows service selection without consulting the real service manager.
+    monkeypatch.setenv("SYSTEMROOT", str(tmp_path))
+    monkeypatch.setattr(WindowsServiceManager, "exists", lambda _service: False)
 
     # The member followed NEW before OLD. The move now asks it to follow NEW again.
     former = NEW if node == MEMBER else OTHER
