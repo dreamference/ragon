@@ -81,6 +81,7 @@ These options come before the subcommand (`ragon-admin --agent codex run "…"`)
 | **`clear tensorize-cache`** | Delete the tensorizer cache under `~/.cache/dreamference` (see §4.18) | — |
 | **`endpoints`** | Print endpoints and credentials | — |
 | **`server start`** | Launch vLLM, plus the diffusion sidecar | many; see §4.6 |
+| **`server status`** | Show the model gate and its certificate status | See §4.32 |
 | **`server stop` / `remove`** | Stop / remove the vLLM and diffusion containers | `[--port 8000] [--diffusion-port 8001]` |
 | **`server logs`** / **`logs [server]`** | Tail the vLLM container | `[--port 8000]` |
 | **`diag`** | Write a support bundle on this machine, with secrets removed; nothing is sent | `[--out PATH] [--content-record ID]…` |
@@ -602,6 +603,11 @@ The Linux node installer runs `ragon-admin certificates schedule` as the node us
 a new install and on an update. This installs the systemd user timer
 `ragon-certificates.timer`, which runs the same renewal command daily and at boot.
 A failed check is recorded in the user journal for `ragon-certificates.service`.
+At boot the model gate waits up to 30 seconds for the check, or up to 5 seconds
+if the staged certificate is valid now. After the wait it logs how to run renewal
+and opens with the staged certificate. It picks up a later renewal at the next
+TLS handshake. If the staged certificate has expired, clients refuse it and both
+the gate log and `ragon-admin server status` report the expiry.
 `ragon uninstall --node` removes both units.
 
 ---
