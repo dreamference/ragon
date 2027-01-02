@@ -2965,7 +2965,9 @@ def test_a_node_installs_the_real_wheel_and_the_real_ragon_admin_runs(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     if sys.platform == "linux":
-        assert logged(tmp_path, "cert-systemctl.log").splitlines() == [
+        # The look at the services that runs at the end only reads (`show`); these change something.
+        calls = logged(tmp_path, "cert-systemctl.log").splitlines()
+        assert [call for call in calls if not call.startswith("--user show ")] == [
             "--user daemon-reload",
             "--user enable --now ragon-certificates.timer",
         ]
