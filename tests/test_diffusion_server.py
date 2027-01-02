@@ -165,7 +165,9 @@ def test_the_serving_script_starts_without_the_package(tmp_path):
         env={name: value for name, value in os.environ.items() if name.upper() == "SYSTEMROOT"},
         timeout=60,
     )
-    assert done.stderr.strip() == "DREAMFERENCE_DIFFUSION_MODEL_ID is not set"
+    assert done.returncode == 1, done.stderr
+    error_lines = done.stderr.strip().splitlines()
+    assert error_lines[-1:] == ["DREAMFERENCE_DIFFUSION_MODEL_ID is not set"]
 
 
 def test_max_tokens_are_clamped_to_the_service_cap():
