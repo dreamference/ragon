@@ -315,4 +315,16 @@ def test_the_stage_step_misses_no_file_of_the_last_release(
 )
 def test_a_newer_release_is_not_the_one_before_a_candidate(tmp_path, monkeypatch, version, latest):
     """#6786: another version published meanwhile does not change what staging compares with."""
-    test_the_stage_step_misses_no_file_of_the_last_release(tmp_path, monkeypatch, version, None, True, latest)
+    test_the_stage_step_misses_no_file_of_the_last_release(
+        tmp_path, monkeypatch, version, None, True, latest
+    )
+
+
+@pytest.mark.parametrize("name", ["SHA256SUMS.digest", "SHA256SUMS.digest.sig"])
+def test_signing_metadata_cannot_be_staged_as_payload(tmp_path, name):
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    (payload / name).write_bytes(b"stale signing metadata")
+    result = run("write", payload, tmp_path / "SHA256SUMS")
+    assert result.returncode != 0
+    assert name in result.stderr
