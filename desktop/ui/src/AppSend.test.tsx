@@ -579,16 +579,18 @@ async function addMenuItem(label: string): Promise<void> {
 }
 
 describe("The composer in the window", () => {
-  it("declines picture attachments when the node reports text-only input", async () => {
+  it("sends a picture with an attachment warning when the served model reads text only", async () => {
     const chat = await openChat({ models: [{ ...MODEL, inputModalities: ["text"] }] });
     await vi.waitFor(() => expect(chat.requests.some((request) => request.method === "model/list")).toBe(true));
     await choose(["photo.png"]);
-    expect(host.querySelector(".attachment-name")).toBeNull();
-    expect(host.querySelector(".toast.notice")?.textContent).toContain("The served model reads text only.");
-    await chat.write("hello");
+    expect(host.querySelector(".attachment-name")?.textContent).toBe("photo.png");
+    expect(host.querySelector(".attachment-warning")?.textContent).toBe("Text-only model: not seen");
+    await chat.write("resize this");
     await chat.press("Enter");
     await vi.waitFor(() => expect(chat.sent("turn/start")).toHaveLength(1));
-    expect(JSON.stringify(chat.sent("turn/start"))).not.toContain("localImage");
+    expect(chat.sent("turn/start")[0].input).toEqual([
+      ...words("resize this"), { type: "localImage", path: "/pictures/photo.png" },
+    ]);
   });
 
   it("unsupported_image_drop_offers_working_alternatives (#6500)", async () => {
