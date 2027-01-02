@@ -1841,8 +1841,16 @@ impl Cli {
                     }
                     2 => (), // The stopped fixture sends no HTTP reply.
                     _ => {
-                        let _ = stream.write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        // An idle node that sends no `ragon_node_status`: its gauges say that it is idle.
+                        let body = if line.starts_with("GET /metrics ") {
+                            "sglang:num_running_reqs 0.0\nsglang:num_queue_reqs 0.0\n"
+                        } else {
+                            r#"{"object":"list","data":[]}"#
+                        };
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
                         );
                     }
                 }

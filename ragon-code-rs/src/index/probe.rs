@@ -217,11 +217,99 @@ mod tests {
             (r#"{"ragon_node_status":{"running_requests":0,"queued_requests":0,"idle_seconds":60}}"#, ModelState::Idle),
             (r#"{"ragon_node_status":{"running_requests":0,"queued_requests":2,"idle_seconds":60}}"#, ModelState::Busy),
             (r#"{"ragon_node_status":{"running_requests":0,"queued_requests":null,"idle_seconds":60}}"#, ModelState::Busy),
-            (r#"{"data":[]}"#, ModelState::Busy),
         ];
         for (body, expected) in cases {
             let probe = HttpProbe { base_url: serve(body, 200), docker: false };
             assert_eq!(probe.state(), expected);
+        }
+    }
+
+    /// A server that answers `/v1/models` and `/metrics` with these bodies (a 404 for None), and the
+    /// paths it was asked for.
+    fn serve_node(
+        models: &'static str,
+        metrics: Option<&'static str>,
+    ) -> (HttpProbe, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buffer[..n]),
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let path = request.split(' ').nth(1).unwrap_or("").to_string();
+                let answer = match path.as_str() {
+                    "/v1/models" => Some(models),
+                    "/metrics" => metrics,
+                    _ => None,
+                };
+                seen.lock().unwrap().push(path);
+                let (status, body) = answer.map_or((404, ""), |body| (200, body));
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let probe = HttpProbe {
+            base_url,
+            docker: false,
+        };
+        (probe, asked)
+    }
+
+    /// `ragon update` replaces this program and leaves the running gate, and `server start
+    /// --no-gate` has none: both answer a model list without a status (#5568).
+    #[test]
+    fn a_local_server_without_a_status_is_read_from_its_gauges() {
+        let list = r#"{"object":"list","data":[{"id":"ragon"}]}"#;
+        let cases = [
+            (Some("sglang:num_running_reqs{m=\"q\"} 0.0\nsglang:num_queue_reqs{m=\"q\"} 0.0\n"), ModelState::Idle),
+            (Some("vllm:num_requests_running{m=\"q\"} 0.0\nvllm:num_requests_waiting{m=\"q\"} 0.0\n"), ModelState::Idle),
+            (Some("# HELP x\nsglang:num_running_reqs{m=\"q\"} 1.0\nsglang:num_queue_reqs{m=\"q\"} 0.0\n"), ModelState::Busy),
+            (Some("vllm:num_requests_running{m=\"q\"} 0.0\nvllm:num_requests_waiting{m=\"q\"} 3\n"), ModelState::Busy),
+            // A load that is not told is unknown, which is not idle.
+            (Some("vllm:num_requests_running{m=\"q\"} 0.0\n"), ModelState::Busy),
+            (Some(""), ModelState::Busy),
+            (None, ModelState::Busy),
+        ];
+        for (metrics, expected) in cases {
+            let (probe, asked) = serve_node(list, metrics);
+            assert_eq!(probe.state(), expected, "{metrics:?}");
+            assert_eq!(*asked.lock().unwrap(), ["/v1/models", "/metrics"]);
+        }
+        // The gauges give no idle age, so they never satisfy a quiet window.
+        let (probe, _) = serve_node(list, cases[0].0);
+        assert_eq!(probe.state_after_quiet(Duration::from_secs(1)), ModelState::Busy);
+    }
+
+    #[test]
+    fn a_status_of_unknown_load_is_not_read_from_the_gauges() {
+        let status = r#"{"ragon_node_status":{"running_requests":null,"queued_requests":null,"idle_seconds":null}}"#;
+        let (probe, asked) = serve_node(status, Some("sglang:num_running_reqs 0.0\n"));
+        assert_eq!(probe.state(), ModelState::Busy);
+        assert_eq!(*asked.lock().unwrap(), ["/v1/models"]);
+    }
+
+    #[test]
+    fn only_a_loopback_address_is_local() {
+        for (url, local) in [
+            ("http://localhost:8000", true),
+            ("http://127.0.0.1:8000", true),
+            ("http://[::1]:8000", true),
+            ("http://node.example:8000", false),
+            ("http://192.0.2.7:8000", false),
+        ] {
+            assert_eq!(HttpProbe::new(url).local(), local, "{url}");
         }
     }
 
