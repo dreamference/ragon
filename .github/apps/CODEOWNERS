@@ -4229,3 +4229,5 @@
 /desktop/ui/src/appWebRefused.test.tsx @dreamference/desktop
 /desktop/ui/src/WebSignIn.tsx @dreamference/desktop
 /runs/4896.sh @dreamference/quality
+/ragon-rs/delegate/tests/other_rights.rs         @dreamference/agent
+/runs/5273.sh                                   @dreamference/agent

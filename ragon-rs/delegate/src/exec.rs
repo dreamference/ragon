@@ -1180,6 +1180,138 @@ pub(crate) mod tests {
         exit 0;
     "#;
 
+    /// Bug #5273 on macOS. Goes to the background as every such program does: the two processes
+    /// between have ended before anybody looks. Its number is in `to`; it goes on as `then`, or as it
+    /// is.
+    #[cfg(target_os = "macos")]
+    const BACKGROUND: &str = r#"
+        my ($wait, $to, @then) = @ARGV;
+        if (!fork) {
+            POSIX::setsid();
+            if (!fork) {
+                if (!fork) {
+                    chdir "/";
+                    open(STDOUT, ">", "/dev/null"); open(STDERR, ">", "/dev/null");
+                    open(my $f, ">", "$to.new"); print $f $$; close $f; rename "$to.new", $to;
+                    POSIX::close($_) for 3..63;
+                    exec @then if @then;
+                    sleep 60;
+                }
+                POSIX::_exit(0);
+            }
+            POSIX::_exit(0);
+        }
+        select(undef, undef, undef, 0.05) until -e $to;
+        sleep $wait;
+    "#;
+
+    /// Runs a command that says `started` and waits for `go`, and two programs of a stranger
+    /// meanwhile. Gives the answer, whether the stranger's still ran after it, and the folder.
+    #[cfg(target_os = "macos")]
+    fn with_a_strangers_program(
+        name: &str,
+        command: &[&str],
+        limit: u64,
+    ) -> (Result<RunOutput, String>, bool, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ragon-exec-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = RunSpec::new(command, &dir, limit);
+        let ran = std::thread::spawn(move || SystemRunner.run(&spec));
+        let until = Instant::now() + Duration::from_secs(20);
+        while !dir.join("started").exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // No start of the runner's: another program of this account, younger than the command.
+        let strangers = [("stranger", &[][..]), ("stranger-2", &["/bin/sleep", "60"][..])];
+        for (file, then) in strangers {
+            let to = dir.join(file).display().to_string();
+            let mut perl = Command::new("perl");
+            perl.args(["-MPOSIX", "-e", BACKGROUND, "0", &to]).args(then);
+            let made = perl.spawn();
+            assert!(made.unwrap().wait().unwrap().success());
+        }
+        std::fs::write(dir.join("go"), "").unwrap();
+        let ran = ran.join().unwrap();
+        let there = strangers.map(|(file, _)| ends(&dir.join(file)));
+        (ran, there == [true; 2], dir)
+    }
+
+    /// Ends the program whose number is in `file`; true when it still ran.
+    #[cfg(target_os = "macos")]
+    fn ends(file: &Path) -> bool {
+        let pid = std::fs::read_to_string(file).unwrap();
+        // SAFETY: a signal to a program this test started.
+        unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) == 0 }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_strangers_program_neither_stops_a_run_nor_is_ended_on_macos() {
+        const WAITS: &str = "touch started; until [ -e go ]; do sleep 0.05; done; sleep $0";
+        for (name, wait, limit, exit) in [
+            ("stranger-end", "0", 30, Some(0)),
+            ("stranger-limit", "60", 3, None),
+        ] {
+            let (ran, there, dir) =
+                with_a_strangers_program(name, &["sh", "-c", WAITS, wait], limit);
+            let ran = ran.map(|ran| (ran.exit, ran.timed_out));
+            assert_eq!(ran, Ok((exit, exit.is_none())), "{name}");
+            assert!(there, "{name}: a stranger's program was ended");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The other side of it: beside a stranger's program, what a run itself left is no less seen.
+    /// The run inside the run looks after its own. (`tests/other_rights.rs` is about `top`.)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_a_run_left_beside_a_strangers_program_is_ended_or_named_on_macos() {
+        const LEAVES: &str = r#"
+            touch started; until [ -e go ]; do sleep 0.05; done
+            script=$0; exec perl -MPOSIX -e "$script" 0 "$PWD/left" "$@"
+        "#;
+        let own = std::env::current_exe().unwrap().display().to_string();
+        let helper = "exec::tests::helper_that_runs_what_leaves_a_program";
+        let inside = format!(
+            "touch started; until [ -e go ]; do sleep 0.05; done; \
+             RAGON_DELEGATE_LEAVES=\"$PWD\" exec '{own}' --ignored --exact {helper}"
+        );
+        let alone = ["sh", "-c", LEAVES, BACKGROUND];
+        let plain = ["sh", "-c", LEAVES, BACKGROUND, "/bin/sleep", "60"];
+        let within = ["sh", "-c", &inside];
+        std::thread::scope(|scope| {
+            for (name, command) in [
+                ("left-as-it-is", &alone[..]),
+                ("left-plain", &plain[..]),
+                ("left-within", &within[..]),
+            ] {
+                scope.spawn(move || {
+                    let (ran, _, dir) = with_a_strangers_program(name, command, 40);
+                    let there = ends(&dir.join("left"));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    assert!(
+                        ran.is_err() || !there,
+                        "{name}: what it left still ran and nobody said so: {ran:?}"
+                    );
+                });
+            }
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "started by what_a_run_left_beside_a_strangers_program_is_ended_or_named_on_macos"]
+    fn helper_that_runs_what_leaves_a_program() {
+        let Some(dir) = std::env::var_os("RAGON_DELEGATE_LEAVES") else {
+            return;
+        };
+        let to = Path::new(&dir).join("left").display().to_string();
+        let argv = ["perl", "-MPOSIX", "-e", BACKGROUND, "0", &to, "/bin/sleep", "60"];
+        // Its answer is not the question here: this process ends well, the program it left runs on.
+        let _ = SystemRunner.run(&RunSpec::new(&argv, Path::new(&dir), 20));
+    }
+
     #[test]
     fn sandboxed_commands_start_in_their_folder_inside_the_workspace_sandbox() {
         let words = ["/bin/cargo".into(), "test".into(), "x".into()];
