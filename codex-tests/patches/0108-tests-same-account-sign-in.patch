@@ -1,0 +1,186 @@
+diff --git a/codex-rs/app-server/tests/suite/v2/application_network.rs b/codex-rs/app-server/tests/suite/v2/application_network.rs
+--- a/codex-rs/app-server/tests/suite/v2/application_network.rs
++++ b/codex-rs/app-server/tests/suite/v2/application_network.rs
+@@ -4,4 +4,6 @@ use anyhow::Result;
+ use app_test_support::ChatGptAuthFixture;
++use app_test_support::ChatGptIdTokenClaims;
+ use app_test_support::MockResponsesConfig;
+ use app_test_support::TestAppServer;
++use app_test_support::encode_id_token;
+ use app_test_support::write_chatgpt_auth;
+@@ -12,2 +14,3 @@ use codex_app_server_protocol::TurnStatus;
+ use codex_config::types::AuthCredentialsStoreMode;
++use core_test_support::responses;
+ use core_test_support::streaming_sse::StreamingSseChunk;
+@@ -109 +112,171 @@ async fn explicit_reloads_apply_local_edits_and_cancel_active_responses() -> Res
+ }
++
++#[derive(PartialEq)]
++enum Turn {
++    WaitsForTheModel,
++    StartsDuringTheLoad,
++}
++
++/// The app-server has the stored sign-in of `owner`. Then `second` is signed in with tokens, as the
++/// web page does, and the requirements of that sign-in take four seconds to load. No request goes
++/// out while they are unknown. Returns the turn's error and the requests the model got.
++async fn sign_in_around_a_turn(
++    turn: Turn,
++    second: &str,
++    requirements: &str,
++) -> Result<(Option<String>, usize)> {
++    let (_release, gate) = tokio::sync::oneshot::channel();
++    let answer = responses::sse(vec![
++        responses::ev_response_created("resp-2"),
++        responses::ev_assistant_message("msg-2", "Done"),
++        responses::ev_completed("resp-2"),
++    ]);
++    let chunk = |gate, body| vec![StreamingSseChunk { gate, body }];
++    let before = usize::from(turn == Turn::WaitsForTheModel);
++    let mut answers = vec![chunk(None, answer)];
++    if before == 1 {
++        answers.insert(0, chunk(Some(gate), String::new()));
++    }
++    let (model, _) = start_streaming_sse_server(answers).await;
++    let backend = MockServer::start().await;
++    let loading = std::sync::Arc::new(tokio::sync::Notify::new());
++    let load_started = std::sync::Arc::clone(&loading);
++    let bundle = serde_json::json!({"requirements_toml": {"enterprise_managed": [
++        {"id": "policy", "name": "Policy", "contents": requirements},
++    ]}});
++    Mock::given(method("GET"))
++        .and(path("/backend-api/wham/config/bundle"))
++        .respond_with(move |_: &wiremock::Request| {
++            load_started.notify_one();
++            ResponseTemplate::new(200)
++                .set_body_json(bundle.clone())
++                .set_delay(Duration::from_secs(/*secs*/ 4))
++        })
++        .mount(&backend)
++        .await;
++    let home = TempDir::new()?;
++    MockResponsesConfig::new(model.uri())
++        .with_root_config(&format!(
++            "chatgpt_base_url = '{}/backend-api/'\ncli_auth_credentials_store = 'file'",
++            backend.uri()
++        ))
++        .write(home.path())?;
++    write_models_cache(home.path()).await?;
++    // Only the second sign-in's plan has requirements to load.
++    write_chatgpt_auth(
++        home.path(),
++        ChatGptAuthFixture::new("stored-token")
++            .account_id("owner")
++            .chatgpt_account_id("owner")
++            .chatgpt_user_id("owner")
++            .plan_type("plus"),
++        AuthCredentialsStoreMode::File,
++    )?;
++    let mut app = TestAppServer::builder()
++        .with_codex_home(home.path())
++        .with_env_overrides(&[("OPENAI_API_KEY", None), ("CODEX_API_KEY", None)])
++        .build_initialized()
++        .await?;
++    let thread = app.start_thread(ThreadStartParams::default()).await?.thread;
++    let params = serde_json::json!({
++        "threadId": thread.id, "input": [{"type": "text", "text": "Hello"}]
++    });
++    let wait = Duration::from_secs(/*secs*/ 30);
++    if before == 1 {
++        app.send_request("turn/start", Some(params.clone())).await?;
++        timeout(wait, model.wait_for_request_count(/*count*/ 1)).await?;
++    }
++
++    let token = encode_id_token(
++        &ChatGptIdTokenClaims::new()
++            .plan_type("enterprise")
++            .chatgpt_user_id(second)
++            .chatgpt_account_id(second),
++    )?;
++    app.send_chatgpt_auth_tokens_login_request(token, second.into(), Some("enterprise".into()))
++        .await?;
++    timeout(wait, loading.notified()).await?;
++    if before == 0 {
++        app.send_request("turn/start", Some(params)).await?;
++    }
++    tokio::time::sleep(Duration::from_secs(/*secs*/ 1)).await;
++    assert_eq!(model.requests().await.len(), before);
++    let completed: TurnCompletedNotification =
++        timeout(wait, app.read_notification("turn/completed")).await??;
++    let requests = model.requests().await.len();
++    model.shutdown().await;
++    Ok((completed.turn.error.map(|error| error.message), requests))
++}
++
++/// Tracker #6937: the web page hands over the sign-in the app-server already has.
++#[should_panic(expected = "application network permission was revoked")]
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_turn_goes_on_when_its_own_account_signs_in_again() {
++    let ended = sign_in_around_a_turn(Turn::WaitsForTheModel, "owner", "").await;
++    assert_eq!(ended.unwrap(), (None, 2));
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_turn_started_while_the_requirements_load_waits_for_them() {
++    let ended = sign_in_around_a_turn(Turn::StartsDuringTheLoad, "owner", "").await;
++    assert_eq!(ended.unwrap(), (None, 1));
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_turn_ends_when_another_account_signs_in() {
++    let ended = sign_in_around_a_turn(Turn::WaitsForTheModel, "other", "").await;
++    let (error, requests) = ended.unwrap();
++    assert!(
++        error
++            .unwrap()
++            .contains("application network permission was revoked")
++    );
++    assert_eq!(requests, 1);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_turn_ends_when_the_new_policy_denies_its_model() {
++    let denied = "[application.network]";
++    let ended = sign_in_around_a_turn(Turn::WaitsForTheModel, "owner", denied).await;
++    let (error, requests) = ended.unwrap();
++    assert!(error.unwrap().contains("application network"));
++    assert_eq!(requests, 1);
++}
++
++/// A load that changes nothing leaves the running turn alone.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_turn_outlives_an_unchanged_reload() -> Result<()> {
++    let (release, gate) = tokio::sync::oneshot::channel();
++    let (model, _) = start_streaming_sse_server(vec![vec![StreamingSseChunk {
++        gate: Some(gate),
++        body: responses::sse(vec![
++            responses::ev_response_created("resp-1"),
++            responses::ev_completed("resp-1"),
++        ]),
++    }]])
++    .await;
++    let home = TempDir::new()?;
++    MockResponsesConfig::new(model.uri()).write(home.path())?;
++    write_models_cache(home.path()).await?;
++    let mut app = TestAppServer::builder()
++        .with_codex_home(home.path())
++        .build_initialized()
++        .await?;
++    let thread = app.start_thread(ThreadStartParams::default()).await?.thread;
++    let params = serde_json::json!({
++        "threadId": thread.id, "input": [{"type": "text", "text": "Hello"}]
++    });
++    app.send_request("turn/start", Some(params)).await?;
++    let wait = Duration::from_secs(/*secs*/ 30);
++    timeout(wait, model.wait_for_request_count(/*count*/ 1)).await?;
++    let reload = app
++        .send_request("config/read", Some(serde_json::json!({})))
++        .await?;
++    let _: serde_json::Value = timeout(wait, app.read_response(reload)).await??;
++    release.send(()).unwrap();
++    let completed: TurnCompletedNotification =
++        timeout(wait, app.read_notification("turn/completed")).await??;
++    assert_eq!(completed.turn.status, TurnStatus::Completed);
++    model.shutdown().await;
++    Ok(())
++}
