@@ -35,12 +35,14 @@ CONTRACTS = (
     "tiny_drafter",
     "tiny_drafter_routes",
     "tiny_fairness",
+    "tiny_flags",
     "tiny_http",
     "tiny_kv_fp8",
     "tiny_kv_pool",
     "tiny_memory_gate",
     "tiny_paged_flat",
     "tiny_prefix_store",
+    "tiny_ragon_run",
     "tiny_repetition",
     "tiny_request_span",
     "tiny_sessions",
@@ -145,7 +147,7 @@ def test_hosted_job_builds_the_server_and_compares_the_contracts() -> None:
     build = BUILD.read_text(encoding="utf-8")
     assert "set -euo pipefail" in build
     assert "-DRAGON_SERVE_MINI_HTTP=ON -DRAGON_GRAMMAR=ON" in build
-    assert "--target ragon-serve ragon-tokenize ragon-template" in build
+    assert "--target ragon-serve ragon-tokenize ragon-template ragon-run ragon-cuda-watch" in build
 
 
 @pytest.mark.parametrize("change", [None, "new", "twice", *CONTRACTS])
