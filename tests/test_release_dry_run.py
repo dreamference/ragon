@@ -540,7 +540,7 @@ def test_the_report_opens_updates_and_closes_one_issue() -> None:
 
 # A stand-in for `gh` that pages issues as GitHub does: newest first, pull requests among them in the
 # REST list, one page unless --paginate, and `issue list` cut at --limit before --jq sees it.
-FAKE_GH: Final = r'''
+FAKE_GH: Final = r"""
 import json, os, subprocess, sys
 from urllib.parse import parse_qsl, urlsplit
 
@@ -588,7 +588,7 @@ elif args[0] == "issue" and args[1] in ("create", "edit", "comment", "close"):
         log.write(" ".join(args[1:3] if args[1] != "create" else args[1:2]) + "\n")
 else:
     sys.exit(f"not simulated: {args}")
-'''
+"""
 
 
 def _run_report(
