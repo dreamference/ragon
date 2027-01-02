@@ -64,7 +64,7 @@ def test_release_cannot_build():
         ):  # A checkout there may hold CRLF; the pin is of the committed text.
             data = data.replace(b"\r\n", b"\n")
         digest.update(data)
-    assert digest.hexdigest() == "d7922d94e2bad3a07587d336ac4586b787dbbd65db17f105259d9e0a92ad7073"
+    assert digest.hexdigest() == "7c42e04aaad65719437020c401ad002d2dda18d0f1b596a13a6fbe5dec35acc9"
 
 
 @pytest.mark.skipif(
@@ -734,6 +734,7 @@ def test_ordinary_candidate_keeps_the_base_jobs_and_permissions():
         assert identity["steps"].pop(0)["if"] == "inputs.trial"
         del identity["outputs"]["trial_allowed"]
     # Compare every ordinary job, including its needs, permissions and steps, to the base.
+    candidate["build"]["with"]["sign"] = candidate_signing(False, "0.9.12")
     plan = [workflow["permissions"], candidate]
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
     assert digest == "9902b5e90538ad1790243a2c1691dd3a139497e078a7816bd941a1b401a02fdd"
@@ -1461,6 +1462,10 @@ def test_separate_promotion_runs_stable_publishers(job):
         assert new["uses"] == publisher["uses"]
         assert new["with"]["version"] == publisher["with"]["version"]
         assert new["secrets"] == publisher["secrets"]
+    elif job == "jetbrains-marketplace":
+        assert new["environment"] == "release"
+        assert new["permissions"] == {"contents": "read"}
+        assert "uses" not in new
     elif "uses" in main:
         assert (new["uses"], new["with"], new["secrets"]) == (
             main["uses"],
@@ -1608,7 +1613,13 @@ def test_marketplace_checks_the_separately_approved_signed_zip(tmp_path, case):
     step = next(s for s in steps if s.get("id") == "approved")
     download = b"signed plugin" if case != "changed" else b"different plugin"
     (tmp_path / "download").write_bytes(download)
-    program(tmp_path, "gh", 'cat download > "$8"')
+    program(
+        tmp_path,
+        "gh",
+        'test "$*" = "release download v0.9.13 --repo dreamference/ragon '
+        '--pattern ragon-jetbrains-0.9.13-signed.zip --output plugin-signed.zip" || exit 3\n'
+        'cat download > "$9"',
+    )
     sha = hashlib.sha256(b"signed plugin").hexdigest()
     version = "0.9.12" if case == "other-version" else "0.9.13"
     head = ("a" if case == "other-head" else "b") * 40
