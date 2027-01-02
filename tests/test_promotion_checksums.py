@@ -167,6 +167,16 @@ def python3_on_windows(folder: Path) -> None:
         python3.chmod(0o755)
 
 
+def _simulate_windows_text_writes(monkeypatch):
+    """Exercise the Windows text-write default even on a Linux build host."""
+    write_text = Path.write_text
+
+    def write_with_windows_default(path, data, encoding=None, errors=None, newline=None):
+        return write_text(path, data, encoding, errors, "\r\n" if newline is None else newline)
+
+    monkeypatch.setattr(Path, "write_text", write_with_windows_default)
+
+
 def _stage_predecessor(tmp_path, old, previous_version, latest):
     previous_names = {name.replace("0.9.11.1", previous_version) for name in old}
     if previous_version == "0.9.12":
@@ -218,13 +228,7 @@ def test_the_stage_step_misses_no_file_of_the_last_release(
 
     The switch that let 0.9.12 go out without its Intel Mac app is set, and changes nothing now.
     """
-    # Exercise the Windows text-write default even on a Linux build host.
-    write_text = Path.write_text
-
-    def write_with_windows_default(path, data, encoding=None, errors=None, newline=None):
-        return write_text(path, data, encoding, errors, "\r\n" if newline is None else newline)
-
-    monkeypatch.setattr(Path, "write_text", write_with_windows_default)
+    _simulate_windows_text_writes(monkeypatch)
     fixture = ROOT / "tests/fixtures/SHA256SUMS-v0.9.11.1"
     old = [row.split()[1] for row in fixture.read_text().splitlines()]
     names = {name.replace("0.9.11.1", version) for name in old}
