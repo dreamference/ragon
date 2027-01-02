@@ -657,6 +657,35 @@ fn each_refusal_is_one_sentence_with_the_next_step() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_finished_move_with_the_former_service_back_on_is_refused() {
+    let expected = concat!(
+        "The relay on the box was left as it is because it was moved but its former service ",
+        "(formername-relay.service) is running or enabled at boot: ",
+        "ask the administrator of the relay box to switch the former service off.",
+    );
+    let ssh = Path::new("ssh");
+    let mut sentences = Vec::new();
+    for state in ["active", "enabled"] {
+        for what in ["deploy", "update"] {
+            let mut at = FormerBox::new();
+            at.moved("moved");
+            fs::write(at.root.join(state).join("formername-relay"), "").unwrap();
+            let before = at.files();
+            let result = if what == "deploy" {
+                deploy(ssh, "mybox", &files(), &mut at)
+            } else {
+                update_relay(ssh, "mybox", DNS, b"C", b"K", &mut at)
+            };
+            assert!(at.files() == before, "{what} changed the box with the former service {state}");
+            let _ = fs::remove_dir_all(&at.scratch);
+            sentences.push(result.unwrap_err().to_string());
+        }
+    }
+    assert_eq!(sentences, [expected; 4]);
+}
+
 /// What the box's command answers, and what status is to know of each relay service.
 #[cfg(target_os = "linux")]
 #[test]
