@@ -63,6 +63,7 @@ NOT_USER_FACING: Final[tuple[str, ...]] = (
     "mkdocs.yml",
 )
 SWITCH_ON: Final[str] = "true"
+PAGE_SIZE: Final[int] = 100
 SUCCESS: Final[str] = "success"
 ROOT_NOTES: Final[re.Pattern[str]] = re.compile(r"^[^/]+\.md$")
 
@@ -262,19 +263,36 @@ class ReleaseOnGreen:
     def not_green(self, head: str) -> str | None:
         """Say why main's head is not green, or None when it is.
 
+        Every page of the head's runs is read. A list that cannot be read in full (GitHub answers no
+        more than 1,000 runs for one head, and runs can move between pages) is not green.
+
         Args:
             head: The head commit of main.
 
         Returns:
             The reason, or None.
         """
-        runs = self.api(f"actions/runs?head_sha={head}&per_page=100")["workflow_runs"]
-        others = [r for r in runs if r["path"].rsplit("/", 1)[-1] not in NOT_A_GATE]
-        for r in others:
-            if r["status"] in ACTIVE:
-                return f"{r['name']} is still {r['status']} on {head[:10]}"
-            if r["conclusion"] in FAILED:
-                return f"{r['name']} {r['conclusion']} on {head[:10]}"
+        seen: set[int] = set()
+        page = 1
+        while True:
+            answer = self.api(f"actions/runs?head_sha={head}&per_page={PAGE_SIZE}&page={page}")
+            runs = answer["workflow_runs"]
+            for r in runs:
+                seen.add(r["id"])
+                if r["path"].rsplit("/", 1)[-1] in NOT_A_GATE:
+                    continue
+                if r["status"] in ACTIVE:
+                    return f"{r['name']} is still {r['status']} on {head[:10]}"
+                if r["conclusion"] in FAILED:
+                    return f"{r['name']} {r['conclusion']} on {head[:10]}"
+            if len(runs) < PAGE_SIZE or len(seen) >= answer["total_count"]:
+                break
+            page += 1
+        if len(seen) < answer["total_count"]:
+            return (
+                f"the runs on {head[:10]} cannot be read in full"
+                f" ({len(seen)} of {answer['total_count']})"
+            )
         passed = self.workflow_runs(DRY_RUN_WORKFLOW, f"&head_sha={head}")
         if not any(r["conclusion"] == SUCCESS for r in passed):
             return f"no successful Release dry run on {head[:10]}"
