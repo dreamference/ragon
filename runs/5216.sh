@@ -9,5 +9,5 @@ cd "$fixture/source/desktop/electron"
 install_js
 selection='bug #5216'
 TMPDIR="$test_tmpdir" npm test -- src/telemetry.test.ts -t "$selection" --maxWorkers=1 --reporter=json --outputFile="$RUN_EVIDENCE/telemetry.json"
-expect_vitest_passes "$RUN_EVIDENCE/telemetry.json" 1 "$selection"
+expect_vitest_passes "$RUN_EVIDENCE/telemetry.json" 2 "$selection"
 finish_run

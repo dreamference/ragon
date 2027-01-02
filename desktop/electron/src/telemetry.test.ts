@@ -270,8 +270,8 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
     delivered = [];
     server = new AppServer(null, { deliver: (m) => delivered.push(m), busyChanged: () => {} });
   });
-  function cleanUp() {
-    server.stop();
+  async function cleanUp() {
+    await server.stop();
     for (const [name, value] of saved) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
@@ -280,7 +280,7 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
   }
   afterEach(cleanUp);
 
-  it.fails("waits for the stopped process to close before teardown returns (bug #5216)", async () => {
+  it("waits for the stopped process to close before teardown returns (bug #5216)", async () => {
     server.start();
     expect(server.running).toBe(true);
 
