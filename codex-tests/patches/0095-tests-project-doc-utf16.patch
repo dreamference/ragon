@@ -1,13 +1,12 @@
 diff --git a/codex-rs/core/src/agents_md_tests.rs b/codex-rs/core/src/agents_md_tests.rs
-index 353da53..51e5256 100644
+index 353da53..f37ac7d 100644
 --- a/codex-rs/core/src/agents_md_tests.rs
 +++ b/codex-rs/core/src/agents_md_tests.rs
-@@ -663,6 +663,31 @@ async fn project_doc_invalid_utf8_uses_lossy_text() {
+@@ -663,6 +663,30 @@ async fn project_doc_invalid_utf8_uses_lossy_text() {
      assert_eq!(res, "project\u{FFFD} doc");
  }
  
 +#[tokio::test]
-+#[ignore = "bug #6425: a UTF-16 AGENTS.md reaches the model as NULs"]
 +async fn project_doc_utf16_bom_preserves_instruction_text() {
 +    // What `Set-Content -Encoding Unicode` (and BigEndianUnicode) writes on Windows.
 +    const TEXT: &str = "Nested marker silverbrook \u{e9} \u{1f600}\r\n";
