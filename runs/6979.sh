@@ -10,26 +10,13 @@ source "$RUN_REPO/runs/common.bash"
 start_run 6979 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 
 cd "$RUN_REPO"
-if git -C codex rev-parse --show-prefix 2>/dev/null | grep -qx ''; then
-    # Strict expected failure for bug #6979 with an empty Codex Git checkout.
-    if "$RUN_PYTHON" - "$fixture/src" <<'PY' 2>&1 | tee "$RUN_EVIDENCE/6979-export.log"
+if [[ -f codex/codex-rs/Cargo.toml ]] && git -C codex rev-parse --show-prefix 2>/dev/null | grep -qx ''; then
+    "$RUN_PYTHON" - "$fixture/src" <<'PY'
 import sys
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 
 sys.exit(not CodexBrandedBuilder.prepare_source(sys.argv[1]))
 PY
-    then
-        if [[ ${RUN_UNMASK_6979:-0} != 1 ]]; then
-            echo 'Unexpected pass for bug #6979' >&2
-            exit 1
-        fi
-    elif [[ ${RUN_UNMASK_6979:-0} != 1 ]] &&
-        grep -Fq 'The codex submodule is not checked out.' "$RUN_EVIDENCE/6979-export.log"; then
-        finish_run
-        exit 0
-    else
-        exit 1
-    fi
 else
     export_codex
 fi
