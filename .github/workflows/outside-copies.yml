@@ -3,9 +3,8 @@
 # uploads nothing, so the run before it stays the last good copy. What may not be passed on goes only
 # to the private repository; without it and its token every such thing stops the run by name.
 name: Outside copies
+# No timer comes in until there is a private store with its token and a pin for every row.
 on:
-  schedule:
-    - cron: "17 3 * * 1"
   push:
     branches: [main]
     paths:
