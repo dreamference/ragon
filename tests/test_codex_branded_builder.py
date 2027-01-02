@@ -665,6 +665,8 @@ def test_the_patches_stay_small():
     # Tracker #6506: 0117 has Codex's config loader add ragon-rs/unsaved_defaults.rs to a config file the
     # launcher may not write. Its allowance too.
     # Tracker #5898: 0104 selects a workspace-scoped editor endpoint before the legacy socket.
+    # Tracker #6106: 0104 stores the start of an edit, shows one that was cut and tells the model.
+    # Its allowance too.
     for name, allowed in (
         ("0096-no-replay-of-written-patch.patch", 5_480),
         ("0097-patch-context-addition.patch", 834),
@@ -676,6 +678,7 @@ def test_the_patches_stay_small():
         ("0117-defaults-of-an-unsaved-config.patch", 1_282),
         ("0111-ide-context-workspace-sockets.patch", 6_350),
         ("0114-profile-without-a-file.patch", 2_514),
+        ("0115-cut-edit.patch", 6_502),
     ):
         assert sizes.pop(name) <= allowed
     # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before

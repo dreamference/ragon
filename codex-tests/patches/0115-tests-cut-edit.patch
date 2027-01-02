@@ -1,13 +1,12 @@
 diff --git a/codex-rs/core/src/context_manager/history_tests.rs b/codex-rs/core/src/context_manager/history_tests.rs
-index 2e14df4..4fddb3a 100644
+index 2e14df4..61941dd 100644
 --- a/codex-rs/core/src/context_manager/history_tests.rs
 +++ b/codex-rs/core/src/context_manager/history_tests.rs
-@@ -2412,6 +2412,53 @@ fn normalize_adds_missing_output_for_function_call_inserts_output() {
+@@ -2412,6 +2412,52 @@ fn normalize_adds_missing_output_for_function_call_inserts_output() {
      );
  }
  
 +#[test]
-+#[ignore = "bug #6106"]
 +fn an_edit_without_an_output_tells_the_model_it_may_be_partly_applied() {
 +    let function = ResponseItem::FunctionCall {
 +        id: None,
@@ -57,7 +56,7 @@ index 2e14df4..4fddb3a 100644
  fn normalize_preserves_named_function_call_output_without_call_id() {
      let item = ResponseItem::FunctionCallOutput {
 diff --git a/codex-rs/thread-store/src/local/thread_history_materialization_tests.rs b/codex-rs/thread-store/src/local/thread_history_materialization_tests.rs
-index d9034ac..a875af4 100644
+index d9034ac..b74f363 100644
 --- a/codex-rs/thread-store/src/local/thread_history_materialization_tests.rs
 +++ b/codex-rs/thread-store/src/local/thread_history_materialization_tests.rs
 @@ -8,6 +8,7 @@ use codex_app_server_protocol::ThreadItem;
@@ -77,12 +76,11 @@ index d9034ac..a875af4 100644
  use codex_protocol::protocol::RateLimitSnapshot;
  use codex_protocol::protocol::RateLimitWindow;
  use codex_protocol::protocol::SessionSource;
-@@ -1435,6 +1438,73 @@ async fn projection_preserves_exact_lifecycle_timestamps() {
+@@ -1435,6 +1438,72 @@ async fn projection_preserves_exact_lifecycle_timestamps() {
      assert_eq!(actual, timestamps);
  }
  
 +#[tokio::test]
-+#[ignore = "bug #6106"]
 +async fn an_edit_that_never_completed_is_in_the_reopened_history() {
 +    let home = TempDir::new().expect("temp dir");
 +    let store = projection_store(home.path()).await;
@@ -152,15 +150,14 @@ index d9034ac..a875af4 100644
  async fn unexpected_duplicate_item_completion_does_not_poison_projection() {
      let home = TempDir::new().expect("temp dir");
 diff --git a/codex-rs/tui/src/chatwidget/tests/history_replay.rs b/codex-rs/tui/src/chatwidget/tests/history_replay.rs
-index ad26ff9..5de46ff 100644
+index ad26ff9..080b33f 100644
 --- a/codex-rs/tui/src/chatwidget/tests/history_replay.rs
 +++ b/codex-rs/tui/src/chatwidget/tests/history_replay.rs
-@@ -408,6 +408,39 @@ async fn replayed_nested_review_prompts_do_not_render_or_seed_composer_history()
+@@ -408,6 +408,38 @@ async fn replayed_nested_review_prompts_do_not_render_or_seed_composer_history()
      assert_eq!(chat.bottom_pane.composer_text(), review_hint);
  }
  
 +#[tokio::test]
-+#[ignore = "bug #6106"]
 +async fn replayed_edit_that_was_cut_names_its_file_and_says_so() {
 +    let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
 +    let turn = |status| AppServerTurn {
