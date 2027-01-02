@@ -424,6 +424,9 @@
   "send-queue/put": {
    "ide": "none"
   },
+  "send-queue/restore": {
+   "ide": "none"
+  },
   "send-queue/settle": {
    "ide": "none"
   },

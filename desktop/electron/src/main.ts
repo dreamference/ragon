@@ -994,12 +994,14 @@ export function createMessageHandler({
   hub.sends.changed = sendWindows;
   /** Whether the server has the message `id`: in the chat's turns, or still in its queue. */
   const hasMessage = async (threadId: string, id: string): Promise<boolean | null> => {
-    const [read, queue] = (await Promise.all([
-      server.request("thread/read", { threadId, includeTurns: true }), server.request("thread/queue/list", { threadId }),
-    ])) as [{ result?: { thread?: { turns?: { items?: { clientId?: unknown }[] }[] } } }, { result?: { data?: { clientUserMessageId?: unknown }[]; nextCursor?: unknown } }];
+    // One after the other: a message goes from the queue to the chat, never back.
+    const queue = (await server.request("thread/queue/list", { threadId })) as { result?: { data?: { clientUserMessageId?: unknown }[]; nextCursor?: unknown } };
+    const read = (await server.request("thread/read", { threadId, includeTurns: true })) as
+      { result?: { thread?: { status?: { type?: unknown }; turns?: { items?: { clientId?: unknown }[] }[] } } };
     const turns = read.result?.thread?.turns;
     if (turns?.some((turn) => turn.items?.some((item) => item.clientId === id)) || queue.result?.data?.some((item) => item.clientUserMessageId === id)) return true;
-    return turns && queue.result?.data && !queue.result.nextCursor ? false : null;
+    // A turn that just started may not have its message yet.
+    return turns && read.result?.thread?.status?.type !== "active" && queue.result?.data && !queue.result.nextCursor ? false : null;
   };
   const rootKey = (root: string) => process.platform === "win32" ? path.normalize(root).toLowerCase() : root;
   return async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
@@ -1501,6 +1503,7 @@ export function createMessageHandler({
       case "send-queue/join":
       case "send-queue/settle":
       case "send-queue/take":
+      case "send-queue/restore":
         return hub.sends.handle(String(own.webContents.id), message, hasMessage);
       case "worktree/reservation": {
         const previous = message.reservation ? checkoutReservations.get(message.reservation) : undefined;

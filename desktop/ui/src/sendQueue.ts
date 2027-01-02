@@ -75,6 +75,7 @@ export interface Port {
   join(id: string, chat: string): Promise<void>;
   settle(id: string, outcome: { error?: string | null }): Promise<Settled | null>;
   take(): Promise<ReturnedMessage[] | null>;
+  restore(ids: string[], page: number, done: boolean | null): Promise<string[] | null>;
 }
 
 /** What the page says about its messages. */
@@ -90,6 +91,8 @@ export interface Kind<M> {
   /** The reverse, for what comes back. */
   error(reason: string | null): unknown;
   giveBack(refused: Refused<M>[]): void;
+  /** The same for messages of one chat that may have to go again: what it returns is told whether they stay. */
+  putBack(refused: Refused<M>[]): (stays: boolean) => void;
   /** The agent ended before it answered this one: it comes back when the agent is there again and has not got it. */
   unsure(message: M): void;
 }
@@ -99,6 +102,10 @@ export class AppSendQueue<M> implements Sends<M> {
   private readonly chats = new Map<string, number>();
   /** This window's own messages that were not sent, until they come back to it. */
   private readonly mine = new Map<string, M>();
+  /** Steps that still owe the main process an answer, run in order when it can be reached again. */
+  private readonly pending: (() => Promise<void>)[] = [];
+  /** What came back before is here, or is not to be. */
+  private before: Promise<void> = Promise.resolve();
 
   constructor(private readonly port: Port, private readonly kind: Kind<M>) {}
 
@@ -119,28 +126,36 @@ export class AppSendQueue<M> implements Sends<M> {
     const queued: QueuedMessage = { id, chat, ...kind.pack(message) };
     let taken = false;
     let failed: { error: unknown } | null = null;
+    if (this.pending.length) await this.reconcile();
     try {
       const turn = port.put(queued);
       // The words are there at once; the bytes of its files follow. Without them another window says which file is missing.
       if (queued.files.length) void kind.packed(message).then((files) => port.files(id, files)).catch(() => undefined);
-      const running = (await turn)?.turn ?? null;
-      taken = true;
+      const answered = await turn;
+      taken = answered !== null && answered !== undefined;
+      const running = answered?.turn ?? null;
       await deliver({ id, running, joins: (joined) => { holds(joined); void port.join(id, joined).catch(() => undefined); } });
     } catch (error) {
       failed = { error };
     }
     try {
       // One that the main process did not take is only here.
-      if (!taken) return kind.giveBack([{ message, error: failed!.error }]);
+      if (!taken) {
+        if (failed) kind.giveBack([{ message, error: failed.error }]);
+        return;
+      }
       if (failed) this.mine.set(id, message);
-      const settled = await port.settle(id, failed ? { error: kind.reason(failed.error) } : {});
-      if (!settled) throw new Error("the app's queue did not answer");
-      if (settled.unsure) kind.unsure(message);
-      this.back(settled.back);
-    } catch {
-      this.mine.delete(id);
-      // One that was sent is settled in any case.
-      if (failed) kind.giveBack([{ message, error: failed.error }]);
+      const outcome = failed ? { error: kind.reason(failed.error) } : {};
+      let back: ReturnedMessage[] | null = null;
+      await this.finish(async (later) => {
+        const settled = await port.settle(id, outcome);
+        if (!settled) throw new Error("the app's queue did not answer");
+        if (settled.unsure) kind.unsure(message);
+        // Without an answer to this the app keeps them, for the window's next page.
+        if (later) await this.offerAll(settled.back).catch(() => undefined);
+        else back = settled.back;
+      });
+      if (back) await this.back(back).catch(() => undefined);
     } finally {
       for (const name of held) {
         const left = this.chats.get(name)! - 1;
@@ -150,17 +165,83 @@ export class AppSendQueue<M> implements Sends<M> {
     }
   }
 
-  /** Takes what came back for this window since. */
-  async take(): Promise<void> {
-    this.back(await this.port.take() ?? []);
+  /** Settles anything still owed to the main process when it can be reached again. */
+  reconcile(): Promise<void> {
+    return this.pending.length ? this.back([]).catch(() => undefined) : Promise.resolve();
   }
 
-  private back(returned: ReturnedMessage[]): void {
-    if (!returned.length) return;
-    this.kind.giveBack(returned.map((one) => {
-      const own = this.mine.get(one.id);
-      this.mine.delete(one.id);
-      return { message: own ?? this.kind.unpack(one), error: this.kind.error(one.error) };
-    }));
+  /** Takes what came back for this window since. */
+  async take(): Promise<void> {
+    await this.reconcile();
+    await this.back(await this.port.take() ?? []);
+  }
+
+  /** One after the other, so that nothing comes back while what was put back before may still have to go. */
+  private back(offered: ReturnedMessage[]): Promise<void> {
+    const done = this.before.then(async () => {
+      try {
+        for (let left = this.pending.length; left > 0; left--) {
+          await this.pending[0]();
+          this.pending.shift();
+        }
+      } catch (error) {
+        if (offered.length) this.pending.push(() => this.offerAll(offered));
+        throw error;
+      }
+      await this.offerAll(offered);
+    });
+    this.before = done.catch(() => undefined);
+    return done;
+  }
+
+  private async offerAll(offered: ReturnedMessage[]): Promise<void> {
+    // A chat's messages stay or go together: they have one composer.
+    const chats = new Map<string | null, ReturnedMessage[]>();
+    for (const one of offered) chats.set(one.chat, [...(chats.get(one.chat) ?? []), one]);
+    const failed: unknown[] = [];
+    for (const messages of chats.values()) await this.restore(messages).catch((error) => failed.push(error));
+    if (failed.length) throw failed[0];
+  }
+
+  /**
+   * The app keeps them until they are here. By now the composer may be in another window, or this may be the page before: it says which
+   * are still this page's, and nothing is waited for between its answer and `putBack`. It says so again at the end: what went with the
+   * composer in between goes from here. When this page cannot put them back, the app offers them anew.
+   */
+  private async restore(offered: ReturnedMessage[]): Promise<void> {
+    const { port, kind } = this;
+    const [{ page }] = offered;
+    const asked = offered.map(({ id }) => id);
+    let ids: string[];
+    let end: (stays: boolean) => void;
+    try {
+      ids = await port.restore(asked, page, false) ?? [];
+      const returned = offered.filter(({ id }) => ids.includes(id));
+      if (!returned.length) return;
+      end = kind.putBack(returned.map((one) => ({ message: this.mine.get(one.id) ?? kind.unpack(one), error: kind.error(one.error) })));
+    } catch (error) {
+      await this.finish(async () => {
+        if (!await port.restore(asked, page, null)) throw new Error("the app's queue did not answer");
+      });
+      throw error;
+    }
+    await this.finish(async () => {
+      const kept = await port.restore(ids, page, true);
+      if (!kept) throw new Error("the app's queue did not answer");
+      const stays = ids.every((id) => kept.includes(id));
+      if (stays) for (const id of ids) this.mine.delete(id);
+      end(stays);
+    });
+  }
+
+  /** Asks up to three times now, and keeps the step for the next reconciliation when the app's queue still does not answer. */
+  private async finish(step: (later: boolean) => Promise<void>): Promise<void> {
+    for (let time = 0; time < 3; time++) {
+      try {
+        await step(false);
+        return;
+      } catch { /* the same question again */ }
+    }
+    this.pending.push(() => step(true));
   }
 }

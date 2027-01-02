@@ -27,6 +27,13 @@ let dir: string;
 let arrived: Request[];
 let reservation: Promise<unknown> | null;
 let up: boolean;
+/** An answer of the app's queue that the page gets only when `go` is called: the queue has given it (`given`) before. */
+let late: { type: string; given: boolean; wait: Promise<void>; go: () => void } | null;
+/** Which answers about what comes back are lost: for a message of this type and `done`, before or after the queue had it. */
+let lost: { type?: string; done?: boolean; handled: boolean; times: number } | null;
+/** A confirmation (`done: true`) held before the app's queue sees it, so the user and another window can act meanwhile. */
+let heldBefore: { reached: boolean; wait: Promise<void>; go: () => void } | null;
+let extraChats: string[];
 
 const say = (channel: string, payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel, payload } }));
 /** What the server says goes through the real routing, to the page if it is for it. */
@@ -42,11 +49,11 @@ const textOf = (request: Request) => (request.params.input as { text?: string }[
 const picturesOf = (request: Request) => (request.params.input as { path?: string }[]).flatMap(({ path: file }) => (file ? [path.posix.basename(file)] : []));
 
 function answer(method: string, params: Record<string, unknown>): unknown {
-  const thread = { id: CHAT, preview: CHAT, cwd: dir, createdAt: 1, updatedAt: 1, name: CHAT, turns: [], status: { type: "idle" }, modelProvider: "ragon", source: "vscode" };
+  const makeThread = (id: string) => ({ id, preview: id, cwd: dir, createdAt: 1, updatedAt: 1, name: id, turns: [], status: { type: "idle" }, modelProvider: "ragon", source: "vscode" });
   switch (method) {
-    case "thread/list": return { data: [thread], nextCursor: null };
+    case "thread/list": return { data: [CHAT, ...extraChats].map(makeThread), nextCursor: null };
     case "thread/read":
-    case "thread/resume": return { thread: { ...thread, id: String(params.threadId) } };
+    case "thread/resume": return { thread: makeThread(String(params.threadId)) };
     case "config/read": return { config: { desktop: { "ragon-worktree-mode": "local" } } };
     case "configRequirements/read": return { requirements: null };
     case "fs/readDirectory": return { entries: [] };
@@ -54,7 +61,29 @@ function answer(method: string, params: Record<string, unknown>): unknown {
   }
 }
 
+const holdAnswer = (type: string) => {
+  let go = () => {};
+  const wait = new Promise<void>((resolve) => { go = resolve; });
+  return (late = { type, given: false, wait, go });
+};
+
 async function first(message: Sent): Promise<unknown> {
+  if (heldBefore && !heldBefore.reached && message.type === "send-queue/restore" && message.done === true) {
+    heldBefore.reached = true;
+    await heldBefore.wait;
+  }
+  if (lost && lost.times > 0 && message.type === (lost.type ?? "send-queue/restore") && (lost.done === undefined || message.done === lost.done)) {
+    lost.times--;
+    if (lost.handled) await hub.sends.handle(page.id, message as unknown as SendQueueMessage, async () => page.has);
+    throw new Error("the answer was lost");
+  }
+  if (late && !late.given && message.type === late.type) {
+    const { wait } = late;
+    const reply = await hub.sends.handle(page.id, message as unknown as SendQueueMessage, async () => page.has);
+    late.given = true;
+    await wait;
+    return reply ?? null;
+  }
   if (message.type === "git/enclosing") return dir;
   if (message.type.startsWith("git/")) return null;
   if (message.type !== "worktree/reservation") return undefined;
@@ -95,12 +124,13 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: unknown) => (String(url).endsWith("/ragon/v1/setup")
     ? new Response(JSON.stringify({ accounts: false, local: true })) : new Response("{}", { status: 404 })));
   dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-send-windows-")));
-  [arrived, reservation, up] = [[], null, true];
+  [arrived, reservation, up, late, lost, heldBefore, extraChats] = [[], null, true, null, null, null, []];
   installMain(dir, other, first);
   if (hub.sends) hub.sends.changed = tellWindows;
 });
 
 afterEach(async () => {
+  heldBefore?.go();
   close();
   await settled();
   delete window.electronBridge;
@@ -122,6 +152,15 @@ function close(): void {
   host.remove();
 }
 
+async function showChat(chat: string): Promise<void> {
+  const row = () => [...host.querySelectorAll<HTMLElement>(".project:not(.permanent) .thread-title, .project:not(.permanent) .thread")]
+    .find((element) => element.textContent?.includes(chat));
+  await until(row);
+  await act(async () => row()!.click());
+  await until(() => hub.owner(chat) !== null && (box() || hub.owner(chat) !== page.id));
+  await pause();
+}
+
 /** The page of window `id`, with the chat in front. */
 async function open(id: string): Promise<void> {
   close();
@@ -131,12 +170,7 @@ async function open(id: string): Promise<void> {
   const { App } = await import("./App");
   root = createRoot(host);
   await act(async () => root!.render(<App />));
-  const row = () => [...host.querySelectorAll<HTMLElement>(".project:not(.permanent) .thread-title, .project:not(.permanent) .thread")]
-    .find((element) => element.textContent?.includes(CHAT));
-  await until(row);
-  await act(async () => row()!.click());
-  await until(() => hub.owner(CHAT) !== null && (box() || hub.owner(CHAT) !== id));
-  await pause();
+  await showChat(CHAT);
 }
 
 async function send(words: string, picture?: string): Promise<void> {
@@ -232,6 +266,302 @@ it("a refused message goes to the window that has the composer by now (#6311)", 
   await until(() => box()?.value);
   expect(box().value).toBe("first");
   expect(host.textContent).toContain("refused");
+});
+
+/** A message that was not sent is on its way back to window 1, whose page gets the answer named only later. */
+async function comesBackLate(type: string) {
+  const held = holdAnswer(type);
+  if (type === "send-queue/take") {
+    hub.open("2", "full");
+    hub.show("2", CHAT);
+    void putFrom("2", "first");
+  }
+  await open("1");
+  if (type === "send-queue/take") await act(async () => { hub.show("1", CHAT, true); hub.close("2"); tellWindows(); });
+  else {
+    await send("first");
+    await act(async () => fromServer({ id: arrived[0].id, error: { code: -1, message: "before this message was sent" } }));
+  }
+  await until(() => held.given);
+  expect(box().value).toBe("");
+  return () => act(async () => held.go());
+}
+
+it.each(["send-queue/settle", "send-queue/take", "send-queue/restore"])(
+  "a message whose page is loaded again before it reads %s is in the new page's composer (#7013)", async (type) => {
+    const go = await comesBackLate(type);
+    close();
+    hub.pageGone("1");
+    await go();
+    await open("1");
+    await until(() => box().value);
+    expect(box().value).toBe("first");
+    expect(host.textContent).toContain("before this message was sent");
+    await until(() => !hub.sends.busy);
+    // It has it for good: nothing is left for a page after it.
+    hub.pageGone("1");
+    expect([hub.sends.busy, hub.state("1").returned === true]).toEqual([false, false]);
+  });
+
+it.each(["send-queue/settle", "send-queue/take", "send-queue/restore"])(
+  "a message goes only to the window that has the composer when the page before reads %s (#7013)", async (type) => {
+    const go = await comesBackLate(type);
+    await otherWindow("3", true);
+    await go();
+    await pause();
+    expect([box()?.value ?? "", host.textContent!.includes("before this message was sent")]).toEqual(["", false]);
+    close();
+    await open("3");
+    await act(async () => { hub.show("3", CHAT, true); tellWindows(); });
+    await until(() => box()?.value);
+    expect(box().value).toBe("first");
+    hub.pageGone("3");
+    expect(hub.sends.busy).toBe(false);
+  });
+
+it("a message the page had put back goes with the composer when that went before the page heard of it (#7013)", async () => {
+  const go = await comesBackLate("send-queue/restore");
+  await act(async () => { hub.open("3", "full"); hub.show("3", CHAT, true); });
+  await go();
+  await pause();
+  expect([box()?.value ?? "", host.textContent!.includes("before this message was sent")]).toEqual(["", false]);
+  // The message is once in the composer when that comes back.
+  await act(async () => { hub.show("1", CHAT, true); tellWindows(); });
+  await until(() => box()?.value);
+  await pause();
+  expect([box().value, hub.sends.busy]).toEqual(["first", false]);
+});
+
+it("the page before keeps its own words and files when a message leaves it with the composer (#7013)", async () => {
+  await open("1");
+  await send("first", "first.png");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), "typed since");
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const held = holdAnswer("send-queue/restore");
+  await act(async () => fromServer({ id: arrived[0].id, error: { code: -1, message: "before this message was sent" } }));
+  await until(() => held.given);
+  await act(async () => { hub.open("3", "full"); hub.show("3", CHAT, true); });
+  await act(async () => held.go());
+  await pause();
+  await act(async () => { hub.show("3", null); hub.show("1", CHAT, true); hub.sends.changed = () => {}; say("windows", { ...hub.state("1"), returned: undefined }); });
+  await until(() => box()?.value);
+  expect([box().value, chips()]).toEqual(["typed since", []]);
+  await act(async () => tellWindows());
+  await until(() => !hub.sends.busy && chips().length);
+  await pause();
+  expect([box().value, chips()]).toEqual(["first\n\ntyped since", ["first.png"]]);
+});
+
+it.each([
+  ["the answer whether it may put it back is lost", { done: false, handled: true }],
+  ["its question whether it may put it back is lost", { done: false, handled: false }],
+  ["the answer that it has it is lost", { done: true, handled: true }],
+  ["its word that it has it is lost", { done: true, handled: false }],
+])("a message is in the composer once, in the same page, when %s (#7013)", async (_, which) => {
+  await open("1");
+  await send("first", "first.png");
+  lost = { ...which, times: 1 };
+  await act(async () => fromServer({ id: arrived[0].id, error: { code: -1, message: "before this message was sent" } }));
+  await until(() => lost!.times === 0 && box().value && !hub.sends.busy);
+  await pause();
+  expect([box().value, chips()]).toEqual(["first", ["first.png"]]);
+  expect(host.textContent).toContain("before this message was sent");
+  // It has it for good.
+  hub.pageGone("1");
+  expect([hub.sends.busy, hub.state("1").returned === true]).toEqual([false, false]);
+});
+
+/** A message with a picture of window 2 comes to window 1, whose page cannot make the picture's preview the first `times` times. */
+async function pageFails(times: number) {
+  hub.open("2", "full");
+  hub.show("2", CHAT);
+  void putFrom("2", "first", { files: [{ name: "first.png", kind: "image", mime: "image/png", path: null, data: "eA==" }] });
+  await open("1");
+  const made = vi.spyOn(URL, "createObjectURL");
+  for (let time = 0; time < times; time++) made.mockImplementationOnce(() => { throw new Error("no room for the picture"); });
+  await act(async () => { hub.show("1", CHAT, true); hub.close("2"); tellWindows(); });
+  return made;
+}
+
+it("a message is in the composer once, in the same page, when that page failed to put it back before (#7013)", async () => {
+  const made = await pageFails(1);
+  await until(() => box().value && !hub.sends.busy);
+  await pause();
+  expect([box().value, chips(), made.mock.calls.length]).toEqual(["first", ["first.png"], 2]);
+  made.mockRestore();
+});
+
+it("a page that always fails to put a message back stops and says so, and the app keeps the message (#7013)", async () => {
+  const made = await pageFails(20);
+  await until(() => host.textContent!.includes("no room for the picture") && made.mock.calls.length >= 3);
+  await pause();
+  const tries = made.mock.calls.length;
+  await act(async () => tellWindows());
+  await pause();
+  expect([tries, made.mock.calls.length, box().value]).toEqual([3, 3, ""]);
+  made.mockRestore();
+  hub.pageGone("1");
+  expect(hub.state("1").returned).toBe(true);
+});
+
+it.each([
+  ["it never reached the queue", false, ["first"], []],
+  ["all three answers were lost", true, [], ["first"]],
+] as const)(
+  "reconciles a message after three lost confirmations when %s, and another window takes the composer (#7013)",
+  async (_, handled, inOther, inFirst) => {
+    await open("1");
+    await send("first", "first.png");
+    lost = { done: true, handled, times: 3 };
+    await act(async () => fromServer({ id: arrived[0].id, error: { code: -1, message: "before this message was sent" } }));
+    await until(() => lost!.times === 0 && box().value);
+    await pause();
+    expect(host.textContent).not.toContain("before this message was sent");
+    await otherWindow("3", true);
+    const back = (await sendFrom("3", { type: "send-queue/take" })) as { id: string; page: number }[];
+    expect(back.map(() => "first")).toEqual(inOther);
+    for (const done of [false, true]) {
+      if (back.length) await sendFrom("3", { type: "send-queue/restore", ids: back.map(({ id }) => id), page: back[0].page, done });
+    }
+    await act(async () => { hub.show("3", null); hub.show("1", CHAT, true); tellWindows(); });
+    await until(() => !hub.sends.busy && (inFirst.length ? Boolean(box()?.value) : box()?.value === ""));
+    await pause();
+    expect([box().value ? [box().value] : [], chips()]).toEqual([inFirst, inFirst.length ? ["first.png"] : []]);
+    expect(host.textContent!.includes("before this message was sent")).toBe(handled);
+    expect(hub.sends.busy).toBe(false);
+  },
+);
+
+it("keeps a second chat's rejected message when the first chat's confirmation is still open, and puts both back once (#7013)", async () => {
+  const otherChat = "thread-1";
+  extraChats = [otherChat];
+  await open("1");
+  await send("first", "first.png");
+  lost = { done: true, handled: false, times: 99 };
+  await act(async () => fromServer({ id: arrived[0].id, error: { code: -1, message: "before this message was sent" } }));
+  await until(() => lost!.times <= 96 && box().value === "first");
+  await pause();
+  expect([box().value, chips(), host.textContent!.includes("before this message was sent")]).toEqual(["first", ["first.png"], false]);
+
+  await showChat(otherChat);
+  expect([box().value, chips()]).toEqual(["", []]);
+  await send("second", "second.png");
+  expect(arrived).toHaveLength(2);
+  const beforeSecond = lost!.times;
+  await act(async () => fromServer({ id: arrived[1].id, error: { code: -1, message: "before this message was sent" } }));
+  await until(() => lost!.times <= beforeSecond - 2);
+  await pause();
+  expect([box().value, chips()]).toEqual(["", []]);
+
+  lost = null;
+  await act(async () => tellWindows());
+  await until(() => host.textContent!.includes("before this message was sent"));
+  await pause();
+  expect([box().value, chips()]).toEqual(["second", ["second.png"]]);
+
+  await showChat(CHAT);
+  expect([box().value, chips()]).toEqual(["first", ["first.png"]]);
+  hub.pageGone("1");
+  expect([hub.sends.busy, hub.state("1").returned === true]).toEqual([false, false]);
+});
+
+it.each([
+  ["stays", false],
+  ["moves", true],
+] as const)(
+  "does not duplicate or strand a message when send-queue/settle loses its answer and the composer %s (#7013)",
+  async (_, moves) => {
+    await open("1");
+    await send("first", "first.png");
+    lost = { type: "send-queue/settle", handled: true, times: moves ? 3 : 1 };
+    await act(async () => fromServer({ id: arrived[0].id, error: { code: -1, message: "before this message was sent" } }));
+    await until(() => lost!.times === 0 || (moves && Boolean(box()?.value)));
+    if (!moves) {
+      await until(() => box().value && !hub.sends.busy);
+      await pause();
+      expect([box().value, chips()]).toEqual(["first", ["first.png"]]);
+      hub.pageGone("1");
+      expect([hub.sends.busy, hub.state("1").returned === true]).toEqual([false, false]);
+      return;
+    }
+    await pause();
+    expect([box()?.value ?? "", chips()]).toEqual(["", []]);
+    await otherWindow("3", true);
+    await pause();
+    expect([box()?.value ?? "", chips()]).toEqual(["", []]);
+    const back = (await sendFrom("3", { type: "send-queue/take" })) as { id: string; page: number; words: string }[];
+    expect(back.map(({ words }) => words)).toEqual(["first"]);
+    for (const done of [false, true]) {
+      await sendFrom("3", { type: "send-queue/restore", ids: back.map(({ id }) => id), page: back[0].page, done });
+    }
+    await act(async () => { hub.show("3", null); hub.show("1", CHAT, true); tellWindows(); });
+    await pause();
+    expect([box().value, chips(), hub.sends.busy]).toEqual(["", [], false]);
+  },
+);
+
+async function typeDuringConfirm(before: string, edit: (shown: string) => string): Promise<void> {
+  await open("1");
+  await send("first");
+  await until(() => arrived.length > 0);
+  if (before) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), before);
+      box().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  let go = () => {};
+  const wait = new Promise<void>((resolve) => { go = resolve; });
+  heldBefore = { reached: false, wait, go };
+  await act(async () => fromServer({ id: arrived[0].id, error: { code: -1, message: "before this message was sent" } }));
+  await until(() => heldBefore!.reached && Boolean(box()?.value));
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), edit(box().value));
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { hub.open("3", "full"); hub.show("3", CHAT, true); });
+  const back = (await sendFrom("3", { type: "send-queue/take" })) as { id: string; page: number; words: string }[];
+  expect(back.map(({ words }) => words)).toEqual(["first"]);
+  for (const done of [false, true]) {
+    await sendFrom("3", { type: "send-queue/restore", ids: back.map(({ id }) => id), page: back[0].page, done });
+  }
+  await act(async () => heldBefore!.go());
+  await pause();
+  await act(async () => { hub.show("3", null); hub.show("1", CHAT, true); tellWindows(); });
+  await until(() => box() !== null);
+  await pause();
+}
+
+it.each([
+  ["two newlines", "\n\n"],
+  ["one newline", "\n"],
+  ["a space", " "],
+] as const)(
+  "the page before keeps only what was typed after restoration into an empty composer when the composer moves: %s (#7013)",
+  async (_, gap) => {
+    await typeDuringConfirm("", (shown) => `${shown}${gap}typed since`);
+    expect([box().value, hub.sends.busy]).toEqual(["typed since", false]);
+  },
+);
+
+it("keeps the whole text in the page before, allowing a double text, when a rollback cannot tell what the person typed (#7013)", async () => {
+  const reset = () => {
+    close();
+    localStorage.clear();
+    [arrived, reservation, up, late, lost, heldBefore] = [[], null, true, null, null, null];
+    installMain(dir, other, first);
+    if (hub.sends) hub.sends.changed = tellWindows;
+  };
+  await typeDuringConfirm("typed before", () => "first\n\ntyped anew");
+  expect([box().value, hub.sends.busy]).toEqual(["first\n\ntyped anew", false]);
+  reset();
+  await typeDuringConfirm("first\n\ntyped before", () => "first\n\ntyped before");
+  expect([box().value, hub.sends.busy]).toEqual(["first\n\ntyped before", false]);
+  reset();
+  await typeDuringConfirm("", (shown) => `${shown}ly`);
+  expect([box().value, hub.sends.busy]).toEqual(["firstly", false]);
 });
 
 it("another account's message is not shown, and a new chat's is listed (#6311)", async () => {

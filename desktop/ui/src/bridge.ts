@@ -699,6 +699,7 @@ export const sendQueue = {
   join: (id: string, chat: string) => send<void>({ type: "send-queue/join", id, chat }),
   settle: (id: string, outcome: { error?: string | null }) => send<Settled | null>({ type: "send-queue/settle", id, ...outcome }),
   take: () => send<ReturnedMessage[] | null>({ type: "send-queue/take" }),
+  restore: (ids: string[], page: number, done: boolean | null) => send<string[] | null>({ type: "send-queue/restore", ids, page, done }),
 };
 
 /** The terminal tabs every window sees (desktop/electron/src/terminal-mirror.ts): the app only. */

@@ -1372,6 +1372,7 @@ const cases = {
   "send-queue/join": () => [{ id: queued.id, chat: thread }, value(null)],
   "send-queue/settle": () => [{ id: queued.id }, value({ back: [], unsure: false })],
   "send-queue/take": () => [{}, value([])],
+  "send-queue/restore": () => [{ ids: [queued.id], page: 0, done: false }, value([])],
   "worktree/handoff": (f) => {
     const { checkout, root } = worktreeFixture(f);
     f.prefs.write({ worktreeThreads: { [thread]: { checkout, location: "local" } } });
@@ -2177,7 +2178,8 @@ it("refuses a move of a chat whose message another window still sends (#6311)", 
   await expect(move()).resolves.toEqual(expect.any(String));
 });
 
-it.each(["the chat", "the queue", "neither", "a longer queue", "no answer"])("asks the next server for a message the last one did not answer: %s (#6311)", async (where) => {
+/** Takes back a message the last server did not answer; the next one answers each look, in the order the app asks, by `answer`. */
+async function takeAfterRestart(answer: (method: string) => object): Promise<string[]> {
   const f = fixture();
   const { handle, own, hub } = f;
   f.deliver.mockImplementation((message) => { if (message.channel === "work://message") hub.incoming(message.payload); });
@@ -2188,21 +2190,49 @@ it.each(["the chat", "the queue", "neither", "a longer queue", "no answer"])("as
   await expect(handle({ type: "work/send", message }, own)).rejects.toThrow("not running");
   await handle({ type: "work/start" }, own);
   await handle({ type: "work/send", message }, own);
-  expect(input.mock.calls.map(([line]) => JSON.parse(String(line))).at(-1)).toMatchObject({ method: "turn/start", params: { clientUserMessageId: queued.id } });
+  const sent = () => input.mock.calls.map(([line]) => JSON.parse(String(line)) as { id: unknown; method: string });
+  expect(sent().at(-1)).toMatchObject({ method: "turn/start", params: { clientUserMessageId: queued.id } });
   hub.reset();
   await expect(handle({ type: "send-queue/settle", id: queued.id, error: "ended" }, own)).resolves.toEqual({ back: [], unsure: true });
   await handle({ type: "work/send", message: { id: 6, method: "initialize" } }, own);
   child.stdout.write(JSON.stringify({ id: "1␟6", result: {} }) + "\n");
   await vi.waitFor(() => expect(hub.state("1").returned).toBe(true));
-  const taken = handle({ type: "send-queue/take" }, own) as Promise<{ error: string }[]>;
-  const asked = (method: string) => input.mock.calls.map(([line]) => JSON.parse(String(line))).find((sent) => sent.method === method);
-  await vi.waitFor(() => expect(asked("thread/queue/list")).toBeTruthy());
-  const turns = [{ items: [{ type: "userMessage", clientId: where === "the chat" ? queued.id : null }] }];
-  const reply = (method: string, result: object) => child.stdout.write(JSON.stringify({ id: asked(method).id, ...(where === "no answer" ? { error: { message: "no" } } : { result }) }) + "\n");
-  reply("thread/read", { thread: { turns } });
-  reply("thread/queue/list", { data: where === "the queue" ? [{ id: "q", clientUserMessageId: queued.id }] : [], ...(where === "a longer queue" ? { nextCursor: "1" } : {}) });
-  const errors = (await taken).map(({ error }) => error);
+  let taken: { error: string }[] | null = null;
+  void (handle({ type: "send-queue/take" }, own) as Promise<{ error: string }[]>).then((back) => { taken = back; });
+  const answered = new Set<unknown>();
+  await vi.waitFor(() => {
+    for (const { id, method } of sent()) {
+      if (!["thread/read", "thread/queue/list"].includes(method) || answered.has(id)) continue;
+      answered.add(id);
+      child.stdout.write(JSON.stringify({ id, ...answer(method) }) + "\n");
+    }
+    expect(taken).not.toBeNull();
+  });
+  return taken!.map(({ error }) => error);
+}
+const turnsWith = (clientId: string | null, status = "idle") => ({ result: { thread: { status: { type: status }, turns: [{ items: [{ type: "userMessage", clientId }] }] } } });
+const queueWith = (...ids: string[]) => ({ result: { data: ids.map((id) => ({ id: "q", clientUserMessageId: id })) } });
+
+it.each(["the chat", "the queue", "neither", "a longer queue", "no answer"])("asks the next server for a message the last one did not answer: %s (#6311)", async (where) => {
+  const errors = await takeAfterRestart((method) => where === "no answer" ? { error: { message: "no" } }
+    : method === "thread/read" ? turnsWith(where === "the chat" ? queued.id : null)
+      : { result: { ...queueWith(...(where === "the queue" ? [queued.id] : [])).result, ...(where === "a longer queue" ? { nextCursor: "1" } : {}) } });
   expect(errors).toEqual(where === "neither" ? [expect.stringContaining("before it had")] : where === "no answer" || where === "a longer queue" ? [expect.stringContaining("cannot be told")] : []);
+});
+
+it("finds a message that goes from the server's queue to the chat between the two looks (#7013)", async () => {
+  let looks = 0;
+  const errors = await takeAfterRestart((method) => {
+    const started = looks++ > 0;
+    return method === "thread/read" ? turnsWith(started ? queued.id : null, started ? "active" : "idle") : queueWith(...(started ? [] : [queued.id]));
+  });
+  expect(errors).toEqual([]);
+});
+
+it("does not say that a message never arrived while a turn runs that may have it (#7013)", async () => {
+  // The server takes it out of its queue when the turn starts, a moment before the turn has it.
+  const errors = await takeAfterRestart((method) => method === "thread/read" ? turnsWith(null, "active") : queueWith());
+  expect(errors).toEqual([expect.stringContaining("cannot be told")]);
 });
 
 it("tells a window opened during a handoff of the earlier cut-off one once that handoff ended", async () => {

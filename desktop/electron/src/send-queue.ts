@@ -33,6 +33,8 @@ export interface QueuedMessage {
 /** A message that was not sent, and why; `error` is null when that has been said already. */
 export interface ReturnedMessage extends QueuedMessage {
   error: string | null;
+  /** Which page of the window it is offered to: that one puts it back, with `send-queue/restore`, and no other. */
+  page: number;
 }
 
 export type SendQueueMessage =
@@ -41,7 +43,10 @@ export type SendQueueMessage =
   | { type: "send-queue/join"; id: string; chat: string }
   /** `error`: absent when it was sent, null when the user was told already. */
   | { type: "send-queue/settle"; id: string; error?: string | null }
-  | { type: "send-queue/take" };
+  | { type: "send-queue/take" }
+  /** What `settle` and `take` gave stays here until the page has it: it asks which it may put back, and says with `done` that it has,
+   * or with null that it could not. What its composer's move to another window took from it in between, it takes out again. */
+  | { type: "send-queue/restore"; ids: string[]; page: number; done: boolean | null };
 
 /** The answer to `put`, when the message's turn has come: the turn that the chat's last message started, when it has not ended. */
 export interface SendTurn { turn: string | null }
@@ -70,7 +75,17 @@ interface Entry {
   starts: boolean;
   go: (turn: SendTurn) => void;
 }
-interface Back { at: number; message: QueuedMessage; window: string; error: string | null; unsure: boolean }
+interface Back {
+  at: number;
+  message: QueuedMessage;
+  window: string;
+  error: string | null;
+  unsure: boolean;
+  /** The page it was offered to last, and whether that one puts it back now. */
+  offer?: { window: string; page: number; restores: boolean };
+  /** The page that could not put it back, and how often. */
+  failed?: { window: string; page: number; times: number };
+}
 interface Lane { entries: Entry[]; back: Back[] }
 
 /** What is known of the windows: whether one is open, whose composer a chat is, and the full window in front. */
@@ -80,17 +95,26 @@ export interface Windows {
   front: () => string | null;
 }
 
+/** How often one page is offered a message that it cannot put back. */
+const TRIES = 3;
+
 /** The requests that carry a message. */
 const CARRY: ReadonlySet<string> = new Set(["turn/start", "turn/steer", "thread/queue/add"]);
 
 export class SendQueues {
   private readonly lanes = new Map<string, Lane>();
   private readonly entries = new Map<string, Entry>();
-  /** Not sent, and not taken by a window yet, oldest first. */
+  /** Not sent, and not put back by a page yet, oldest first. */
   private returned: Back[] = [];
+  /** Which window's page has put a message back: it may ask again when it did not hear the answer. */
+  private readonly restored = new Map<string, string>();
+  /** Messages settled by a page that is still there, in case it did not hear the answer and asks again. */
+  private readonly settled = new Map<string, { window: string; unsure: boolean }>();
   /** The turn each chat's last message started, until it ends; and the last one that ended, as its answer may come after that. */
   private readonly turns = new Map<string, string>();
   private readonly ended = new Map<string, string>();
+  /** How many pages of a window are gone: with its id, which page it is. */
+  private readonly pages = new Map<string, number>();
   private serverUp = true;
   private count = 0;
   /** Whether everything since the queue was empty last was sent. */
@@ -107,14 +131,14 @@ export class SendQueues {
     return this.lanes.has(chat);
   }
 
-  /** Whether anything at all is not settled, or has not come back to a window yet. */
+  /** Whether anything at all is not settled, or is not offered to a page yet. */
   get busy(): boolean {
-    return this.entries.size > 0 || this.returned.length > 0;
+    return this.entries.size > 0 || this.returned.some((back) => !this.offered(back));
   }
 
   /** Waits until everything was sent, at most `ms`; false when something was not. */
   sent(ms: number): Promise<boolean> {
-    if (!this.entries.size) return Promise.resolve(!this.returned.length);
+    if (!this.entries.size) return Promise.resolve(!this.busy);
     return new Promise((resolve) => {
       const timer = setTimeout(() => resolve(false), ms);
       this.idle.push((sent) => { clearTimeout(timer); resolve(sent); });
@@ -132,6 +156,7 @@ export class SendQueues {
       case "send-queue/join": return this.join(window, message.id, message.chat);
       case "send-queue/settle": return this.settle(window, message.id, message.error);
       case "send-queue/take": return this.take(window, lookUp);
+      case "send-queue/restore": return this.restore(window, message);
     }
   }
 
@@ -162,47 +187,114 @@ export class SendQueues {
 
   private settle(window: string, id: string, error?: string | null): Settled {
     const entry = this.entries.get(id);
-    if (entry?.window !== window) return { back: [], unsure: false };
+    if (!entry) {
+      const before = this.settled.get(id);
+      if (before?.window !== window) return { back: [], unsure: false };
+      const page = this.pageOf(window);
+      for (const one of this.returned) {
+        if (one.offer?.window === window && one.offer.page === page && !one.offer.restores) one.offer = undefined;
+      }
+      const back = this.ready(window, false).map((one) => this.offer(one, window, one.error));
+      this.tell();
+      return { back, unsure: before.unsure };
+    }
+    if (entry.window !== window) return { back: [], unsure: false };
     // Without the server's answer a failure does not say that the server has not got it.
     const unsure = error !== undefined && (entry.state === "unsure" || entry.state === "asked");
+    if (!entry.left) this.settled.set(id, { window, unsure });
     if (error === undefined || entry.state === "accepted") this.end(entry);
     else this.end(entry, error, unsure);
-    const back = this.ready(window, false).map(({ message, error: why }) => ({ ...message, error: why }));
+    const back = this.ready(window, false).map((one) => this.offer(one, window, one.error));
     this.tell();
     return { back, unsure };
   }
 
   /** Gives a window what came back for it; what the server may have is looked up first. */
   private async take(window: string, lookUp: LookUp): Promise<ReturnedMessage[]> {
-    const taken = this.ready(window, this.serverUp);
-    const found = await Promise.all(taken.map(async ({ message, unsure }) =>
+    const page = this.pageOf(window);
+    const asked = this.ready(window, this.serverUp);
+    const found = await Promise.all(asked.map(async ({ message, unsure }) =>
       (unsure && message.chat !== null && message.message ? lookUp(message.chat, message.id).catch(() => null) : unsure ? null : false)));
-    const left = taken.flatMap((back, index) => (found[index] === true ? []
-      : [{ ...back, unsure: false, error: !back.unsure ? back.error : found[index] === null ? MAYBE_SENT : NOT_RECEIVED }]));
-    if (!this.windows.open(window)) {
-      this.returned.unshift(...left);
-      this.tell();
+    // They stayed in `returned`: the page may be gone by now, or the composer in another window, which takes them then.
+    const here = this.windows.open(window) && this.pageOf(window) === page;
+    return asked.flatMap((back, index) => {
+      const had = found[index] === true;
+      if (!this.returned.includes(back) || this.offered(back) || !(had || (here && this.goesTo(back) === window))) return [];
+      if (!had) return [this.offer(back, window, !back.unsure ? back.error : found[index] === null ? MAYBE_SENT : NOT_RECEIVED)];
+      this.returned.splice(this.returned.indexOf(back), 1);
       return [];
+    });
+  }
+
+  private offer(back: Back, window: string, error: string | null): ReturnedMessage {
+    const page = this.pageOf(window);
+    back.offer = { window, page, restores: false };
+    return { ...back.message, error, page };
+  }
+
+  /**
+   * Whether a page that is there has it or is about to: it is offered to nobody else. Until that page says that it has put it back, the
+   * composer may still go to another window, and the message with it; from then on it is like words typed there.
+   */
+  private offered(back: Back): boolean {
+    const { offer } = back;
+    return offer !== undefined && this.windows.open(offer.window) && this.pageOf(offer.window) === offer.page
+      && (offer.restores ? !this.elsewhere(back, offer.window) : this.goesTo(back) === offer.window);
+  }
+
+  /** Whether another window has the composer of its chat. */
+  private elsewhere({ message: { chat } }: Back, window: string): boolean {
+    const owner = chat === null ? null : this.windows.owner(chat);
+    return owner !== null && owner !== window;
+  }
+
+  /**
+   * The ids of what this page may put back now, each once; with `done`, of what it has put back, which is its own from then on. What is
+   * not among them is offered anew, also to this page when the composer comes back to it; with null, everything it asks about is.
+   */
+  private restore(window: string, { ids, page, done }: { ids: string[]; page: number; done: boolean | null }): string[] {
+    const asked = this.returned.filter((back) => ids.includes(back.message.id) && back.offer?.window === window && back.offer.page === page
+      && (done === null || back.offer.restores === done));
+    if (done === null) {
+      for (const back of asked) {
+        const before = back.failed?.window === window && back.failed.page === page ? back.failed.times : 0;
+        back.failed = { window, page, times: before + 1 };
+        back.offer = undefined;
+      }
+      this.tell();
+      return asked.map((back) => back.message.id);
     }
-    return left.map(({ message, error }) => ({ ...message, error }));
+    const its = asked.filter((back) => this.offered(back));
+    for (const back of asked) back.offer = its.includes(back) ? { window, page, restores: true } : undefined;
+    if (!done) return its.map((back) => back.message.id);
+    this.returned = this.returned.filter((back) => !its.includes(back));
+    for (const back of its) {
+      this.restored.set(back.message.id, window);
+      this.settled.delete(back.message.id);
+    }
+    if (its.length < asked.length) this.tell();
+    return page === this.pageOf(window) ? ids.filter((id) => this.restored.get(id) === window) : [];
   }
 
   /** Whether something came back that this window is the one to take. */
   waitsFor(window: string): boolean {
-    return this.returned.some((back) => this.goesTo(back) === window && (!back.unsure || this.serverUp));
+    return this.ready(window, this.serverUp).length > 0;
   }
 
-  /** Takes out of `returned` what goes to `window`. */
+  /** What of `returned` goes to `window`, and was not offered to its page yet. */
   private ready(window: string, unsure: boolean): Back[] {
-    const taken = this.returned.filter((back) => this.goesTo(back) === window && (unsure || !back.unsure));
-    this.returned = this.returned.filter((back) => !taken.includes(back));
-    return taken;
+    return this.returned.filter((back) => !this.offered(back) && this.goesTo(back) === window && (unsure || !back.unsure)
+      && !(back.failed?.window === window && back.failed.page === this.pageOf(window) && back.failed.times >= TRIES));
   }
 
   /** The window that gets a message back: the one with its chat's composer, else its own, else for a new chat the one in front. */
   private goesTo({ message: { chat }, window }: Back): string | null {
     return (chat !== null ? this.windows.owner(chat) : null)
       ?? (this.windows.open(window) ? window : chat === null ? this.windows.front() : null);
+  }
+
+  private pageOf(window: string): number {
+    return this.pages.get(window) ?? 0;
   }
 
   private laneOf(entry: Entry): Lane {
@@ -306,6 +398,9 @@ export class SendQueues {
    * what is on its way waits for the server's answer.
    */
   closed(window: string): void {
+    this.pages.set(window, this.pageOf(window) + 1);
+    for (const [id, by] of this.restored) if (by === window) this.restored.delete(id);
+    for (const [id, by] of this.settled) if (by.window === window) this.settled.delete(id);
     // The last ones first: none of them gets a turn that its window cannot use.
     for (const entry of [...this.entries.values()].reverse()) {
       if (entry.window !== window) continue;
