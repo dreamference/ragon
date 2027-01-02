@@ -12995,6 +12995,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ragon-bridge-wait"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "ragon-browser"
 version = "0.1.0"
 dependencies = [

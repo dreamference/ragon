@@ -629,7 +629,7 @@ class CodexBrandedBuilder:
             return
         entries = [
             f'    "ragon/{crate}",\n'
-            for crate in ("names", "profile")
+            for crate in ("bridge-wait", "names", "profile")
             if Path(source_dir, RAGON_CRATE_DEST, crate, "Cargo.toml").is_file()
             and f'"ragon/{crate}"' not in manifest_text
         ]
