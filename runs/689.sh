@@ -13,7 +13,7 @@ serves='.github/workflows/windows.yml#engine#The zip serves a completion'
 check_ci release-dry-run.yml 2a1d0517942d2bcf5564bfbce7bc1c89efe32715 \
     'build / windows / Node engine - windows-gfx1151@self-hosted|Package the signed-off engine|The zip serves a completion' \
     --also-workflow 'windows.yml|Node engine - windows-gfx1151@self-hosted|Package the signed-off engine|The zip serves a completion' \
-    --source '.github/release-engine-windows.json|"engine_commit": "43373cc6e86300c4b76f1c0810bfbc8b953993a0"' \
+    --source '.github/release-engine-windows.json|"engine_commit": "236c0e54ae417720cdeb8b427aadd07c364a9e79"' \
     "$serves|python scripts/ci/windows_engine_zip_check.py" \
     "$serves|exit \$LASTEXITCODE" || exit 1
 finish_run

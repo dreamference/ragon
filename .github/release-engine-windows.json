@@ -1,9 +1,9 @@
 {
   "version": "0.9.13",
-  "engine_commit": "43373cc6e86300c4b76f1c0810bfbc8b953993a0",
-  "input_dir": "C:\\ragon-release\\engine-43373cc6e863",
+  "engine_commit": "236c0e54ae417720cdeb8b427aadd07c364a9e79",
+  "input_dir": "C:\\ragon-release\\engine-236c0e54ae41",
   "check_model_dir": "C:\\ragon-release\\Qwen3.8-27B-NVFP4",
-  "proven_zip_sha256": "f65e12d1e1e184617fd8b7100c838fa49658b3d509c64e8f131373059ec062ea",
+  "proven_zip_sha256": "104367bf4078a6bcb1d68e6ff75416a9ac4b17211f66d8aec230f2ceecb1ddce",
   "files": {
     "amd_comgr.dll": "213db0bedaa07027ce136ba1797299a2b0cfa2c6bb33584ce3861be8be067937",
     "amdhip64_7.dll": "546fb3d6e2d2194a9526fb94ec2fd3aa5b92a48a7595f04efece80162047ef69",
@@ -20,9 +20,9 @@
     "MSVCP140.dll": "0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9",
     "MSVCP140_ATOMIC_WAIT.dll": "640b2aefced484d0368eea5bdd06addd0658a3a70a49256e560d6923b404a479",
     "pcre2-8.dll": "804f2549f58a97483d8c3b9225f69e8306985651c69452950cba4ef7907fb5e8",
-    "ragon-advisor-packed.exe": "511528abf1bdc83355bd9ca1e2123c18b6a1049b90ef65fe4abb14d0eecde20d",
+    "ragon-advisor-packed.exe": "c69c4ba9a606cf50d777c0ed7e6fb6ea974ce96c38bb8344f2b24e0cb9d42a8d",
     "ragon-graphics-memory.exe": "313b07d501f15f9cab6ff3633d4719226932fccfcc702e4111342422ff278398",
-    "ragon-serve.exe": "42c84547bf86dee1a1cdd64e4c39ae35a249918be8da5a9ac3a49d1e2f557aee",
+    "ragon-serve.exe": "40463698feefbedece3b9f5e2dd145ed5c0644c5ab5baf819581007feca53f2b",
     "rocm_kpack.dll": "97b59ca4e7b5edfcda72d66c5b6643f557168b3c60091cf5c6fe9bb226597bf1",
     "VCRUNTIME140.dll": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066",
     "VCRUNTIME140_1.dll": "1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f"
