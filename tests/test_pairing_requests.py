@@ -2322,16 +2322,30 @@ def test_primary_cli_names_the_lock_that_another_process_keeps(
     assert calls == []
 
 
-def test_primary_cli_resumes_when_the_other_writer_exits(service, pairing_cli, tmp_path, capsys):
+def test_primary_cli_resumes_when_the_other_writer_exits(
+    service, pairing_cli, tmp_path, capsys, monkeypatch
+):
     use_session, run, calls = pairing_cli
     use_session(*_expired_session(service, "cli-admin", admin=True))
     auth_file = tmp_path / "ragon-home" / "auth.json"
+    stale = tmp_path / "dreamference"
+    stale.mkdir()
+    (stale / "__init__.py").write_text('raise ImportError("stale package")\n', encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    checkout = Path(__file__).resolve().parents[1]
+    pythonpath = os.pathsep.join(filter(None, [str(checkout), os.environ.get("PYTHONPATH")]))
     hold = (
         "import os, sys; from pathlib import Path; "
         "from dreamference.node.primary_sign_in import PrimarySignIn; "
         "guard = PrimarySignIn.lock(Path(sys.argv[1])); guard.__enter__(); os._exit(0)"
     )
-    subprocess.run([sys.executable, "-c", hold, str(auth_file)], check=True, timeout=15)
+    subprocess.run(
+        [sys.executable, "-c", hold, str(auth_file)],
+        cwd=checkout,
+        env={**os.environ, "PYTHONPATH": pythonpath},
+        check=True,
+        timeout=15,
+    )
     assert run() == 0
     assert "No pending node pairing requests." in capsys.readouterr().out
     assert auth_file.with_name("sign-in.lock").is_file()
