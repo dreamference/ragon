@@ -1167,10 +1167,9 @@ def test_prerelease_and_draft_keep_their_publish_and_predecessor_rules(tmp_path)
     assert (tmp_path / "compared").read_text().strip() == "v0.9.10"
 
 
-@linux_only
-@pytest.mark.parametrize("uploaded", [0, 1])
-def test_interrupted_digest_publication(tmp_path, uploaded):
-    """Resume with a fresh runner and a draft holding zero or one added asset."""
+@pytest.fixture
+def promotion_runner(tmp_path):
+    """Run the workflow shell against a persistent draft and an ephemeral test signing key."""
     (tmp_path / "scripts").symlink_to(ROOT / "scripts")
     signing = tmp_path / "ragon-rs"
     signing.mkdir()
@@ -1199,8 +1198,8 @@ case "$1 $2" in
     done;;
   'attestation verify') echo "$3" >> verified; test -s "$3";;
   'release edit') test ! -f public; touch public;;
-  'api repos/dreamference/ragon/releases/latest') echo v0.9.12;;
-  'api repos/dreamference/ragon/commits/v0.9.13') echo "$CANDIDATE_SHA";;
+  'api repos/example/product/releases/latest') echo v0.9.12;;
+  'api repos/example/product/commits/v0.9.13') echo "$CANDIDATE_SHA";;
   'release download') cp remote/* "$7/" ;;
   'release view') echo "$METADATA";;
   'api --paginate') case "$*" in *matching-refs*) ;; *) echo "$LISTING";; esac;;
@@ -1223,6 +1222,7 @@ esac
             ["-ec", command],
             tmp_path,
             "0.9.13",
+            GH_REPO="example/product",
             LISTING=json.dumps([[listing]]),
             METADATA=json.dumps(
                 {
@@ -1240,6 +1240,16 @@ esac
     def step(name, **extra):
         return run(next(s["run"] for s in publish if s.get("name") == name), **extra)
 
+    return run, step
+
+
+@linux_only
+@pytest.mark.parametrize("uploaded", [0, 1])
+def test_interrupted_digest_publication(tmp_path, uploaded, promotion_runner):
+    """Resume with a fresh runner and a draft holding zero or one added asset."""
+    run, step = promotion_runner
+    publish = jobs("release-promote.yml")["publish"]["steps"]
+    remote = tmp_path / "remote"
     for attempt in range(2):
         result = run("bash scripts/verify_promotion.sh resume candidate")
         assert result.returncode == 0, result.stderr
@@ -1500,14 +1510,12 @@ def test_legacy_dispatch_keeps_the_base_jobs_rights_and_steps():
     ):
         assert not _job_should_run(
             main[job],
-            {
-                n: "skipped"
-                for n in (
-                    [main[job]["needs"]]
-                    if isinstance(main[job].get("needs"), str)
-                    else main[job].get("needs", [])
-                )
-            },
+            dict.fromkeys(
+                [main[job]["needs"]]
+                if isinstance(main[job].get("needs"), str)
+                else main[job].get("needs", []),
+                "skipped",
+            ),
             {"version": "0.9.12", "prerelease": False, "draft": False, "winget_refresh": False},
         )
 
