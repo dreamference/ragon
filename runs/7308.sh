@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=10 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo,tar
+# est_minutes=10 needs=none platform=mac scope=platform-specific kit=none tools=cargo,tar
 set -euo pipefail
 
 source "${RUN_REPO:?}/runs/common.bash"
