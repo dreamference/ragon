@@ -595,3 +595,12 @@ fn a_second_sender_neither_sends_nor_overwrites_the_record() {
     );
     assert_eq!(asked.borrow().len(), 0);
 }
+
+#[test]
+fn a_sender_that_ends_frees_the_record_while_a_child_still_has_its_lock_open() {
+    let mut fixture = Fixture::failed_once();
+    let inherited = fixture.sender.lock_copy();
+    assert!(inherited.is_some());
+    fixture.sender = Sender::new(fixture.paths.clone(), fixture.recorded.clone());
+    assert_eq!(fixture.pump(NOW + 1), Pumped::Quiet);
+}

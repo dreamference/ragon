@@ -535,6 +535,12 @@ impl<T: Transport> Sender<T> {
         Ok(None)
     }
 
+    /// A second descriptor of the lock, as a child process has between its fork and its exec.
+    #[cfg(test)]
+    pub(crate) fn lock_copy(&self) -> Option<File> {
+        self.owned.as_ref().and_then(|lock| lock.try_clone().ok())
+    }
+
     /// The status port does not keep two watchdogs apart: one that came up while it was not the
     /// primary bound nothing. Two copies of the record would overwrite each other's answers.
     fn own(&mut self) -> Result<(), Held> {
