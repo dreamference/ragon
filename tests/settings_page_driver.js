@@ -73,6 +73,9 @@ async function expect(locator, what, checked) {
   // Top-level feature flag: features.memories. Turning it off disables the dependent switches.
   await page.locator('input[aria-label="Memories"]').click();
   await expect(memories, "features.memories", false);
+  if (!(await generate.isDisabled()) || !(await use.isDisabled())) {
+    throw new Error("The dependent memory switches stayed enabled after turning Memories off");
+  }
   await page.reload();
   await openPersonalization(page);
   out.afterReloadMemories = await page.locator('input[aria-label="Memories"]').isChecked();
