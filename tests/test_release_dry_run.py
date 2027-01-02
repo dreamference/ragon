@@ -1275,8 +1275,11 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 )
 def test_desktop_accounts_step_installs_only_what_the_real_accounts_gate_needs(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Tracker #1222: the embedding stack has no place in the desktop release job."""
+    host_bin = _audit_recorder(tmp_path / "host-bin", "host-audit.log")
+    monkeypatch.setenv("PATH", str(host_bin), prepend=os.pathsep)
     run = next(
         step["run"]
         for step in workflow("release-build.yml")["jobs"]["desktop"]["steps"]
@@ -1319,3 +1322,6 @@ def test_desktop_accounts_step_installs_only_what_the_real_accounts_gate_needs(
             watchdog.cancel()
             process.kill()
             process.wait()
+    assert not (tmp_path / "host-audit.log").exists()
+    audit = (tmp_path / "fixture-audit.log").read_text(encoding="utf-8")
+    assert "-t ragon-accounts-audit user=ann event=create" in audit
