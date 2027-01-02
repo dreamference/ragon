@@ -816,6 +816,47 @@ mod platform {
         pub kept: Vec<(PathBuf, &'static str)>,
     }
 
+    /// The lock of the install folder (`bin/.install.lock`), made when there is none and taken without waiting;
+    /// `true` with it when this run made the file. `None`: there is no lock to take (a link or a folder is there,
+    /// or none can be made, where no file can be removed either). An error when an update or a repair holds it.
+    fn lock_install_folder(bin: &Path) -> Result<Option<(std::fs::File, bool)>, String> {
+        use std::io::ErrorKind;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::unix::io::AsRawFd;
+        let path = bin.join(crate::update::DESTINATION_LOCK_FILE);
+        let fail = |error: std::io::Error| format!("{}: {error}", path.display());
+        loop {
+            let new = match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() => false,
+                Ok(_) => return Ok(None),
+                Err(error) if error.kind() == ErrorKind::NotFound => true,
+                Err(error) => return Err(fail(error)),
+            };
+            let mut open = std::fs::OpenOptions::new();
+            open.write(true).create(true).truncate(false).mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            let file = match open.open(&path) {
+                Ok(file) => file,
+                Err(error) if new && matches!(error.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) => return Ok(None),
+                Err(error) => return Err(fail(error)),
+            };
+            // SAFETY: `file` owns a live descriptor; the advisory lock goes with it.
+            while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                let error = std::io::Error::last_os_error();
+                match error.kind() {
+                    ErrorKind::Interrupted => continue,
+                    ErrorKind::WouldBlock => return Err(format!("{} is held: ragon update is running", path.display())),
+                    _ => return Err(fail(error)),
+                }
+            }
+            // Another uninstall may have unlinked the file between the open and the lock: a lock of a file that is
+            // not there any more holds nobody off.
+            let held = file.metadata().map_err(fail)?;
+            if std::fs::symlink_metadata(&path).is_ok_and(|now| (now.dev(), now.ino()) == (held.dev(), held.ino())) {
+                return Ok(Some((file, new)));
+            }
+        }
+    }
+
     /// The client's files by the install record: a program goes when its content is one that Ragon put there.
     /// Without a record the folder is install.sh's own ([`not_an_install`]), and the names are enough; so
     /// they are for what a record that an update began (`older`) does not name.
@@ -1079,7 +1120,6 @@ mod platform {
         let mut node_files = Vec::new();
         if let Some(home) = node_home {
             let config = home.join(".config/dreamference");
-            node_files.push(bin.join(crate::update::DESTINATION_LOCK_FILE));
             // `node disable` writes this file even when the node was never advertised.
             node_files.extend(["node-advertise.json", "joins-cluster"].map(|name| config.join(name)));
             if let Some(dir) = &install_dir {
@@ -1131,7 +1171,6 @@ mod platform {
             Some((file, None)) => plan.push(format!("{} (the record of a desktop app that is gone)", file.display())),
             None => {}
         }
-        let stale_record = record.and_then(|(file, app)| app.is_none().then_some(file));
         let (purged, kept_homes) = purge_choice(home, codex_home, options.purge);
         for line in &kept_homes {
             println!("{line}");
@@ -1161,6 +1200,21 @@ mod platform {
             return code;
         }
 
+        // `ragon update` holds the install folder's lock while it swaps files: files that it works on are not
+        // removed under it (#2724). The next run finishes. Held until this function returns.
+        let install_lock = match lock_install_folder(bin) {
+            Ok(lock) => lock,
+            Err(why) => {
+                eprintln!("❌ Not uninstalled: {why}. Nothing was removed; run `ragon uninstall` again when it has finished.");
+                return 1;
+            }
+        };
+        // Looked at again under the lock: an update may have ended since the plan was shown.
+        let client = self::client(bin);
+        let present = &client.present;
+        let mirror = mirror_files(bin);
+        let links = link_dir.as_ref().map(|dir| client_links(dir, bin, &client)).unwrap_or_default();
+        let stale_record = app_record(bin).and_then(|(file, app)| app.is_none().then_some(file));
         let mut left = Vec::new();
         left.extend(remove_web_service(home, codex_home, bin));
         // First: it would start the services below again.
@@ -1246,8 +1300,9 @@ mod platform {
                 left.push(format!("{}: {error}", file.display()));
             }
         }
-        // `ragon update` leaves its lock in `bin`. It goes when nothing else is in the install folder: a node
-        // that stays keeps it.
+        // `ragon update` leaves its lock in `bin`. It goes last: with a node uninstall that removed all, when this
+        // run made it, or when nothing else is in the install folder (a node that stays keeps it). While something of
+        // the release stays, so does the lock: an update may wait for it (#4533).
         let lock = bin.join(crate::update::DESTINATION_LOCK_FILE);
         let holds_only = |dir: &Path, only: &Path| {
             std::fs::read_dir(dir).is_ok_and(|mut entries| entries.all(|entry| entry.is_ok_and(|entry| entry.path() == only)))
@@ -1257,7 +1312,12 @@ mod platform {
             && home.is_some_and(|home| {
                 venv_given.unwrap_or_else(|| home.join(".local/share/dreamference/venv")).join("bin").join("ragon-admin").exists()
             });
-        if holds_only(bin, &lock) && (!node_remains || install_dir.as_deref().is_some_and(|dir| holds_only(dir, bin))) {
+        let release_stays = !client.kept.is_empty() || left.len() > before;
+        // Only a lock that this run holds is unlinked.
+        if let Some((_, made)) = &install_lock
+            && !release_stays
+            && (*made || (options.node && left.is_empty()) || holds_only(bin, &lock) && (!node_remains || install_dir.as_deref().is_some_and(|dir| holds_only(dir, bin))))
+        {
             let _ = std::fs::remove_file(&lock);
         }
         // Each folder only once it is empty: anything else in it is not the release's.
