@@ -9,16 +9,22 @@ import socket
 import subprocess
 import sys
 import time
+from http.server import HTTPServer
 from pathlib import Path
+from socketserver import ThreadingMixIn
 from types import SimpleNamespace
 
 import pytest
 
+from dreamference.accounts.accounts_secondary import AccountsSecondary
+from dreamference.accounts.accounts_service import AccountsService
+from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.advisor import advisor_link_server
 from dreamference.advisor.advisor_http_server import AdvisorHttpServer
 from dreamference.advisor.advisor_link_server import AdvisorLinkServer
 from dreamference.advisor.state import AdvisorState
 from dreamference.chat.siglip_onnx_server import StubSiglipBackend, serve
+from dreamference.audit.preview_page import PreviewPage
 from dreamference.config.port_claim import PortClaim
 from dreamference.config.port_taken_error import PortTakenError
 from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
@@ -277,6 +283,40 @@ def test_siglip_binds_without_reverse_dns(no_reverse_dns, host):
     with serve(StubSiglipBackend(), host=host, port=0) as server:
         assert server.server_name == host == server.server_address[0]
         assert server.server_port == server.server_address[1] > 0
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7094: accounts bind calls reverse DNS")
+@pytest.mark.parametrize("role", ["primary", "secondary"])
+def test_accounts_bind_without_reverse_dns(no_reverse_dns, tmp_path, role):
+    if role == "primary":
+        store = AccountsStore(tmp_path / "accounts.db", primary_name="node", audit_sink=[].append)
+        accounts = AccountsService.build(store)
+    else:
+        accounts = AccountsSecondary("https://127.0.0.1")
+    with AccountsService.server(accounts, port=0) as server:
+        assert server.server_name == server.server_address[0]
+        assert isinstance(server, ThreadingMixIn) == (role == "primary")
+        assert accepting(server.server_port)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7094: audit preview bind calls reverse DNS")
+def test_audit_preview_binds_without_reverse_dns(no_reverse_dns):
+    with PreviewPage() as preview:
+        assert accepting(preview.port)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #7094: diffusion bind calls reverse DNS")
+def test_diffusion_binds_without_reverse_dns(no_reverse_dns, monkeypatch):
+    def after_bind(server):
+        with server:
+            assert server.server_name == server.server_address[0]
+            assert accepting(server.server_port)
+
+    monkeypatch.setenv(diffusion_openai_service.MODEL_ID_ENV, "no/model")
+    monkeypatch.setenv(diffusion_openai_service.PORT_ENV, "0")
+    monkeypatch.setattr(diffusion_openai_service.DiffusionModelRunner, "load", lambda self: None)
+    monkeypatch.setattr(HTTPServer, "serve_forever", after_bind)
+    diffusion_openai_service.main()
 
 
 def test_a_front_that_serves_goes_on_when_its_new_link_port_is_taken(
