@@ -2,6 +2,8 @@
 
 import json
 import os
+import shlex
+import shutil
 import socket
 import ssl
 import subprocess
@@ -43,6 +45,8 @@ def cert(
     serial: int,
     end: datetime,
     issuer: tuple[x509.Certificate, ec.EllipticCurvePrivateKey] | None = None,
+    *,
+    start: datetime = START,
 ) -> tuple[x509.Certificate, ec.EllipticCurvePrivateKey]:
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, subject)])
@@ -52,7 +56,7 @@ def cert(
         .issuer_name(name if issuer is None else issuer[0].subject)
         .public_key(key.public_key())
         .serial_number(serial)
-        .not_valid_before(START)
+        .not_valid_before(start)
         .not_valid_after(end)
         .add_extension(x509.BasicConstraints(ca=issuer is None, path_length=None), critical=True)
     )
@@ -103,7 +107,7 @@ class Listener:
         )
 
     @contextmanager
-    def running(self) -> Iterator[None]:
+    def running(self, *, isolated_path: bool = False) -> Iterator[None]:
         assert BINARY and FAKETIME
         env = self.clock.process_env(Path(FAKETIME))
         # A provider must never be invoked without opt-in, even if a lego is available.
@@ -111,9 +115,16 @@ class Listener:
         lego.write_text('#!/bin/sh\ntouch "$NAMES_LEGO_CALLED"\nexit 1\n', encoding="ascii")
         lego.chmod(0o700)
         env.update(
-            PATH=os.pathsep.join((str(self.path), env["PATH"])),
+            PATH=str(self.path)
+            if isolated_path
+            else os.pathsep.join((str(self.path), env["PATH"])),
             NAMES_LEGO_CALLED=str(self.path / "lego-called"),
         )
+
+        def ready() -> bool:
+            assert child.poll() is None, self.text()
+            return self.ready()
+
         with (
             self.log.open("ab") as log,
             subprocess.Popen(
@@ -136,7 +147,7 @@ class Listener:
             ) as child,
         ):
             try:
-                eventually(self.ready, bool)
+                eventually(ready, bool)
                 yield
             finally:
                 child.terminate()
@@ -149,11 +160,14 @@ class Listener:
         except ConnectionRefusedError:
             return False
 
-    def connect(self) -> ssl.SSLSocket:
-        context = ssl.create_default_context(cafile=str(self.ca_file))
+    def connect(
+        self, context: ssl.SSLContext | None = None, session: ssl.SSLSession | None = None
+    ) -> ssl.SSLSocket:
+        if context is None:
+            context = ssl.create_default_context(cafile=str(self.ca_file))
         sock = socket.create_connection(("localhost", self.port), timeout=2)
         try:
-            return context.wrap_socket(sock, server_hostname="localhost")
+            return context.wrap_socket(sock, server_hostname="localhost", session=session)
         except Exception:
             sock.close()
             raise
@@ -192,7 +206,10 @@ def test_ct5_names_serves_new_serial_and_keeps_open_stream(listener: Listener) -
             assert response.readline().startswith(b"HTTP/1.1 200")
 
 
-@pytest.mark.parametrize("damage", ["mismatched", "missing", "truncated-chain", "damaged-key"])
+@pytest.mark.parametrize(
+    "damage",
+    ["mismatched", "missing", "truncated-chain", "damaged-key", "second-key", "truncated-key"],
+)
 def test_ct5_names_keeps_last_pair_on_bad_files(listener: Listener, damage: str) -> None:
     with listener.running():
         assert listener.peer().serial_number == 2
@@ -205,6 +222,10 @@ def test_ct5_names_keeps_last_pair_on_bad_files(listener: Listener, damage: str)
                 listener.chain,
                 listener.chain_for(listener.old[0]) + b"-----BEGIN CERTIFICATE-----\n",
             )
+        elif damage == "second-key":
+            install(listener.key, listener.key.read_bytes() + listener.key_for(listener.new[1]))
+        elif damage == "truncated-key":
+            install(listener.key, listener.key.read_bytes() + b"-----BEGIN EC PRIVATE KEY-----\n")
         else:
             install(listener.key, b"damaged")
         state = eventually(listener.state, lambda state: bool(state.get("reload_error")))
@@ -257,3 +278,130 @@ def test_ct5_names_warns_through_expiry_until_replacement_is_served(listener: Li
         recovered = eventually(listener.state, lambda state: state.get("status") == "current")
         assert recovered["warning"] is None
         assert not (listener.path / "lego-called").exists()
+
+
+def test_ct5_names_accepts_ec_parameters(listener: Listener) -> None:
+    key = listener.old[1].private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption(),
+    )
+    # DER OID for prime256v1, as emitted by openssl ecparam -name prime256v1 -genkey.
+    parameters = b"-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n"
+    install(listener.key, parameters + key)
+    with listener.running():
+        assert listener.peer().serial_number == 2
+
+
+def test_ct5_names_accepts_combined_pem(listener: Listener) -> None:
+    install(listener.chain, listener.chain.read_bytes() + listener.key.read_bytes())
+    listener.key = listener.chain
+    with listener.running():
+        assert listener.peer().serial_number == 2
+
+
+def test_ct5_names_starts_without_openssl(listener: Listener) -> None:
+    openssl = shutil.which("openssl")
+    assert openssl
+    with listener.running(isolated_path=True):
+        assert listener.peer().serial_number == 2
+        state = eventually(listener.state, lambda state: state.get("status") == "unavailable")
+        assert "no expiry warning" in state["warning"]
+        assert "no expiry warning" in listener.text()
+        (listener.path / "openssl").symlink_to(openssl)
+        eventually(listener.state, lambda state: state.get("serial") == "02")
+
+
+def test_ct5_names_retries_failed_inspection(listener: Listener) -> None:
+    openssl = shutil.which("openssl")
+    assert openssl
+    shim = listener.path / "openssl"
+    fail_once = listener.path / "fail-next"
+    shim.write_text(
+        "#!/bin/sh\n"
+        'marker="${0%/*}/fail-next"\n'
+        'if [ -f "$marker" ]; then rm -- "$marker"; exit 1; fi\n'
+        f'exec {shlex.quote(openssl)} "$@"\n',
+        encoding="ascii",
+    )
+    shim.chmod(0o700)
+    with listener.running():
+        fail_once.touch()
+        listener.replace()
+        eventually(fail_once.exists, lambda exists: not exists)
+        eventually(lambda: listener.peer().serial_number, lambda serial: serial == 3)
+        eventually(
+            listener.state, lambda state: state.get("serial") == "03" and not state["reload_error"]
+        )
+
+
+def test_ct5_names_activates_pair_when_its_validity_starts(listener: Listener) -> None:
+    start = listener.clock.now + timedelta(days=1)
+    listener.new = cert("localhost", 3, listener.end, listener.ca, start=start)
+    with listener.running():
+        listener.replace()
+        eventually(
+            listener.state, lambda state: "not yet valid" in (state.get("reload_error") or "")
+        )
+        assert listener.peer().serial_number == 2
+        listener.clock.set(start)
+        eventually(
+            listener.state, lambda state: state.get("serial") == "03" and not state["reload_error"]
+        )
+        # The client uses real time. Read the new leaf with the test clock set past notBefore
+        # on the server and use OpenSSL with the same clock to validate it independently.
+        output = subprocess.run(
+            [
+                "openssl",
+                "s_client",
+                "-connect",
+                f"localhost:{listener.port}",
+                "-servername",
+                "localhost",
+                "-CAfile",
+                str(listener.ca_file),
+                "-verify_return_error",
+                *listener.clock.verify_time,
+            ],
+            input=b"",
+            capture_output=True,
+            check=True,
+        )
+        assert x509.load_pem_x509_certificate(output.stdout).serial_number == 3
+
+
+def test_ct5_names_refuses_expired_replacement(listener: Listener) -> None:
+    listener.new = cert("localhost", 3, listener.clock.now - timedelta(days=1), listener.ca)
+    with listener.running():
+        listener.replace()
+        eventually(listener.state, lambda state: "has expired" in (state.get("reload_error") or ""))
+        assert listener.peer().serial_number == 2
+
+
+def test_ct5_names_presents_new_pair_on_session_reconnect(listener: Listener) -> None:
+    context = ssl.create_default_context(cafile=str(listener.ca_file))
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
+    with listener.running():
+        with listener.connect(context) as first:
+            first.sendall(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            with first.makefile("rb") as response:
+                assert response.readline().startswith(b"HTTP/1.1 200")
+            session = first.session
+            assert session is not None
+        listener.replace()
+        eventually(lambda: listener.peer().serial_number, lambda serial: serial == 3)
+        with listener.connect(context, session) as second:
+            assert not second.session_reused
+            assert (
+                x509.load_der_x509_certificate(second.getpeercert(binary_form=True)).serial_number
+                == 3
+            )
+
+
+def test_ct5_names_warns_after_clock_moves_back(listener: Listener) -> None:
+    warning = "TLS certificate warning"
+    with listener.running():
+        listener.clock.set(listener.end - timedelta(days=19))
+        eventually(lambda: listener.text().count(warning), lambda count: count == 1)
+        listener.clock.advance(timedelta(days=-1))
+        eventually(lambda: listener.text().count(warning), lambda count: count == 2)
