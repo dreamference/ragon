@@ -150,7 +150,6 @@ def test_the_tests_see_an_empty_home_and_no_model_server(tmp_path):
     assert environment["RUSTY_V8_ARCHIVE"] == "a"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6647: arm64 tests do not see the built host")
 def test_arm64_test_environment_uses_the_built_code_mode_host(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr("platform.machine", lambda: "aarch64")
@@ -160,7 +159,9 @@ def test_arm64_test_environment_uses_the_built_code_mode_host(tmp_path, monkeypa
 
     environment = CodexTestRunner.environment({}, "/tools", 6, str(tmp_path))
 
-    assert environment.get(key) == str(tmp_path / runner_module.CARGO_PROFILE / "codex-code-mode-host")
+    host = tmp_path / runner_module.CARGO_PROFILE / "codex-code-mode-host"
+    assert environment.get(key) == str(host)
+    assert environment.get("CARGO_BIN_EXE_codex-code-mode-host") == str(host)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the runner uses POSIX flock")

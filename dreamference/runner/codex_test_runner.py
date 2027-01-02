@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import pathlib
+import platform
 import re
 import shutil
 import signal
@@ -75,6 +76,7 @@ LAUNCHER_PACKAGE: Final[str] = "ragon-launcher"
 # Upstream's own test profile: the test profile at opt-level 0, which its CI uses to keep test
 # binaries small. 20,000 tests across ~280 binaries.
 CARGO_PROFILE: Final[str] = "ci-test"
+LINUX_ARM64: Final[tuple[str, str]] = ("linux", "aarch64")
 
 # The nextest release upstream's CI installs (`.github/workflows/rust-ci-full-nextest-platform.yml`),
 # pinned by the checksum its release publishes.
@@ -617,6 +619,11 @@ class CodexTestRunner:
                 "CODEX_SKIP_BWRAP_BUILD": "1",
             }
         )
+        if (sys.platform, platform.machine()) == LINUX_ARM64:
+            # Both upstream lookups must use the host from this build, even if the shell names one.
+            host = str(pathlib.Path(TEST_TARGET_DIR, CARGO_PROFILE, "codex-code-mode-host"))
+            environment["CARGO_BIN_EXE_codex-code-mode-host"] = host
+            environment["CARGO_BIN_EXE_codex_code_mode_host"] = host
         if accept_snapshots:
             environment.update({"INSTA_UPDATE": "always", "INSTA_FORCE_PASS": "1"})
         else:
