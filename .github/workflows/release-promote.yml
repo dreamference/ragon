@@ -34,6 +34,7 @@ env:
   GH_REPO: ${{ github.repository }}
   CANDIDATE_SHA: ${{ github.sha }}
   RELEASE_VERSION: ${{ inputs.version }}
+  LEGACY_VERSION: 0.9.12
   # 0.9.12 keeps its own two variables. Every other version reads RELEASE_PROVEN_HEAD and _SUMS.
   PROVEN_SUMS: ${{ vars[format('RELEASE_{0}PROVEN_SUMS', inputs.version == '0.9.12' && '0912_' || '')] }}
 
@@ -118,7 +119,18 @@ jobs:
           key="$(mktemp)"
           trap 'rm -f -- "$key"' EXIT
           printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
-          ssh-keygen -q -Y sign -f "$key" -n ragon-release candidate/SHA256SUMS
+          if [[ ! -f candidate/SHA256SUMS.sig ]]; then
+            ssh-keygen -q -Y sign -f "$key" -n ragon-release candidate/SHA256SUMS
+          fi
+          if [[ "$RELEASE_VERSION" != "$LEGACY_VERSION" ]]; then
+            cd candidate
+            sha256sum SHA256SUMS > expected.digest
+            if [[ -f SHA256SUMS.digest ]]; then cmp expected.digest SHA256SUMS.digest
+            else mv expected.digest SHA256SUMS.digest; fi
+            if [[ ! -f SHA256SUMS.digest.sig ]]; then
+              ssh-keygen -q -Y sign -f "$key" -n ragon-release-digest SHA256SUMS.digest
+            fi
+          fi
       - name: Verify the detached signature against the trusted release key
         run: |
           awk '!/^#/ && NF {print "ragon-release " $1 " " $2}' ragon-rs/release-signing.pub > trusted
@@ -129,11 +141,22 @@ jobs:
           ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release -s candidate/SHA256SUMS.sig < candidate/SHA256SUMS
           python3 scripts/promotion_checksums.py full candidate/assets candidate/SHA256SUMS > subjects
           (cd candidate && sha256sum SHA256SUMS SHA256SUMS.sig) >> subjects
+          if [[ "$RELEASE_VERSION" != "$LEGACY_VERSION" ]]; then
+            (cd candidate && sha256sum SHA256SUMS) | cmp - candidate/SHA256SUMS.digest
+            ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release-digest -s candidate/SHA256SUMS.digest.sig < candidate/SHA256SUMS.digest
+            (cd candidate && sha256sum SHA256SUMS.digest SHA256SUMS.digest.sig) >> subjects
+          fi
       - name: Attach the detached signature
         if: steps.receipt.outputs.phase == 'draft'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "candidate-$RELEASE_VERSION-${CANDIDATE_SHA:0:12}" candidate/SHA256SUMS.sig
+        run: |
+          tag="candidate-$RELEASE_VERSION-${CANDIDATE_SHA:0:12}"
+          if [[ -f candidate/missing ]]; then
+            while read -r name; do gh release upload "$tag" "candidate/$name"; done < candidate/missing
+          else
+            gh release upload "$tag" candidate/SHA256SUMS.sig
+          fi
       - name: Confirm the attached signature
         if: steps.receipt.outputs.phase != 'published'
         env:
@@ -153,7 +176,9 @@ jobs:
           marker="<!-- promotion-attestation $CANDIDATE_SHA $PROVEN_SUMS -->"
           gh release view "$tag" --json body --jq .body > notes.md
           if grep -Fxq -- "$marker" notes.md || [[ "$PHASE" == published ]]; then
-            gh attestation verify candidate/SHA256SUMS -R "$GH_REPO" --source-digest "$CANDIDATE_SHA" --signer-workflow "$GH_REPO/.github/workflows/release-promote.yml"
+            files=(candidate/SHA256SUMS)
+            if [[ "$RELEASE_VERSION" != "$LEGACY_VERSION" ]]; then files+=(candidate/SHA256SUMS{.sig,.digest,.digest.sig}); fi
+            for file in "${files[@]}"; do gh attestation verify "$file" -R "$GH_REPO" --source-digest "$CANDIDATE_SHA" --signer-workflow "$GH_REPO/.github/workflows/release-promote.yml"; done
           else
             printf '\n%s\n' "$marker" >> notes.md
             gh release edit "$tag" --notes-file notes.md
