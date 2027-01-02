@@ -1210,3 +1210,22 @@ esac
     digest = tmp_path / "candidate/SHA256SUMS.digest"
     digest.write_bytes(b"changed\n")
     assert step("Verify the detached signature against the trusted release key").returncode != 0
+
+
+@linux_only
+@pytest.mark.parametrize("receipt", ["valid", "", "version", "head", "failed", "unreadable"])
+def test_separate_promotion_requires_exact_amd_install(tmp_path, receipt):
+    steps = jobs("release-promote.yml")["publish"]["steps"]
+    names = [s.get("name") for s in steps]
+    name = "Require AMD install proof"
+    assert name in names[:names.index("Publish the verified draft")]
+    step = steps[names.index(name)]
+    assert step["run"] == step_text("release.yml", "validate", name)
+    assert step["env"]["AMD_RECEIPT"] == "${{ vars.AMD_LINUX_RELEASE_RECEIPT }}"
+    version, head = "0.9.13", "b" * 40
+    good = f"AMD_LINUX_RELEASE_RECEIPT PASS version={version} head={head} install=ok"
+    values = {"valid": good, "": "", "version": good.replace(version, "0.9.12"),
+              "head": good.replace(head, "0" * 40), "failed": good.replace("PASS", "FAIL"),
+              "unreadable": "unreadable"}
+    result = bash(["-ec", step["run"]], tmp_path, version, AMD_RECEIPT=values[receipt], VERSION=version)
+    assert (result.returncode == 0) == (receipt == "valid")
