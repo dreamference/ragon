@@ -312,6 +312,13 @@
   }
   function signIn(create) {
     var request = { username: $("username").value, password: $("password").value, create: !!create };
+    var remoteEmpty = t("access.js.emptyPasswordLocalOnly", "An empty password works only on the node itself. Choose a new one there, or ask an administrator for a one-time password.");
+    if (!request.password && document.documentElement.dataset.remotePassword === "1") {
+      forgetPasswords();
+      say(remoteEmpty, true);
+      return;
+    }
+    if (browserSignIn) request.served_page = true;
     // A password sign-in on an existing browser uses the same device grant as the locked page.
     var rememberBrowser = browserSignIn || (!create && hasBrowserAccount());
     if (rememberBrowser) request.remember_device = true;
@@ -319,6 +326,11 @@
     var then = tabs.submitted();
     post(BASE + "/logins", request).then(function (r) {
       var code = r.body && r.body.error && (r.body.error.code || r.body.error);
+      if (!r.ok && code === "empty_password_local_only") {
+        forgetPasswords();
+        say(remoteEmpty, true);
+        return;
+      }
       if (!r.ok && code === "password_change_required") {
         $("new-password-row").hidden = false;
         say(t("access.js.newPasswordNeeded", "Choose a new password to sign in."), true);

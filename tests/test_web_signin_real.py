@@ -313,7 +313,8 @@ def test_served_page_uses_only_the_servers_account_for_empty_password_replacemen
     assert (status, json.loads(data)["error"]["code"]) == (400, "password_change_required")
     replacement = password()
     assert submit("t-legacy-served", new_password=replacement)[0] == 200
-    assert store.verify_password("t-legacy-served", replacement) is not None
+    changed = store.verify_password("t-legacy-served", replacement) is not None
+    assert changed
 
 
 @needs_node

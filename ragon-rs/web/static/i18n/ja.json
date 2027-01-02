@@ -148,6 +148,7 @@
   "access.js.nameTaken": "{name} はすでに使われています。別のユーザー名を選んでください。",
   "access.js.createInvalid": "ユーザー名は英字 (A-Z, a-z)、数字、'.'、'_'、'-' の 1〜32 文字、パスワードは 256 文字以内で選んでください。",
   "access.js.createFailed": "アカウントを作成できませんでした。",
+  "access.js.emptyPasswordLocalOnly": "空のパスワードを使えるのはノード上だけです。ノード上で新しいパスワードを設定するか、管理者にワンタイムパスワードを発行してもらってください。",
   "access.js.newPasswordNeeded": "サインインするには新しいパスワードを選んでください。",
   "access.js.pairingCode": "このコードをスマートフォンからボットに送信してください: {code}",
   "access.js.pairingStarted": "ペアリングを開始しました。",

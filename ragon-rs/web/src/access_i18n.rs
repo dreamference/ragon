@@ -250,8 +250,9 @@ mod tests {
     use super::*;
     use axum::http::HeaderValue;
 
-    const PAGES: [(&str, &str); 8] = [
+    const PAGES: [(&str, &str); 9] = [
         ("login", include_str!("../static/login.html")),
+        ("public-signin", include_str!("../static/public-signin.html")),
         ("account", include_str!("../static/account.html")),
         ("invite", include_str!("../static/invite.html")),
         ("invite-plain", include_str!("../static/invite-plain.html")),

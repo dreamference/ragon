@@ -148,6 +148,7 @@
   "access.js.nameTaken": "{name} ya está en uso. Elige otro nombre de usuario.",
   "access.js.createInvalid": "Elige un nombre de usuario de 1 a 32 letras (A-Z, a-z), dígitos, '.', '_' o '-', y una contraseña de 256 caracteres como máximo.",
   "access.js.createFailed": "No se pudo crear la cuenta.",
+  "access.js.emptyPasswordLocalOnly": "Una contraseña vacía solo funciona en el propio nodo. Elige allí una contraseña nueva o pide a un administrador una contraseña de un solo uso.",
   "access.js.newPasswordNeeded": "Elige una contraseña nueva para iniciar sesión.",
   "access.js.pairingCode": "Envía este código al bot desde tu teléfono: {code}",
   "access.js.pairingStarted": "Vinculación iniciada.",

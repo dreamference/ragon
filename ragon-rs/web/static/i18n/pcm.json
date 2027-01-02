@@ -148,6 +148,7 @@
   "access.js.nameTaken": "Person don already take {name}. Choose another username.",
   "access.js.createInvalid": "Choose username wey get 1 to 32 letters (A-Z, a-z), numbers, '.', '_' or '-', and password wey no pass 256 characters.",
   "access.js.createFailed": "We no fit create the account.",
+  "access.js.emptyPasswordLocalOnly": "Empty password dey work only for di node itself. Choose new password for there, or ask admin for password wey you fit use only once.",
   "access.js.newPasswordNeeded": "Choose new password so you fit do login.",
   "access.js.pairingCode": "Send dis code go bot use your phone: {code}",
   "access.js.pairingStarted": "Pairing don start.",

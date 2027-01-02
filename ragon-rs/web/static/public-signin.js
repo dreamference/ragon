@@ -11,12 +11,16 @@
   if (signin) {
     signin.addEventListener("submit", async (event) => {
       event.preventDefault();
-      submit.disabled = true;
-      say("");
       const pair = {
         username: document.getElementById("username").value,
         password: document.getElementById("password").value,
       };
+      if (!pair.password) {
+        say(document.getElementById("remote-empty-password").textContent);
+        return;
+      }
+      submit.disabled = true;
+      say("");
       try {
         const answer = await fetch("/auth/login", {
           method: "POST",

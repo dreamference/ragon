@@ -148,6 +148,7 @@
   "access.js.nameTaken": "{name} مستخدم بالفعل. اختر اسم مستخدم آخر.",
   "access.js.createInvalid": "اختر اسم مستخدم من 1 إلى 32 حرفًا (A-Z, a-z) أو رقمًا أو '.' أو '_' أو '-'، وكلمة مرور لا تزيد على 256 حرفًا.",
   "access.js.createFailed": "تعذّر إنشاء الحساب.",
+  "access.js.emptyPasswordLocalOnly": "لا تعمل كلمة المرور الفارغة إلا على العقدة نفسها. اختر كلمة مرور جديدة هناك، أو اطلب من المسؤول كلمة مرور تُستخدم مرة واحدة.",
   "access.js.newPasswordNeeded": "اختر كلمة مرور جديدة لتسجيل الدخول.",
   "access.js.pairingCode": "أرسل هذا الرمز إلى البوت من هاتفك: {code}",
   "access.js.pairingStarted": "بدأ الاقتران.",

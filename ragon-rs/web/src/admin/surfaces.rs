@@ -492,7 +492,7 @@ pub(super) async fn pre_admit(
                 &head.headers,
                 &head.uri,
                 body,
-                &["username", "password", "create", "new_password", "remember_device"],
+                &["username", "password", "create", "new_password", "remember_device", "served_page"],
             )
             .await
             {
@@ -509,6 +509,9 @@ pub(super) async fn pre_admit(
                     "username and password are required.",
                 );
             };
+            if password.is_empty() && !peer.is_some_and(|addr| addr.ip().is_loopback()) {
+                return err(StatusCode::BAD_REQUEST, "empty_password_local_only", server::REMOTE_EMPTY_PASSWORD);
+            }
             let create = match fields.get("create") {
                 None => false,
                 Some(Value::Bool(b)) => *b,
@@ -534,6 +537,16 @@ pub(super) async fn pre_admit(
                 form.push(("new_password", new_password));
             }
             let home = server.served_account();
+            match fields.get("served_page") {
+                None | Some(Value::Bool(false)) => {}
+                Some(Value::Bool(true)) => {
+                    let Some(home) = home.as_deref().filter(|_| !create) else {
+                        return err(StatusCode::FORBIDDEN, "wrong_account", server::WRONG_ACCOUNT.trim_end());
+                    };
+                    form.push(("served_account", home));
+                }
+                _ => return err(StatusCode::BAD_REQUEST, "invalid_request", "served_page must be a boolean."),
+            }
             match fields.get("remember_device") {
                 None | Some(Value::Bool(false)) => {}
                 Some(Value::Bool(true)) => {

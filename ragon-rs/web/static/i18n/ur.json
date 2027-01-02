@@ -148,6 +148,7 @@
   "access.js.nameTaken": "{name} پہلے ہی لیا جا چکا ہے۔ کوئی دوسرا صارف نام چنیں۔",
   "access.js.createInvalid": "1 سے 32 حروف (A-Z, a-z)، ہندسوں، '.'، '_' یا '-' کا صارف نام اور زیادہ سے زیادہ 256 حروف کا پاس ورڈ چنیں۔",
   "access.js.createFailed": "اکاؤنٹ نہیں بن سکا۔",
+  "access.js.emptyPasswordLocalOnly": "خالی پاس ورڈ صرف نوڈ پر ہی کام کرتا ہے۔ وہاں نیا پاس ورڈ چنیں یا منتظم سے ایک بار استعمال ہونے والا پاس ورڈ مانگیں۔",
   "access.js.newPasswordNeeded": "لاگ اِن کرنے کے لیے نیا پاس ورڈ چنیں۔",
   "access.js.pairingCode": "اپنے فون سے بوٹ کو یہ کوڈ بھیجیں: {code}",
   "access.js.pairingStarted": "پیئرنگ شروع ہو گئی۔",

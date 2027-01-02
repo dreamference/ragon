@@ -148,6 +148,7 @@
   "access.js.nameTaken": "An riga an ɗauki {name}. Zaɓi wani sunan asusun daban.",
   "access.js.createInvalid": "Zaɓi sunan asusun mai haruffa (A-Z, a-z), lambobi, '.', '_' ko '-' daga 1 zuwa 32, da kalmar sirri wadda ba ta wuce haruffa 256 ba.",
   "access.js.createFailed": "Ba a iya ƙirƙirar asusun ba.",
+  "access.js.emptyPasswordLocalOnly": "Kalmar sirri marar komai tana aiki ne kawai a kan na'urar nodo ɗin kanta. Zaɓi sabuwar kalmar sirri a can, ko ka nemi kalmar sirri ta amfani sau ɗaya daga mai gudanarwa.",
   "access.js.newPasswordNeeded": "Zaɓi sabuwar kalmar sirri don shiga.",
   "access.js.pairingCode": "Aika wa ƙwayar bot ta wayarka wannan lambar: {code}",
   "access.js.pairingStarted": "An fara haɗuwa.",

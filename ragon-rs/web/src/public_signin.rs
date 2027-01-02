@@ -1710,8 +1710,10 @@ fn page(content_type: &'static str, body: &'static str) -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-store")], body).into_response()
 }
 
-async fn signin_page() -> Response {
-    page("text/html; charset=utf-8", SIGNIN_HTML)
+async fn signin_page(headers: HeaderMap) -> Response {
+    let mut response = crate::server::html_localized(StatusCode::OK, &crate::access_i18n::localize(SIGNIN_HTML, &headers));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn signout_page() -> Response {

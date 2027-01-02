@@ -148,6 +148,7 @@
   "access.js.nameTaken": "{name} est déjà pris. Choisissez un autre nom d'utilisateur.",
   "access.js.createInvalid": "Choisissez un nom d'utilisateur de 1 à 32 lettres (A-Z, a-z), chiffres, '.', '_' ou '-', et un mot de passe de 256 caractères au plus.",
   "access.js.createFailed": "Le compte n'a pas pu être créé.",
+  "access.js.emptyPasswordLocalOnly": "Un mot de passe vide fonctionne uniquement sur le nœud lui-même. Choisissez-y un nouveau mot de passe ou demandez un mot de passe à usage unique à un administrateur.",
   "access.js.newPasswordNeeded": "Choisissez un nouveau mot de passe pour vous connecter.",
   "access.js.pairingCode": "Envoyez ce code au bot depuis votre téléphone : {code}",
   "access.js.pairingStarted": "Appairagement démarré.",

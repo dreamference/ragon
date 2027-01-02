@@ -1388,7 +1388,8 @@ if (state && sessionStorage.getItem('ragon-forge-return') !== state) {
             && server.bridge_device(headers).is_none();
         let mut response = if path == "/" || path == "/index.html" {
             let offered = server.served_account().is_some() && !server.config.accounts_addr.is_empty();
-            html_localized(StatusCode::UNAUTHORIZED, &assets::locked_page(server.front_host_ok(headers), offered, paired_before, headers))
+            let page = assets::locked_page(server.front_host_ok(headers), offered, paired_before, headers);
+            password_page(StatusCode::UNAUTHORIZED, page, server.from_this_machine(peer, headers))
         } else if path == "/ragon/v1/users/me" && browser_unavailable {
             // The profile request lost its browser authorization before the Bearer could be checked.
             json_response(StatusCode::UNAUTHORIZED, json!({ "error": { "code": "accounts_unavailable" } }))
@@ -2931,6 +2932,7 @@ async fn signin_page(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
     uri: axum::http::Uri,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let path = uri.path();
@@ -2942,7 +2944,18 @@ async fn signin_page(
     };
     let verified = if path == "/oauth/authorize" { verified_authorize_client(&server, &query).await } else { None };
     let verified_ref = verified.as_ref().map(|(app, host)| (app.as_str(), host.as_str()));
-    html_localized(StatusCode::OK, &assets::login_page(title, heading, app_session, verified_ref, &headers))
+    let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(addr))| addr.ip());
+    let local = server.from_this_machine(peer, &headers);
+    password_page(StatusCode::OK, assets::login_page(title, heading, app_session, verified_ref, &headers), local)
+}
+
+pub(crate) const REMOTE_EMPTY_PASSWORD: &str = "An empty password works only on the node itself. Choose a new one there, or ask an administrator for a one-time password.";
+
+fn password_page(status: StatusCode, page: String, local: bool) -> Response {
+    let page = if local { page } else { page.replacen("<html ", "<html data-remote-password=\"1\" ", 1) };
+    let mut response = html_localized(status, &page);
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn signin_js() -> Response {

@@ -148,6 +148,7 @@
   "access.js.nameTaken": "{name} zaten alınmış. Başka bir kullanıcı adı seçin.",
   "access.js.createInvalid": "1 ile 32 arasında harf (A-Z, a-z), rakam, '.', '_' veya '-' içeren bir kullanıcı adı ve en fazla 256 karakterlik bir parola seçin.",
   "access.js.createFailed": "Hesap oluşturulamadı.",
+  "access.js.emptyPasswordLocalOnly": "Boş parola yalnızca düğümün kendisinde çalışır. Orada yeni bir parola seçin veya yöneticiden tek kullanımlık parola isteyin.",
   "access.js.newPasswordNeeded": "Giriş yapmak için yeni bir parola seçin.",
   "access.js.pairingCode": "Bu kodu telefondan bot'a gönderin: {code}",
   "access.js.pairingStarted": "Eşleştirme başlatıldı.",
