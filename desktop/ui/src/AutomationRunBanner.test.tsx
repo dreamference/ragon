@@ -100,7 +100,7 @@ describe("the lists of Scheduled", () => {
   ];
 
   it("have their state badges in the reader's language", async () => {
-    await panel([sampleRun({ run_id: "run-1", state: "skipped" })], all, "de");
+    await panel([sampleRun({ run_id: "run-1", state: "skipped", error: "skipped 3 times in a row" })], all, "de");
     expect([...box.querySelectorAll(".automation-badge")].map((entry) => entry.textContent)).toEqual(["aktiv", "pausiert", "ungültig", "von anderem Rechner"]);
     expect([...box.querySelectorAll(".night-run .night-status")].map((entry) => entry.textContent)).toEqual(["3-mal hintereinander übersprungen", "übersprungen"]);
   });
