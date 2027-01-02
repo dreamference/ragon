@@ -59,7 +59,7 @@ Windows 11 via PowerShell
 irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex
 ```
 
-These commands install the client, which connects to a node. To install the server and model, follow the [node installation instructions](https://ragon.dreamference.ai/docs/get-started/installation/). Windows builds are a preview and are unsigned, so Smart App Control must be off.
+On DGX Spark and supported Linux machines with AMD Ryzen AI Max, the first command installs the node (the server and model). On other machines, these commands install the client, which connects to a node. For an Apple silicon Mac or a Windows 11 PC, see the [node installation instructions](https://ragon.dreamference.ai/docs/get-started/installation/). Windows builds are a preview and are unsigned, so Smart App Control must be off.
 <!-- readme-install:end -->
 
 macOS and Linux

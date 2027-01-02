@@ -8,5 +8,5 @@ start_run 5573 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 copy_source README.md images scripts/readme_badges.py scripts/share_card.py \
     specs docs/get-started/installation.md tests/test_readme_top.py
 cd "$fixture/source"
-run_pytest 2 --noconftest tests/test_readme_top.py
+run_pytest 5 --noconftest tests/test_readme_top.py
 finish_run
