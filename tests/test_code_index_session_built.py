@@ -174,15 +174,6 @@ def test_packaged_exec_returns_code_def_to_the_model(
     assert "approval" not in result.stdout.lower(), result.stdout
 
 
-class _MissingHelperDiagnosticError(AssertionError):
-    """Only the failure under test may satisfy the strict expected failure."""
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=_MissingHelperDiagnosticError,
-    reason="issue #7161 C08: helper failure is silent",
-)
 def test_packaged_exec_reports_a_failing_helper_and_keeps_running(
     launcher: Path, fixture_home: Path, model: ThreadingHTTPServer
 ) -> None:
@@ -216,17 +207,13 @@ def test_packaged_exec_reports_a_failing_helper_and_keeps_running(
         for line in (broken.stderr + "\n" + log).splitlines()
         if "fixture helper cannot open its index" in line
     ]
-    if not diagnostics:
-        raise _MissingHelperDiagnosticError(
-            "the packaged launcher gave no local helper failure diagnostic"
-        )
     assert len(diagnostics) == 1, diagnostics
     # The helper's own error is in the line: without it nobody can tell what to repair.
     assert "fixture helper cannot open its index" in diagnostics[0]
 
 
 def test_packaged_session_that_dies_later_prints_nothing(
-    launcher: Path, fixture_home: Path, server: ThreadingHTTPServer
+    launcher: Path, fixture_home: Path, model: ThreadingHTTPServer
 ) -> None:
     """The TUI has the screen by then, so a late failure of the session process stays off stderr."""
     base = fixture_home
@@ -239,6 +226,6 @@ def test_packaged_session_that_dies_later_prints_nothing(
         encoding="utf-8",
     )
     helper.chmod(0o700)
-    result = _exec(launcher, base, home, {"HOME": str(home), "RAGON_CODE_BIN": str(helper)}, server)
+    result = _exec(launcher, base, home, {"HOME": str(home), "RAGON_CODE_BIN": str(helper)}, model)
     assert died.exists(), "the session did not die while the launcher ran"
     assert "code index helper failed" not in result.stderr

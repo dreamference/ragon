@@ -15,5 +15,7 @@ if [[ -z ${RUN_PYTHON:-} ]] || ! "$RUN_PYTHON" -c 'import pytest'; then
     prepare_run_python
 fi
 cd "$RUN_REPO"
-run_pytest 2 tests/test_code_index_session_built.py
+run_pytest 2 \
+    tests/test_code_index_session_built.py::test_packaged_exec_reports_a_failing_helper_and_keeps_running \
+    tests/test_code_index_session_built.py::test_packaged_session_that_dies_later_prints_nothing
 finish_run

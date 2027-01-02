@@ -27,7 +27,8 @@ export RAGON_TEST_CODEBASE_MEMORY="${RAGON_TEST_CODEBASE_MEMORY:-$HOME/.local/sh
 log="$RUN_EVIDENCE/workspace-search.log"
 "$RUN_PYTHON" -m pytest -q -rs \
     tests/test_code_index_search.py::test_workspace_search_code_returns_a_real_index_hit \
-    tests/test_code_index_session_built.py > "$log" 2>&1 ||
+    tests/test_code_index_session_built.py::test_packaged_exec_returns_code_def_to_the_model \
+    tests/test_code_index_session_built.py::test_packaged_exec_reports_a_failing_helper_and_keeps_running > "$log" 2>&1 ||
     { tail -n 35 "$log"; exit 1; }
-grep -Eq '^2 passed, 1 xfailed in ' "$log"
+grep -Eq '^3 passed in ' "$log"
 finish_run
