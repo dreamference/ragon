@@ -202,9 +202,6 @@ def test_the_embedded_table_answers_for_a_64_gb_amd_machine(tmp_path: Path, os_n
     }
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #7007: Windows counts cached weights"
-)
 @pytest.mark.parametrize(
     ("case", "free_gb", "short_gb"),
     [

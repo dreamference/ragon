@@ -1865,12 +1865,13 @@ $Target = "$Arch-pc-windows-msvc"
 # The release's fit.ps1 is the one copy of the fit rules. Only a signed manifest can authorize
 # running the companion, whether this installer was downloaded or piped into PowerShell.
 
-function Invoke-FitCheck([string]$Path) {
+function Invoke-FitCheck([string]$Path, [string]$ModelsPath) {
     # Own process: the check ends with exit codes and reads the machine; its answer is JSON.
     $Shell = Join-Path $PSHOME "powershell.exe"
     if (-not (Test-Path -LiteralPath $Shell)) { $Shell = "powershell" }
     try {
-        $Text = (& $Shell -NoProfile -ExecutionPolicy Bypass -File $Path -Json 2>$null) -join "`n"
+        $FitArgs = if ($ModelsPath) { @("-ModelsPath", $ModelsPath) } else { @() }
+        $Text = (& $Shell -NoProfile -ExecutionPolicy Bypass -File $Path -Json @FitArgs 2>$null) -join "`n"
         if ($LASTEXITCODE -ne 0) { return $null }
         $Fit = $Text | ConvertFrom-Json
         if ($Fit -is [PSCustomObject] -and $Fit.schema -eq 1 -and $Fit.facts -and $Fit.reason_key -and
@@ -2136,6 +2137,11 @@ function Lock-File([string]$Path) {
 }
 
 try {
+    if ($Role -eq "node") {
+        $NodePaths = Get-NodePaths $(if ($env:RAGON_NODE_PROGRAM_FILES) { $env:RAGON_NODE_PROGRAM_FILES } else { $env:ProgramFiles }) `
+            $(if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }) `
+            $(if ($env:RAGON_NODE_LINK_ROOT) { $env:RAGON_NODE_LINK_ROOT } else { Join-Path $env:SystemDrive "Ragon" })
+    }
     if (-not ($Uninstall -or $UndoSsh)) {
         # -- which release ---------------------------------------------------------------------------
 
@@ -2251,7 +2257,8 @@ try {
             } elseif ((Get-FileHash -Algorithm SHA256 -LiteralPath $FitFile).Hash.ToLower() -ne $Signed["fit.ps1"]) {
                 Show-FitUnavailable "fit.ps1 does not match its checksum in SHA256SUMS"
             } else {
-                $FitAnswer = Invoke-FitCheck $FitFile
+                $FitModels = if ($Role -eq "node" -and -not $NoModel -and $EngineArgs.Count -eq 0) { $NodePaths.Models }
+                $FitAnswer = Invoke-FitCheck $FitFile $FitModels
                 if ($FitAnswer) { Show-Fit $FitAnswer } else { Show-FitUnavailable "the check gave no usable answer" }
             }
         }
@@ -2267,9 +2274,6 @@ try {
     $NodeEngineZip = ""
     $NodeResumes = $false
     if ($Role -eq "node") {
-        $NodePaths = Get-NodePaths $(if ($env:RAGON_NODE_PROGRAM_FILES) { $env:RAGON_NODE_PROGRAM_FILES } else { $env:ProgramFiles }) `
-            $(if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }) `
-            $(if ($env:RAGON_NODE_LINK_ROOT) { $env:RAGON_NODE_LINK_ROOT } else { Join-Path $env:SystemDrive "Ragon" })
         $NodeKindFile = Join-Path $env:USERPROFILE ".config\dreamference\install-kind"
         $NodeJoinFile = Join-Path $env:USERPROFILE ".config\dreamference\joins-cluster"
         $NodePaths.Choice = Join-Path $env:USERPROFILE ".config\dreamference\node-advertise.json"

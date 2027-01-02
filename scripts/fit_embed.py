@@ -138,6 +138,50 @@ def cache_check() -> str:
     return f"{check.read_text(encoding='utf-8')}\nMODEL = {model!r}"
 
 
+def windows_cache_budget() -> dict[str, Any]:
+    """Describe the pinned flat model folders created by Windows model sync."""
+    from dreamference.hardware.model_matrix_registry import (
+        DEFAULT_MODEL_ALIAS,
+        ModelMatrixRegistry,
+    )
+    from scripts.fit_table import HEADROOM_GB, HOSTED_ASSET_BYTES, TARGET_MODEL_GB
+
+    registry = ModelMatrixRegistry
+    target = registry.resolve_hf_repo(DEFAULT_MODEL_ALIAS)
+    models = []
+    draft = registry.get_speculative_draft_repo(DEFAULT_MODEL_ALIAS)
+    pins = {
+        target: registry.pinned_revision(DEFAULT_MODEL_ALIAS),
+        **{
+            asset["repo"]: asset["revision"]
+            for asset in registry.get_engine_assets(DEFAULT_MODEL_ALIAS)
+        },
+    }
+    if draft:
+        pins[draft] = registry.pinned_revision(draft)
+    for repo, revision in pins.items():
+        source = registry.get_release_source(repo)
+        if not revision or (repo != target and (not source or source["revision"] != revision)):
+            return {}
+        files = [
+            {
+                "name": name,
+                "hash": asset["sha256"],
+                "bytes": HOSTED_ASSET_BYTES[asset["url"].rsplit("/", 1)[-1]],
+            }
+            for name, asset in (source["files"].items() if repo != target and source else ())
+        ]
+        models.append(
+            {
+                "repo": repo,
+                "revision": revision,
+                "bytes": sum(f["bytes"] for f in files) if files else int(TARGET_MODEL_GB * 1e9),
+                "files": files,
+            }
+        )
+    return {"working_bytes": int(HEADROOM_GB * 1e9), "models": models}
+
+
 def build_assets(table_path: Path, release: str, out: Path) -> list[Path]:
     """Write fit.sh and fit.ps1 with the release table embedded.
 
@@ -163,14 +207,15 @@ def build_assets(table_path: Path, release: str, out: Path) -> list[Path]:
     sh_text = sh_layout(table)
     if SINGLE_QUOTE in sh_text:
         raise ValueError("the table holds a single quote, which fit.sh's quoting cannot carry")
-    ps1_text = ps1_layout(table)
+    cache_source = cache_check()
+    ps1_text = ps1_layout({**table, "windows_cache_budget": windows_cache_budget()})
     if HERE_STRING_END in ps1_text:
         raise ValueError("the table holds a line that ends fit.ps1's here-string")
     out.mkdir(parents=True, exist_ok=True)
     sh_out, ps1_out = out / "fit.sh", out / "fit.ps1"
     sh_source = embed(SH_SOURCE.read_text(encoding="utf-8"), SH_BLOCK, sh_text)
     sh_out.write_text(
-        embed(sh_source, CACHE_BLOCK, cache_check()),
+        embed(sh_source, CACHE_BLOCK, cache_source),
         encoding="utf-8",
         newline="\n",
     )

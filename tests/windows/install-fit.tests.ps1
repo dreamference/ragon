@@ -154,6 +154,22 @@ try {
         $Messages = Invoke-TestInstall "carries no ragon for" $Check -Role client
         Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
 
+        # A signed incoming fit check recognizes the pinned files in the node's native model store.
+        $Budget = '"windows_cache_budget":{"working_bytes":20000000000,"models":[{"repo":"Fixture/Model","revision":"pin","bytes":100000000000,"files":[]}]},'
+        [IO.File]::WriteAllText($Companion, $FitWithDiskRule.Replace('"schema": 1,', "$Budget`n`"schema`": 1,"))
+        Set-TestManifest
+        $Model = Join-Path $Temp "Ragon/models/Model"
+        New-Item -ItemType Directory -Path $Model -Force | Out-Null
+        $Record = @("Fixture/Model`tpin")
+        foreach ($Name in @("config.json", "tokenizer.json", "model.safetensors")) {
+            [IO.File]::WriteAllText((Join-Path $Model $Name), "{}")
+            $Record += "$Name`t$('0' * 64)`t2"
+        }
+        [IO.File]::WriteAllLines((Join-Path $Model ".ragon-model.tsv"), [string[]]$Record)
+        [IO.File]::WriteAllText((Join-Path $env:RAGON_FIT_FIXTURES "disk.json"), '{"FreeBytes":32212254720}')
+        $Messages = Invoke-TestInstall "host preparation reached" ($Check + @("host"))
+        Assert-Equal ($Messages -like "*WARNING: disk:*").Count 0
+
         Add-Content -LiteralPath $Companion -Value 'throw "unexpected companion execution"'
         $null = Invoke-TestInstall "does not match its checksum" $Check
         Set-Content -LiteralPath $Companion -Value 'Write-Output "invalid fit output"; exit 0'

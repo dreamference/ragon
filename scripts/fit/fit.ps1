@@ -13,7 +13,7 @@
     JSON file there instead of asking Windows (the only test seam). Never read: the computer
     name, the user name, serial numbers, network interfaces.
 #>
-param([switch]$Json)
+param([switch]$Json, [string]$ModelsPath)
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
@@ -188,6 +188,67 @@ function Get-Cell {
     return [ordered]@{ value = $c.value; kind = $c.kind }
 }
 
+# Model sync writes the exact revision and its verified file list after staging the flat folder.
+function Test-FitCachedModel([string]$Models, $Model) {
+    try {
+        $Directory = Get-Item -Force -LiteralPath (Join-Path $Models ($Model.repo.Split('/')[-1]))
+        if (-not $Directory.PSIsContainer -or ($Directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        $Folder = $Directory.FullName
+        $Record = Get-Item -Force -LiteralPath (Join-Path $Folder ".ragon-model.tsv")
+        if ($Record.PSIsContainer -or ($Record.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $Record.Length -gt 1MB) { return $false }
+        $Lines = @(Get-Content -LiteralPath $Record.FullName)
+        if ($Lines.Count -lt 2 -or $Lines[0] -cne "$($Model.repo)`t$($Model.revision)") { return $false }
+        $Entries = @{}
+        foreach ($Line in ($Lines | Select-Object -Skip 1)) {
+            $Fields = $Line -split "`t"
+            if ($Fields.Count -ne 3 -or $Fields[1] -cnotmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' -or
+                $Fields[2] -notmatch '^[1-9][0-9]*$' -or $Entries.ContainsKey($Fields[0])) { return $false }
+            $Path = $Folder
+            foreach ($Part in $Fields[0].Split('/')) {
+                if ($Part -notmatch '^[^\\/:*?"<>|\x00-\x1f]+$' -or $Part -match '[. ]$') { return $false }
+                $Item = Get-Item -Force -LiteralPath (Join-Path $Path $Part)
+                if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+                $Path = $Item.FullName
+            }
+            if ($Item.PSIsContainer -or $Item.Length -ne [long]$Fields[2]) { return $false }
+            $Entries[$Fields[0]] = @{ Hash = $Fields[1]; Bytes = $Item.Length }
+        }
+        if ($Model.files.Count -gt 0) {
+            foreach ($File in $Model.files) {
+                $Entry = $Entries[$File.name]
+                if (-not $Entry -or $Entry.Hash -cne $File.hash -or $Entry.Bytes -ne $File.bytes) { return $false }
+            }
+            return $true
+        }
+
+        if (-not ($Entries.ContainsKey("config.json") -and $Entries.ContainsKey("tokenizer.json"))) { return $false }
+        $IndexName = "model.safetensors.index.json"
+        if (-not $Entries.ContainsKey($IndexName)) { return $Entries.ContainsKey("model.safetensors") }
+        if ($Entries[$IndexName].Bytes -gt 16MB) { return $false }
+        $Index = Get-Content -LiteralPath (Join-Path $Folder $IndexName) -Raw | ConvertFrom-Json
+        $Shards = @($Index.weight_map.PSObject.Properties | ForEach-Object { $_.Value } | Sort-Object -Unique)
+        foreach ($Shard in $Shards) {
+            if ($Shard -notlike "*.safetensors" -or -not $Entries.ContainsKey($Shard)) { return $false }
+        }
+        return $Shards.Count -gt 0
+    } catch { return $false }
+}
+
+function Get-FitDiskNeeded($Table, [string]$Models) {
+    $Full = [int]$Table.rules.disk_needed_gb
+    if (-not $Models -or -not $Table.PSObject.Properties["windows_cache_budget"]) { return $Full }
+    $Budget = $Table.windows_cache_budget
+    if (-not $Budget.PSObject.Properties["models"]) { return $Full }
+    $Remaining = [long]$Budget.working_bytes
+    foreach ($Model in $Budget.models) { $Remaining += [long]$Model.bytes }
+    if ([math]::Ceiling($Remaining / 1e9) -ne $Full) { return $Full }
+    foreach ($Model in $Budget.models) {
+        if (Test-FitCachedModel $Models $Model) { $Remaining -= [long]$Model.bytes }
+    }
+    return [int][math]::Ceiling($Remaining / 1e9)
+}
+
 # ---- the answer ----
 
 $table = $FitTableJson | ConvertFrom-Json
@@ -232,7 +293,7 @@ if ($tier -eq "client") { $nextKey = "fc.next.install_client" } else { $nextKey 
 
 $diskShort = 0
 if ($tier -ne "client" -and $null -ne $diskFreeGb -and [int]$table.rules.disk_needed_gb -gt $diskFreeGb) {
-    $diskShort = [int]$table.rules.disk_needed_gb - $diskFreeGb
+    $diskShort = [math]::Max(0, (Get-FitDiskNeeded $table $ModelsPath) - $diskFreeGb)
 }
 
 $expect = [ordered]@{}
