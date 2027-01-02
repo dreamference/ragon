@@ -1,24 +1,31 @@
 diff --git a/codex-rs/app-server/tests/suite/v2/application_network.rs b/codex-rs/app-server/tests/suite/v2/application_network.rs
 --- a/codex-rs/app-server/tests/suite/v2/application_network.rs
 +++ b/codex-rs/app-server/tests/suite/v2/application_network.rs
-@@ -4,4 +4,6 @@ use anyhow::Result;
+@@ -3,6 +3,8 @@
+ use anyhow::Result;
  use app_test_support::ChatGptAuthFixture;
 +use app_test_support::ChatGptIdTokenClaims;
  use app_test_support::MockResponsesConfig;
  use app_test_support::TestAppServer;
 +use app_test_support::encode_id_token;
  use app_test_support::write_chatgpt_auth;
-@@ -12,2 +14,3 @@ use codex_app_server_protocol::TurnStatus;
+ use app_test_support::write_models_cache;
+@@ -11,4 +13,5 @@ use codex_app_server_protocol::TurnCompletedNotification;
+ use codex_app_server_protocol::TurnStatus;
  use codex_config::types::AuthCredentialsStoreMode;
 +use core_test_support::responses;
  use core_test_support::streaming_sse::StreamingSseChunk;
-@@ -109 +112,170 @@ async fn explicit_reloads_apply_local_edits_and_cancel_active_responses() -> Res
+ use core_test_support::streaming_sse::start_streaming_sse_server;
+@@ -108,2 +111,211 @@ async fn explicit_reloads_apply_local_edits_and_cancel_active_responses() -> Res
+     Ok(())
  }
 +
 +#[derive(PartialEq)]
 +enum Turn {
 +    WaitsForTheModel,
 +    StartsDuringTheLoad,
++    /// The model has answered this much, which the client sees as the named notification.
++    HasOutput(&'static str, Vec<serde_json::Value>),
 +}
 +
 +/// The app-server has the stored sign-in of `owner`. Then `second` is signed in with tokens, as the
@@ -36,10 +43,16 @@ diff --git a/codex-rs/app-server/tests/suite/v2/application_network.rs b/codex-r
 +        responses::ev_completed("resp-2"),
 +    ]);
 +    let chunk = |gate, body| vec![StreamingSseChunk { gate, body }];
-+    let before = usize::from(turn == Turn::WaitsForTheModel);
++    let before = usize::from(turn != Turn::StartsDuringTheLoad);
 +    let mut answers = vec![chunk(None, answer)];
 +    if before == 1 {
-+        answers.insert(0, chunk(Some(gate), String::new()));
++        let mut begun = vec![responses::ev_response_created("resp-1")];
++        if let Turn::HasOutput(_, events) = &turn {
++            begun.extend(events.clone());
++        }
++        let mut first = chunk(None, responses::sse(begun));
++        first.extend(chunk(Some(gate), String::new()));
++        answers.insert(0, first);
 +    }
 +    let (model, _) = start_streaming_sse_server(answers).await;
 +    let backend = MockServer::start().await;
@@ -61,7 +74,8 @@ diff --git a/codex-rs/app-server/tests/suite/v2/application_network.rs b/codex-r
 +    let home = TempDir::new()?;
 +    MockResponsesConfig::new(model.uri())
 +        .with_root_config(&format!(
-+            "chatgpt_base_url = '{}/backend-api/'\ncli_auth_credentials_store = 'file'",
++            "chatgpt_base_url = '{}/backend-api/'\ncli_auth_credentials_store = 'file'\n\
++             tools.update_plan.enabled = true",
 +            backend.uri()
 +        ))
 +        .write(home.path())?;
@@ -90,6 +104,9 @@ diff --git a/codex-rs/app-server/tests/suite/v2/application_network.rs b/codex-r
 +        app.send_request("turn/start", Some(params.clone())).await?;
 +        timeout(wait, model.wait_for_request_count(/*count*/ 1)).await?;
 +    }
++    if let Turn::HasOutput(seen, _) = turn {
++        timeout(wait, app.read_stream_until_notification_message(seen)).await??;
++    }
 +
 +    let token = encode_id_token(
 +        &ChatGptIdTokenClaims::new()
@@ -117,6 +134,34 @@ diff --git a/codex-rs/app-server/tests/suite/v2/application_network.rs b/codex-r
 +async fn a_turn_goes_on_when_its_own_account_signs_in_again() {
 +    let ended = sign_in_around_a_turn(Turn::WaitsForTheModel, "owner", "").await;
 +    assert_eq!(ended.unwrap(), (None, 2));
++}
++
++/// A second request would write the answer again, or do the work of a tool again.
++async fn ends_after_output(seen: &'static str, events: Vec<serde_json::Value>) {
++    let ended = sign_in_around_a_turn(Turn::HasOutput(seen, events), "owner", "").await;
++    let (error, requests) = ended.unwrap();
++    assert_eq!(requests, 1);
++    let error = error.unwrap();
++    assert!(
++        error.ends_with("permission was revoked; send the message again"),
++        "{error}"
++    );
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_turn_that_wrote_text_ends_and_asks_for_the_message_again() {
++    let text = vec![
++        responses::ev_message_item_added("msg-1", ""),
++        responses::ev_output_text_delta("Half an answer"),
++    ];
++    ends_after_output("item/agentMessage/delta", text).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_turn_that_ran_a_tool_ends_and_asks_for_the_message_again() {
++    let plan = r#"{"plan":[{"step":"Look","status":"pending"}]}"#;
++    let call = responses::ev_function_call("call-1", "update_plan", plan);
++    ends_after_output("turn/plan/updated", vec![call]).await;
 +}
 +
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -183,3 +228,79 @@ diff --git a/codex-rs/app-server/tests/suite/v2/application_network.rs b/codex-r
 +    model.shutdown().await;
 +    Ok(())
 +}
+diff --git a/codex-rs/core/src/responses_retry_tests.rs b/codex-rs/core/src/responses_retry_tests.rs
+--- a/codex-rs/core/src/responses_retry_tests.rs
++++ b/codex-rs/core/src/responses_retry_tests.rs
+@@ -1,10 +1,22 @@
+ use super::ResponsesStreamRequest;
+ use super::ResponsesStreamRetryState;
++use super::current_sign_in;
+ use super::handle_response_stream_error;
+ use super::log_retry;
++use super::same_account_signed_in_again;
+ use crate::realtime_history::RealtimeHistoryState;
+ use crate::session::tests::make_session_and_context;
++use base64::Engine;
++use base64::engine::general_purpose::URL_SAFE_NO_PAD;
++use codex_http_client::DestinationPolicy;
++use codex_http_client::NetworkPolicyController;
++use codex_http_client::NetworkPolicyDenied;
+ use codex_http_client::RetryAfter;
++use codex_login::CodexAuth;
++use codex_login::ExternalAuth;
++use codex_login::ExternalAuthFuture;
++use codex_login::ExternalAuthRefreshContext;
+ use codex_protocol::error::CodexErr;
++use std::sync::Arc;
+ use std::time::Duration;
+ use tokio::sync::Mutex;
+@@ -49,4 +61,49 @@ async fn sampling_retry_logs_stream_error_context() {
+ }
+ 
++struct SignIn(CodexAuth);
++
++impl ExternalAuth for SignIn {
++    fn resolve(&self) -> ExternalAuthFuture<'_, CodexAuth> {
++        Box::pin(async { Ok(self.0.clone()) })
++    }
++
++    fn refresh(&self, _context: ExternalAuthRefreshContext) -> ExternalAuthFuture<'_, CodexAuth> {
++        self.resolve()
++    }
++}
++
++/// Tracker #6937: however often its account signs in, a turn sends one request again.
++#[tokio::test]
++async fn a_turn_outlives_one_sign_in_of_its_own_account() {
++    let (session, mut turn_context) = make_session_and_context().await;
++    let controller = NetworkPolicyController::default();
++    let policy = controller.policy();
++    assert!(controller.publish(policy.revision(), DestinationPolicy::Unrestricted));
++    Arc::make_mut(&mut turn_context.config).application_network_policy = policy;
++    let claims = r#"{"https://api.openai.com/auth":{"chatgpt_user_id":"owner"}}"#;
++    let token = format!("header.{}.signature", URL_SAFE_NO_PAD.encode(claims));
++    let owner =
++        CodexAuth::from_external_chatgpt_tokens(&token, "owner", /*chatgpt_plan_type*/ None)
++            .expect("sign-in");
++    let manager = Arc::clone(&session.services.auth_manager);
++    let sign_in_again = || async {
++        manager.clear_external_auth();
++        let owner = Arc::new(SignIn(owner.clone()));
++        manager.set_external_auth(owner).await.expect("sign-in");
++    };
++    sign_in_again().await;
++
++    let mut signed_in = current_sign_in(&session);
++    let revoked = CodexErr::Fatal(NetworkPolicyDenied::Revoked.to_string());
++    let mut sent_again = Vec::new();
++    for _ in 0..3 {
++        sign_in_again().await;
++        sent_again.push(
++            same_account_signed_in_again(&revoked, &mut signed_in, &session, &turn_context).await,
++        );
++    }
++    assert_eq!(sent_again, [true, false, false]);
++}
++
+ /// Time spent reporting a retry must count toward the server's original deadline.
+ #[tokio::test]
