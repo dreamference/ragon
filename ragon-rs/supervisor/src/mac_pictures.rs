@@ -95,9 +95,15 @@ pub fn cli(home: &Path, memory_gb: Option<u32>, args: &[String]) -> Result<Strin
 }
 
 /// Runs the picture command for a daemon node under an effective user ID.
-pub fn daemon_cli(home: &Path, memory_gb: Option<u32>, caller: u32, _role_uid: Option<u32>, args: &[String]) -> Result<String, String> {
-    if caller == 0 && let [arg] = args && matches!(arg.as_str(), "on" | "off") {
-        return Err(format!("Run this command as the node account: sudo -u {} ragon server pictures {arg}.", crate::macos_launchd::ROLE_ACCOUNT));
+pub fn daemon_cli(home: &Path, memory_gb: Option<u32>, caller: u32, role_uid: Option<u32>, args: &[String]) -> Result<String, String> {
+    if !available(memory_gb) {
+        return Err(UNAVAILABLE.into());
+    }
+    if role_uid != Some(caller) && let [arg] = args && matches!(arg.as_str(), "on" | "off") {
+        return Err(format!(
+            "sudo -u {} /usr/local/lib/ragon/bin/ragon server pictures {arg}",
+            crate::macos_launchd::ROLE_ACCOUNT
+        ));
     }
     cli(home, memory_gb, args)
 }

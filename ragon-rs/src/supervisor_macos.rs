@@ -158,16 +158,25 @@ mod mac {
             eprintln!("{}", mac_pictures::UNAVAILABLE);
             return 1;
         }
-        let home = if macos_launchd::plist_path(macos_launchd::Kind::Daemon, "ragon-node").exists() {
-            if unsafe { libc::geteuid() } == 0 && args.first().is_some_and(|arg| arg == "on" || arg == "off") {
-                eprintln!("Run this command as the node account: sudo -u {} ragon server pictures {}.", macos_launchd::ROLE_ACCOUNT, args[0]);
-                return 1;
-            }
-            PathBuf::from(macos_launchd::NODE_HOME)
+        let result = if macos_launchd::plist_path(macos_launchd::Kind::Daemon, "ragon-node").exists() {
+            let role_uid = std::process::Command::new("/usr/bin/id")
+                .args(["-u", macos_launchd::ROLE_ACCOUNT])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse().ok());
+            mac_pictures::daemon_cli(
+                std::path::Path::new(macos_launchd::NODE_HOME),
+                memory_gb,
+                unsafe { libc::geteuid() },
+                role_uid,
+                args,
+            )
         } else {
-            std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            mac_pictures::cli(&home, memory_gb, args)
         };
-        match mac_pictures::cli(&home, memory_gb, args) {
+        match result {
             Ok(message) => {
                 println!("{message}");
                 0

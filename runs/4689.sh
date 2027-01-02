@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Mac picture-input preference with a stand-in engine, including a simulated older pin.
-# est_minutes=8 needs=none platform=mac,linux
+# Mac picture-input preference, daemon accounts, Admin runner and older engine pin.
+# est_minutes=15 needs=none platform=mac,linux
 set -uo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -64,4 +64,5 @@ RS
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$work/target"}
 cargo test -j "${CARGO_BUILD_JOBS:-6}" --manifest-path "$work/proof/Cargo.toml" --lib --test catalog || exit 1
 cargo test -j "${CARGO_BUILD_JOBS:-6}" --manifest-path "$work/ragon-rs/supervisor/Cargo.toml" --lib mac_pictures || exit 1
+cargo test -j "${CARGO_BUILD_JOBS:-6}" --manifest-path "$work/ragon-rs/web/Cargo.toml" --lib mac_node_admin_mode_falls_back_to_the_launcher || exit 1
 result=PASS

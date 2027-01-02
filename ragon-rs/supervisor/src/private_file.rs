@@ -36,7 +36,8 @@ pub fn write_public(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace(folder, name, bytes, create_public)
 }
 
-/// Replaces a Unix settings file and keeps its mode and its folder's mode.
+/// Replaces a Unix node advertisement. A new one is readable by other accounts;
+/// existing files and their folders keep their permissions.
 #[cfg(unix)]
 pub fn write_settings(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -45,7 +46,7 @@ pub fn write_settings(path: &Path, bytes: &[u8]) -> io::Result<()> {
     };
     let mode = match fs::metadata(path) {
         Ok(meta) => meta.permissions().mode() & 0o777,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => 0o600,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => 0o644,
         Err(error) => return Err(error),
     };
     replace(folder, name, bytes, |staging| {
