@@ -10,10 +10,15 @@ const el = (id) => (els[id] = els[id] || { id, hidden: false, textContent: "", c
   addEventListener(n, f) { this.handlers[n] = f; }, focus() {}, setAttribute() {}, removeAttribute() {} });
 el("ragon-i18n").textContent = "{}";
 const calls = [];
+const grants = [];
 let polls = 0;
 const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
 const fetch = async (url, init) => {
   calls.push((init.method || "GET") + " " + url);
+  if (url === "/api/admin/v1/access/logins" || url === "/auth/login") {
+    grants.push(JSON.parse(init.body).served_page === true);
+    return reply(400, { error: "password_change_required" });
+  }
   if (url === "/auth/enterprise/mode") return reply(200, { enabled: true, home: flavour === "home" });
   if (url === "/auth/enterprise/home/start") return reply(200, { user_code: "ABCD-1234", verification_uri: "https://main.example/device", expires_in: 300 });
   if (url === "/auth/enterprise/home/session") return ++polls < 2 ? reply(400, { error: "authorization_pending" }) : reply(200, { access_token: "a", refresh_token: "r" });
@@ -33,6 +38,27 @@ const sandbox = {
 sandbox.window = sandbox;
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
 (async () => {
+  if (["node-empty", "served-empty", "remote-empty", "internet-empty"].includes(flavour)) {
+    const internet = flavour === "internet-empty";
+    sandbox.document.documentElement.dataset = {
+      remotePassword: flavour === "remote-empty" ? "1" : undefined,
+      browserSignin: flavour === "served-empty" ? "1" : undefined,
+    };
+    el("new-password-row").hidden = true;
+    el("remote-empty-password").textContent = "Empty password guidance";
+    const script = fs.readFileSync(file, "utf8");
+    const device = fs.readFileSync(path.join(__dirname, "..", "ragon-rs", "web", "static", "device-session.js"), "utf8");
+    vm.runInNewContext(internet ? script : device + "\n" + script, sandbox);
+    await flush();
+    for (const name of ["t-legacy", "t-unknown"]) {
+      el("username").value = name;
+      el("password").value = "";
+      el(internet ? "signin" : "signin-form").handlers.submit({ preventDefault() {} });
+      await flush();
+    }
+    console.log(JSON.stringify({ grants, prompted: !el("new-password-row").hidden, message: el(internet ? "status" : "message").textContent }));
+    return;
+  }
   // The server serves device-session.js in front of login.js (assets.rs).
   const device = fs.readFileSync(path.join(__dirname, "..", "ragon-rs", "web", "static", "device-session.js"), "utf8");
   vm.runInNewContext(device + "\n" + fs.readFileSync(file, "utf8"), sandbox);

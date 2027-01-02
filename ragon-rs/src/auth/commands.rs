@@ -1900,3 +1900,32 @@ async fn run_pair_with_primary(
     }
     Ok(Outcome::done(0))
 }
+
+#[cfg(test)]
+mod empty_password_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn remote_empty_password_stops_before_a_grant_for_any_username() {
+        let home = tempfile::tempdir().unwrap();
+        let primary = Primary {
+            gate: "https://node.example.invalid".into(),
+            info: None,
+            info_not_found: false,
+            verified_node_id: None,
+            home: home.path().to_path_buf(),
+            client: reqwest::Client::new(),
+            candidate: None,
+            proof: None,
+            previous: None,
+            agreed: false,
+        };
+        for username in ["t-legacy", "t-unknown"] {
+            let mut out = Vec::new();
+            let mut io = Io { input: &mut b"\n"[..].as_ref(), out: &mut out, tty: false };
+            let result = run_login(&primary, Cmd::Password { username: username.into(), create: false, stdin: true }, &mut io).await;
+            assert_eq!(result.ok().map(|outcome| outcome.code), Some(1), "the refusal must precede the request, which needs proof");
+            assert_eq!(String::from_utf8(out).unwrap().trim(), "An empty password works only on the node itself. Choose a new one there, or ask an administrator for a one-time password.");
+        }
+    }
+}

@@ -286,6 +286,60 @@ def test_node_pages_ask_for_a_new_password_for_empty_accounts(world, page, name)
     assert store.verify_password(name, replacement) is not None
 
 
+REMOTE_EMPTY = (
+    "An empty password works only on the node itself. "
+    "Choose a new one there, or ask an administrator for a one-time password."
+)
+
+
+@needs_node
+def test_served_page_uses_only_the_servers_account_for_empty_password_replacement(world):
+    store = world["store"]
+    account(world, "t-legacy-served")
+    blank_password(store, "t-legacy-served")
+    empty_password_account(store, "t-legacy-other")
+    browser = loopback(world)
+
+    def submit(name, **fields):
+        return browser.call(
+            "POST",
+            "/api/admin/v1/access/logins",
+            {"username": name, "password": "", "served_page": True, **fields},
+        )
+
+    status, data, _, _ = submit("t-legacy-other", new_password=password())
+    assert (status, json.loads(data)["error"]["code"]) == (403, "wrong_account")
+    status, data, _, _ = submit("t-legacy-served")
+    assert (status, json.loads(data)["error"]["code"]) == (400, "password_change_required")
+    replacement = password()
+    assert submit("t-legacy-served", new_password=replacement)[0] == 200
+    assert store.verify_password("t-legacy-served", replacement) is not None
+
+
+@needs_node
+def test_local_and_remote_pages_mark_whether_empty_password_is_allowed(world):
+    account(world, "t-legacy-served")
+    remote = Client("127.0.0.1", world["port"], {"X-Forwarded-For": "192.0.2.10"})
+    for path in ("/signin", "/"):
+        assert 'data-remote-password="1"' not in loopback(world).call("GET", path)[1]
+        assert 'data-remote-password="1"' in remote.call("GET", path)[1]
+
+
+@needs_node
+@pytest.mark.parametrize("name", ["t-legacy-served", "t-unknown"])
+def test_remote_empty_password_is_refused_at_the_web_route(world, name):
+    account(world, "t-legacy-served")
+    blank_password(world["store"], "t-legacy-served")
+    remote = Client("127.0.0.1", world["port"], {"X-Forwarded-For": "192.0.2.10"})
+    status, data, _, _ = remote.call(
+        "POST", "/api/admin/v1/access/logins", {"username": name, "password": ""}
+    )
+    assert (status, json.loads(data)["error"]) == (
+        400,
+        {"code": "empty_password_local_only", "message": REMOTE_EMPTY},
+    )
+
+
 @needs_node
 def test_no_pairing_route_exists(world):
     secret = account(world, "t-real-no-pairing")

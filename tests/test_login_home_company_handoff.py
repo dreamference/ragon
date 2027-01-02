@@ -113,3 +113,20 @@ def test_the_server_side_identity_checks_the_scope_note_relies_on_exist():
         "a_home_drops_the_tokens_of_an_account_it_does_not_serve",
     ):
         assert f"async fn {name}" in rust_tests, name
+
+
+def test_empty_password_on_the_served_page_asks_for_replacement_with_the_served_page_marker():
+    local = run(LOGIN, "node-empty")
+    served = run(LOGIN, "served-empty")
+    assert local["prompted"] and served["prompted"]
+    assert local["grants"] == [False, False]
+    assert served["grants"] == [True, True]
+
+
+@pytest.mark.parametrize("flavour", ["remote-empty", "internet-empty"])
+def test_empty_password_from_elsewhere_stays_in_the_page(flavour):
+    page = LOGIN if flavour == "remote-empty" else LOGIN.with_name("public-signin.js")
+    seen = run(page, flavour)
+    assert seen["grants"] == []
+    assert not seen["prompted"]
+    assert "empty password" in seen["message"].lower()
