@@ -13,6 +13,10 @@ for model in /proc/device-tree/model /sys/class/dmi/id/product_name; do
         break
     fi
 done
+if ! $spark && command -v nvidia-smi >/dev/null &&
+    timeout 2 nvidia-smi --query-gpu=name --format=csv,noheader | grep -Fxq 'NVIDIA GB10'; then
+    spark=true
+fi
 if [[ -z ${RUN_PLATFORM:-} ]]; then
     if $spark; then RUN_PLATFORM=spark; else RUN_PLATFORM=linux; fi
 fi
