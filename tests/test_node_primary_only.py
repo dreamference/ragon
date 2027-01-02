@@ -679,7 +679,7 @@ def test_a_certificate_that_cannot_be_written_whole_leaves_the_machine_as_it_was
     )
     monkeypatch.setattr(ClusterGenerations, "_fits", staticmethod(lambda _pair, _trust: True))
     monkeypatch.setattr(
-        ClusterGenerations, "_relist", classmethod(lambda cls, _home, trust: trust.encode())
+        ClusterGenerations, "_newest", classmethod(lambda cls, _home, trust: trust.encode())
     )
     (folder / "node.key").write_text("key")
     write_file = ClusterTls.write

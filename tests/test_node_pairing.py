@@ -4864,7 +4864,7 @@ def test_a_pairing_that_was_kept_gets_no_certificate(advertised, pairing, monkey
     assert not KeyHolder(monkeypatch, "another machine", ()).pair("by name")
     assert NodePairing.stored(NODE) is not None
     with pytest.raises(ClusterTlsError):
-        NodeCertificate._sign(NODE, "request")
+        NodeCertificate._sign(NodePairing.stored(NODE), "request")
 
 
 def test_a_mac_or_windows_node_gives_the_key_back_by_its_own_command(pairing):

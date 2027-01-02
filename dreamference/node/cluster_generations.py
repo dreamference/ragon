@@ -1,14 +1,16 @@
 """The generations of a machine's cluster certificate: key, certificate and trust as one (CR-12).
 
 `generations/<id>` holds a whole one: the pair (`node.pem` or `primary.pem`), `trust.pem`,
-`validity` (when both certificates are good, in seconds) and `previous` (the id of the one before
-it). The link `current` names the one in use and is changed in one rename; the files' usual names
-are links through it. A machine whose files are from before this has them taken over first.
+`validity` (when both certificates are good, in seconds, or that the pair is revoked) and `kept`
+(the ids of the earlier ones that may be used beside it). The link `current` names the newest and is
+changed in one rename; the files' usual names are links through it. A machine whose files are from
+before this has them taken over first.
 
 A renewal by a wrong clock must not cost the pair that is good at the right time (CR-14), so an
 earlier generation stays until a better use of its room is certain: it is another authority's, its
-certificate is revoked, or a later one holds the same. Each has the newest revocation list, so going
-back to one lets nobody in again (CR-30). `ClusterTls.folder` picks the one that is good now.
+certificate is revoked, or a later one holds the same. The list of the current generation counts for
+every kept pair, and the one rename changes it and the kept pairs together. So neither a stop at any
+step nor a clock that returns brings an older list back (CR-30). `ClusterTls.used` picks the pair.
 """
 
 import contextlib
@@ -25,18 +27,19 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.cluster_tls import (
+    CRL_BEGIN,
     CURRENT,
     GENERATIONS,
+    KEPT,
     NODE_FILE,
-    PREVIOUS,
     PRIMARY_FILE,
+    REVOKED,
     TRUST_FILE,
     VALIDITY,
     ClusterTls,
     ClusterTlsError,
 )
 
-CRL_BEGIN: Final[str] = "-----BEGIN X509 CRL-----"
 LOCK: Final[str] = "generation.lock"
 PAIRS: Final[tuple[str, ...]] = (NODE_FILE, PRIMARY_FILE)
 # Windows gives links to administrators only: there each file is replaced by itself.
@@ -52,8 +55,7 @@ class ClusterGenerations:
     def publish(cls, home: Path, trust: str, name: str = "", pair: bytes = b"") -> None:
         """Makes a trust text current, with a new pair or with the one that is in use.
 
-        The newest revocation list goes into the generations that are kept first, the one in use
-        last, so a stop never leaves an older list behind a newer one.
+        An older revocation list than the one in use is not taken: the newer one stays.
 
         Args:
             home: The certificates' folder.
@@ -70,7 +72,7 @@ class ClusterGenerations:
         with cls._locked(home):
             if LINKS:
                 cls._adopt(home)
-            listed = cls._relist(home, trust)
+            listed = cls._newest(home, trust)
             held = cls._files(cls._used(home))
             if not LINKS or not (pair or held):
                 cls._plain(home, {**({name: pair} if pair else {}), TRUST_FILE: listed})
@@ -87,9 +89,14 @@ class ClusterGenerations:
 
         The one it replaces stays behind it: this clock may be the wrong one.
         """
-        if (good := ClusterTls.folder(home)) not in (home, ClusterTls.chain(home)[0]):
-            with cls._locked(home):
-                cls._make(home, cls._files(good))
+        if ClusterTls.folder(home) == ClusterTls.chain(home)[0]:
+            return
+        with cls._locked(home):
+            good, current = ClusterTls.folder(home), ClusterTls.chain(home)[0]
+            if good != current:
+                own, now = ((each / TRUST_FILE).read_text("ascii") for each in (good, current))
+                trust = own.partition(CRL_BEGIN)[0] + CRL_BEGIN + now.partition(CRL_BEGIN)[2]
+                cls._make(home, {**cls._files(good), TRUST_FILE: trust.encode("ascii")})
                 cls._tidy(home)
 
     @classmethod
@@ -161,17 +168,21 @@ class ClusterGenerations:
 
     @classmethod
     def _make(cls, home: Path, files: Files) -> None:
-        """Writes a generation, flushes it and makes it the current one in one rename."""
-        before, folder = cls._used(home), home / GENERATIONS / uuid.uuid4().hex
+        """Writes a generation, flushes it and makes it the current one in one rename.
+
+        It names the earlier ones that are kept, so its list and they come into use together.
+        """
+        folder, trust = home / GENERATIONS / uuid.uuid4().hex, files[TRUST_FILE].decode("ascii")
+        kept = cls._kept(home, files)
         (home / GENERATIONS).mkdir(mode=0o700, exist_ok=True)
         for name, data in files.items():
             ClusterTls.write(folder / name, data)
         dated = [x509.load_pem_x509_certificate(data) for data in files.values()]
         start = max(each.not_valid_before_utc for each in dated).timestamp()
         end = min(each.not_valid_after_utc for each in dated).timestamp()
-        ClusterTls.write(folder / VALIDITY, f"{int(start)} {int(end)}\n".encode("ascii"))
-        if before:
-            ClusterTls.write(folder / PREVIOUS, f"{before.name}\n".encode("ascii"))
+        validity = REVOKED if cls._revoked(files, trust) else f"{int(start)} {int(end)}"
+        ClusterTls.write(folder / VALIDITY, f"{validity}\n".encode("ascii"))
+        ClusterTls.write(folder / KEPT, "".join(f"{name}\n" for name in kept).encode("ascii"))
         cls._flush(folder)
         cls._flush(folder.parent)
         cls._point(home / CURRENT, f"{GENERATIONS}/{folder.name}")
@@ -201,47 +212,43 @@ class ClusterGenerations:
             os.close(fd)
 
     @classmethod
-    def _relist(cls, home: Path, trust: str) -> bytes:
-        """Gives every kept generation of this authority the newest list; returns the new text.
+    def _newest(cls, home: Path, trust: str) -> bytes:
+        """Returns a trust text with the newer list: its own, or the one in use."""
+        texts = [trust]
+        with contextlib.suppress(FileNotFoundError, ValueError):  # None yet, or damaged.
+            held = (home / TRUST_FILE).read_text("ascii")
+            if cls._authority(held) == cls._authority(trust) and cls._number(held) >= 0:
+                texts.append(held)
+        newest = max(texts, key=cls._number)
+        own = trust.partition(CRL_BEGIN)[0]
+        return (own + CRL_BEGIN + newest.partition(CRL_BEGIN)[2]).encode("ascii")
 
-        One whose own certificate that list revokes is left: it goes when it is no longer used.
-        """
-        key, kept = cls._authority(trust), {}
-        for folder in ClusterTls.chain(home):
-            with contextlib.suppress(OSError, ValueError):  # Damaged, or none yet.
-                text = (folder / TRUST_FILE).read_text("ascii")
-                if cls._authority(text) == key and cls._number(text) >= 0:
-                    kept[folder] = text
-        newest = max((trust, *kept.values()), key=cls._number)
-        listed = CRL_BEGIN + newest.partition(CRL_BEGIN)[2]
-        for folder, text in reversed(kept.items()):
-            own = text.partition(CRL_BEGIN)[0] + listed
-            if folder != home and own != text and not cls._revoked(cls._files(folder), own):
-                ClusterTls.write(folder / TRUST_FILE, own.encode("ascii"))
-        return (trust.partition(CRL_BEGIN)[0] + listed).encode("ascii")
+    @classmethod
+    def _kept(cls, home: Path, files: Files) -> list[str]:
+        """Returns the earlier generations that may be used beside a new one, the latest first."""
+        trust = files[TRUST_FILE].decode("ascii")
+        kept, seen = [], [cls._without_list(files)]
+        for folder in ClusterTls.chain(home) if cls._used(home) else []:
+            held = cls._files(folder)
+            with contextlib.suppress(KeyError, ValueError):  # Damaged: it can serve no more.
+                same = cls._without_list(held)
+                ours = cls._authority(held[TRUST_FILE].decode("ascii")) == cls._authority(trust)
+                if ours and same not in seen and not cls._revoked(held, trust):
+                    kept.append(folder.name)
+                    seen.append(same)
+        return kept
+
+    @staticmethod
+    def _without_list(files: Files) -> Files:
+        return {**files, TRUST_FILE: files[TRUST_FILE].partition(CRL_BEGIN.encode("ascii"))[0]}
 
     @classmethod
     def _tidy(cls, home: Path) -> None:
-        """Takes what can serve no more out of the chain, then deletes all that is not in it."""
-        chain = ClusterTls.chain(home)
-        now = (chain[0] / TRUST_FILE).read_text("ascii")
-        kept, seen = [], []
-        for folder in chain:
-            files = cls._files(folder)
-            text = files[TRUST_FILE].decode("ascii")
-            same = {**files, TRUST_FILE: text.partition(CRL_BEGIN)[0].encode("ascii")}
-            good = cls._authority(text) == cls._authority(now) and not cls._revoked(files, now)
-            if folder == chain[0] or (good and same not in seen):
-                kept.append(folder)
-                seen.append(same)
-        for folder, before in zip(kept, [*kept[1:], None], strict=True):
-            record, name = folder / PREVIOUS, f"{before.name}\n" if before else ""
-            if not name:
-                record.unlink(missing_ok=True)
-            elif not record.is_file() or record.read_text("ascii") != name:
-                ClusterTls.write(record, name.encode("ascii"))
+        """Deletes every generation that the current one does not name."""
+        current = (home / CURRENT).resolve()
+        names = {current.name, *(current / KEPT).read_text("ascii").split()}
         for folder in (home / GENERATIONS).iterdir():
-            if folder not in kept:
+            if folder.name not in names:
                 shutil.rmtree(folder, ignore_errors=True)  # The next change tries again.
 
     @staticmethod

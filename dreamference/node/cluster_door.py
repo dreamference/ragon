@@ -94,6 +94,12 @@ RENEW_LOOK_S: Final[float] = 12 * 3600.0
 FIRST_LOOK_S: Final[float] = 2 * TIMEOUT_S + 10.0
 HELLO_LOOK_S: Final[float] = 0.05
 HELLO_LIMIT: Final[int] = 65536
+# How many connections may wait for that look, and as many that have not said a name yet. Together
+# less than a quarter of the files a process may have open (1024): the model gate needs the rest.
+EARLY_LIMIT: Final[int] = 100
+UNREAD: Final[str] = "unread"
+WAITING: Final[str] = "waiting"
+SERVED: Final[str] = "served"
 # How often a node that is owed something is asked: one that was off gets it at its first contact.
 CONTACT_S: Final[float] = 900.0
 JSON_TYPE: Final[str] = "application/json"
@@ -447,7 +453,7 @@ class ClusterDoor:
         servers: list[asyncio.Server] = []
         publisher = ClusterNamePublisher()
         tasks = [asyncio.create_task(self.keep_certificate())]
-        early: set[asyncio.Task[None]] = set()
+        early: dict[asyncio.Task[None], str] = {}
         try:
             if not NodeCertificate.works():
                 await self.first_look(listeners, context, early)
@@ -478,7 +484,7 @@ class ClusterDoor:
         self,
         listeners: list[socket.socket],
         context: ssl.SSLContext,
-        early: set[asyncio.Task[None]],
+        early: dict[asyncio.Task[None], str],
     ) -> None:
         """Waits for the first look: the first client waits too, and meets the new pair (CR-9)."""
         opened = asyncio.Event()
@@ -499,9 +505,12 @@ class ClusterDoor:
         listener: socket.socket,
         context: ssl.SSLContext,
         opened: asyncio.Event,
-        early: set[asyncio.Task[None]],
+        early: dict[asyncio.Task[None], str],
     ) -> None:
-        """Takes connections while there is no certificate that works, until it is cancelled."""
+        """Takes connections while there is no certificate that works, until it is cancelled.
+
+        With too many that say nothing the oldest is closed, so the name of a new one is still read.
+        """
         listener.setblocking(False)
         while True:
             try:
@@ -509,17 +518,37 @@ class ClusterDoor:
             except OSError:  # That client is gone, or there are too many.
                 await asyncio.sleep(HELLO_LOOK_S)
                 continue
-            task = asyncio.create_task(self.serve_early(link, context, opened))
-            early.add(task)
-            task.add_done_callback(early.discard)
+            task = asyncio.create_task(self.serve_early(link, context, opened, early))
+            early[task] = UNREAD
+            task.add_done_callback(early.pop)
+            silent = [each for each, stage in early.items() if stage == UNREAD]
+            if len(silent) > EARLY_LIMIT:
+                early[silent[0]] = SERVED
+                silent[0].cancel()
+            # It starts now: one that never started would not close its link.
+            await asyncio.sleep(0)
 
     async def serve_early(
-        self, link: socket.socket, context: ssl.SSLContext, opened: asyncio.Event
+        self,
+        link: socket.socket,
+        context: ssl.SSLContext,
+        opened: asyncio.Event,
+        early: dict[asyncio.Task[None], str],
     ) -> None:
-        """Serves a client of the model port's certificate at once, and another once it is open."""
+        """Serves a client of the model port's certificate at once, and another once it is open.
+
+        One more than `EARLY_LIMIT` that would wait is closed at once.
+        """
+        task = asyncio.current_task()
+        assert task is not None
         try:
             name = await asyncio.wait_for(self.asked_name(link), HEAD_TIMEOUT_S)
+            early[task] = SERVED
             if not name or name not in (GATE_PROOF_NAME, ModelGateTls.vpn_name()):
+                if list(early.values()).count(WAITING) >= EARLY_LIMIT:
+                    link.close()
+                    return
+                early[task] = WAITING
                 await opened.wait()
             await asyncio.get_running_loop().connect_accepted_socket(
                 lambda: asyncio.StreamReaderProtocol(

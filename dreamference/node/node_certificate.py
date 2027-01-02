@@ -201,20 +201,23 @@ class NodeCertificate:
         still asks with it. Told to let go of what it has, it makes another. Only a node that was
         added again comes here: `_sign` refuses any other one before the helper is asked.
         """
-        node_id = str(record["node"])
         try:
-            return cls._sign(node_id, request)
+            return cls._sign(record, request)
         except ClusterAuthorityError as error:
             if REVOKED_KEY not in str(error):
                 raise
         cls._send(record, "", "")
-        return cls._sign(node_id, cls._read(record)["request"])
+        return cls._sign(record, cls._read(record)["request"])
 
-    @staticmethod
-    def _sign(node_id: str, request: str) -> str:
-        """Signs a certificate, unless the node is being removed: a removal revokes what exists."""
+    @classmethod
+    def _sign(cls, record: dict[str, Any], request: str) -> str:
+        """Signs a certificate for this pairing of a node, unless it is being removed or has ended.
+
+        A removal revokes what exists, so nothing may be signed after it.
+        """
+        node_id = str(record["node"])
         with NodePairing.node_lock(node_id):
-            if not NodePairing.is_member(node_id):
+            if not cls._still_paired(record):
                 raise ClusterTlsError(REMOVED)
             return ClusterAuthority.sign_node(node_id, request)
 
@@ -273,11 +276,12 @@ class NodeCertificate:
 
         if not isinstance(request, str) or not cls.is_primary():
             return {}
+        record = NodePairing.stored(node_id)
         try:
             trust = cls.ensure_primary()
             if clock := ClusterCertificateTimer.clock():
                 raise ClusterTlsError(clock)
-            certificate = cls._sign(node_id, request)
+            certificate = cls._sign(record or {"node": node_id}, request)
             # The answer may be lost, so nothing is claimed until the node itself shows it.
             cls._note(node_id, None, None, PENDING)
         except FAILURES as error:
@@ -414,7 +418,9 @@ class NodeCertificate:
     def _send(cls, record: dict[str, Any], certificate: str, trust: str) -> None:
         """Sends a node what was made for this pairing of it, unless that one ended meanwhile.
 
-        No lock is held while the node is asked, so it checks the pairing's id once more.
+        The pairing is locked from that check until the send is done. So a removal on this machine
+        waits for it, as long as finding the node and `NODE_TIMEOUT_S` take, or it was first and
+        nothing is sent.
 
         Raises:
             ClusterTlsError: The pairing ended, or the node did not take it.
@@ -422,8 +428,8 @@ class NodeCertificate:
         with NodePairing.node_lock(str(record["node"])):
             if not cls._still_paired(record):
                 raise ClusterTlsError(ENDED)
-        bound = {PAIRING_ID: str(record.get(PAIRING_ID, ""))}
-        answer = cls._install(record, certificate, trust, **bound)
+            bound = {PAIRING_ID: str(record.get(PAIRING_ID, ""))}
+            answer = cls._install(record, certificate, trust, **bound)
         if answer.returncode != 0:
             raise ClusterTlsError((answer.stderr or "").strip()[-300:] or TOO_OLD)
 
@@ -565,10 +571,10 @@ class NodeCertificate:
     @classmethod
     def works(cls) -> bool:
         """Tells whether the primary's certificate and its authority are valid at this moment."""
-        folder = ClusterTls.folder(ClusterTls.directory())
         try:
-            authority = NodeCertificateReceiver.parse_trust((folder / TRUST_FILE).read_text())[0]
-            leaf = x509.load_pem_x509_certificate((folder / PRIMARY_FILE).read_bytes())
+            pair, trust, _ = ClusterTls.used(None, PRIMARY_FILE)
+            authority = NodeCertificateReceiver.parse_trust(trust.read_text())[0]
+            leaf = x509.load_pem_x509_certificate(pair.read_bytes())
         except (OSError, ValueError, ClusterTlsError):
             return False
         return ClusterTls.valid_now(authority, leaf)

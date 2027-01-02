@@ -35,15 +35,17 @@ MAC_SERVICE_DIRECTORY: Final[str] = (
 NODE_FILE: Final[str] = "node.pem"
 PRIMARY_FILE: Final[str] = "primary.pem"
 TRUST_FILE: Final[str] = "trust.pem"
+CRL_BEGIN: Final[str] = "-----BEGIN X509 CRL-----"
 # Beside the certificate from the moment a pairing closed this machine until it leaves its cluster:
 # a certificate or a setting that is lost opens no port (`NodePrimaryOnly`).
 PAIRED_FILE: Final[str] = "paired"
-# The generations of the files above (`ClusterGenerations`): the link to the one in use, and in each
-# when it is good (two numbers) and the one before it.
+# The generations of the files above (`ClusterGenerations`): the link to the current one, and in each
+# when it is good (two numbers, or that it is revoked) and which earlier ones may be used beside it.
 GENERATIONS: Final[str] = "generations"
 CURRENT: Final[str] = "current"
 VALIDITY: Final[str] = "validity"
-PREVIOUS: Final[str] = "previous"
+REVOKED: Final[str] = "revoked"
+KEPT: Final[str] = "kept"
 # The model port's own certificate (`ModelGateTls`) and the name it is shown for at the door.
 GATE_CERTIFICATE: Final[str] = "server.pem"
 GATE_KEY: Final[str] = "server.key"
@@ -85,7 +87,7 @@ class ClusterTls:
 
     @classmethod
     def chain(cls, home: Path) -> list[Path]:
-        """Returns the generations in a folder, the current one first, then each one's earlier one.
+        """Returns the generations in a folder that may be used: the current one, then what it keeps.
 
         It is the folder itself when its files are no links, as an older version wrote them, or
         when one was deleted: what its owner took away does not come back from a generation.
@@ -96,11 +98,11 @@ class ClusterTls:
         if not all((home / name).is_symlink() for name in names):
             return [home]
         with contextlib.suppress(OSError, ValueError):
-            folder = home / GENERATIONS / (home / CURRENT).readlink().name
-            while folder not in found and (folder / TRUST_FILE).is_file():
-                found.append(folder)
-                before = (folder / PREVIOUS).read_text("ascii").strip()
-                folder = home / GENERATIONS / Path(before).name
+            current = home / GENERATIONS / (home / CURRENT).readlink().name
+            if (current / TRUST_FILE).is_file():
+                found.append(current)
+                for name in (current / KEPT).read_text("ascii").split():
+                    found.append(home / GENERATIONS / Path(name).name)
         return found or [home]
 
     @classmethod
@@ -110,7 +112,10 @@ class ClusterTls:
         After a wrong clock that is an earlier one than the current (CR-14), before anything was
         looked at or renewed. Without a good one it is the current one.
         """
-        chain = cls.chain(home)
+        return cls._good(cls.chain(home))
+
+    @classmethod
+    def _good(cls, chain: list[Path]) -> Path:
         for folder in chain:
             with contextlib.suppress(OSError, ValueError):
                 start, end = map(int, (folder / VALIDITY).read_text("ascii").split())
@@ -123,6 +128,28 @@ class ClusterTls:
         home = folder or cls.directory()
         used = cls.folder(home) if (home / name).exists() else home
         return used / name, used / TRUST_FILE
+
+    @classmethod
+    def used(cls, folder: Path | None, name: str) -> tuple[Path, Path, Path]:
+        """Returns what the link works with now: the pair, its authority's text and the list's file.
+
+        There is one list for all kept pairs, the current generation's, so a pair that comes back
+        with the clock never brings an older one (CR-30).
+
+        Args:
+            folder: The certificates' folder; `directory()` when None.
+            name: The pair's file name.
+
+        Raises:
+            ClusterTlsError: The list revokes the pair.
+        """
+        home = folder or cls.directory()
+        chain = cls.chain(home) if (home / name).exists() else [home]
+        good = cls._good(chain)
+        with contextlib.suppress(OSError):
+            if (good / VALIDITY).read_text("ascii").strip() == REVOKED:
+                raise ClusterTlsError("the cluster certificate is revoked")
+        return good / name, good / TRUST_FILE, chain[0] / TRUST_FILE
 
     @classmethod
     def has_node_files(cls, folder: Path | None = None) -> bool:
@@ -160,7 +187,7 @@ class ClusterTls:
         Raises:
             ClusterTlsError: When a file is missing or unusable.
         """
-        paths = cls._paths(folder, NODE_FILE)
+        paths = cls.used(folder, NODE_FILE)
         generation = cls._generation(paths)
         current = cls._context(True, *paths)
 
@@ -169,7 +196,7 @@ class ClusterTls:
         ) -> int | None:
             nonlocal current, generation
             try:
-                paths = cls._paths(folder, NODE_FILE)
+                paths = cls.used(folder, NODE_FILE)
                 found = cls._generation(paths)
                 if found != generation:
                     current = cls._context(True, *paths)
@@ -196,7 +223,7 @@ class ClusterTls:
         Raises:
             ClusterTlsError: When a file is missing or unusable.
         """
-        return cls._context(False, *cls._paths(folder, PRIMARY_FILE))
+        return cls._context(False, *cls.used(folder, PRIMARY_FILE))
 
     @classmethod
     def door_server_context(
@@ -208,7 +235,7 @@ class ClusterTls:
         """Makes the context of the primary's door: HTTPS for every client, asking for no certificate.
 
         It is live like the node port's: a certificate issued or renewed later is used from the
-        next handshake on. Until there is one every handshake ends with an alert.
+        next handshake on. Until there is one, and past its end, every handshake ends with an alert.
 
         A client that asks for the name `localhost`, which no certificate of the cluster has, is
         shown the model port's own certificate: from before the door it may know that authority
@@ -223,6 +250,7 @@ class ClusterTls:
                 there; None while it has none.
         """
         held: dict[str, tuple[Generation, ssl.SSLContext]] = {}
+        ends: dict[Generation, float] = {}
 
         def fresh() -> ssl.SSLContext:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -248,7 +276,14 @@ class ClusterTls:
                     connection.context = live(gate / GATE_CERTIFICATE, gate / GATE_KEY)
                     return None
             try:
-                connection.context = live(cls._paths(folder, PRIMARY_FILE)[0])
+                pair = cls.used(folder, PRIMARY_FILE)[0]
+                found = cls._generation((pair,))
+                if found not in ends:
+                    ends.clear()
+                    ends[found] = cls.not_after(pair)
+                if ends[found] <= time.time():
+                    return ssl.ALERT_DESCRIPTION_INTERNAL_ERROR
+                connection.context = live(pair)
             except (ClusterTlsError, OSError):
                 return ssl.ALERT_DESCRIPTION_INTERNAL_ERROR
             return None
@@ -276,9 +311,9 @@ class ClusterTls:
         """Returns a value that changes when the primary's certificate or the trust changes.
 
         Raises:
-            ClusterTlsError: When a file is missing.
+            ClusterTlsError: When a file is missing or the certificate is revoked.
         """
-        return cls._generation(cls._paths(folder, PRIMARY_FILE))
+        return cls._generation(cls.used(folder, PRIMARY_FILE))
 
     @staticmethod
     def _generation(paths: tuple[Path, ...]) -> Generation:
@@ -289,7 +324,7 @@ class ClusterTls:
         return tuple((info.st_ino, info.st_mtime_ns) for info in found)
 
     @staticmethod
-    def _context(server: bool, own: Path, trust: Path) -> ssl.SSLContext:
+    def _context(server: bool, own: Path, trust: Path, listed: Path) -> ssl.SSLContext:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
         # Both ends are Ragon. No session is resumed: a resumed one skips the revocation list.
         context.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -299,8 +334,11 @@ class ClusterTls:
         context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF | ssl.VERIFY_X509_STRICT
         try:
             context.load_cert_chain(own)
-            context.load_verify_locations(trust)
-        except OSError as error:  # ssl.SSLError is one
+            # A kept pair is checked against its own authority's text too. That text's list stays
+            # out: with two lists OpenSSL may take either.
+            authority = trust.read_text("ascii").partition(CRL_BEGIN)[0]
+            context.load_verify_locations(listed, cadata=None if trust == listed else authority)
+        except (OSError, ValueError) as error:  # ssl.SSLError is an OSError
             raise ClusterTlsError(f"the cluster certificate is unusable: {error}") from error
         return context
 

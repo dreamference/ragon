@@ -1098,9 +1098,10 @@ class NodePairing:
     def node_lock(cls, node_id: str) -> Iterator[None]:
         """Serializes what gives a node something with what takes it away.
 
-        Under it a certificate is signed or revoked, a pairing published or removed. Nothing that
-        asks a node runs inside it, and nothing in it waits for the locks of the advisor stage:
-        a removal takes those first (`LinkAuthorization`). A thread that holds it passes it again.
+        Under it a certificate is signed, sent or revoked, a pairing published or removed. Only the
+        send of a certificate asks the node inside it, within its own time limit. Nothing in it
+        waits for the locks of the advisor stage: a removal takes those first
+        (`LinkAuthorization`). A thread that holds it passes it again.
         """
         from dreamference.config.file_lock import FileLock
 
