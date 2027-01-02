@@ -291,7 +291,7 @@ it("quoted_git_names_round_trip_through_review_and_hunk_edit (bug #5629)", () =>
     expect(review.path).toBe(file);
     const patch = editPatch(review, 0, "first\nedited\nlast");
     expect(patch).not.toBeNull();
-    execFileSync("git", ["apply", "--recount"], { cwd, input: patch! });
+    execFileSync("git", ["-c", "core.autocrlf=false", "apply", "--recount"], { cwd, input: patch! });
     expect(fs.readFileSync(path.join(cwd, file), "utf8")).toBe("first\nedited\nlast\n");
     const [renamed] = parseDiff(String.raw`diff --git "a/a\\b" "b/a\"b"
 rename from "a\\b"
