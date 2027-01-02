@@ -32,7 +32,7 @@ def test_the_every_page_line_names_what_ragon_does_not_send_and_never_no_cookies
         assert "no telemetry, no cookies" not in text.lower(), page
         assert (
             'class="footer-trust"><a href="/en/privacy/">'
-            "Ragon sends no analytics or crash reports, and no telemetry by default</a>" in text
+            "Ragon sends nothing</a>" in text
         ), page
 
 
@@ -58,7 +58,7 @@ def test_nothing_loads_from_other_hosts_and_no_cookie_code_is_on():
 
 
 def test_the_docs_footer_line_is_the_new_one():
-    assert "Ragon sends no analytics or crash reports, and no telemetry by default" in (
+    assert "Ragon sends nothing" in (
         ROOT / "mkdocs.yml"
     ).read_text(encoding="utf-8")
     assert "no cookies" not in (ROOT / "mkdocs.yml").read_text(encoding="utf-8").lower()

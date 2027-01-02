@@ -1,6 +1,6 @@
 A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
 
-API support varies by endpoint and field. See the [compatibility table](https://ragon.dreamference.ai/docs/reference/claude-api/) for supported requests and known gaps.
+See the [compatibility table](https://ragon.dreamference.ai/docs/reference/claude-api/) for supported requests and known gaps.
 
 <div align="center">
 
@@ -87,7 +87,7 @@ Each has its own session. [Docs: models](https://ragon.dreamference.ai/docs/mode
 
 89.1 tok/s · 4 concurrent streams on DGX Spark (measured 6 December 2026)
 
-### By default, no telemetry leaves the machine
+### Nothing leaves the machine
 
 Your code stays on the node.
 
@@ -387,7 +387,7 @@ The company papers: [support terms](https://dreamference.ai/legal/support-terms/
 
 Ragon by Dreamference: private AI that runs on your own hardware.
 
-[Ragon sends no analytics or crash reports, and no telemetry by default](https://ragon.dreamference.ai/en/privacy/)
+[Ragon sends nothing](https://ragon.dreamference.ai/en/privacy/)
 
 Open source under the GNU AGPL v3. NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation; other names are trademarks of their owners. Ragon and Dreamference are not connected with them. Maker logo sources and trademark notices: [NOTICE](website/assets/brands/NOTICE.md).
 

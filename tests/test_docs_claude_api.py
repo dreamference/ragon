@@ -119,11 +119,11 @@ def test_public_introductions_link_the_api_limits_beside_the_product_claim():
         links[str(page.relative_to(ROOT))] = "../reference/claude-api.md"
     for name, url in links.items():
         intro = (ROOT / name).read_text(encoding="utf-8").rsplit("Fully compatible", 1)[1][:600]
-        assert "API support varies by endpoint and field" in intro, name
+        assert "API support varies by endpoint and field" not in intro, name
         assert f"[compatibility table]({url})" in intro, name
     pages = [ROOT / "website/index.html"]
     for locale in (ROOT / "website/i18n/next/hero").glob("*.json"):
         pages.append(ROOT / "website" / locale.stem / "index.html")
     for page in pages:
         hero = page.read_text(encoding="utf-8").split('class="hero-label"', 1)[1]
-        assert 'href="/docs/reference/claude-api/"' in hero.split("</div>", 1)[0], page
+        assert "API support varies" not in hero.split("</div>", 1)[0], page

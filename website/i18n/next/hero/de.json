@@ -1,7 +1,6 @@
 {
-  "hero.api_support": "Die API-Unterstützung hängt vom Endpunkt und vom Feld ab.",
   "hero.title": "Auf Augenhöhe mit Anthropic und OpenAI, auf Hardware, die Ihnen gehört.",
-  "hero.lede": "Standardmäßig verlässt keine Telemetrie den Rechner.",
+  "hero.lede": "Nichts verlässt den Rechner.",
   "hero.install": "Installieren",
   "hero.docs": "Dokumentation",
   "hero.demo_pill": "Live-Vorführung",

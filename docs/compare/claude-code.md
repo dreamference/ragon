@@ -7,7 +7,7 @@ description: Compare Ragon and Claude Code on where the model runs, cost, data a
 
 This page shows where Ragon and Claude Code differ, so you can pick the one that fits your work.
 
-A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is open source under the AGPL. API support varies by endpoint and field. See the [compatibility table](../reference/claude-api.md) for supported requests and known gaps. Claude Code is Anthropic's coding agent. [Claude Code overview](https://code.claude.com/docs/en/overview)
+A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is open source under the AGPL. See the [compatibility table](../reference/claude-api.md) for supported requests and known gaps. Claude Code is Anthropic's coding agent. [Claude Code overview](https://code.claude.com/docs/en/overview)
 
 This page is written by the Ragon project, which builds Ragon.
 

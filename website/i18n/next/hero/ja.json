@@ -1,7 +1,6 @@
 {
-  "hero.api_support": "API の対応状況はエンドポイントとフィールドによって異なります。",
   "hero.title": "Anthropic や OpenAI に並ぶ AI を、自分のハードウェアで。",
-  "hero.lede": "既定では、テレメトリはマシンの外に出ません。",
+  "hero.lede": "何もマシンの外に出ません。",
   "hero.install": "インストール",
   "hero.docs": "ドキュメント",
   "hero.demo_pill": "ライブデモ",

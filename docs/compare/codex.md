@@ -7,7 +7,7 @@ description: Ragon is a fork of OpenAI Codex that runs on your own hardware. See
 
 This page shows what changes when you use Ragon in place of OpenAI's Codex.
 
-A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is open source under the AGPL. API support varies by endpoint and field. See the [compatibility table](../reference/claude-api.md) for supported requests and known gaps. Codex is OpenAI's coding agent. [Codex repository](https://github.com/openai/codex)
+A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is open source under the AGPL. See the [compatibility table](../reference/claude-api.md) for supported requests and known gaps. Codex is OpenAI's coding agent. [Codex repository](https://github.com/openai/codex)
 
 This page is written by the Ragon project, which builds Ragon.
 

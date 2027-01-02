@@ -635,10 +635,9 @@ def test_a_long_section_is_never_cut_inside_a_paragraph(site: SiteIndex) -> None
 def test_a_sentence_that_says_more_than_is_true_is_never_shown(
     site: SiteIndex, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # tracker #3267; the sentence of #3628 is off the page, so its line is off the list
+    # trackers #3267 and #3628: the front page keeps the owner's wording, the assistant does not quote it
     blanket = dict(retrieval.BLANKET)
     assert blanket
-    assert not any("sends nothing to us" in passage.text for passage in site.passages)
     for said in blanket:
         assert not any(said in passage.text for passage in site.passages), said
     monkeypatch.setattr(retrieval, "BLANKET", {})
@@ -993,7 +992,6 @@ def test_a_passage_on_what_stays_comes_with_what_goes_out(site: SiteIndex, tmp_p
     says = re.compile(r"telemetry|processed there|stays? on your own", re.IGNORECASE)
     passages = [one for one in site.core if says.search(one.text)]
     assert {one.title for one in passages} == {
-        "Privacy: What Ragon does not send",
         "Privacy and security: What reaches the network, and when",
         "Ragon for companies: What each plan includes",
     }

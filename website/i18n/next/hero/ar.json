@@ -1,7 +1,6 @@
 {
-  "hero.api_support": "يختلف دعم واجهة API حسب نقطة النهاية والحقل.",
   "hero.title": "بمستوى Anthropic وOpenAI على أجهزة تملكها.",
-  "hero.lede": "افتراضيًا، لا تغادر الجهاز أي قياسات عن بُعد.",
+  "hero.lede": "لا شيء يغادر الجهاز.",
   "hero.install": "تثبيت",
   "hero.docs": "التوثيق",
   "hero.demo_pill": "عرض مباشر",

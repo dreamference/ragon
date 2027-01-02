@@ -7,7 +7,7 @@ description: Short, sourced comparisons of Ragon with Claude Code, Codex, Ollama
 
 These pages help you decide whether Ragon or another tool fits you, with a source beside each claim.
 
-A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is open source under the AGPL. API support varies by endpoint and field. See the [compatibility table](../reference/claude-api.md) for supported requests and known gaps.
+A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is open source under the AGPL. See the [compatibility table](../reference/claude-api.md) for supported requests and known gaps.
 
 The short answer:
 

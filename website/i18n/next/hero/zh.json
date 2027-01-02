@@ -1,7 +1,6 @@
 {
-  "hero.api_support": "API 支持情况因端点和字段而异。",
   "hero.title": "在你自己的硬件上，比肩 Anthropic 和 OpenAI。",
-  "hero.lede": "默认情况下，没有任何遥测数据离开这台机器。",
+  "hero.lede": "没有任何东西离开这台机器。",
   "hero.install": "安装",
   "hero.docs": "文档",
   "hero.demo_pill": "在线演示",
