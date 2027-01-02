@@ -23,9 +23,10 @@ for name in public_log::tests::restoring_counts_keeps_complete_rows_before_a_cut
     public_log::tests::a_tail_longer_than_any_row_is_reported_and_nothing_is_appended \
     public_log::tests::refusals_after_the_first_file_is_full_share_a_row_and_leave_the_marks \
     public_log::tests::an_interrupted_count_leaves_the_old_or_the_new_number \
+    public_log::tests::another_process_goes_on_from_the_count_before_an_interrupted_one \
     the_access_log_names_every_change_of_the_admin_rest_api; do
     case "$log" in *"test $name ... ok"*) ;; *) echo "not green: $name"; result=FAIL ;; esac
 done
-case "$py" in *"17 passed"*) ;; *) echo "not green: the 17 cases of the reader in Python"; result=FAIL ;; esac
+case "$py" in *"23 passed"*) ;; *) echo "not green: the 23 cases of the reader in Python"; result=FAIL ;; esac
 echo "RUN-RESULT issue=5400 result=$result platform=$platform head=$head needs=none"
 [ "$result" = PASS ]

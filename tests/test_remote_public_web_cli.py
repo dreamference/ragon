@@ -114,7 +114,6 @@ UNREADABLE = [
         pytest.param(
             b'{"time": 1, "status": %s}\n' % number,
             id=f"not-a-json-number{number.decode()}",
-            marks=pytest.mark.xfail(strict=True, reason="bug #5400: NaN and Infinity are read"),
         )
         for number in (b"NaN", b"Infinity", b"-Infinity")
     ),

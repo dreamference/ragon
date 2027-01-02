@@ -13,7 +13,7 @@ import stat
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Never
 
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
@@ -158,13 +158,18 @@ class PublicWebAdmin:
                 return
             start += whole
             for row in part[: whole - 1].split(b"\n"):
-                event = json.loads(row.decode("utf-8"))
+                event = json.loads(row.decode("utf-8"), parse_constant=cls._not_json)
                 if (
                     isinstance(event, dict)
                     and isinstance(event.get("time"), int)
                     and event["time"] >= since
                 ):
                     yield cls._with_count(event)
+
+    @staticmethod
+    def _not_json(constant: str) -> Never:
+        """Python reads NaN and Infinity as numbers; a row of the web server never holds them."""
+        raise ValueError(f"{constant} is not JSON")
 
     @staticmethod
     def _with_count(event: dict[str, Any]) -> dict[str, Any]:
