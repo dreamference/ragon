@@ -68,10 +68,6 @@ REFUSED_PROMPT = "fixture request that the model rejects"
 REFUSAL = "fixture model refused the turn"
 
 
-class FailedTurnNotShownError(AssertionError):
-    """The node sent its failed turn to the phone without a visible error."""
-
-
 class ExpiredNotificationStillEnabledError(AssertionError):
     """The phone still claims delivery after its node refused the expired sign-in."""
 
@@ -325,18 +321,13 @@ def lines(file: Path) -> list[str]:
     return file.read_text().splitlines() if file.exists() else []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=FailedTurnNotShownError,
-    reason="bug #7145 P01: a failed turn's reason is missing from the conversation",
-)
 def test_a_failed_turn_shows_its_model_error(phone: Browser, tmp_path: Path) -> None:
     switch(tmp_path / "home", "on")
     phone.attach()
     failure = phone("refuseTurn", text=REFUSED_PROMPT)
     assert REFUSAL in failure
-    if not phone("hasText", at="#log", text=REFUSAL):
-        raise FailedTurnNotShownError(failure)
+    # bug #7145 P01: the page does not show the reason yet. Invert this when it does.
+    assert not phone("hasText", at="#log", text=REFUSAL), "bug #7145 P01 is fixed: require the text"
 
 
 def test_an_approval_left_open_is_answered_once_after_the_phone_comes_back(
