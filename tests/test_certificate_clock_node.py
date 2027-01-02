@@ -102,3 +102,42 @@ def test_node_clock_correction_uses_the_retained_pair(tmp_path, issuer_clock, ca
     ModelGateTls.stage(ModelGateTls.ensure(folder, ["localhost"]), gate)
     assert (staged / "server.pem").read_bytes() != original
     assert verify(clock, staged).returncode == 0
+
+
+
+def test_first_issue_before_build_date_then_hold_renewal(tmp_path, issuer_clock, caplog):
+    folder = tmp_path / "tls"
+    floor = datetime.fromtimestamp(model_gate_tls.BUILD_NOT_BEFORE, UTC)
+    issuer_clock.set(floor - timedelta(days=2))
+    ModelGateTls.ensure(folder, ["localhost"])
+    original = (folder / "server.pem").read_bytes()
+    assert verify(issuer_clock, folder).returncode == 0
+    issuer_clock.advance(timedelta(days=1))
+    ModelGateTls.ensure(folder, ["localhost", "new.local"])
+    assert (folder / "server.pem").read_bytes() == original
+    assert "clock is before the build date" in caplog.text
+
+
+def test_reader_prefers_snapshot_valid_at_corrected_clock(tmp_path, issuer_clock):
+    folder = ModelGateTls.ensure(tmp_path / "tls", ["localhost"])
+    start = issuer_clock.now
+    issuer_clock.advance(timedelta(days=800))
+    ModelGateTls.ensure(folder, ["localhost"])
+    current, previous = ModelGateTls.snapshots(folder)
+    issuer_clock.set(start + timedelta(days=7))
+    assert list(ModelGateTls._tls_candidates(folder)) == [previous, current]
+
+
+def test_future_authority_is_reissued_with_its_existing_key(tmp_path, issuer_clock):
+    from cryptography import x509
+
+    start = issuer_clock.now
+    issuer_clock.advance(timedelta(days=800))
+    folder = ModelGateTls.ensure(tmp_path / "tls", ["localhost"])
+    key = (folder / "ca.key").read_bytes()
+    issuer_clock.set(start)
+    ModelGateTls.ensure(folder, ["localhost"])
+    ModelGateTls.ensure(folder, ["localhost"])
+    ca = x509.load_pem_x509_certificate((folder / "ca.pem").read_bytes())
+    assert ca.not_valid_before_utc == start - timedelta(days=1)
+    assert (folder / "ca.key").read_bytes() == key

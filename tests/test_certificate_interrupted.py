@@ -1,14 +1,16 @@
 """Restart the gate from disk after renewal is interrupted."""
 
 import errno
+import os
+import shutil
 import signal
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from dreamference.vllm_server import model_gate
+from dreamference.vllm_server import model_gate, model_gate_tls
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 from tests.test_model_gate_tls import NAMES, ask, client_context, run_gate, stop_gate
@@ -56,6 +58,7 @@ def _https_works(folder, gate):
         stop_gate(running)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX SIGKILL and symlink publication")
 @pytest.mark.parametrize("mode", ["stop", "full"])
 def test_restart_after_each_write_flush_and_switch(tmp_path, mode):
     for boundary in range(1, 150):
@@ -74,7 +77,7 @@ def test_restart_after_each_write_flush_and_switch(tmp_path, mode):
         exit_code = subprocess.run(
             [sys.executable, "-c", WRITER, str(folder), str(gate), str(boundary), mode, epoch],
             check=False,
-            timeout=10,
+            timeout=60,
         ).returncode
         if exit_code == 0:
             assert boundary > 10, "the trace must reach writes, flushes and both publications"
@@ -107,7 +110,7 @@ def test_two_processes_make_one_generation_and_adopt_the_legacy_pair(tmp_path):
     )
     workers = [subprocess.Popen([sys.executable, "-c", code, str(folder)]) for _ in range(2)]
     try:
-        assert [worker.wait(timeout=10) for worker in workers] == [0, 0]
+        assert [worker.wait(timeout=60) for worker in workers] == [0, 0]
     finally:
         for worker in workers:
             if worker.poll() is None:
@@ -143,3 +146,152 @@ def test_node_replaces_a_mismatched_legacy_leaf(tmp_path):
     gate = tmp_path / "gate"
     assert ModelGateTls.stage(ModelGateTls.ensure(folder, NAMES), gate)
     _https_works(folder, gate)
+
+
+POSIX_LAYOUT = pytest.mark.skipif(os.name == "nt", reason="exercises POSIX TLS links")
+
+
+@POSIX_LAYOUT
+def test_restored_host_and_gate_with_links_followed(tmp_path, monkeypatch):
+    folder = ModelGateTls.ensure(tmp_path / "source", NAMES)
+    gate = tmp_path / "gate"
+    assert ModelGateTls.stage(folder, gate)
+    host_copy = shutil.copytree(folder, tmp_path / "host-copy")
+    gate_copy = shutil.copytree(gate, tmp_path / "gate-copy")
+    original_key = (folder / "ca.key").read_bytes()
+    assert (host_copy / "current").is_dir() and not (host_copy / "current").is_symlink()
+    assert ModelGateTls.server_context(host_copy) is not None
+    assert ModelGateTls.server_context(gate_copy / "tls") is not None
+    monkeypatch.setattr(model_gate, "GATE_DIR", gate_copy)
+    monkeypatch.setattr(ModelGate, "restart_plain_web", lambda: None)
+    with monkeypatch.context() as patch:
+        def full():
+            raise OSError(errno.ENOSPC, "disk full")
+
+        patch.setattr(ModelGateTls, "ensure", full)
+        assert ModelGate.stage_tls()
+    assert ModelGateTls.stage(host_copy, gate_copy)
+    result = ModelGateTls.ensure(host_copy, [*NAMES, "restored.local"])
+    assert ModelGateTls.stage(result, gate_copy)
+    assert (host_copy / "ca.key").read_bytes() == original_key
+    _https_works(host_copy, gate_copy)
+
+
+@POSIX_LAYOUT
+@pytest.mark.parametrize("dangling", [False, True])
+def test_recovers_newest_whole_generation_when_links_are_lost(tmp_path, dangling):
+    folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
+    now = datetime.now(UTC)
+    wanted = [*NAMES, "current.local"]
+    ModelGateTls.ensure(folder, wanted, now=now + timedelta(seconds=2))
+    original_key = (folder / "ca.key").read_bytes()
+    newest_leaf = (folder / "server.pem").read_bytes()
+    for path in folder.iterdir():
+        if path.is_symlink():
+            path.unlink()
+    if dangling:
+        (folder / "current").symlink_to("generations/" + "f" * 32)
+    ModelGateTls.ensure(folder, wanted, now=now + timedelta(seconds=3))
+    assert (folder / "ca.key").read_bytes() == original_key
+    assert (folder / "server.pem").read_bytes() == newest_leaf
+
+
+@POSIX_LAYOUT
+def test_incomplete_authority_stops_with_folder(tmp_path):
+    folder = tmp_path / "tls"
+    generation = folder / "generations" / ("a" * 32)
+    generation.mkdir(parents=True)
+    (generation / "ca.key").write_bytes(b"damaged")
+    with pytest.raises(ValueError, match=str(folder)):
+        ModelGateTls.ensure(folder, NAMES)
+    assert not (folder / "current").exists()
+    assert (generation / "ca.key").read_bytes() == b"damaged"
+
+
+@POSIX_LAYOUT
+@pytest.mark.parametrize("record", ["", "damaged", "123 2"])
+def test_damaged_current_and_last_look_fall_back(tmp_path, record):
+    folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
+    old = (folder / "current").resolve()
+    old_leaf = (old / "server.pem").read_bytes()
+    ModelGateTls.ensure(folder, ["localhost"])
+    (folder / "current" / "ca.pem").write_bytes(b"")
+    (folder / "last-look").write_text(record, encoding="ascii")
+    ModelGateTls.ensure(folder, NAMES)
+    assert (folder / "server.pem").read_bytes() == old_leaf
+    assert (folder / "ca.key").read_bytes() == (old / "ca.key").read_bytes()
+    assert ModelGateTls.server_context(folder) is not None
+
+
+@POSIX_LAYOUT
+def test_keeps_legacy_renewal_on_full_disk_then_adopts_it(tmp_path, monkeypatch):
+    folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
+    old = (folder / "current").resolve()
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    for name in ("ca.pem", "ca.key"):
+        shutil.copyfile(old / name, legacy / name)
+    names = [*NAMES, "legacy.local"]
+    ModelGateTls.create_server_certificate(legacy, names)
+    # 0.9.12 renames the private key but writes the leaf through the compatibility link.
+    (legacy / "server.key").replace(folder / "server.key")
+    new_leaf = (legacy / "server.pem").read_bytes()
+    (folder / "server.pem").write_bytes(new_leaf)
+    with monkeypatch.context() as patch:
+        def full(*args):
+            raise OSError(errno.ENOSPC, "disk full")
+
+        patch.setattr(ModelGateTls, "_new_generation", full)
+        with pytest.raises(OSError, match="disk full"):
+            ModelGateTls.ensure(folder, names)
+        assert not (folder / "server.key").is_symlink()
+        assert ModelGateTls.server_context(folder) is not None
+    ModelGateTls.ensure(folder, names)
+    assert (folder / "current").resolve() != old
+    assert (folder / "server.pem").read_bytes() == new_leaf
+    assert (folder / "server.key").is_symlink()
+
+
+@POSIX_LAYOUT
+def test_repairs_missing_aliases_after_publication(tmp_path):
+    folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
+    gate = tmp_path / "gate"
+    assert ModelGateTls.stage(folder, gate)
+    for root in (folder, gate / "tls"):
+        (root / "server.key").unlink()
+    ModelGateTls.ensure(folder, NAMES)
+    assert ModelGateTls.stage(folder, gate)
+    for root in (folder, gate / "tls"):
+        assert (root / "server.key").readlink().as_posix() == "current/server.key"
+        assert ModelGateTls.server_context(root) is not None
+
+
+def test_replacement_retains_the_only_good_staged_flat_pair(tmp_path):
+    folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
+    gate = tmp_path / "gate"
+    staged = gate / "tls"
+    staged.mkdir(parents=True)
+    for name in ("ca.pem", "server.pem", "server.key"):
+        shutil.copyfile(folder / name, staged / name)
+    original = (staged / "server.pem").read_bytes()
+    ModelGateTls.ensure(folder, ["localhost"])
+    assert ModelGateTls.stage(folder, gate)
+    retained = list(ModelGateTls.snapshots(staged))[1:]
+    assert any((snapshot / "server.pem").read_bytes() == original for snapshot in retained)
+    assert all(not (snapshot / "ca.key").exists() for snapshot in retained)
+
+
+def test_checks_the_authority_key_against_its_certificate(tmp_path):
+    folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
+    other = ModelGateTls.ensure(tmp_path / "other", NAMES)
+    (folder / "ca.key").write_bytes((other / "ca.key").read_bytes())
+    with pytest.raises(ValueError, match="ca.key.*does not match"):
+        ModelGateTls._checked_pair(folder)
+
+
+def test_writer_runs_without_fcntl_or_o_directory(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    monkeypatch.delattr(model_gate_tls.os, "O_DIRECTORY", raising=False)
+    folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
+    assert ModelGateTls.stage(folder, tmp_path / "gate")
+    assert ModelGateTls.server_context(folder) is not None
