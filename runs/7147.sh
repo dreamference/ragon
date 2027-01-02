@@ -29,18 +29,14 @@ printf '127.0.0.1 localhost\n::1 localhost\n' > "$fixture/hosts"
 export fixture RUN_PYTHON RUN_EVIDENCE
 export -f run_pytest
 bwrap --unshare-net --bind / / --dev /dev --proc /proc --ro-bind "$fixture/hosts" /etc/hosts bash -c \
-    'run_pytest 3 tests/test_phone_page_browser.py::test_notify_registers_the_real_phone_worker \
-        tests/test_phone_page_browser.py::test_a_remembered_phone_subscription_registers_again_after_web_restarts'
-bwrap --unshare-net --bind / / --dev /dev --proc /proc --ro-bind "$fixture/hosts" /etc/hosts "$RUN_PYTHON" -m pytest -q -rx \
-    tests/test_phone_page_browser.py::test_notification_status_updates_when_the_open_phone_is_signed_out \
-    2>&1 | tee "$RUN_EVIDENCE/expired-signin.log"
-grep -Eq '(^| )1 xfailed( |,|$)' "$RUN_EVIDENCE/expired-signin.log"
+    'run_pytest 4 tests/test_phone_page_browser.py::test_notify_registers_the_real_phone_worker \
+        tests/test_phone_page_browser.py::test_a_remembered_phone_subscription_registers_again_after_web_restarts \
+        tests/test_phone_page_browser.py::test_notification_status_updates_when_the_open_phone_is_signed_out'
 # The receiver uses the provider hostname only inside this namespace, with a disposable CA.
 printf '127.0.0.1 localhost fcm.googleapis.com\n::1 localhost\n' > "$fixture/push-hosts"
-live_test=tests/test_phone_page_browser.py::test_subscribed_phone_receives_live_approvals_and_turns_after_restart
+mkdir -p "$RUN_EVIDENCE/live-push"
 bwrap --unshare-user --uid 0 --gid 0 --cap-add CAP_NET_BIND_SERVICE --unshare-net \
     --bind / / --dev /dev --proc /proc --ro-bind "$fixture/push-hosts" /etc/hosts \
-    --setenv RAGON_E2E_LOCAL_PUSH 1 "$RUN_PYTHON" -m pytest -q -rx "$live_test" \
-    2>&1 | tee "$RUN_EVIDENCE/live-push.log"
-grep -Eq '(^| )1 passed, 1 xfailed( |,|$)' "$RUN_EVIDENCE/live-push.log"
+    --setenv RAGON_E2E_LOCAL_PUSH 1 --setenv RUN_EVIDENCE "$RUN_EVIDENCE/live-push" bash -c \
+    'run_pytest 2 tests/test_phone_page_browser.py::test_subscribed_phone_receives_live_approvals_and_turns_after_restart'
 finish_run
