@@ -48,14 +48,17 @@ proptest 100,000 cases. It belongs to the nightly suite, not to the release suit
    filter, and a second, expected-to-fail one states the full invariant. The repair removes both the filter and
    the mark.
 
-## Contracts: plain first
+## Contracts: on the outside of the function
 
-- State a precondition or postcondition as an ordinary check: `debug_assert!` in Rust, `assert` in Python, a
-  narrow assertion function in TypeScript. No contract library without the owner's decision.
-- A check at a boundary (a file, the network, a command line, another process) is not an assertion. It is
-  ordinary code that stays in release builds (Python's `-O` removes `assert`) and tells the user in a plain
-  message what was wrong and what to do.
-- A failed internal assertion is a bug report, never the message a user is meant to act on.
+- A precondition or postcondition is syntax on the function, not an assertion in its body, so that a parser can
+  strip every body and keep the specification: `@require` and `@ensure` in Python, `#[requires]` and
+  `#[ensures]` in Rust, JSDoc `@requires` and `@ensures` with a validator at the boundary in TypeScript.
+- What runs these forms (a library, or a small one of our own) is not chosen yet; #7362 evaluates it. Until then
+  nothing is enforced in 0.9.13, and no contract library is added without the owner's decision.
+- A check at a boundary (a file, the network, a command line, another process) is ordinary code that stays in
+  release builds (Python's `-O` removes `assert`) and tells the user in a plain message what was wrong and what
+  to do.
+- A failed internal contract is a bug report, never the message a user is meant to act on.
 - A contract never replaces a user-facing error, and never changes what a security check decides: fail closed.
 
 ## The ranked list

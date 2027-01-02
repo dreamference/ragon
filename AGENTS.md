@@ -50,7 +50,7 @@ Rust and TypeScript tests, each in its own place:
 
 ruff and mypy (pinned in setup.py's `dev` extra: `.venv/bin/pip install -e .[dev]`) run inside the suite as a ratchet, `tests/test_code_quality.py` and `tests/test_typing.py`: no count may rise, and a new file must be formatted and clean (`.venv/bin/ruff format <file> && .venv/bin/ruff check --fix <file>` fixes most). Details: [docs/dev/testing.md](docs/dev/testing.md#the-code-standard-ratchet).
 
-Parsers, state machines and normalisers carry property tests, and contracts are plain checks: [docs/dev/contracts-and-properties.md](docs/dev/contracts-and-properties.md).
+Parsers, state machines and normalisers carry property tests, and contracts sit outside the function body: [docs/dev/contracts-and-properties.md](docs/dev/contracts-and-properties.md).
 
 ## Gotchas: the hard rules
 
