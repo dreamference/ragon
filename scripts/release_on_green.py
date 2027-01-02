@@ -36,7 +36,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Any, Final
 
 MIN_GAP_HOURS: Final[int] = 3
 DRY_RUN_WORKFLOW: Final[str] = "release-dry-run.yml"
@@ -287,23 +287,36 @@ class ReleaseOnGreen:
                 )
             for r in runs:
                 seen.add(r["id"])
-                if r["path"].rsplit("/", 1)[-1] in NOT_A_GATE:
-                    continue
-                if r["status"] in ACTIVE:
-                    return f"{r['name']} is still {r['status']} on {head[:10]}"
-                if r["conclusion"] in FAILED:
-                    return f"{r['name']} {r['conclusion']} on {head[:10]}"
+                reason = self._run_problem(r, head)
+                if reason is not None:
+                    return reason
             if len(runs) < PAGE_SIZE or len(seen) >= total:
                 break
             page += 1
         if len(seen) < total:
-            return (
-                f"the runs on {head[:10]} cannot be read in full"
-                f" ({len(seen)} of {total})"
-            )
+            return f"the runs on {head[:10]} cannot be read in full ({len(seen)} of {total})"
         passed = self.workflow_runs(DRY_RUN_WORKFLOW, f"&head_sha={head}")
         if not any(r["conclusion"] == SUCCESS for r in passed):
             return f"no successful Release dry run on {head[:10]}"
+        return None
+
+    @staticmethod
+    def _run_problem(run: dict[str, Any], head: str) -> str | None:
+        """Return the reason a run blocks release, or None when it does not.
+
+        Args:
+            run: The workflow run returned by GitHub.
+            head: The head commit the run belongs to.
+
+        Returns:
+            The status or conclusion that blocks release, if any.
+        """
+        if run["path"].rsplit("/", 1)[-1] in NOT_A_GATE:
+            return None
+        if run["status"] in ACTIVE:
+            return f"{run['name']} is still {run['status']} on {head[:10]}"
+        if run["conclusion"] in FAILED:
+            return f"{run['name']} {run['conclusion']} on {head[:10]}"
         return None
 
 
