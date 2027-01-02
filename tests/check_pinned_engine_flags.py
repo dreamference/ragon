@@ -70,7 +70,7 @@ def assert_flags_parsed(args: list[str], parsed_flags: set[str]) -> None:
 def test_launch_flags(platform, parsed_flags, paging, gate, monkeypatch):
     monkeypatch.setenv(PLATFORM_ENV, platform)
     monkeypatch.setenv("DREAMFERENCE_RAGON_PAGING", paging)
-    monkeypatch.setattr(AdapterServing, "launch_adapters", lambda model: [{"name": "example"}])
+    monkeypatch.setattr(AdapterServing, "launch_adapters", lambda *_a, **_k: [{"name": "example"}])
     cmd = VLLMServerManager().build_launch_command(
         model=DEFAULT_MODEL_ALIAS, engine=ENGINE_RAGON, gate=gate
     )

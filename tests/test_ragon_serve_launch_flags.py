@@ -99,7 +99,7 @@ def _command(monkeypatch, platform, engine=ENGINE_RAGON, docker_image=None, **en
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
-    monkeypatch.setattr(AdapterServing, "launch_adapters", lambda model: [])
+    monkeypatch.setattr(AdapterServing, "launch_adapters", lambda *_a, **_k: [])
     monkeypatch.setattr(ModelGate, "telemetry_volumes", list)
     return VLLMServerManager().build_launch_command(
         model=DEFAULT_MODEL_ALIAS, engine=engine, docker_image=docker_image, gate=True
