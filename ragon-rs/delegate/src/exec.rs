@@ -1312,6 +1312,153 @@ pub(crate) mod tests {
         let _ = SystemRunner.run(&RunSpec::new(&argv, Path::new(&dir), 20));
     }
 
+    /// What this process starts for itself beside a run (the index for `lookup`, `gh` and git for
+    /// `watch`, git for a task) is not the run's, also when it starts in the moment the run's command
+    /// does: the run's answer never waits for it. Each start in a process of its own, as the mark and
+    /// the search path are the whole process's.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_program_of_this_process_started_beside_a_run_is_not_the_runs_on_macos() {
+        let helpers = ["lookup", "watch", "watch-git", "watch-git-config", "submodules"].map(|start| {
+            let name = format!("ragon-exec-beside-{start}-{}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut helper = Command::new(std::env::current_exe().unwrap());
+            helper
+                .args(["--ignored", "--exact", "--nocapture"])
+                .arg("exec::tests::helper_that_starts_a_program_beside_a_run")
+                .envs([("RAGON_DELEGATE_BESIDE", dir.as_os_str()), ("RAGON_DELEGATE_START", start.as_ref())])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            (start, dir, crate::contain::mark::without(|| helper.spawn()).unwrap())
+        });
+        let mut wrong = Vec::new();
+        for (start, dir, helper) in helpers {
+            let out = helper.wait_with_output().unwrap();
+            let said = [out.stdout, out.stderr].concat();
+            let said = String::from_utf8_lossy(&said).into_owned();
+            if !(out.status.success() && said.contains("1 passed")) {
+                wrong.push(format!("{start}: {said}"));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "started by a_program_of_this_process_started_beside_a_run_is_not_the_runs_on_macos"]
+    fn helper_that_starts_a_program_beside_a_run() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+
+        let Some(dir) = std::env::var_os("RAGON_DELEGATE_BESIDE").map(PathBuf::from) else {
+            return;
+        };
+        let start = std::env::var("RAGON_DELEGATE_START").unwrap();
+        let appears = |file: &str, seconds: u64| {
+            let until = Instant::now() + Duration::from_secs(seconds);
+            while !dir.join(file).exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            dir.join(file).exists()
+        };
+
+        // Programs that say their number and run until `go`. git's look at the checkout's config is a
+        // start of its own, before the command that was asked for.
+        let bin = dir.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let waits = format!(
+            "cd '{}' && echo $$ > started.new && mv started.new started\nuntil [ -e go ]; do sleep 0.05; done\n",
+            dir.display()
+        );
+        let at_once = match start.as_str() {
+            "watch-git" => "case \"$*\" in *--show-scope*) exit 0;; esac\n",
+            "watch-git-config" => "case \"$*\" in *--show-scope*) ;; *) exit 0;; esac\n",
+            _ => "",
+        };
+        for program in ["ragon-code", "gh", "git"] {
+            let file = bin.join(program);
+            std::fs::write(&file, format!("#!/bin/sh\n{at_once}{waits}")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // SAFETY: nothing else in this process reads or sets a variable now.
+        unsafe { std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.display())) };
+
+        // The command's start lasts until `over`, and with it the time its mark is in place.
+        let path = |file: &str| CString::new(dir.join(file).as_os_str().as_bytes()).unwrap();
+        let (placed, over) = (path("placed"), path("over"));
+        let mut cmd = ragon_safegit::programs::given("/bin/sh").unwrap();
+        cmd.args(["-c", "until [ -e end ]; do sleep 0.05; done"])
+            .current_dir(&dir)
+            .stdin(Stdio::null());
+        cmd.configure(|cmd| {
+            // SAFETY: system calls alone, which is what a forked child may do.
+            unsafe {
+                cmd.pre_exec(move || {
+                    libc::close(libc::open(placed.as_ptr(), libc::O_CREAT | libc::O_WRONLY, 0o600));
+                    for _ in 0..6000 {
+                        if libc::access(over.as_ptr(), libc::F_OK) == 0 {
+                            break;
+                        }
+                        libc::usleep(5000);
+                    }
+                    Ok(())
+                });
+            }
+        });
+        let run = std::thread::spawn(move || Contained::spawn(&mut cmd));
+        assert!(appears("placed", 20), "the command did not start");
+
+        let call = |name: &str, arguments: serde_json::Value| {
+            let params = serde_json::json!({ "name": name, "arguments": arguments });
+            let line = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+            std::thread::spawn(move || {
+                let mut probe = crate::watch::SystemProbe::new();
+                let backends = crate::mcp::Backends::system();
+                crate::mcp::handle_line(&line.to_string(), None, &mut probe, &backends).unwrap()
+            })
+        };
+        let watch = |command: &str| call("watch", serde_json::json!({ "kind": "command", "command": command, "timeout_s": 60 }));
+        let beside = match start.as_str() {
+            "lookup" => call("lookup", serde_json::json!({ "op": "def", "name": "x", "repo": &dir })),
+            "watch" => watch("gh run view 1"),
+            "submodules" => std::thread::spawn(|| format!("{:?}", declared(String::new()))),
+            _ => watch("git status"),
+        };
+        // It starts now, or not before the command has: then this waits in vain.
+        appears("started", 5);
+        std::fs::write(dir.join("over"), "").unwrap();
+        let mut run = run.join().unwrap().unwrap();
+        if !appears("started", 20) {
+            let _ = run.end(None);
+            panic!("{start}: no program started: {}", beside.join().unwrap());
+        }
+
+        // A stranger's program, so that the mark alone can say whether anything is left.
+        let to = dir.join("stranger").display().to_string();
+        let mut perl = Command::new("perl");
+        perl.args(["-MPOSIX", "-e", BACKGROUND, "0", &to]);
+        let made = crate::contain::mark::without(|| perl.spawn());
+        assert!(made.unwrap().wait().unwrap().success());
+
+        std::fs::write(dir.join("end"), "").unwrap();
+        let ran = finish(&mut run, Instant::now() + Duration::from_secs(20), None);
+        let number = std::fs::read_to_string(dir.join("started")).unwrap();
+        // SAFETY: no signal, only the question whether it runs.
+        let runs = unsafe { libc::kill(number.trim().parse().unwrap(), 0) == 0 };
+        std::fs::write(dir.join("go"), "").unwrap();
+        let strangers = ends(&dir.join("stranger"));
+        let _ = beside.join();
+        assert_eq!(ran.map(|status| status.map(|status| status.success())), Ok(Some(true)), "{start}");
+        assert!(runs, "{start}: the run's answer waited for it, or ended it");
+        assert!(strangers, "{start}: a stranger's program was ended");
+    }
+
     #[test]
     fn sandboxed_commands_start_in_their_folder_inside_the_workspace_sandbox() {
         let words = ["/bin/cargo".into(), "test".into(), "x".into()];
