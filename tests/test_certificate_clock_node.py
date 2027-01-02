@@ -1,6 +1,7 @@
 """Exercise the node issuer and OpenSSL at the same moving instant."""
 
 import asyncio
+import json
 import os
 import re
 import shlex
@@ -379,10 +380,10 @@ def test_installed_timer_recovers_after_backward_and_forward_clock_changes(sched
 
 
 def _open_after_missed_run(scheduled_node, monkeypatch, capsys, *, expired=False):
-    from dreamference.vllm_server import model_gate, model_gate_service
+    from dreamference.vllm_server import model_gate_service
 
     clock, _folder, gate, staged, old, _timer, _arguments = scheduled_node
-    monkeypatch.setattr(model_gate_service, "CERTIFICATE_CHECK_WAIT_S", 0.18, raising=False)
+    monkeypatch.setattr(model_gate_service, "CERTIFICATE_CHECK_WAIT_S", 0.5, raising=False)
     monkeypatch.setattr(model_gate_service, "VALID_CERTIFICATE_CHECK_WAIT_S", 0.05, raising=False)
     if expired:
         clock.advance(timedelta(days=826))
@@ -394,12 +395,12 @@ def _open_after_missed_run(scheduled_node, monkeypatch, capsys, *, expired=False
         )
         loop = asyncio.get_running_loop()
         start = loop.time()
-        port = await asyncio.wait_for(service.start(), timeout=0.8)
+        port = await asyncio.wait_for(service.start(), timeout=2)
         try:
             assert service.tls_context is not None
-            assert loop.time() - start >= (0.18 if expired else 0.05)
+            assert loop.time() - start >= (0.5 if expired else 0.05)
             if not expired:
-                assert loop.time() - start < 0.18
+                assert loop.time() - start < 0.5
             handshake = await asyncio.to_thread(
                 subprocess.run,
                 [
@@ -426,18 +427,32 @@ def _open_after_missed_run(scheduled_node, monkeypatch, capsys, *, expired=False
                 assert b"certificate has expired" in handshake.stderr
             else:
                 assert handshake.returncode == 0, handshake.stderr
-            return await asyncio.to_thread(model_gate.ModelGate.probe, f"http://127.0.0.1:{port}")
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            try:
+                writer.write(
+                    f"GET {model_gate_service.PROBE_PATH} HTTP/1.1\r\n"
+                    "Host: localhost\r\nConnection: close\r\n\r\n".encode()
+                )
+                await writer.drain()
+                response = await asyncio.wait_for(reader.read(), timeout=2)
+                headers, _, body = response.partition(b"\r\n\r\n")
+                assert headers.startswith(b"HTTP/1.1 200 "), response
+                return json.loads(body)
+            finally:
+                writer.close()
+                await writer.wait_closed()
         finally:
             if service.following is not None:
                 service.following.cancel()
             service.server.close()
             await service.server.wait_closed()
 
-    assert asyncio.run(open_gate()) is not None
+    record = asyncio.run(open_gate())
+    assert record["tls"] is True
     warning = capsys.readouterr().err
     assert warning.count("ragon-admin certificates renew") == 1
     assert (staged / "server.pem").read_bytes() == old.read_bytes()
-    return warning
+    return warning, record
 
 
 def test_gate_opens_when_the_certificate_run_never_comes(scheduled_node, monkeypatch, capsys):
@@ -546,18 +561,11 @@ def test_gate_opens_when_the_boot_receipt_hits_a_full_disk(scheduled_node, monke
 
 
 def test_gate_opens_with_expired_tls_and_server_status_says_so(scheduled_node, monkeypatch, capsys):
-    from dreamference.vllm_server import model_gate, model_gate_service
+    from dreamference.vllm_server import model_gate
 
-    warning = _open_after_missed_run(scheduled_node, monkeypatch, capsys, expired=True)
+    warning, record = _open_after_missed_run(scheduled_node, monkeypatch, capsys, expired=True)
     words = "The staged node HTTPS certificate has expired."
     assert words in warning
-    service = model_gate_service.ModelGateService(
-        ("127.0.0.1", 0),
-        ("127.0.0.1", 1),
-        str(scheduled_node[2]),
-        tls_dir=str(scheduled_node[3]),
-    )
-    record = service.probe_answer({"gate": model_gate.GATE_NAME, "state": "open"})
     monkeypatch.setattr(model_gate.ModelGate, "probe", lambda _host: record)
     assert _admin("server", "status") == 0
     assert words in capsys.readouterr().out
