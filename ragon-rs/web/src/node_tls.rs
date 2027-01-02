@@ -727,12 +727,45 @@ fn check_authority(path: &Path, ca: &X509Certificate) -> Result<(), String> {
     if signed && ca.is_ca() { Ok(()) } else { Err(format!("{}: is not a node authority", path.display())) }
 }
 
+/// Whether the authority `ca` signed `leaf`.
+fn chains_to(leaf: &X509Certificate, ca: &X509Certificate) -> bool {
+    leaf.issuer().as_raw() == ca.subject().as_raw() && leaf.verify_signature(Some(ca.public_key())).is_ok()
+}
+
+/// Whether the authority beside the certificate file `path` signed its `leaf`, for a file of a
+/// generation in `dir`; any other file is somebody's own and passes. Err when that authority cannot
+/// be read.
+pub(crate) fn signed_in_its_generation(dir: &Path, path: &Path, leaf: &CertificateDer) -> Result<bool, String> {
+    let Some(place) = path.parent().filter(|place| {
+        place.starts_with(dir.join(GENERATIONS)) || *place == dir.join(CURRENT)
+    }) else {
+        return Ok(true);
+    };
+    let ca_path = place.join(CA_CERT);
+    let (data, _) = crate::public_cert::read_input(&ca_path, false, crate::public_cert::MAX_PEM).map_err(at(&ca_path))?;
+    let ca_der = CertificateDer::from_pem_slice(&data).map_err(|err| format!("{}: {err}", ca_path.display()))?;
+    Ok(chains_to(&parse(path, leaf)?, &parse(&ca_path, &ca_der)?))
+}
+
+/// Whether the first pair in `dir` that is whole and within its dates at `now` covers `wanted`, so
+/// that it can be served although this look could not finish.
+pub(crate) fn serves(dir: &Path, wanted: &[String], now: OffsetDateTime) -> bool {
+    let holds = |(start, end): Dates| start <= now && now <= end;
+    snapshots(dir)
+        .iter()
+        .filter(|source| usable_pair(dir, source))
+        .filter_map(|source| checked_pair(source).ok())
+        .find(|pair| holds(pair.ca) && holds(pair.leaf))
+        .and_then(|pair| pair.names)
+        .is_some_and(|covered| wanted.iter().all(|name| covered.contains(name)))
+}
+
 fn checked_pair(dir: &Path) -> Result<Pair, String> {
     let (ca_path, leaf_path) = (dir.join(CA_CERT), dir.join(SERVER_CERT));
     let (ca_der, leaf_der) = (read_certificate(&ca_path)?, read_certificate(&leaf_path)?);
     let (ca, leaf) = (parse(&ca_path, &ca_der)?, parse(&leaf_path, &leaf_der)?);
     check_authority(&ca_path, &ca)?;
-    if leaf.issuer().as_raw() != ca.subject().as_raw() || leaf.verify_signature(Some(ca.public_key())).is_err() {
+    if !chains_to(&leaf, &ca) {
         return Err(format!("{}: was not issued by the node authority", leaf_path.display()));
     }
     matching_key(&dir.join(SERVER_KEY), &leaf)?;

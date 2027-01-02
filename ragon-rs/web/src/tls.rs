@@ -37,7 +37,8 @@ const HANDSHAKE_RECORD: u8 = 0x16;
 /// How long a connection may stay silent before its first byte, and how long a handshake may take.
 const SNIFF_TIMEOUT: Duration = Duration::from_secs(30);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
-/// How often at most a handshake looks at the certificate files again.
+/// How long handshakes leave certificate files alone that could not be taken. Other files, and the
+/// same ones once they changed, are looked at by the next handshake.
 const CERTIFICATE_LOOK: Duration = Duration::from_secs(1);
 /// The certificate and its key, in the order [`NodeCertificate`] has them.
 const PAIR: [&str; 2] = [SERVER_CERT, SERVER_KEY];
@@ -131,15 +132,21 @@ struct NodeCertificate {
     advertised: Vec<String>,
     /// What handshakes present. Held only to copy or to swap the pointer, never while reading.
     pair: RwLock<Arc<rustls::sign::CertifiedKey>>,
-    /// Held by the one handshake that looks at the files; the others do not wait for it.
+    /// Held by the one handshake that looks at the files; the others do not wait for it and get the
+    /// pair served until then.
     look: Mutex<Look>,
     clock: Clock,
 }
 
+/// A certificate and a key file, and their versions.
+type Files = ([PathBuf; 2], [Stamp; 2]);
+
 #[derive(Debug)]
 struct Look {
-    /// The certificate and the key the served pair was read from, and their versions.
-    seen: ([PathBuf; 2], [Stamp; 2]),
+    /// What the served pair was read from.
+    seen: Files,
+    /// What could not be taken since `at`.
+    refused: Vec<Files>,
     at: Instant,
 }
 
@@ -160,15 +167,24 @@ impl NodeCertificate {
                     continue;
                 }
             };
+            let signed = node_tls::signed_in_its_generation(dir, &files[0], &pair.cert[0]);
+            if signed == Ok(false) {
+                failed.get_or_insert(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: was not issued by the node authority", files[0].display()),
+                ));
+                continue;
+            }
             let certificate = Self {
                 dir: dir.to_path_buf(),
                 linked: linked.clone(),
                 advertised: Vec::new(),
                 pair: RwLock::new(Arc::new(pair)),
-                look: Mutex::new(Look { seen: (files, versions), at: Instant::now() }),
+                look: Mutex::new(Look { seen: (files, versions), refused: Vec::new(), at: Instant::now() }),
                 clock: clock.clone(),
             };
-            if certificate.in_dates(&certificate.served()) {
+            // One whose authority cannot be read is taken only when there is no better one.
+            if signed.is_ok() && certificate.in_dates(&certificate.served()) {
                 return Ok(Some(certificate));
             }
             opened.get_or_insert(certificate);
@@ -218,9 +234,10 @@ impl NodeCertificate {
             })
     }
 
-    /// The pair to serve now. A pair that does not match (two files can be read between their two
-    /// renames), is outside its dates or lacks an advertised name is left alone: the old pair stays
-    /// and the next look tries again. Only when the old pair is itself outside its dates do the
+    /// The pair to serve now: every handshake asks whether other files are current. A pair that does
+    /// not match (two files can be read between their two renames), is not from its generation's
+    /// authority, is outside its dates or lacks an advertised name is left alone: the old pair stays
+    /// and a later handshake tries again. Only when the old pair is itself outside its dates do the
     /// generations before the current one count too, and a name may be lacking.
     fn current(&self) -> Arc<rustls::sign::CertifiedKey> {
         self.current_with(Self::read)
@@ -235,23 +252,29 @@ impl NodeCertificate {
             Err(TryLockError::Poisoned(look)) => Some(look.into_inner()),
             Err(TryLockError::WouldBlock) => None,
         };
-        if let Some(mut look) = look.filter(|look| look.at.elapsed() >= CERTIFICATE_LOOK) {
+        if let Some(mut look) = look {
+            if look.at.elapsed() >= CERTIFICATE_LOOK {
+                look.refused.clear();
+                look.at = Instant::now();
+            }
             let good = self.in_dates(&self.served());
             for files in candidates(&self.dir, &self.linked).into_iter().take(if good { 1 } else { usize::MAX }) {
                 let Some(versions) = versions(&files) else { continue };
-                if look.seen == (files.clone(), versions) {
+                let found = (files, versions);
+                if look.seen == found || look.refused.contains(&found) {
                     continue;
                 }
-                if let Ok((pair, versions)) = read(&files)
+                if let Ok((pair, versions)) = read(&found.0)
+                    && node_tls::signed_in_its_generation(&self.dir, &found.0[0], &pair.cert[0]) == Ok(true)
                     && self.in_dates(&pair)
                     && (!good || self.covers_advertised(&pair))
                 {
                     *self.pair.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(pair);
-                    look.seen = (files, versions);
+                    look.seen = (found.0, versions);
                     break;
                 }
+                look.refused.push(found);
             }
-            look.at = Instant::now();
         }
         self.served()
     }

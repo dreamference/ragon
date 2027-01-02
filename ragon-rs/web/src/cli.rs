@@ -1586,7 +1586,8 @@ pub async fn open_listeners(
             Ok(looked) => if let Some(warning) = looked.warning {
                 eprintln!("ragon web: {warning}");
             },
-            Err(err) if required => return Err(format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} could not be made or renewed ({err}).", tls_dir.display())),
+            // A pair that still holds is served; the looks while serving try again.
+            Err(err) if required && !crate::node_tls::serves(tls_dir, &wanted, clock.now()) => return Err(format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} could not be made or renewed ({err}).", tls_dir.display())),
             Err(err) => eprintln!("The node's certificate in {} could not be renewed ({err}).", tls_dir.display()),
         }
     }
