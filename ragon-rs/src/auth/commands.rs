@@ -1948,7 +1948,7 @@ async fn run_pair_with_primary(
 mod empty_password_tests {
     use super::*;
 
-    #[tokio::test]
+    #[test]
     async fn remote_empty_password_stops_before_a_grant_for_any_username() {
         let home = tempfile::tempdir().unwrap();
         let primary = Primary {
