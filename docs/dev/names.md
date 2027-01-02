@@ -52,10 +52,13 @@ certificate authority.
   environment. Keep the service's data directory writable only by that service user.
   The private `acme/` directory holds the account, retry time and checked TLS generation. The
   service attempts renewal in the final third of the leaf's lifetime, up to 30 days before expiry.
-  A failed attempt waits at least an hour and honors a later reset time supplied by the authority.
-  A checked matching key and chain replace the managed generation in one rename. New connections
-  receive that pair while open streams continue. The original TLS paths remain usable for
-  operator replacement when the token setting is absent.
+  A failed attempt waits at least an hour and honors the authority's reset time up to seven days
+  ahead. A saved deadline further in the future is discarded after a clock correction.
+  A checked matching key and chain that cover all names on the serving leaf replace the managed
+  generation in one rename. New connections receive that pair while open streams continue.
+  On restart a valid managed pair with a later expiry than the bootstrap pair can stay in use
+  when automatic ordering is off or its settings are refused. The watcher still picks up operator
+  replacements from the original TLS paths while ordering is off.
 - **Node:** `client::run` handles `claim <name> --address <ip>`, `update --address <ip>`, `release`; it
   refuses at `/airgapped on` before connecting and says names are public first. `ragon-admin web public
   name claim|update|release` (`remote_public_web_name.py`) asks the one air-gap reader, refuses unless it
