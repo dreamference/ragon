@@ -318,6 +318,52 @@ A line is checked strictly when its file is in the program of a `tsconfig.json` 
 
 A score of 100 needs no escape hatch at all, not only a clean compiler run.
 
+### 12.4 Measured on next/0.9.13 (52ace01efb, 2027-01-02)
+
+mypy 2.4.0, TypeScript 6.0.3.
+
+| | Python | TypeScript / JavaScript |
+|---|---|---|
+| **Score** | **41.6** | **90.4** |
+| Files | 2,730 | 1,262 (+ 876 generated, left out) |
+| Lines | 903,123 | 279,130 |
+| Lines checked strictly and clean | 180,183 (19.9 %) | 245,706 (88.0 %) |
+| Files passing strict | 972 (35.6 %) | not measured |
+| Strict errors | 59,571 | not measured |
+| Functions fully annotated | 24,050 of 51,020 (47.1 %) | not measured |
+| Functions with no annotation at all | 25,444 | not measured |
+| `Any` / `any` | 5,963 | 22 |
+| Ignore comments | 277 | 0 |
+| Plain JavaScript | | 120 files, 22,134 lines, 100.0 % not under `checkJs` |
+
+All three `tsconfig.json` (`desktop/electron`, `desktop/ui`, `ide/vscode`) have `strict` on and `checkJs` off.
+
+Conversion order: Phase 4's order (§6), then the packages added since, fewest errors first, then the code outside the package, `tests/` last.
+
+| Order | Files | Lines | Strict errors |
+|---|---|---|---|
+| 1. `dreamference/config/` | 35 | 5,073 | 9 |
+| 2. `dreamference/hardware/` | 29 | 10,431 | 2 |
+| 3. `dreamference/context_engine/` | 8 | 919 | 1 |
+| 4. `dreamference/node/` | 157 | 41,374 | 115 |
+| 5. `dreamference/night_shift/` | 26 | 11,740 | 63 |
+| 6. `dreamference/vllm_server/` | 90 | 43,172 | 132 |
+| 7. `dreamference/runner/` | 10 | 5,331 | 60 |
+| 8. `dreamference/mcp_server/` | 10 | 1,134 | 5 |
+| 9. `dreamference/chat/` | 63 | 14,249 | 41 |
+| 10. `dreamference/cli/` | 17 | 10,859 | 64 |
+| 11. `dreamference/remote/` | 86 | 20,123 | 17 |
+| 12. `dreamference/admin/` | 36 | 24,919 | 26 |
+| 13. `dreamference/audit/` | 14 | 6,192 | 30 |
+| 14. `dreamference/forge/` | 22 | 9,778 | 37 |
+| 15. `dreamference/accounts/` | 82 | 21,681 | 41 |
+| 16. `dreamference/swe_bench/` | 32 | 15,611 | 85 |
+| 17. `dreamference/advisor/` | 83 | 10,509 | 124 |
+| 18. `dreamference/` top-level files | 11 | 909 | 2 |
+| 19. `scripts/` | 219 | 83,292 | 1,910 |
+| 20. everything else outside `tests/` (`runs/`, `ragon-docs-rs/`, `ragon-rs/`, `specs/`, …) | 135 | 23,186 | 1,926 |
+| 21. `tests/` | 1565 | 542,641 | 54,881 |
+
 ---
 
 ## Sources
