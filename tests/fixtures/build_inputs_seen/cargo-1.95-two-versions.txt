@@ -1,0 +1,58 @@
+=== TARGET/release/.fingerprint/thiserror-2dc029ac10e3be52/build-script-build-script-build
+a2c02f84e3198275
+=== TARGET/release/.fingerprint/thiserror-2dc029ac10e3be52/build-script-build-script-build.json
+{"rustc":8168607479294437267,"features":"[]","declared_features":"[]","target":5408242616063297496,"profile":1138445487193219918,"path":8809684050579473470,"deps":[],"local":[{"CheckDepInfo":{"dep_info":"release/.fingerprint/thiserror-2dc029ac10e3be52/dep-build-script-build-script-build","checksum":false}}],"rustflags":[],"config":8247474407144887393,"compile_kind":0}
+=== TARGET/release/build/thiserror-2dc029ac10e3be52/build_script_build-2dc029ac10e3be52.d
+TARGET/release/build/thiserror-2dc029ac10e3be52/build_script_build-2dc029ac10e3be52.d: CARGO/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-1.0.69/build.rs
+
+TARGET/release/build/thiserror-2dc029ac10e3be52/build_script_build-2dc029ac10e3be52: CARGO/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-1.0.69/build.rs
+
+CARGO/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-1.0.69/build.rs:
+=== TARGET/release/.fingerprint/thiserror-02a72d71ee766c3e/run-build-script-build-script-build
+1c20d1b6e01684bc
+=== TARGET/release/.fingerprint/thiserror-02a72d71ee766c3e/run-build-script-build-script-build.json
+{"rustc":8168607479294437267,"features":"","declared_features":"","target":0,"profile":0,"path":0,"deps":[[8008191657135824715,"build_script_build",false,8467358714375946402]],"local":[{"RerunIfChanged":{"output":"release/build/thiserror-02a72d71ee766c3e/output","paths":["build/probe.rs"]}},{"RerunIfEnvChanged":{"var":"RUSTC_BOOTSTRAP","val":null}}],"rustflags":[],"config":0,"compile_kind":0}
+=== TARGET/release/build/thiserror-02a72d71ee766c3e/output
+cargo:rerun-if-changed=build/probe.rs
+cargo:rustc-check-cfg=cfg(error_generic_member_access)
+cargo:rustc-check-cfg=cfg(thiserror_nightly_testing)
+cargo:rerun-if-env-changed=RUSTC_BOOTSTRAP
+=== TARGET/release/.fingerprint/thiserror-3a697c915d3f08f5/run-build-script-build-script-build
+d506b2c976a24b1f
+=== TARGET/release/.fingerprint/thiserror-3a697c915d3f08f5/run-build-script-build-script-build.json
+{"rustc":8168607479294437267,"features":"","declared_features":"","target":0,"profile":0,"path":0,"deps":[[8008191657135824715,"build_script_build",false,8467358714375946402]],"local":[{"RerunIfChanged":{"output":"release/build/thiserror-3a697c915d3f08f5/output","paths":["build/probe.rs"]}},{"RerunIfEnvChanged":{"var":"RUSTC_BOOTSTRAP","val":null}}],"rustflags":[],"config":0,"compile_kind":0}
+=== TARGET/release/build/thiserror-3a697c915d3f08f5/output
+cargo:rerun-if-changed=build/probe.rs
+cargo:rustc-check-cfg=cfg(error_generic_member_access)
+cargo:rustc-check-cfg=cfg(thiserror_nightly_testing)
+cargo:rerun-if-env-changed=RUSTC_BOOTSTRAP
+=== TARGET/release/.fingerprint/thiserror-830afc66a1b0f16a/build-script-build-script-build
+eada6cc0f272e6a2
+=== TARGET/release/.fingerprint/thiserror-830afc66a1b0f16a/build-script-build-script-build.json
+{"rustc":8168607479294437267,"features":"[\"default\", \"std\"]","declared_features":"[\"default\", \"std\"]","target":5408242616063297496,"profile":1138445487193219918,"path":16532703955243160096,"deps":[],"local":[{"CheckDepInfo":{"dep_info":"release/.fingerprint/thiserror-830afc66a1b0f16a/dep-build-script-build-script-build","checksum":false}}],"rustflags":[],"config":8247474407144887393,"compile_kind":0}
+=== TARGET/release/build/thiserror-830afc66a1b0f16a/build_script_build-830afc66a1b0f16a.d
+TARGET/release/build/thiserror-830afc66a1b0f16a/build_script_build-830afc66a1b0f16a.d: CARGO/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.18/build.rs
+
+TARGET/release/build/thiserror-830afc66a1b0f16a/build_script_build-830afc66a1b0f16a: CARGO/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.18/build.rs
+
+CARGO/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.18/build.rs:
+=== TARGET/release/.fingerprint/thiserror-1d42ddfa4f24557a/run-build-script-build-script-build
+9cf3096a52e0b092
+=== TARGET/release/.fingerprint/thiserror-1d42ddfa4f24557a/run-build-script-build-script-build.json
+{"rustc":8168607479294437267,"features":"","declared_features":"","target":0,"profile":0,"path":0,"deps":[[2448563160050429386,"build_script_build",false,11738195865723788010]],"local":[{"RerunIfChanged":{"output":"release/build/thiserror-1d42ddfa4f24557a/output","paths":["build/probe.rs"]}},{"RerunIfEnvChanged":{"var":"RUSTC_BOOTSTRAP","val":null}}],"rustflags":[],"config":0,"compile_kind":0}
+=== TARGET/release/build/thiserror-1d42ddfa4f24557a/output
+cargo:rerun-if-changed=build/probe.rs
+cargo:rustc-check-cfg=cfg(error_generic_member_access)
+cargo:rustc-check-cfg=cfg(thiserror_nightly_testing)
+cargo:rustc-check-cfg=cfg(thiserror_no_backtrace_type)
+cargo:rerun-if-env-changed=RUSTC_BOOTSTRAP
+=== TARGET/release/.fingerprint/thiserror-e9a2e2bd2f0b0e95/run-build-script-build-script-build
+7caf4e952299a7fa
+=== TARGET/release/.fingerprint/thiserror-e9a2e2bd2f0b0e95/run-build-script-build-script-build.json
+{"rustc":8168607479294437267,"features":"","declared_features":"","target":0,"profile":0,"path":0,"deps":[[2448563160050429386,"build_script_build",false,11738195865723788010]],"local":[{"RerunIfChanged":{"output":"release/build/thiserror-e9a2e2bd2f0b0e95/output","paths":["build/probe.rs"]}},{"RerunIfEnvChanged":{"var":"RUSTC_BOOTSTRAP","val":null}}],"rustflags":[],"config":0,"compile_kind":0}
+=== TARGET/release/build/thiserror-e9a2e2bd2f0b0e95/output
+cargo:rerun-if-changed=build/probe.rs
+cargo:rustc-check-cfg=cfg(error_generic_member_access)
+cargo:rustc-check-cfg=cfg(thiserror_nightly_testing)
+cargo:rustc-check-cfg=cfg(thiserror_no_backtrace_type)
+cargo:rerun-if-env-changed=RUSTC_BOOTSTRAP
