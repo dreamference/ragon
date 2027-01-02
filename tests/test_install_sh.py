@@ -1,5 +1,6 @@
 """Public release discovery and the Spark stop boundary in install.sh."""
 
+import shlex
 import sys
 
 import pytest
@@ -85,21 +86,14 @@ def test_spark_downloads_before_asking_for_a_model_server_stop(tmp_path, release
     old.parent.mkdir(parents=True)
     old.write_bytes(b"old release")
     (old.parent.parent / "VERSION").write_text("v9.9.8\n")
-    tools = tmp_path / "fakebin"
-    tools.mkdir()
-    docker = tools / "docker"
-    docker.write_text(
-        '#!/bin/sh\n[ "$1" = ps ] || exit 99\n'
-        '[ ! -f "$HOME/model-stopped" ] && echo dreamference-vllm-fixture\n'
-    )
-    docker.chmod(0o755)
     options = {
         "RAGON_RELEASE_API": "",
         "RAGON_RELEASE_REPO": "dreamference/ragon",
         "TMPDIR": str(tmp_path),
         "FAKE_GROUPS": "tester docker",
+        "FAKE_MODEL_RUNNING": "1",
     }
-    args = ("--role", "node", "--no-app", "--no-advertise")
+    args = ("--role", "node", "--no-app", "--no-advertise", "--no-host-setup")
     result = run_install(
         tmp_path, api, *args, gpu="NVIDIA GB10", env_extra=options, installer=installer
     )
@@ -114,3 +108,20 @@ def test_spark_downloads_before_asking_for_a_model_server_stop(tmp_path, release
         item.name for item in tmp_path.glob("tmp.*/dreamference-*.whl")
     }
     assert api.requests == []
+    # The command printed by the real installer can reuse the checked payload without
+    # another release request, even after the stand-in stops answering.
+    command = next(line for line in result.stdout.splitlines() if line.startswith("  bash "))
+    _, cached_installer, *cached_args = shlex.split(command)
+    (tmp_path / "model-stopped").touch()
+    requests = list(public.requests)
+    resumed = run_install(
+        tmp_path,
+        api,
+        *cached_args,
+        gpu="NVIDIA GB10",
+        env_extra=options,
+        installer=tmp_path.joinpath(cached_installer),
+    )
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert old.read_bytes() != b"old release"
+    assert public.requests == requests and api.requests == []

@@ -334,6 +334,11 @@ echo "$2:x:999:"
     echo "$(cat "$HOME/groups-db" 2>/dev/null || echo tester) $2" > "$HOME/groups-db"''',
     "loginctl": r'''echo "loginctl $*" >> "$HOME/root.log";
     [ "$1" = enable-linger ] && mkdir -p "$RAGON_LINGER_DIR" && touch "$RAGON_LINGER_DIR/$2"''',
+    "docker": r"""[ "$1" = ps ] || exit 99
+[ "${FAKE_MODEL_RUNNING:-}" = 1 ] && [ ! -f "$HOME/model-stopped" ] &&
+    echo dreamference-vllm-fixture
+exit 0
+""",
     "sg": r'''echo "sg $*" >> "$HOME/sg.log"; [ "$1" = docker ] && [ "$2" = -c ] && exec sh -c "$3"''',
     # A Mac's disk-image tools. `attach` "mounts" the dmg at its -mountpoint as a Ragon.app
     # whose Info.plist holds the dmg's bytes (FAKE_HDIUTIL_FAIL: the attach fails); each call is
