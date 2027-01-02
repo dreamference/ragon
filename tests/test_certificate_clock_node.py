@@ -584,7 +584,9 @@ def test_gate_opens_with_expired_tls_and_server_status_says_so(scheduled_node, m
     assert words in warning
     monkeypatch.setattr(model_gate.ModelGate, "probe", lambda _host: record)
     assert _admin("server", "status") == 0
-    assert words in capsys.readouterr().out
+    status = capsys.readouterr().out
+    expired_line = next(line for line in status.splitlines() if words in line)
+    assert "ragon-admin certificates renew" in expired_line
 
 
 def test_admin_start_wait_exceeds_gate_certificate_wait():
