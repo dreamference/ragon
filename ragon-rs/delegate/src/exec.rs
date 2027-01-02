@@ -1452,7 +1452,7 @@ pub(crate) mod tests {
         assert!(made.unwrap().wait().unwrap().success());
 
         std::fs::write(dir.join("end"), "").unwrap();
-        let ran = finish(&mut run, Instant::now() + Duration::from_secs(20), None);
+        let ran = finish(&mut run, Instant::now() + Duration::from_secs(20), None, || false);
         let number = std::fs::read_to_string(dir.join("started")).unwrap();
         // SAFETY: no signal, only the question whether it runs.
         let runs = unsafe { libc::kill(number.trim().parse().unwrap(), 0) == 0 };
