@@ -131,6 +131,7 @@ SIGNED_SINCE="0.9.0"
 CHECKOUT_FIT_SHA256=""
 
 PUBLIC_REPO="dreamference/ragon"
+PUBLIC_ORIGIN="https://github.com"
 REPO="${RAGON_RELEASE_REPO:-$PUBLIC_REPO}"
 API="${RAGON_RELEASE_API:-https://api.github.com}"
 INSTALL_DIR="${RAGON_INSTALL_DIR:-$HOME/.local/share/dreamference/ragon}"
@@ -148,6 +149,7 @@ APP_PROBE_FAILED=0
 DRY_RUN=0
 UNDO_REMOTE_LOGIN=0
 APP_DIR="${RAGON_APP_DIR:-}"
+INSTALL_ARGS=("$@")
 
 # A line that cannot be written (a reader that went away) is dropped, never the end of the run.
 say()  { printf '%s\n' "$*" 2>/dev/null || true; }
@@ -1436,6 +1438,20 @@ fi
 
 # -- the release -----------------------------------------------------------------------------
 
+PUBLIC_DOWNLOAD=""
+release_refused() { fail "$1, so check the connection or set GH_TOKEN and retry."; }
+
+# Only signed sums and their endorsed key are used to form asset URLs. The release job
+# publishes flat, URL-safe names (the per-target list omits the archive from SHA256SUMS).
+public_asset_urls() {
+    awk -v base="$PUBLIC_DOWNLOAD" '
+        NF == 2 && length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ {
+            name = $2; sub(/^\*/, "", name)
+            if (name ~ /^[a-zA-Z0-9][a-zA-Z0-9._+-]*$/) print name "\t" base name
+        }
+    ' "$1"
+}
+
 if [ -n "$FROM" ]; then
     # A bundle: the asset names are the files in the folder, and "fetching" one copies it.
     TAG="bundle"
@@ -1462,6 +1478,31 @@ else
     auth=()
     [ -n "$TOKEN" ] && auth=(-H "Authorization: Bearer $TOKEN")
 
+    if [ -z "$TOKEN$VERSION${RAGON_RELEASE_API:-}" ] && [ "$REPO" = "$PUBLIC_REPO" ]; then
+        public_release="$PUBLIC_ORIGIN/$REPO/releases"
+        status="$(curl -q -sS --max-time 60 -D "$WORK/latest.headers" -o /dev/null -w '%{http_code}' \
+            "$public_release/latest" 2>/dev/null)" || release_refused "could not read the public release"
+        case "$status" in
+            301|302|303|307|308) ;;
+            *) release_refused "the public release page did not redirect (HTTP $status)" ;;
+        esac
+        location="$(awk '
+            /^HTTP\// { count = 0; value = "" }
+            tolower($0) ~ /^location:[ \t]*/ {
+                sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); value = $0; count++
+            }
+            END { if (count == 1) print value }
+        ' "$WORK/latest.headers")"
+        tag_prefix="$public_release/tag/"
+        TAG="${location#"$tag_prefix"}"
+        version_piece='(0|[1-9][0-9]*)'
+        if [ "$TAG" = "$location" ] || ! [[ "$TAG" =~ ^v$version_piece(\.$version_piece){2,3}$ ]]; then
+            release_refused "the public release page returned an unexpected redirect"
+        fi
+        PUBLIC_DOWNLOAD="$public_release/download/$TAG/"
+        printf '%s\t%s%s\n' SHA256SUMS "$PUBLIC_DOWNLOAD" SHA256SUMS \
+            SHA256SUMS.sig "$PUBLIC_DOWNLOAD" SHA256SUMS.sig > "$WORK/assets.tsv"
+    else
     if [ -n "$VERSION" ]; then
         release_url="$API/repos/$REPO/releases/tags/v${VERSION#v}"
     else
@@ -1524,6 +1565,7 @@ else
             if (in_assets && depth == 1 && /\]/) in_assets = 0
         }
     ' "$WORK/release.lines" > "$WORK/assets.tsv"
+    fi
 
     asset_url() { awk -F'\t' -v name="$1" '$1 == name {print $2; exit}' "$WORK/assets.tsv"; }
 
@@ -1535,7 +1577,7 @@ else
         case "$url" in "$API"/*) header=(${auth[@]+"${auth[@]}"}) ;; esac
         # Only a real 404 means the release lacks the asset; any other failure is the download's
         # (curl 92 is a dropped HTTP/2 stream), so it is named with curl's exit code and can be retried.
-        code="$(curl -fsSL ${header[@]+"${header[@]}"} -H "Accept: application/octet-stream" "$url" -o "$WORK/$1" -w '%{http_code}')" && return 0
+        code="$(curl -q -fsSL ${header[@]+"${header[@]}"} -H "Accept: application/octet-stream" "$url" -o "$WORK/$1" -w '%{http_code}')" && return 0
         rc=$?
         if [ "$code" = 404 ]; then FETCH_ERR=missing; else FETCH_ERR="download failed (curl $rc), retry"; fi
         return 1
@@ -1570,8 +1612,14 @@ SIGNATURE_NOTE=""
 if [ -n "$(asset_url SHA256SUMS.sig)" ]; then
     command -v ssh-keygen >/dev/null 2>&1 || fail "ssh-keygen (OpenSSH 8.1 or newer) is needed to \
 check the release's signature and was not found. On Debian and Ubuntu: sudo apt install openssh-client."
-    fetch SHA256SUMS.sig || fail "${FETCH_ERR:+$FETCH_ERR: }could not download SHA256SUMS.sig."
-    fetch SHA256SUMS || fail "release $TAG has SHA256SUMS.sig but no SHA256SUMS; nothing was installed."
+    if [ -n "$PUBLIC_DOWNLOAD" ]; then
+        fetch SHA256SUMS && fetch SHA256SUMS.sig || release_refused "could not read the signed sums for $TAG"
+        # Only the two fixed names are consulted here, to verify a key transition if present.
+        public_asset_urls "$WORK/SHA256SUMS" | awk -F'\t' '$1 ~ /^release-key-transition[.]pub([.]sig)?$/' >> "$WORK/assets.tsv"
+    else
+        fetch SHA256SUMS.sig || fail "${FETCH_ERR:+$FETCH_ERR: }could not download SHA256SUMS.sig."
+        fetch SHA256SUMS || fail "release $TAG has SHA256SUMS.sig but no SHA256SUMS; nothing was installed."
+    fi
     SIGNERS="$(printf '%s\n' "$RELEASE_KEYS" | signers)"
     printf '%s\n' "$SIGNERS" > "$WORK/allowed_signers"
     # A key rotation: the release names the new key, signed by a key trusted here under a namespace
@@ -1588,8 +1636,19 @@ $(signers < "$WORK/release-key-transition.pub")"
     fi
     if ! ssh-keygen -Y verify -f "$WORK/allowed_signers" -I ragon-release -n ragon-release \
         -s "$WORK/SHA256SUMS.sig" < "$WORK/SHA256SUMS" > "$WORK/verify.out" 2>&1; then
+        [ -z "$PUBLIC_DOWNLOAD" ] || release_refused "the signed sums for $TAG did not pass the signature check"
         fail "release $TAG failed its signature check: SHA256SUMS is not signed by Ragon's \
 release key ($(tail -n 1 "$WORK/verify.out")). Nothing was installed."
+    fi
+    if [ -n "$PUBLIC_DOWNLOAD" ]; then
+        public_asset_urls "$WORK/SHA256SUMS" >> "$WORK/assets.tsv"
+        wheel_prefix="dreamference-${TAG#v}-"
+        awk -F'\t' -v prefix="$wheel_prefix" '
+            index($1, "dreamference-") == 1 && $1 ~ /[.]whl$/ {
+                wheels++; if (index($1, prefix) == 1) matching++
+            }
+            END { exit !(wheels == 1 && matching == 1) }
+        ' "$WORK/assets.tsv" || release_refused "the signed sums do not name release $TAG"
     fi
     RELEASE_SIGNED=1
     SIGNATURE_NOTE="🔏 Release $TAG is signed by Ragon's release key."
@@ -1945,6 +2004,7 @@ if [ "$RELEASE_SIGNED" = 1 ]; then
     [ -n "$wanted" ] || fail "SHA256SUMS has no checksum for $SUMS; nothing was installed."
     [ "$(sha256 "$WORK/$SUMS")" = "$wanted" ] \
         || fail "$SUMS does not match its checksum in SHA256SUMS; nothing was installed."
+    if [ -n "$PUBLIC_DOWNLOAD" ]; then public_asset_urls "$WORK/$SUMS" >> "$WORK/assets.tsv"; fi
 fi
 say "$SIGNATURE_NOTE"
 
@@ -2132,6 +2192,37 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     else
         say "⚠️  Release $TAG has no SHA256SUMS, so $wheel is installed without a checksum check."
     fi
+fi
+
+# An existing Spark can keep serving while this release is fetched. Keep the private
+# staging folder for --from when the operator needs to stop the server before the swap.
+if [ "$ROLE" = node ] && [ "$MAC_NODE" = 0 ] && [ "$MODEL" = 1 ] \
+    && [ -s "$INSTALL_DIR/VERSION" ] && is_gb10 \
+    && [ -n "$($SUDO docker ps --filter 'name=^/dreamference-vllm-' --format '{{.Names}}' 2>/dev/null)" ]; then
+    if [ -n "$FROM" ]; then
+        [ -f "${BASH_SOURCE[0]:-}" ] \
+            || fail "run the installer from a saved script with --from to use the verified files."
+        printf -v resume '%q ' bash "${BASH_SOURCE[0]}" "${INSTALL_ARGS[@]}"
+    else
+        if [ -f "${BASH_SOURCE[0]:-}" ]; then
+            cp -- "${BASH_SOURCE[0]}" "$WORK/resume-install.sh"
+        else
+            installer_digest=""
+            if [ "$RELEASE_SIGNED" = 1 ]; then installer_digest="$(manifest_digest install.sh)"; fi
+            [ -n "$installer_digest" ] && fetch install.sh \
+                && [ "$(sha256 "$WORK/install.sh")" = "$installer_digest" ] \
+                || fail "could not stage the signed installer for resume; leave the server running and retry from a saved copy of install.sh."
+            mv -- "$WORK/install.sh" "$WORK/resume-install.sh"
+        fi
+        printf '%s\n' "$TAG" > "$WORK/VERSION"
+        printf -v resume '%q ' bash "$WORK/resume-install.sh" "${INSTALL_ARGS[@]}" --from "$WORK"
+        WORK=""
+    fi
+    say "The release files are checked and the model server is still running; stop it with:"
+    say '  ragon-admin server stop'
+    say "Then continue with the checked files:"
+    say "  $resume"
+    exit 1
 fi
 
 # Everything is checked before anything is placed. Each file is renamed over the old one, so a

@@ -1655,6 +1655,103 @@ where
 /// Brings the installation to the latest release and returns that version, or `None` if nothing was due.
 /// `stage` is the folder of the programs in a copy of the installed version: then only that copy changes,
 /// and no link on `PATH`.
+type VerifiedManifests = (Vec<u8>, Vec<u8>, HashMap<String, String>);
+
+struct PublicRelease {
+    tag: String,
+    assets: HashMap<String, String>,
+    manifests: VerifiedManifests,
+}
+
+/// Only the product's public release uses the website. Test releases use the same path under
+/// a loopback origin, and the explicit test API alone still drives the API path.
+fn public_release_origin(source: &ReleaseSource, repo: &str, authenticated: bool) -> Option<String> {
+    if authenticated || source.offer_prerelease || repo != RELEASE_REPO
+        || std::env::var_os("RAGON_RELEASE_API").is_some()
+    {
+        return None;
+    }
+    #[cfg(feature = "standin-release")]
+    if let Some(base) = std::env::var("RAGON_STANDIN_RELEASE_WEB").ok().and_then(|value| loopback_origin(&value)) {
+        return Some(base);
+    }
+    (source.api == GITHUB_API).then(|| "https://github.com/".into())
+}
+
+async fn read_public_release(
+    origin: &str,
+    client: &reqwest::Client,
+    repo: &str,
+    target: &str,
+    trusted: &[[u8; 32]],
+) -> anyhow::Result<PublicRelease> {
+    let root = format!("{origin}{repo}/releases");
+    let response = release_client(RAGON_VERSION.unwrap_or("source"))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .get(format!("{root}/latest"))
+        .timeout(RELEASE_METADATA_TIMEOUT)
+        .send()
+        .await?;
+    anyhow::ensure!(
+        matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308),
+        "the public release page did not redirect"
+    );
+    let locations = response.headers().get_all(reqwest::header::LOCATION);
+    let mut locations = locations.iter();
+    let prefix = format!("{root}/tag/");
+    let stable = regex_lite::Regex::new(r"\Av(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2,3}\z")?;
+    let tag = locations.next().and_then(|header| header.to_str().ok())
+        .filter(|_| locations.next().is_none())
+        .and_then(|location| location.strip_prefix(&prefix))
+        .filter(|tag| stable.is_match(tag))
+        .context("the public release page returned an unexpected redirect")?;
+    let base = format!("{root}/download/{tag}/");
+    let get = |name: String| {
+        let request = client.get(format!("{base}{name}")).timeout(RELEASE_METADATA_TIMEOUT);
+        async move {
+            let response = request.send().await?.error_for_status()?;
+            anyhow::Ok(response.bytes().await?.to_vec())
+        }
+    };
+    let (all_sums, signature) = tokio::try_join!(
+        get(release_signature::SUMS_ASSET.into()),
+        get(release_signature::SIGNATURE_ASSET.into())
+    )?;
+    let signed = parse_sums(std::str::from_utf8(&all_sums)?);
+    let key_name = release_signature::TRANSITION_KEY_ASSET;
+    let key_sig_name = release_signature::TRANSITION_SIGNATURE_ASSET;
+    let transition = if signed.contains_key(key_name) || signed.contains_key(key_sig_name) {
+        let (key, sig) = tokio::try_join!(get(key_name.into()), get(key_sig_name.into()))?;
+        Some((String::from_utf8(key)?, String::from_utf8(sig)?))
+    } else {
+        None
+    };
+    let signer = release_signature::verify_release(
+        &all_sums,
+        std::str::from_utf8(&signature)?,
+        transition.as_ref().map(|(key, sig)| (key.as_str(), sig.as_str())),
+        trusted,
+    )?;
+    let wheel_prefix = format!("dreamference-{}-", &tag[1..]);
+    let mut wheels = signed.keys().filter(|name| name.starts_with("dreamference-") && name.ends_with(".whl"));
+    anyhow::ensure!(
+        wheels.next().is_some_and(|wheel| wheel.starts_with(&wheel_prefix)) && wheels.next().is_none(),
+        "the signed sums do not name release {tag}"
+    );
+    let [_, _, sums_asset] = asset_names(target);
+    let target_sums = signed_asset(&sums_asset, &get, &signed).await?;
+    let sums = parse_sums(std::str::from_utf8(&target_sums)?);
+    check_manifest_runner_consistency(&sums, &signed, &sums_asset, target)?;
+    let safe_name = regex_lite::Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9._+-]*\z")?;
+    let assets = signed.keys().chain(sums.keys())
+        .filter(|name| safe_name.is_match(name))
+        .map(|name| (name.clone(), format!("{base}{name}")))
+        .collect();
+    println!("🔏 {} is signed by {signer}", release_signature::SUMS_ASSET);
+    Ok(PublicRelease { tag: tag.into(), assets, manifests: (all_sums, target_sums, signed) })
+}
+
 async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow::Result<Option<String>> {
     let Some(target) = source.target.clone().or_else(target) else {
         bail!(
@@ -1694,7 +1791,6 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     if let Some(mac) = installed_mac() {
         crate::mac_node_update::refuse_node_own(&std::env::current_exe()?, &mac)?;
         crate::mac_node_update::refuse_busy_node(&mac)?;
-        crate::mac_node_update::resume_pending(&mac)?;
     }
     let repo = std::env::var("RAGON_RELEASE_REPO")
         .ok()
@@ -1715,33 +1811,52 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         _ => request,
     };
 
-    let latest_url = format!("{}repos/{repo}/releases/latest", source.api);
-    let response = authorized(
-        &latest_url,
-        client
-            .get(&latest_url)
-            .timeout(RELEASE_METADATA_TIMEOUT)
-            .header("Accept", "application/vnd.github+json"),
-    )
-    .send()
-    .await
-    .context("could not reach GitHub")?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        bail!(
-            "no published release found in {repo}. Drafts and pre-releases are not offered as \
-             updates; a private repository needs a token with access to it (GH_TOKEN, \
-             GITHUB_TOKEN or `gh auth login`)"
-        );
-    }
-    let release: serde_json::Value = response.error_for_status()?.json().await?;
-    let tag = release["tag_name"].as_str().unwrap_or_default();
-    if !source.offer_prerelease && !offered_as_update(&release) {
-        bail!(
-            "GitHub named {tag} as the latest release of {repo}, but it is a draft or a \
-             pre-release; pre-releases are never offered as updates (install one by hand with \
-             install.sh --version)"
-        );
-    }
+    let mut trusted = release_signature::trusted_keys()?;
+    trusted.extend(source.extra_keys.iter().copied());
+    let public = match public_release_origin(source, &repo, token.is_some()) {
+        Some(origin) => Some(
+            read_public_release(&origin, &client, &repo, &target, &trusted)
+                .await
+                .map_err(|why| anyhow::anyhow!(
+                    "Public release refused ({why}), so check the connection or set GH_TOKEN and retry."
+                ))?,
+        ),
+        None => None,
+    };
+    let release = if public.is_none() {
+        let latest_url = format!("{}repos/{repo}/releases/latest", source.api);
+        let response = authorized(
+            &latest_url,
+            client
+                .get(&latest_url)
+                .timeout(RELEASE_METADATA_TIMEOUT)
+                .header("Accept", "application/vnd.github+json"),
+        )
+        .send()
+        .await
+        .context("could not reach GitHub")?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            bail!(
+                "no published release found in {repo}. Drafts and pre-releases are not offered as \
+                 updates; a private repository needs a token with access to it (GH_TOKEN, \
+                 GITHUB_TOKEN or `gh auth login`)"
+            );
+        }
+        let release: serde_json::Value = response.error_for_status()?.json().await?;
+        let tag = release["tag_name"].as_str().unwrap_or_default();
+        if !source.offer_prerelease && !offered_as_update(&release) {
+            bail!(
+                "GitHub named {tag} as the latest release of {repo}, but it is a draft or a \
+                 pre-release; pre-releases are never offered as updates (install one by hand with \
+                 install.sh --version)"
+            );
+        }
+        release
+    } else {
+        serde_json::Value::Null
+    };
+    let tag = public.as_ref().map(|release| release.tag.as_str())
+        .or_else(|| release["tag_name"].as_str()).unwrap_or_default();
     let latest = tag.trim_start_matches('v');
 
     let exe = match stage.or(source.install_dir.as_deref()) {
@@ -1822,7 +1937,10 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     };
 
     let [ragon_asset, host_asset, sums_asset] = asset_names(&target);
-    let assets: HashMap<&str, &str> = release["assets"]
+    let assets: HashMap<&str, &str> = if let Some(public) = &public {
+        public.assets.iter().map(|(name, url)| (name.as_str(), url.as_str())).collect()
+    } else {
+        release["assets"]
         .as_array()
         .into_iter()
         .flatten()
@@ -1832,7 +1950,8 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
                 asset_download_url(asset, token.is_some())?,
             ))
         })
-        .collect();
+        .collect()
+    };
     if !assets.contains_key(sums_asset.as_str()) {
         bail!("release {tag} has no {sums_asset}; it carries no ragon build for {target}");
     }
@@ -1854,11 +1973,11 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         }
     };
 
-    let mut trusted = release_signature::trusted_keys()?;
-    trusted.extend(source.extra_keys.iter().copied());
-    let (all_sums, target_sums, signed_sums) =
-        verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true)
-            .await?;
+    let (all_sums, target_sums, signed_sums) = match &public {
+        Some(public) => public.manifests.clone(),
+        None => verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true)
+            .await?,
+    };
     let sums = parse_sums(&String::from_utf8_lossy(&target_sums));
 
     // The node kept for the signed sums: on the release without sidecars or the exporter, it is updated
@@ -1869,6 +1988,9 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             .as_ref()
             .is_some_and(|node| node_lacks_exporter(node, tag));
     let exporter = lacks_exporter && carries_exporter(&sums, &assets, &target, tag)?;
+    if let Some(mac) = &mac {
+        crate::mac_node_update::resume_pending(mac)?;
+    }
     let node = node.filter(|node| node_still_due(node, tag, &assets, &all_sums, exporter));
     let mac = mac.filter(|mac| mac_node_older(mac, tag) || exporter);
     let has_node = |node: &Option<crate::node_update::NodeInstall>| node.is_some() || mac.is_some();

@@ -1846,6 +1846,7 @@ function Replace-ClientBinary([string]$Staging, [string]$Destination) {
 
 
 $Repo = if ($env:RAGON_RELEASE_REPO) { $env:RAGON_RELEASE_REPO } else { "dreamference/ragon" }
+$PublicOrigin = "https://github.com"
 $Api = if ($env:RAGON_RELEASE_API) { $env:RAGON_RELEASE_API } else { "https://api.github.com" }
 $InstallDir = if ($env:RAGON_INSTALL_DIR) { $env:RAGON_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\Ragon\bin" }
 
@@ -2088,6 +2089,57 @@ function Read-LegacyRelease([uri]$Uri, [hashtable]$Headers, [string]$Path) {
         }
     } finally { $Response.Dispose() }
 }
+function Refuse-PublicRelease([string]$Reason) {
+    Fail "$Reason, so check the connection or set GH_TOKEN and retry."
+}
+
+function Read-PublicReleaseTag([string]$Root) {
+    $Request = [Net.HttpWebRequest][Net.WebRequest]::Create("$Root/latest")
+    $Request.AllowAutoRedirect = $false
+    $Request.Timeout = 30000
+    $Request.UserAgent = "ragon-install"
+    try { $Response = $Request.GetResponse() }
+    catch {
+        if ($_.Exception.InnerException.Response) { $_.Exception.InnerException.Response.Dispose() }
+        Refuse-PublicRelease "Could not read the public release page"
+    }
+    try {
+        $Locations = @($Response.Headers.GetValues("Location"))
+        $Pattern = "\A$([regex]::Escape($Root))/tag/(v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2,3})\z"
+        $Match = [regex]::Match(($Locations -join " "), $Pattern)
+        if ([int]$Response.StatusCode -notin @(301, 302, 303, 307, 308) -or
+            $Locations.Count -ne 1 -or -not $Match.Success) {
+            Refuse-PublicRelease "The public release page did not return the expected redirect"
+        }
+        return $Match.Groups[1].Value
+    } finally { $Response.Dispose() }
+}
+
+function Add-PublicAssetUrls($Sums) {
+    foreach ($Name in $Sums.Keys) {
+        if ($Name -cmatch '\A[a-zA-Z0-9][a-zA-Z0-9._+-]*\z') {
+            $Assets[$Name] = "$PublicDownload$Name"
+        }
+    }
+}
+
+# The digest pair was added after the list's own signature. Its files sit outside the
+# payload manifest, so probe both fixed names and treat only a 404 as absence.
+function Get-OptionalPublicAsset([string]$Name) {
+    $Assets[$Name] = "$PublicDownload$Name"
+    try { return (Get-Asset $Name -Quiet) }
+    catch {
+        $Response = $_.Exception.Response
+        if (-not $Response) { $Response = $_.Exception.InnerException.Response }
+        if ($Response -and [int]$Response.StatusCode -eq 404) {
+            if ($Response -is [IDisposable]) { $Response.Dispose() }
+            $Assets.Remove($Name)
+            return
+        }
+        Refuse-PublicRelease "Could not read $Name for $Tag"
+    }
+}
+
 function Get-Asset([string]$Name, [switch]$Quiet) {
     $Path = Join-Path $Work $Name
     if ($Source) {
@@ -2149,8 +2201,18 @@ try {
         $Token = if ($env:GH_TOKEN) { $env:GH_TOKEN } elseif ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { "" }
         if ($Token) { $Headers["Authorization"] = "Bearer $Token" }
 
+        $PublicDownload = ""
         if ($Source) {
             $Release = Get-SourceRelease $Source $Version
+        } elseif (-not ($Token -or $Version -or $env:RAGON_RELEASE_API) -and $Repo -ceq "dreamference/ragon") {
+            $Root = "$PublicOrigin/$Repo/releases"
+            $Tag = Read-PublicReleaseTag $Root
+            $PublicDownload = "$Root/download/$Tag/"
+            $Release = @{ tag_name = $Tag; assets = @(
+                foreach ($Name in @("SHA256SUMS", "SHA256SUMS.sig")) {
+                    @{ name = $Name; browser_download_url = "$PublicDownload$Name" }
+                }
+            ) }
         } else {
         $ReleaseUrl = if ($Version) { "$Api/repos/$Repo/releases/tags/v$($Version.TrimStart('v'))" } else { "$Api/repos/$Repo/releases/latest" }
         try {
@@ -2194,16 +2256,34 @@ try {
                 Fail "ssh-keygen.exe, which checks the release's signature, was not found. Add Windows's OpenSSH Client (Settings > System > Optional features) and run this again; nothing was installed."
             }
             if (-not $Assets.ContainsKey("SHA256SUMS")) { Fail "release $Tag has SHA256SUMS.sig but no SHA256SUMS; nothing was installed." }
-            $Signature = Get-Asset "SHA256SUMS.sig" -Quiet
-            $SignedSums = Get-Asset "SHA256SUMS" -Quiet
+            try {
+                $Signature = Get-Asset "SHA256SUMS.sig" -Quiet
+                $SignedSums = Get-Asset "SHA256SUMS" -Quiet
+            } catch {
+                if ($PublicDownload) { Refuse-PublicRelease "Could not read the signed sums for $Tag" }
+                throw
+            }
+            if ($PublicDownload) {
+                $Listed = Read-Sums $SignedSums
+                foreach ($Name in @("release-key-transition.pub", "release-key-transition.pub.sig")) {
+                    if ($Listed.ContainsKey($Name)) { $Assets[$Name] = "$PublicDownload$Name" }
+                }
+            }
             # A release from before the digest has neither file; then the list's own signature is checked.
             $Digest = $null
+            if ($PublicDownload) {
+                $Digest = Get-OptionalPublicAsset "SHA256SUMS.digest"
+                $DigestSig = Get-OptionalPublicAsset "SHA256SUMS.digest.sig"
+            }
             if ($Assets.ContainsKey("SHA256SUMS.digest") -ne $Assets.ContainsKey("SHA256SUMS.digest.sig")) {
+                if ($PublicDownload) { Refuse-PublicRelease "The signed digest for $Tag is incomplete" }
                 Fail "release $Tag has only one of SHA256SUMS.digest and SHA256SUMS.digest.sig; nothing was installed."
             }
             if ($Assets.ContainsKey("SHA256SUMS.digest")) {
-                $Digest = Get-Asset "SHA256SUMS.digest" -Quiet
-                $DigestSig = Get-Asset "SHA256SUMS.digest.sig" -Quiet
+                if (-not $PublicDownload) {
+                    $Digest = Get-Asset "SHA256SUMS.digest" -Quiet
+                    $DigestSig = Get-Asset "SHA256SUMS.digest.sig" -Quiet
+                }
                 Lock-File $Digest
             }
             $Signers = Join-Path $Work "allowed_signers"
@@ -2230,9 +2310,18 @@ try {
             $Trusted = if ($Digest) { Test-SumsDigest $Keygen $Signers $DigestSig $Digest $SignedSums }
                        else { Test-Signature $Keygen $Signers "ragon-release" $Signature $SignedSums }
             if (-not $Trusted) {
+                if ($PublicDownload) { Refuse-PublicRelease "The signed sums for $Tag did not pass the signature check" }
                 Fail "release $Tag failed its signature check: SHA256SUMS is not signed by Ragon's release key ($VerifyOutput). Nothing was installed."
             }
             $Signed = Read-Sums $SignedSums
+            if ($PublicDownload) {
+                $Wheels = @($Signed.Keys | Where-Object { $_ -clike "dreamference-*.whl" })
+                $WheelPrefix = "dreamference-$($Tag.Substring(1))-"
+                if ($Wheels.Count -ne 1 -or -not $Wheels[0].StartsWith($WheelPrefix, [StringComparison]::Ordinal)) {
+                    Refuse-PublicRelease "The signed sums do not name release $Tag"
+                }
+                Add-PublicAssetUrls $Signed
+            }
             $SignatureNote = "  release $Tag is signed by Ragon's release key"
         } elseif (-not $Version) {
             # Asked for the latest release, an install takes whatever is marked latest: the tag of an
@@ -2509,13 +2598,7 @@ try {
     $Required = @("ragon", "codex-code-mode-host")
     $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "ragon-primary-watchdog", "ragon-telemetry-export", "ragon-name", "ragon-automation-run-one", "ragon-profile", "codex-windows-sandbox-setup", "codex-command-runner")
     $SumsName = "ragon-$Target.sha256sums"
-    foreach ($Name in $Required) {
-        if (-not $Assets.ContainsKey("$Name-$Target.gz")) { Fail "release $Tag carries no $Name for $Target." }
-    }
     if (-not $Assets.ContainsKey($SumsName)) { Fail "release $Tag has no $SumsName." }
-
-    Say "Installing Ragon $Tag for $Target (preview)"
-    Say $SignatureNote
 
     $SumsFile = Get-Asset $SumsName
     Lock-File $SumsFile
@@ -2526,6 +2609,13 @@ try {
         }
     }
     $Sums = Read-Sums $SumsFile
+    if ($PublicDownload) { Add-PublicAssetUrls $Sums }
+    foreach ($Name in $Required) {
+        if (-not $Assets.ContainsKey("$Name-$Target.gz")) { Fail "release $Tag carries no $Name for $Target." }
+    }
+
+    Say "Installing Ragon $Tag for $Target (preview)"
+    Say $SignatureNote
 
     $Wanted = @()
     foreach ($Name in $Required) { $Wanted += $Name }

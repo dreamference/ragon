@@ -310,16 +310,16 @@ pub fn refuse_busy(host: &dyn NodeHost) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Settles an interrupted swap before asking the installed node's own launcher about jobs.
+/// The early check is read-only. If a swap was interrupted, recovery comes after
+/// downloading and checking the release, before the next staging tree is written.
 pub fn refuse_busy_node(install: &NodeInstall) -> anyhow::Result<()> {
-    let host = CommandHost { install, wait_s: wait_seconds() };
     if install.root.join(SWAP_RECORD).try_exists()? {
-        let _lock = crate::update::acquire_destination_lock(&install.root)?;
-        return preflight_node(install, &host);
+        return Ok(());
     }
-    refuse_busy(&host)
+    refuse_busy(&CommandHost { install, wait_s: wait_seconds() })
 }
 
+#[cfg(test)]
 fn preflight_node(install: &NodeInstall, host: &dyn NodeHost) -> anyhow::Result<()> {
     recover_swap(install, host).context("could not recover the interrupted node update")?;
     refuse_busy(host)
@@ -1133,6 +1133,7 @@ async fn stage_release<F, Fut>(
     download: &F,
     all_sums: &[u8],
     binaries: &[(String, Vec<u8>)],
+    before_staging: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<()>
 where
     F: Fn(String) -> Fut,
@@ -1151,16 +1152,29 @@ where
     let expected = sums
         .remove(&asset)
         .with_context(|| format!("SHA256SUMS has no checksum for {asset}; the node was not updated"))?;
-    let zip_bytes = download(asset.clone()).await?;
+    let zip_bytes = download(asset.clone()).await.with_context(|| {
+        format!("could not read {asset} for release {tag}, so check the connection and retry")
+    })?;
     if crate::update::hex_sha256(&zip_bytes) != expected {
         bail!("{asset} does not match its checksum in SHA256SUMS; the node was not updated");
     }
     // A release from before the sidecars carries no archive: a node without sidecars is updated
     // without them (sidecar_plan refused the rest).
     let sidecar_bytes = match with_sidecars {
-        true => Some(download(sidecars.clone()).await?),
+        true => {
+            let bytes = download(sidecars.clone()).await.with_context(|| {
+                format!("could not read {sidecars} for release {tag}, so check the connection and retry")
+            })?;
+            let expected = sums.get(&sidecars).context("the signed sums lost the sidecar checksum")?;
+            anyhow::ensure!(
+                crate::update::hex_sha256(&bytes) == *expected,
+                "{sidecars} does not match its checksum in SHA256SUMS; the node was not updated"
+            );
+            Some(bytes)
+        }
         false => None,
     };
+    before_staging()?;
     let staging = install.staging();
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(staging.join("bin")).with_context(|| {
@@ -1222,7 +1236,7 @@ where
     if kept.exists() {
         std::fs::rename(&kept, &store)?;
     }
-    stage_release(&install, tag, assets, download, all_sums, binaries).await?;
+    stage_release(&install, tag, assets, download, all_sums, binaries, || Ok(())).await?;
     let new = ragon_node_package::models::staged(&store).map_err(anyhow::Error::msg)?;
     ragon_node_package::models::apply(&store, &new).map_err(anyhow::Error::msg)?;
     ragon_node_package::models::commit(&store).map_err(anyhow::Error::msg)?;
@@ -1263,8 +1277,9 @@ where
         "the node installation changed during update preflight; run `ragon update` again"
     );
     let host = CommandHost { install, wait_s: wait_seconds() };
-    recover_swap(install, &host).context("could not recover the interrupted node update")?;
-    stage_release(install, tag, assets, download, all_sums, binaries).await?;
+    stage_release(install, tag, assets, download, all_sums, binaries, || {
+        recover_swap(install, &host).context("could not recover the interrupted node update")
+    }).await?;
     let outcome = swap(install, &host, tag);
     if outcome.is_err() {
         let _ = std::fs::remove_dir_all(install.staging());
