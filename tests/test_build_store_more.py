@@ -1,6 +1,5 @@
 """More of the F10 command: several entries of a name, hostile archives, stops and the token."""
 
-import contextlib
 import importlib
 import io
 import json
@@ -12,7 +11,6 @@ import struct
 import subprocess
 import sys
 import threading
-import time
 import zipfile
 
 import pytest
@@ -258,24 +256,30 @@ def test_programs_from_the_future_are_neither_used_nor_stored(store):  # noqa: F
 def start_and_hold(world):
     """Start a look-up and hold it at its last check: it waits for a clock nobody fills."""
 
+    swapped = threading.Event()
+
     def hold():
         world.clock.unlink()
         os.mkfifo(world.clock)
+        swapped.set()
 
     world.host.on_download = hold
     process = subprocess.Popen(
         world.args("lookup"), env=world.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
-    end = time.monotonic() + 10
-    while time.monotonic() < end:
-        # Before the download the clock is a plain file; the FIFO opens only once it has a reader.
-        with contextlib.suppress(OSError):
-            if stat.S_ISFIFO(world.clock.stat().st_mode):
-                return process, os.open(world.clock, os.O_WRONLY | os.O_NONBLOCK)
-        time.sleep(0.01)
-    process.kill()
-    process.communicate(timeout=10)
-    raise AssertionError("the look-up did not reach its last check")
+    # This open returns at the moment the program opens the other end, which is its last check.
+    ends = []
+    opening = threading.Thread(
+        target=lambda: ends.append(os.open(world.clock, os.O_WRONLY)), daemon=True
+    )
+    if swapped.wait(10):
+        opening.start()
+        opening.join(timeout=10)
+    if not ends:
+        process.kill()
+        process.communicate(timeout=10)
+        raise AssertionError("the look-up did not reach its last check")
+    return process, ends[0]
 
 
 def test_a_stop_before_the_end_leaves_no_output_and_the_next_run_clears_its_own(store):  # noqa: F811
