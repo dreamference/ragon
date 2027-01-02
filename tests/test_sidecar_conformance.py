@@ -893,3 +893,169 @@ def test_a_process_that_cannot_be_read_does_not_stop_the_scan_of_port_proxies():
     proxies, unread = sc.LivePlatform._port_proxies(system)
     assert sorted(proxies) == [1, 3]
     assert not unread
+
+
+def _run_night(tmp_path, questions, responses):
+    from pathlib import Path
+
+    from test_real_services import plan, serve
+
+    output = tmp_path / "real-services.json"
+    with serve(responses) as base:
+        source = plan(tmp_path, base, *(name for name, _ in questions))
+        config = json.loads(source.read_text())
+        for question, (_, engines) in zip(config["questions"], questions, strict=True):
+            if engines:
+                question["engines"] = [
+                    {
+                        "engine": engine,
+                        "url": f"{base}/{question['question']}-{engine}?key=secret-fixture",
+                        "plain_url": f"{base}/plain-{engine}",
+                    }
+                    for engine in engines
+                ]
+                question["url"] = question["engines"][0]["url"]
+        source.write_text(json.dumps(config))
+        root = Path(__file__).resolve().parents[1]
+        runner = os.environ.get("F4_RUNNER", "tests/sidecar_conformance.py")
+        completed = subprocess.run(
+            [sys.executable, str(root / runner), "--plan", str(source), "--output", str(output)],
+            capture_output=True,
+            timeout=15,
+        )
+    raw = output.read_text() if output.exists() else ""
+    assert "secret-" not in raw and base not in raw
+    assert b"secret-" not in completed.stderr + completed.stdout
+    return completed.returncode, json.loads(raw) if raw else {}
+
+
+@pytest.mark.parametrize(
+    ("status", "cause"),
+    [
+        (403, "engine refusal"),
+        (429, "HTTP 429"),
+        (502, "HTTP 502"),
+        (503, "HTTP 503"),
+        (504, "HTTP 504"),
+    ],
+)
+def test_one_refusing_engine_skips_only_its_cases(tmp_path, status, cause):
+    from test_real_services import reply
+
+    refused = reply(
+        status,
+        b'{"unresponsive_engines":[["alpha","access denied secret-answer"]]}',
+        **{"Retry-After": "0"},
+    )
+    asked = []
+
+    def must_skip():
+        asked.append("skipped")
+        return reply()()
+
+    def first():
+        asked.append("first")
+        return refused()
+
+    result, receipt = _run_night(
+        tmp_path,
+        [
+            ("first", ["alpha"]),
+            ("later", ["alpha"]),
+            ("shared", ["alpha", "beta"]),
+            ("independent", ["beta"]),
+            ("legacy", []),
+        ],
+        {
+            "/first-alpha?key=secret-fixture": first,
+            "/plain-alpha": refused,
+            "/later-alpha?key=secret-fixture": must_skip,
+            "/shared-alpha?key=secret-fixture": must_skip,
+            "/shared-beta?key=secret-fixture": reply(),
+            "/independent-beta?key=secret-fixture": reply(),
+            "/legacy?key=secret-fixture": reply(),
+        },
+    )
+    assert asked == ["first"] * (1 if status == 403 else 4), "the night contacted a refused engine"
+    assert result == 1 and receipt["result"] == "outage"
+    skipped = receipt["skipped"]
+    assert [(row["question"], row["engine"], row["cause"]) for row in skipped] == [
+        ("first", "alpha", cause),
+        ("later", "alpha", cause),
+    ]
+    assert all(receipt["start"] <= row["time"] <= receipt["end"] for row in skipped)
+    assert {
+        (row["question"], row.get("engine"))
+        for row in receipt["requests"]
+        if row["kind"] == "right answer"
+    } == {("shared", "beta"), ("independent", "beta"), ("legacy", None)}
+
+
+def test_night_names_every_engine_when_a_kind_has_no_answer(tmp_path):
+    from test_real_services import reply
+
+    alpha = reply(403, b'{"unresponsive_engines":[["alpha","captcha"]]}')
+    beta = reply(403, b'{"unresponsive_engines":[["beta","too many requests"]]}')
+    result, receipt = _run_night(
+        tmp_path,
+        [("both", ["alpha", "beta"])],
+        {
+            "/both-alpha?key=secret-fixture": alpha,
+            "/both-beta?key=secret-fixture": beta,
+            "/plain-alpha": alpha,
+            "/plain-beta": beta,
+        },
+    )
+    assert result == 1 and receipt["result"] == "outage"
+    assert [
+        (row["service"], row["question"], row["engine"]) for row in receipt.get("skipped", [])
+    ] == [
+        ("search", "both", "alpha"),
+        ("search", "both", "beta"),
+    ], "the night did not name both unavailable alternatives"
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "plain_status", "kind"),
+    [
+        (401, b'{"value":7}', 200, "unknown"),
+        (403, b'{"value":7}', 200, "unknown"),
+        (403, b'{"unresponsive_engines":[["alpha","access denied"]]}', 200, "unknown"),
+        (403, b'{"unresponsive_engines":[["other","access denied"]]}', 403, "unknown"),
+        (200, b'{"value":"secret-answer","results":[{}]}', 200, "wrong answer"),
+    ],
+)
+def test_night_keeps_unconfirmed_and_wrong_answers_red(tmp_path, status, body, plain_status, kind):
+    from test_real_services import reply
+
+    result, receipt = _run_night(
+        tmp_path,
+        [("bad", ["alpha", "beta"]), ("next", ["alpha"])],
+        {
+            "/bad-alpha?key=secret-fixture": reply(status, body),
+            "/plain-alpha": reply(plain_status),
+            "/bad-beta?key=secret-fixture": reply(),
+            "/next-alpha?key=secret-fixture": reply(),
+        },
+    )
+    assert result == 1 and receipt["result"] == "wrong answer"
+    assert receipt.get("skipped") == []
+    assert [(row["question"], row.get("engine"), row["kind"]) for row in receipt["requests"]] == [
+        ("bad", "alpha", kind),
+        ("next", "alpha", "right answer"),
+    ]
+
+
+def test_recorded_search_still_requires_an_answer(tmp_path, monkeypatch):
+    from test_real_services import reply, serve
+
+    case = next(
+        case for sidecar, case in CASES if sidecar == "search" and case["name"] == "client general"
+    )
+    monkeypatch.setenv(sc.SEARCH_SETTING, sc.RECORDED_SEARCH)
+    missing = reply(200, b'{"results":[],"unresponsive_engines":[["alpha","captcha"]]}')
+    with (
+        serve({case["path"]: missing}) as base,
+        pytest.raises(AssertionError, match="recorded engines did not answer"),
+    ):
+        sc.recorded_search_request(base, "search", case, {})
