@@ -4279,3 +4279,4 @@
 /tests/test_suite_parts_workflow.py @dreamference/release
 /runs/7274-wave-a1.sh @dreamference/release
 /tests/test_run_1723_count.py @dreamference/quality
+/runs/7320.sh @dreamference/quality
