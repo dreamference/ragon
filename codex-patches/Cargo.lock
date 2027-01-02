@@ -13327,6 +13327,8 @@ name = "ragon-primary-store"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "libc",
+ "ragon-log",
  "ragon-supervisor",
  "serde",
  "serde_json",

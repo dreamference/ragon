@@ -132,6 +132,13 @@ pub fn only_this_account(path: &Path) -> std::io::Result<()> {
     ipc::only_this_account(path)
 }
 
+/// Whether nobody but this account, the system and the administrators can change `path`, its rules or
+/// its owner, or delete it. Others may read it.
+#[cfg(windows)]
+pub fn only_this_account_writes(path: &Path) -> std::io::Result<()> {
+    ipc::only_this_account_writes(path)
+}
+
 /// The name of a component's pipe for the store in `dir`.
 #[cfg(windows)]
 pub fn pipe_name(dir: &Path, component: &str) -> String {

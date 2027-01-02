@@ -8,7 +8,9 @@
 #[cfg(unix)]
 pub(super) use unix::{connect, private_dir};
 #[cfg(windows)]
-pub(super) use windows::{client_sid, connect, only_this_account, own_sid, pipe, private_dir};
+pub(super) use windows::{
+    client_sid, connect, only_this_account, only_this_account_writes, own_sid, pipe, private_dir,
+};
 
 #[cfg(unix)]
 mod unix {
@@ -75,7 +77,9 @@ mod windows {
     use std::path::Path;
     use std::ptr::null_mut;
     use std::time::Duration;
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, HANDLE, LocalFree, PSID};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_PIPE_BUSY, GENERIC_EXECUTE, GENERIC_READ, HANDLE, LocalFree, PSID,
+    };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
     };
@@ -84,6 +88,7 @@ mod windows {
         GetTokenInformation, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
         RevertToSelf, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
+    use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
     use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
@@ -190,6 +195,19 @@ mod windows {
     /// Whether the access list in force on `path`, inherited entries included, lets in this account,
     /// the system and the administrators and nobody else; an error if not, or if it cannot be read.
     pub fn only_this_account(path: &Path) -> io::Result<()> {
+        judge(path, |_| false)
+    }
+
+    /// As [`only_this_account`], but another account may hold rights that only read.
+    pub fn only_this_account_writes(path: &Path) -> io::Result<()> {
+        // What is not known to only read counts as writing.
+        const READS: u32 =
+            FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | GENERIC_READ | GENERIC_EXECUTE;
+        judge(path, |rights| rights & !READS == 0)
+    }
+
+    /// `others_may` says which rights an account that is not one of ours may hold.
+    fn judge(path: &Path, others_may: impl Fn(u32) -> bool) -> io::Result<()> {
         let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         let me = own_sid()?;
         let (mut owner, mut list): (PSID, *mut ACL) = (null_mut(), null_mut());
@@ -210,7 +228,7 @@ mod windows {
             if failed != 0 {
                 return Err(io::Error::from_raw_os_error(failed as i32));
             }
-            let private = lets_in_only(&me, owner, list);
+            let private = lets_in_only(&me, owner, list, others_may);
             LocalFree(descriptor.cast());
             if private? {
                 return Ok(());
@@ -223,7 +241,12 @@ mod windows {
 
     /// # Safety
     /// `owner` and `list` are those of a security descriptor that is still allocated.
-    unsafe fn lets_in_only(me: &str, owner: PSID, list: *const ACL) -> io::Result<bool> {
+    unsafe fn lets_in_only(
+        me: &str,
+        owner: PSID,
+        list: *const ACL,
+        others_may: impl Fn(u32) -> bool,
+    ) -> io::Result<bool> {
         // Without a list everybody has access.
         if owner.is_null() || list.is_null() {
             return Ok(false);
@@ -246,10 +269,11 @@ mod windows {
                     // A kind this does not know may let anybody in.
                     _ => return Ok(false),
                 }
+                let rights = (*entry.cast::<ACCESS_ALLOWED_ACE>()).Mask;
                 let sid = (&raw mut (*entry.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast();
                 let sid = sid_text(sid)?;
                 let to_children = u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0;
-                if !(fine(&sid) || to_children && sid == CREATOR) {
+                if !(fine(&sid) || to_children && sid == CREATOR || others_may(rights)) {
                     return Ok(false);
                 }
             }
