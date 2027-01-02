@@ -37,6 +37,12 @@ impl HttpProbe {
     }
 }
 
+/// The gauges of running and of queued requests, each for both engines.
+const GAUGES: [[&str; 2]; 2] = [
+    ["sglang:num_running_reqs", "vllm:num_requests_running"],
+    ["sglang:num_queue_reqs", "vllm:num_requests_waiting"],
+];
+
 impl Probe for HttpProbe {
     fn state(&self) -> ModelState {
         self.state_after_quiet(Duration::ZERO)
@@ -48,12 +54,17 @@ impl HttpProbe {
     pub fn state_after_quiet(&self, quiet: Duration) -> ModelState {
         match http_get(&self.base_url, "/v1/models") {
             Some((200, body)) => {
-                let idle = serde_json::from_str::<serde_json::Value>(&body).ok().is_some_and(|models| {
-                    let status = &models["ragon_node_status"];
-                    status["running_requests"].as_u64() == Some(0)
-                        && status["queued_requests"].as_u64() == Some(0)
-                        && status["idle_seconds"].as_u64().is_some_and(|age| Duration::from_secs(age) >= quiet)
-                });
+                let models = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
+                let idle = match models.get("ragon_node_status") {
+                    Some(status) => {
+                        status["running_requests"].as_u64() == Some(0)
+                            && status["queued_requests"].as_u64() == Some(0)
+                            && status["idle_seconds"].as_u64().is_some_and(|age| Duration::from_secs(age) >= quiet)
+                    }
+                    // `ragon update` leaves an older gate running, and `--no-gate` has none. The
+                    // gauges carry no idle age, so they cannot satisfy a quiet window.
+                    None => quiet.is_zero() && self.local() && self.gauges_idle(),
+                };
                 if idle { ModelState::Idle } else { ModelState::Busy }
             }
             Some(_) => ModelState::Loading,
@@ -61,6 +72,11 @@ impl HttpProbe {
             None if self.docker && model_container_present() => ModelState::Loading,
             None => ModelState::Absent,
         }
+    }
+
+    /// Whether the engine's own `/metrics` says that no request is running and none is queued.
+    fn gauges_idle(&self) -> bool {
+        matches!(http_get(&self.base_url, "/metrics"), Some((200, body)) if idle(&body))
     }
 
     fn local(&self) -> bool {
@@ -77,6 +93,18 @@ impl HttpProbe {
         host.eq_ignore_ascii_case("localhost")
             || host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
     }
+}
+
+/// Whether a Prometheus text body has a gauge of running and one of queued requests, all at zero.
+fn idle(body: &str) -> bool {
+    GAUGES.iter().all(|names| {
+        let mut values = body
+            .lines()
+            .filter(|line| names.iter().any(|name| line.starts_with(name)))
+            .map(|line| line.rsplit(' ').next().and_then(|value| value.parse::<f64>().ok()))
+            .peekable();
+        values.peek().is_some() && values.all(|value| value == Some(0.0))
+    })
 }
 
 /// A container named like the model server (`dreamference-vllm-<port>`, both engines) exists.
