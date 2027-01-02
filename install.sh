@@ -124,6 +124,9 @@
 # For a development install from a checkout, use scripts/install_gb10.sh instead.
 set -euo pipefail
 
+ragon_install() {
+local -a installer_args=("$@")
+
 # The release keys, the lines of ragon-rs/release-signing.pub (a test keeps them equal).
 RELEASE_KEYS='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAII9boVZe01adX9jSk8Hh/GAJURmqzCznictI3meZX0/i ragon-release-2026-11'
 SIGNED_SINCE="0.9.0"
@@ -341,6 +344,19 @@ case "$ROLE" in
     node|both)   ROLE="node" ;;
     *)           fail "--role is client or node, not '$ROLE'." ;;
 esac
+
+# Run a Linux node's per-user setup as the account that invoked sudo. A piped
+# script has no source path to reopen, so pass the same installer over stdin.
+if [ "$ROLE" = node ] && [ "$os" = unknown-linux-gnu ] && [ -n "${SUDO_USER:-}" ] \
+    && [ "${SUDO_UID:-0}" != 0 ] && [ "$(id -u)" = 0 ]; then
+    {
+        printf '%s\n' 'set -euo pipefail'
+        declare -f ragon_install
+        printf '%s\n' 'ragon_install "$@"'
+    } | sudo -n -u "$SUDO_USER" -H -- bash -s -- "${installer_args[@]}"
+    exit "$?"
+fi
+
 # -- the Mac node's checks, plan and model ----------------------------------------------------------
 
 # The Mac node (specs/DREAMFERENCE_MAC_NODE.md §4, §6). The constants equal the fit table's apple-m5
@@ -2767,7 +2783,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     if admin certificates schedule; then
         step done "node certificates checked daily and at boot"
     else
-        step failed "node certificates: \`ragon-admin certificates schedule\` says why"
+        step todo "no daily certificate renewal. Run \`ragon-admin certificates renew\` as the node user."
     fi
     # A machine that was set up before: the one with the accounts is the primary, one that follows a
     # primary works as before and opens no door (4), any other is a primary with no nodes (R56, R57).
@@ -3415,3 +3431,6 @@ else
     fi
 fi
 exit "$FAILED"
+}
+
+ragon_install "$@"
