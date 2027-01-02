@@ -478,6 +478,53 @@ def test_pairing_never_asks_the_machines_docker(
     assert not (machine / "asked").exists()
 
 
+def test_pairing_with_no_docker_on_path(nodes, primary, pairing_key, tmp_path, monkeypatch, capsys):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    openssl = shutil.which("openssl")
+    assert openssl
+    (tools / "openssl").symlink_to(openssl)
+    monkeypatch.setenv("PATH", str(tools))
+    assert shutil.which("docker") is None
+
+    NodePairing.pair_over_session(Session(answer(out=f"{NODE}\nspark-1\n")))
+
+    assert "has its cluster certificate" in capsys.readouterr().out
+
+
+def test_node_keeper_uses_the_test_docker_path(tmp_path, tmp_path_factory, monkeypatch):
+    machine = tmp_path_factory.mktemp("machine")
+    asked = machine / "asked"
+    docker = machine / "docker"
+    docker.write_text(f"#!/bin/sh\ntouch '{asked}'\n")
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{machine}{os.pathsep}{os.environ['PATH']}")
+    keeper = tmp_path / "keeper"
+    keeper.write_text("#!/bin/sh\ndocker ps\nprintf 'ready\\n'\n")
+    keeper.chmod(0o755)
+
+    node = Node(tmp_path / "node", NODE, str(keeper), service=True)
+    try:
+        assert not asked.exists()
+    finally:
+        node.close()
+
+
+def test_node_docker_is_executable_before_it_is_published(tmp_path, monkeypatch):
+    folder = tmp_path / "empty-docker"
+    program = folder / "docker"
+    chmod = Path.chmod
+
+    def check_publication(path, mode):
+        assert not program.exists()
+        chmod(path, mode)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "chmod", check_publication)
+        assert _empty_docker(folder) == folder
+    assert os.access(program, os.X_OK)
+
+
 DOCKER = """#!/bin/sh
 echo "$*" >> "$HOME/docker.log"
 case "$*" in
