@@ -138,6 +138,7 @@ def test_a_primary_without_a_working_pair_says_that_it_is_the_clock(house, monke
     run = house.daily_run()
     assert run.code == 1 and "clock" in run.err
     house.clock.advance(2 * DAY)
+    assert house.daily_run().code == 0, "the node says here that it is linked now"
     _works(house)
 
 

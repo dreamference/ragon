@@ -189,7 +189,7 @@ def test_a_node_off_for_900_days_is_linked_again_by_its_first_contact(house):
     house.nodes["offline"].add(NODE)
     house.clock.advance(OFF)
     with house.door():
-        assert until(lambda: "no route" in NodeCertificate.nodes()[0]["problem"])
+        assert until(lambda: "offline" in NodeCertificate.nodes()[0]["problem"])
         _ended(house, NODE)
         house.nodes["offline"].clear()
         assert until(lambda: house.refusal(NODE) == "")

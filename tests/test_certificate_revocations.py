@@ -193,6 +193,22 @@ def test_a_renewed_list_and_a_renewed_authority_reach_every_node(house):
         assert until(lambda: house.kept(OTHER)[1] == new and house.refusal(OTHER) == "")
 
 
+def test_a_renewed_authority_reaches_a_node_at_its_first_contact(house):
+    """The revocation list ends later here, so its number says nothing."""
+    house.pair(NODE)
+    house.pair(OTHER)
+    house.clock.advance(timedelta(days=5 * 365))
+    house.remove(OTHER)
+    house.clock.advance(timedelta(days=25 * 365 - 1000))
+    assert house.daily_run().code == 0
+    old = house.trust()
+    house.clock.advance(timedelta(days=20))
+    with house.door():
+        assert until(lambda: house.kept(NODE)[1] == house.trust() != old)
+    assert _list(house.trust())[0] == _list(old)[0]
+    assert house.refusal(NODE) == ""
+
+
 def _lose_the_answer(house: House, monkeypatch) -> None:
     """Has the next certificate for NODE signed, but not delivered."""
     reach = NodePairing.run
