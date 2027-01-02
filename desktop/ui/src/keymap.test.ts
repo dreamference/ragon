@@ -135,11 +135,29 @@ describe("on a Mac", () => {
     ["viewWork", "€", "Digit2", true],
   ] as const;
 
-  it.fails.each(optionShortcuts)("#7272 matches the Mac Option shortcut for %s", (id, symbol, code, shiftKey) => {
+  it.each(optionShortcuts)("#7272 matches the Mac Option shortcut for %s", (id, symbol, code, shiftKey) => {
     setMacKeys(true);
     const action = keyAction(id);
     const event = { ...key(symbol, { altKey: true, shiftKey }), code };
     expect(action.keys.some((binding) => matchesChord(event, binding, action.context, true))).toBe(true);
+  });
+
+  it("#7272 gives a shifted symbol binding priority and requires the Mac physical key", () => {
+    const event = { ...key("⁄", { altKey: true, shiftKey: true }), code: "Digit1" };
+    const binding = keyAction("viewAsk").keys[0];
+    const context = keyAction("viewAsk").context;
+    expect(matchesChord(event, binding, context, true)).toBe(false);
+    setMacKeys(true);
+    expect(matchesChord({ ...event, key: "2" }, binding, context, true)).toBe(false);
+    expect(matchesChord({ ...event, code: "Digit2" }, binding, context, true)).toBe(false);
+    expect(matchesChord({ ...event, shiftKey: false }, binding, context, true)).toBe(false);
+    setOverrides({ newChat: ["Shift+Alt+⁄"] });
+    try {
+      expect(matches(event, keyAction("newChat"))).toBe(true);
+      expect(matchesChord(event, binding, context, true)).toBe(false);
+    } finally {
+      setOverrides({});
+    }
   });
 
   it("keeps Option-digit fallback specific to Mac ABC and honors explicit symbol bindings", () => {

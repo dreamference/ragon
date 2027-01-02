@@ -272,7 +272,7 @@ describe("go to chat 1-9 with a Mac's ABC layout (#5774)", () => {
     return event;
   }
 
-  it.fails("#7272 opens recent models with Option+M outside a field", async () => {
+  it("#7272 opens recent models with Option+M outside a field", async () => {
     await start();
     expect((await pressOptionM(document.body)).defaultPrevented).toBe(true);
     expect(picker()).not.toBeNull();

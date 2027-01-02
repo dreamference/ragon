@@ -124,7 +124,7 @@ function keyName(event: KeyLike): string {
 const UNSHIFTED: Record<string, string> = { ":": ";", "?": "/", ">": ".", "+": "=", "_": "-", "{": "[", "}": "]", "~": "`", ")": "0", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9" };
 
 /** Whether `event` is the chord `binding` (one chord; a sequence's chords are matched one by one), in `context`.
- *  With `macSymbols` the symbol a Mac's ABC layout types with Option+digit is that digit's chord too. */
+ *  With `macSymbols`, Mac Option symbols can also be matched by the letter or digit that produces them. */
 export function matchesChord(event: KeyLike, binding: string, context?: KeyContext, macSymbols = false): boolean {
   const chord = parseChord(binding);
   const swap = commandIsCtrl(chord.key, context);
@@ -144,12 +144,17 @@ export function matchesChord(event: KeyLike, binding: string, context?: KeyConte
           && other.alt === chord.alt && other.meta === chord.meta;
       }));
   }
-  // Mac ABC reports symbols for Option+1 through Option+9. Keep an explicit binding for the symbol first.
-  if (macSymbols && mac && chord.alt && !ctrl && !meta && !chord.shift && !event.shiftKey && /^[1-9]$/.test(target)
-    && event.code === `Digit${target}` && event.key === "¡™£¢∞§¶•ª"[Number(target) - 1]) {
-    const symbolBinding = `ALT+${name}`;
+  // Mac ABC produces characters such as µ (Option+M) and ⁄ (Option+Shift+1). A binding naming
+  // the character in this context takes precedence over one naming the physical letter or digit.
+  if (macSymbols && mac && chord.alt && !ctrl && !meta && chord.shift === event.shiftKey
+    && /^[^\x00-\x7F]$/u.test(event.key) && /^[A-Z0-9]$/.test(target)
+    && event.code === (/^[0-9]$/.test(target) ? `Digit${target}` : `Key${target}`)) {
     return !KEYMAP.some((action) => action.context === context && action.status === "built"
-      && keyAction(action.id).keys.some((key) => key.toUpperCase() === symbolBinding));
+      && keyAction(action.id).keys.some((key) => {
+        if (key.includes(" ")) return false;
+        const other = parseChord(key);
+        return other.alt && !other.ctrl && !other.meta && other.shift === chord.shift && other.key.toUpperCase() === name;
+      }));
   }
   // Shifted punctuation: a binding that names Shift (`Ctrl+Shift+.` arrives as `>`, `Ctrl+Shift+[` as `{`),
   // and `Ctrl+=`, which many layouts type as Ctrl+Shift+=. Any other unshifted binding is not also its
@@ -158,9 +163,8 @@ export function matchesChord(event: KeyLike, binding: string, context?: KeyConte
 }
 
 /** Whether `event` triggers `action` (its single-chord bindings; sequences are handled by their owner). */
-export function matches(event: KeyLike, action: KeyAction): boolean {
-  // Only the sidebar chat shortcuts read a typed symbol as Option+digit: App.tsx leaves it to a text field for them.
-  const macSymbols = /^goToChat[1-9]$/.test(action.id);
+export function matches(event: KeyLike, action: KeyAction, allowMacOptionSymbol = false): boolean {
+  const macSymbols = allowMacOptionSymbol || /^goToChat[1-9]$/.test(action.id);
   return action.keys.some((binding) => !binding.includes(" ") && matchesChord(event, binding, action.context, macSymbols));
 }
 

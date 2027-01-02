@@ -4928,15 +4928,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     ];
     // With a preview tab in front, Ctrl+Shift+C copies the page's address (the preview's own key, PreviewTab.tsx).
     const previewInFront = tabsShown && paneActive?.kind === "preview";
-    // Option+digit on a Mac's ABC layout types a symbol. In a field the key is that symbol alone: without the
-    // physical key's code it matches only a binding that names the symbol, not the one for the digit.
+    // In a text field, match the typed symbol itself. The empty composer still allows sidebar chat
+    // navigation through the physical digit, but reserves other Option symbols for typing.
     const pressed = typedInField(event)
       ? { key: event.key, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey, metaKey: event.metaKey }
       : event;
+    const allowMacOptionSymbol = !typedInField(event, true);
+    const matchesShortcut = (action: ReturnType<typeof keyAction>) => matches(pressed, action, allowMacOptionSymbol);
     for (const [action, id] of shellKeys) {
       if ((id === "undoAction" || id === "redoAction") && typing) continue;
       if (id === "copyWorkingDirectory" && previewInFront) continue;
-      if (matches(pressed, action)) {
+      if (matchesShortcut(action)) {
         event.preventDefault();
         if (commandAllowed(id)) commands[id]();
         return;
@@ -4961,30 +4963,30 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }
       return;
     }
-    if (matches(event, keyAction("goToLine")) && tabsShown && frontTab?.kind === "file" && !(document.activeElement as HTMLElement | null)?.closest(".terminal-host, .xterm")) {
+    if (matchesShortcut(keyAction("goToLine")) && tabsShown && frontTab?.kind === "file" && !(document.activeElement as HTMLElement | null)?.closest(".terminal-host, .xterm")) {
       event.preventDefault();
       setFileSearch(":");
       return;
     }
     // Dictation (Ctrl+Shift+V, DESKTOP §16 B7), except in a terminal, where the same keys paste.
-    if (matches(event, keyAction("voice")) && canDictate && !(document.activeElement as HTMLElement | null)?.closest(".terminal-host, .xterm")) {
+    if (matchesShortcut(keyAction("voice")) && canDictate && !(document.activeElement as HTMLElement | null)?.closest(".terminal-host, .xterm")) {
       event.preventDefault();
       void toggleDictation();
       return;
     }
-    if (matches(event, keyAction("modelPicker"))) {
+    if (matchesShortcut(keyAction("modelPicker"))) {
       event.preventDefault();
       setPicker((open) => (open === "closed" ? "open" : "closed"));
-    } else if (matches(event, keyAction("recentModels"))) {
+    } else if (matchesShortcut(keyAction("recentModels"))) {
       event.preventDefault();
       setPicker("recent");
-    } else if (matches(event, keyAction("terminal")) && view === "work" && terminalPlace() === "tabs") {
+    } else if (matchesShortcut(keyAction("terminal")) && view === "work" && terminalPlace() === "tabs") {
       // Terminals in the tab area (DESKTOP §16 B28): the latest one in front, or a new one.
       event.preventDefault();
       const tabbed = tabs.filter((tab) => tab.kind === "terminal");
       if (tabbed.length) setActiveTab(tabbed[tabbed.length - 1].key);
       else openTerminal();
-    } else if (matches(event, keyAction("terminal")) && view === "work") {
+    } else if (matchesShortcut(keyAction("terminal")) && view === "work") {
       event.preventDefault();
       const mine = terminals.filter((entry) => entry.threadId === (selected?.thread.id ?? null) && entry.exitCode === null);
       if (mine.length === 0) openTerminal();
@@ -4992,16 +4994,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         updatePrefs({ bottomPanel: true });
         setFront({ id: mine[mine.length - 1].processId, tick: Date.now() });
       } else updatePrefs({ bottomPanel: false });
-    } else if (matches(event, keyAction("bottomPanel"))) {
+    } else if (matchesShortcut(keyAction("bottomPanel"))) {
       event.preventDefault();
       updatePrefs({ bottomPanel: !prefsRef.current.bottomPanel });
-    } else if (matches(event, keyAction("environmentAction1"))) {
+    } else if (matchesShortcut(keyAction("environmentAction1"))) {
       event.preventDefault();
       if (environment?.actions[0]) runAction(environment.actions[0]);
-    } else if (matches(event, keyAction("reviewTab"))) {
+    } else if (matchesShortcut(keyAction("reviewTab"))) {
       event.preventDefault();
       toggleReviewRef.current();
-    } else if (matches(event, keyAction("settings"))) {
+    } else if (matchesShortcut(keyAction("settings"))) {
       event.preventDefault();
       setSettingsPage("general");
       setSettingsOpen((open) => !open);
@@ -6395,10 +6397,10 @@ function turnsDone(view: ThreadView | null): number {
  * Whether a key was pressed in a text field, where Enter and Esc belong to the field: only the composer's own box gives
  * them up while it is empty. The event's target says so also when the field closed on this key and is gone by now.
  */
-function typedInField(event: KeyboardEvent): boolean {
+function typedInField(event: KeyboardEvent, includeEmptyComposer = false): boolean {
   const element = event.target instanceof HTMLElement ? event.target : document.activeElement as HTMLElement | null;
   if (!element) return false;
-  if (element instanceof HTMLTextAreaElement) return element.value.trim() !== "" || !element.closest(".composer-card");
+  if (element instanceof HTMLTextAreaElement) return includeEmptyComposer || element.value.trim() !== "" || !element.closest(".composer-card");
   return element instanceof HTMLInputElement || element instanceof HTMLSelectElement || element.isContentEditable;
 }
 
