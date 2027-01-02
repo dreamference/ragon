@@ -140,3 +140,68 @@ index ccb5b77..be695be 100644
                  if trailing_reasoning_id.as_deref() == Some(item.id())
                      && let ThreadItem::Reasoning {
                          id,
+diff --git a/codex-rs/thread-store/src/local/rollout_migration/canonicalizer.rs b/codex-rs/thread-store/src/local/rollout_migration/canonicalizer.rs
+index 8c446cc..2b608fd 100644
+--- a/codex-rs/thread-store/src/local/rollout_migration/canonicalizer.rs
++++ b/codex-rs/thread-store/src/local/rollout_migration/canonicalizer.rs
+@@ -17,6 +17,7 @@ use codex_protocol::items::parse_hook_prompt_message;
+ use codex_protocol::models::ResponseItem;
+ use codex_protocol::protocol::EventMsg;
+ use codex_protocol::protocol::ItemCompletedEvent;
++use codex_protocol::protocol::ItemStartedEvent;
+ use codex_protocol::protocol::ThreadHistoryMode;
+ use codex_protocol::protocol::TurnCompleteEvent;
+ use codex_protocol::protocol::TurnStartedEvent;
+@@ -417,6 +418,17 @@ impl LegacyRolloutCanonicalizer {
+         let completed_at_ms = DateTime::parse_from_rfc3339(timestamp)
+             .map_err(migration_error)?
+             .timestamp_millis();
++        if matches!(&item, TurnItem::FileChange(edit) if edit.status.is_none()) {
++            let started = EventMsg::ItemStarted(ItemStartedEvent {
++                thread_id: self.thread_id,
++                turn_id,
++                item,
++                started_at_ms: completed_at_ms,
++            });
++            return self
++                .write_item(writer, timestamp, RolloutItem::EventMsg(started))
++                .await;
++        }
+         self.write_item(
+             writer,
+             timestamp,
+diff --git a/codex-rs/thread-store/src/local/rollout_migration/legacy_event.rs b/codex-rs/thread-store/src/local/rollout_migration/legacy_event.rs
+index ce2e069..a0f9b37 100644
+--- a/codex-rs/thread-store/src/local/rollout_migration/legacy_event.rs
++++ b/codex-rs/thread-store/src/local/rollout_migration/legacy_event.rs
+@@ -152,6 +152,18 @@ pub(super) fn completed_item(
+             }),
+             None,
+         )),
++        // Without a status: the canonicalizer writes it as a start (#6106).
++        EventMsg::PatchApplyBegin(event) => Some((
++            TurnItem::FileChange(FileChangeItem {
++                id: event.call_id.clone(),
++                changes: event.changes.clone(),
++                status: None,
++                auto_approved: Some(event.auto_approved),
++                stdout: None,
++                stderr: None,
++            }),
++            (!event.turn_id.is_empty()).then(|| event.turn_id.clone()),
++        )),
+         EventMsg::PatchApplyEnd(event) => Some((
+             TurnItem::FileChange(FileChangeItem {
+                 id: event.call_id.clone(),
+diff --git a/codex-rs/thread-store/src/local/rollout_migration/rollback_plan.rs b/codex-rs/thread-store/src/local/rollout_migration/rollback_plan.rs
+index 9c93f95..fac17e2 100644
+--- a/codex-rs/thread-store/src/local/rollout_migration/rollback_plan.rs
++++ b/codex-rs/thread-store/src/local/rollout_migration/rollback_plan.rs
+@@ -491,6 +491,7 @@ impl RollbackPlanner {
+ fn explicit_event_turn_id(event: &EventMsg) -> Option<&str> {
+     match event {
+         EventMsg::ExecCommandEnd(event) => Some(event.turn_id.as_str()),
++        EventMsg::PatchApplyBegin(event) => Some(event.turn_id.as_str()),
+         EventMsg::PatchApplyEnd(event) => Some(event.turn_id.as_str()),
+         EventMsg::DynamicToolCallResponse(event) => Some(event.turn_id.as_str()),
+         EventMsg::EnteredReviewMode(event) => event.turn_id.as_deref(),
