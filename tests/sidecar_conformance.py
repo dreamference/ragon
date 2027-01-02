@@ -1383,7 +1383,11 @@ def _night_alternatives(night, question):
     alternatives = []
     for engine in engines:
         name = engine["engine"]
-        if not night.IDENTIFIER.fullmatch(name) or name in seen:
+        if (
+            len(name) > 64
+            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*(?: [a-zA-Z0-9][a-zA-Z0-9_-]*)*", name)
+            or name in seen
+        ):
             raise ValueError("invalid or duplicate engine")
         seen.add(name)
         alternative = {
