@@ -345,19 +345,6 @@ case "$ROLE" in
     *)           fail "--role is client or node, not '$ROLE'." ;;
 esac
 
-# Run a Linux node's per-user setup as the account that invoked sudo. A piped
-# script has no source path to reopen, so pass the same installer over stdin.
-if [ "$ROLE" = node ] && [ "$os" = unknown-linux-gnu ] && [ -n "${SUDO_USER:-}" ] \
-    && [ "${SUDO_UID:-0}" != 0 ] && [ "$(id -u)" = 0 ]; then
-    {
-        printf '%s\n' 'set -euo pipefail' 'unset DBUS_SESSION_BUS_ADDRESS' \
-            'export XDG_RUNTIME_DIR="/run/user/$(id -u)"'
-        declare -f ragon_install
-        printf '%s\n' 'ragon_install "$@"'
-    } | sudo -n -u "$SUDO_USER" -H -- bash -s -- "${installer_args[@]}"
-    exit "$?"
-fi
-
 # -- the Mac node's checks, plan and model ----------------------------------------------------------
 
 # The Mac node (specs/DREAMFERENCE_MAC_NODE.md §4, §6). The constants equal the fit table's apple-m5
