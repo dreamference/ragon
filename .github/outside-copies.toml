@@ -845,6 +845,90 @@ redistributable = false
 max_age_days = 30
 pieces = ["F40"]
 
+[[copy]]
+name = "firefox-linux-aarch64"
+source = "https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/linux-aarch64/en-US/firefox-153.9.0esr.tar.xz"
+version = "153.9.0esr"
+platform = "linux-aarch64"
+sha256 = "87a3d06b0737258f1722ec0453897a5a375ecd69f76aa0cee119e49b400dfdc4"
+pin = ".github/workflows/release-build.yml:1667"
+licence = "MPL-2.0; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "geckodriver-linux-aarch64"
+source = "https://github.com/mozilla/geckodriver/releases/download/v0.37.1/geckodriver-v0.37.1-linux-aarch64.tar.gz"
+version = "0.37.1"
+platform = "linux-aarch64"
+sha256 = "8fd90b951422fbad5b56539fb344dff66eb3f986d615d8d6fde9f1f62dad610c"
+pin = ".github/workflows/release-build.yml:1668"
+licence = "MPL-2.0"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "firefox-linux-x86_64"
+source = "https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/linux-x86_64/en-US/firefox-153.9.0esr.tar.xz"
+version = "153.9.0esr"
+platform = "linux-x86_64"
+sha256 = "59d3245692ab4522bac50a8fe06d55e5783f95fe0bae9416bc93b113d3d8bc99"
+pin = ".github/workflows/release-build.yml:1671"
+licence = "MPL-2.0; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "geckodriver-linux-x86_64"
+source = "https://github.com/mozilla/geckodriver/releases/download/v0.37.1/geckodriver-v0.37.1-linux64.tar.gz"
+version = "0.37.1"
+platform = "linux-x86_64"
+sha256 = "e815130ea95983e162ae91843b48d3a3ce991735635fce83a647afde21e09f7e"
+pin = ".github/workflows/release-build.yml:1672"
+licence = "MPL-2.0"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "gradle-8-10-2"
+source = "https://services.gradle.org/distributions/gradle-8.10.2-bin.zip"
+version = "8.10.2"
+platform = "any"
+sha256 = "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
+pin = ".github/workflows/release-build.yml:1085"
+licence = "Apache-2.0; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "searxng-source"
+source = "https://github.com/searxng/searxng/archive/d32e8c0b9d3457cb8fac222ab7696fe0dd1a7504.tar.gz"
+version = "d32e8c0b9d3457cb8fac222ab7696fe0dd1a7504"
+platform = "source"
+sha256 = "d5040481f9a86afb5e50f22d9c2c887677b3a124e50a35c7488d07abaa9975e7"
+pin = "scripts/mac_sidecars_bundle.py:36-38"
+licence = "AGPL-3.0-or-later"
+redistributable = false
+max_age_days = 30
+pieces = ["F32"]
+
+[[copy]]
+name = "desk-cpython-aarch64-apple-darwin"
+source = "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-aarch64-apple-darwin-install_only_stripped.tar.gz"
+version = "3.12.16+20261201"
+platform = "aarch64-apple-darwin"
+sha256 = "36a3944fac60849b70a557f7b3ae6bbe71ffd8776a903b836e9517067de83f65"
+pin = "ragon-rs/desk-env/pins/cpython.json"
+licence = "PSF-2.0; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+
 [[cargo_lock]]
 path = "codex-patches/Cargo.lock"
 licence = "Per crate archive, redistribution clearance not recorded here"
