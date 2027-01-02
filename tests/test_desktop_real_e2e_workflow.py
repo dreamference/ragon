@@ -427,22 +427,37 @@ def case_published_prerelease(tmp_path: Path) -> None:
         assert early.returncode == 1
 
 
-def fake_gh(tmp_path: Path, rehearsal: dict, packages: dict[str, bytes]) -> str:
-    """A `gh` for the take step: one workflow run and its packages. Returns the PATH that finds it."""
+def fake_gh(
+    tmp_path: Path, run: dict, packages: dict[str, bytes], *, rehearsal: bool = True
+) -> str:
+    """A `gh` for the take step: one workflow run and its packages. Returns the PATH that finds it.
+
+    Every Release run keeps its build's `desktop-bundles-*`; only a rehearsal keeps the candidate too.
+    """
     store = tmp_path / "run"
     for name, content in packages.items():
-        package = store / f"desktop-bundles-{name.rsplit('_', 1)[1][:-4]}" / "deb" / name
-        package.parent.mkdir(parents=True)
-        package.write_bytes(content)
-    (tmp_path / "run.json").write_text(json.dumps(rehearsal), encoding="utf-8")
+        folders = [f"desktop-bundles-{name.rsplit('_', 1)[1][:-4]}/deb"]
+        if rehearsal:
+            folders.append("release-candidate/artifacts/deb")
+        for folder in folders:
+            package = store / folder / name
+            package.parent.mkdir(parents=True, exist_ok=True)
+            package.write_bytes(content)
+    (tmp_path / "run.json").write_text(json.dumps(run), encoding="utf-8")
     gh = tmp_path / "bin" / "gh"
     gh.parent.mkdir()
     gh.write_text(
         "#!/usr/bin/env bash\nset -eu\n"
         'if [[ "$1 $2" == "api repos/o/r/actions/runs/77" ]]; then cat "$HOME/run.json"; exit; fi\n'
         '[[ "$1 $2 $3" == "run download 77" ]]\n'
-        'while [[ "$1" != --dir ]]; do shift; done\n'
-        'mkdir -p "$2"; cp -r "$HOME"/run/. "$2"\n',
+        "shift 3; into=. found=()\n"
+        'while (($#)); do case "$1" in\n'
+        "  --dir) into=$2 ;;\n"
+        '  --name) found+=("$HOME/run/$2/.") ;;\n'
+        '  --pattern) found+=("$HOME"/run/$2) ;;\n'
+        "esac; shift 2; done\n"
+        '[[ -e "${found[0]}" ]] || { echo "no artifact matches any of the names" >&2; exit 1; }\n'
+        'mkdir -p "$into"; cp -r "${found[@]}" "$into"\n',
         encoding="utf-8",
     )
     gh.chmod(0o755)
@@ -473,17 +488,22 @@ def case_an_untrusted_or_replaced_rehearsal(tmp_path: Path) -> None:
         ({}, {**good, "ragon_1.2.3_amd64.deb": REBUILT}),
         ({}, {"ragon_1.2.3_amd64.deb": PROVEN}),
     ]
-    for number, (changed, packages) in enumerate(bad):
+    # Last, a green Release run that was no rehearsal: everything fits, but it kept no candidate.
+    runs = [*((*run, True) for run in bad), ({}, good, False)]
+    for number, (changed, packages, rehearsal) in enumerate(runs):
         cwd = tmp_path / str(number)
         cwd.mkdir()
         made = outgoing(cwd, REBUILT)
-        path = fake_gh(cwd, {**REHEARSAL, **changed}, packages)
+        path = fake_gh(cwd, {**REHEARSAL, **changed}, packages, rehearsal=rehearsal)
         done = run_step(ask_step("release", "take"), cwd, ask_receipt(), PATH=path)
-        assert done.returncode == 1 and "::error::" in done.stdout, (changed, done)
+        assert done.returncode == 1 and "::error::" in done.stdout, (changed, rehearsal, done)
+        assert rehearsal or "release-candidate" in done.stdout, done
         # Refused before the first write: no outgoing set with one package of each run.
         assert (
             made["amd64"].read_bytes() == REBUILT and made["arm64"].read_bytes() == b"arm64 rebuilt"
         )
+        # So the last check before publication refuses too.
+        assert run_step(ask_step("release", "check"), cwd, ask_receipt()).returncode == 1
 
 
 def record(
@@ -567,6 +587,7 @@ def case_unproven_draft_has_no_publication_path(tmp_path: Path) -> None:
     # The rehearsal keeps its candidate as a file of its own run.
     (kept,) = [step for step in steps if "upload-artifact" in step.get("uses", "")]
     assert kept["if"] == "${{ inputs.draft }}" and "artifacts" in kept["with"]["path"]
+    assert kept["with"]["name"] == "release-candidate"
 
 
 def release_on_green() -> Any:
