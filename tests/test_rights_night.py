@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -514,3 +515,14 @@ def test_a_run_moving_forward_between_two_questions_is_seen(monkeypatch, before,
 
     monkeypatch.setattr(rights_night, "_workflow_idle", answer)
     assert not rights_night.quiet()
+
+
+def test_verify_refuses_an_old_receipt_and_another_head(night):
+    run, *_, dest = night
+    assert run()[0] == 0
+    assert run("verify", GITHUB_SHA="c" * 40)[0] != 0
+    path = dest / "night.json"
+    record = json.loads(path.read_bytes())
+    old = datetime.now(UTC) - timedelta(hours=25)
+    path.write_text(json.dumps(dict(record, time=old.isoformat())))
+    assert run("verify")[0] != 0
