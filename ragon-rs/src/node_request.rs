@@ -393,6 +393,35 @@ mod tests {
     }
 
     #[test]
+    fn a_verified_successor_replaces_the_pin() {
+        let home = tempfile::tempdir().unwrap();
+        let machine = Machine {
+            home: home.path().into(),
+            account: "someone".into(),
+            node_id: None,
+            terminal: true,
+            browse: Vec::new,
+            switched_on: true,
+            only_looks: false,
+            found: Cell::new(false),
+            files: own_files(home.path()),
+            look_up: never_here,
+            joined: Cell::new(false),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let vectors: serde_json::Value = serde_json::from_str(include_str!("../vectors/pairing-authorities.json")).unwrap();
+        let certificate = |name: &str| vectors["certificates"][name].as_str().unwrap().to_string();
+        let id = "22222222-2222-4222-8222-222222222222";
+        let pin = crate::auth::pin::path(&ragon_airgapped::codex_home().unwrap(), id);
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, certificate("old")).unwrap();
+        machine.refresh_ca(id, certificate("renewed").as_bytes()).unwrap();
+        assert_eq!(std::fs::read_to_string(&pin).unwrap(), certificate("renewed"));
+        assert!(machine.refresh_ca(id, certificate("other-key").as_bytes()).is_err());
+        assert_eq!(std::fs::read_to_string(&pin).unwrap(), certificate("renewed"));
+    }
+
+    #[test]
     fn only_other_primaries_with_accounts_are_offered() {
         let adverts = [advert("primary-a", true), advert("member-b", false), advert("this-node", true), advert("no id", true)];
         let primary = Primary { title: "lab".into(), address: "192.0.2.7".into(), port: 8080, node: "primary-a".into() };
