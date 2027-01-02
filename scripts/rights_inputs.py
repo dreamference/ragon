@@ -79,17 +79,53 @@ APPLE = (
     "APPLE_API_ISSUER_ID",
     "APPLE_API_KEY_P8",
 )
-# Workflows outside the list, each held to what it may use today. One more secret, environment or
-# write permission there, or any of them in a file named nowhere, is refused until it is placed.
-OUTSIDE = {
-    "cla.yml": {"write actions", "write contents", "write pull-requests", "write statuses"},
-    "release-rights.yml": {"env release", "write packages"},
-    "windows-qa.yml": {"write issues"},
-}
-# The three that handle release files or keys on their own way, job by job: every permission, secret,
-# token, action and call with its number, and the programs that run beside a credential (``run``).
-# The list and the files must agree in both directions, so no room for one more stays behind.
+# Workflows outside the list, job by job: every permission, secret, token, action and call, with its
+# number over all runs of the job's matrix, and the programs that run beside a credential (``run``).
+# The list and the files must agree in both directions, so no room for one more stays behind. A
+# secret, environment or write permission in a file named nowhere is refused until it is placed.
 COUNTED = {
+    "cla.yml": {
+        "cla": (
+            "write actions, write contents, write pull-requests, write statuses, token, use "
+            "contributor-assistant/github-action"
+        ),
+    },
+    "release-rights.yml": {
+        "check": (
+            "read contents, read actions, read packages, token, use actions/checkout, use "
+            "actions/upload-artifact, run x2"
+        ),
+        "try": (
+            "read contents, read actions, write packages, token, env release, use "
+            "actions/checkout, use actions/upload-artifact, run"
+        ),
+    },
+    "windows-qa.yml": {
+        "gate": (
+            "read contents, read actions, token, run x2, call gh run list, call gh release list"
+        ),
+        "python": "read contents x7, use actions/checkout x7, use actions/setup-python x7",
+        "desktop": "read contents x3, use actions/checkout x3, use actions/setup-node x3",
+        "install": "read contents, token, use actions/checkout, run x2",
+        "launcher": (
+            "read contents, use actions/checkout, use actions/setup-python, use "
+            "dtolnay/rust-toolchain, use ./codex/.github/actions/setup-msvc-env, use "
+            "actions/setup-node"
+        ),
+        "launcher-tests": (
+            "read contents x3, use actions/checkout x3, use actions/setup-python x3, use "
+            "dtolnay/rust-toolchain x3, use ./codex/.github/actions/setup-msvc-env x3, use "
+            "actions/setup-node x3"
+        ),
+        "box-proofs": (
+            "read contents, use actions/checkout, use actions/setup-python, use "
+            "dtolnay/rust-toolchain, use ./codex/.github/actions/setup-msvc-env"
+        ),
+        "report": (
+            "read actions, write issues, token, run, call gh issue list, call gh issue close, "
+            "call gh api, call gh issue edit, call gh issue comment, call gh issue create"
+        ),
+    },
     "adapter-sign.yml": {
         "sign": (
             "write contents, write pull-requests, write id-token, write attestations, env "
@@ -121,20 +157,21 @@ COUNTED = {
         "gate": "read contents, read actions, use actions/checkout",
         "build/test": "read contents, read actions, use actions/checkout, use actions/setup-python",
         "build/release-note-row": (
-            "read contents, read actions, use actions/checkout, use actions/upload-artifact"
+            "read contents x20, read actions x20, use actions/checkout x20, use "
+            "actions/upload-artifact x20"
         ),
         "build/python-dist": (
             "read contents, read actions, use actions/checkout, use actions/setup-python, use "
             "actions/download-artifact, use actions/upload-artifact"
         ),
         "build/python-node-wheel": (
-            "read contents, read actions, use actions/checkout, use actions/setup-python, use "
-            "actions/download-artifact"
+            "read contents x4, read actions x4, use actions/checkout x4, use actions/setup-python "
+            "x4, use actions/download-artifact x4"
         ),
         "build/desktop": (
-            "read contents, read actions, use actions/checkout, use "
-            "actions/download-artifact, use actions/setup-node, use actions/setup-python x5, "
-            "use actions/upload-artifact"
+            "read contents x2, read actions x2, use actions/checkout x2, use "
+            "actions/download-artifact x2, use actions/setup-node x2, use actions/setup-python "
+            "x10, use actions/upload-artifact x2"
         ),
         "build/messengers-e2e": (
             "read contents, use actions/checkout, use actions/setup-python, use "
@@ -158,15 +195,18 @@ COUNTED = {
             "curl, use actions/upload-artifact"
         ),
         "build/windows/engine-runner-required": "read contents",
-        "build/windows/tools": "read contents, use actions/checkout, use dtolnay/rust-toolchain",
+        "build/windows/tools": (
+            "read contents x2, use actions/checkout x2, use dtolnay/rust-toolchain x2"
+        ),
         "build/windows/ragon": (
-            "read contents, token, run x19, use actions/checkout, use actions/setup-python, "
-            "use dtolnay/rust-toolchain, use ./codex/.github/actions/setup-msvc-env, use "
-            "actions/setup-node, use actions/upload-artifact"
+            "read contents x2, token x2, run x38, use actions/checkout x2, use "
+            "actions/setup-python x2, use dtolnay/rust-toolchain x2, use "
+            "./codex/.github/actions/setup-msvc-env x2, use actions/setup-node x2, use "
+            "actions/upload-artifact x2"
         ),
         "build/windows/checks": (
-            "read contents, use actions/checkout, use actions/setup-python, use "
-            "actions/download-artifact, call curl x3"
+            "read contents x2, use actions/checkout x2, use actions/setup-python x2, use "
+            "actions/download-artifact x2, call curl x6"
         ),
         "build/windows/engine": (
             "read contents, use actions/checkout, use actions/setup-python, use "
@@ -187,21 +227,21 @@ COUNTED = {
             "actions/download-artifact, use actions/upload-artifact"
         ),
         "build/windows/desktop": (
-            "read contents, use actions/checkout, use actions/download-artifact, use "
-            "actions/setup-node, use actions/setup-python, use actions/upload-artifact"
+            "read contents x2, use actions/checkout x2, use actions/download-artifact x2, use "
+            "actions/setup-node x2, use actions/setup-python x2, use actions/upload-artifact x2"
         ),
         "build/windows/supervisor-drills": (
             "read contents, use actions/checkout, use dtolnay/rust-toolchain"
         ),
         "build/windows/fit-check": "read contents, use actions/checkout",
         "build/ragon-clients/build": (
-            "read contents, use actions/checkout, use actions/setup-python, use "
-            "actions/cache, use actions/setup-node, call curl x10, use "
-            "actions/upload-artifact"
+            "read contents x3, use actions/checkout x3, use actions/setup-python x3, use "
+            "actions/cache x3, use actions/setup-node x3, call curl x30, use "
+            "actions/upload-artifact x3"
         ),
         "build/ragon-clients/homebrew": (
-            "read contents, use actions/checkout, use actions/setup-python, use "
-            "actions/download-artifact"
+            "read contents x2, use actions/checkout x2, use actions/setup-python x2, use "
+            "actions/download-artifact x2"
         ),
         "build/mac-engine/pin": "read contents, use actions/checkout",
         "build/mac-engine/build": (
@@ -220,13 +260,14 @@ COUNTED = {
         ),
         "build/desk-bundles/windows-runtime": "read contents, use actions/upload-artifact",
         "build/desk-bundles/bundle": (
-            "read contents, use actions/checkout, use actions/setup-python, use "
-            "actions/setup-node, use actions/download-artifact, use actions/upload-artifact"
+            "read contents x5, use actions/checkout x5, use actions/setup-python x5, use "
+            "actions/setup-node x5, use actions/download-artifact x5, use actions/upload-artifact "
+            "x5"
         ),
         "build/desktop-mac": (
-            "read contents, read actions, token, use actions/checkout, run x19, use "
-            "actions/download-artifact, call gh api x2, call gh run download, use "
-            "actions/setup-node, use actions/setup-python, use actions/upload-artifact"
+            "read contents x2, read actions x2, token x2, use actions/checkout x2, run x38, use "
+            "actions/download-artifact x2, call gh api x4, call gh run download x2, use "
+            "actions/setup-node x2, use actions/setup-python x2, use actions/upload-artifact x2"
         ),
         "build/desktop-stop-revert-mac": (
             "read contents, read actions, use actions/checkout, use actions/setup-node, use "
@@ -236,7 +277,9 @@ COUNTED = {
             "read contents, read actions, use actions/checkout, use actions/setup-node, use "
             "actions/download-artifact"
         ),
-        "build/desktop-remote-awake": "read contents, use actions/checkout, use actions/setup-node",
+        "build/desktop-remote-awake": (
+            "read contents x2, use actions/checkout x2, use actions/setup-node x2"
+        ),
         "build/required-jobs": "read contents, read actions, token, run x2, use actions/checkout",
         "e2e-remote": (
             "read contents, read actions, use actions/checkout, use actions/setup-python, use "
@@ -245,7 +288,8 @@ COUNTED = {
         "codex-tests": "read contents, use actions/checkout, use actions/setup-python",
         "rust-lint/select/select": "read contents, token, run",
         "rust-lint/lint": (
-            "read contents, use actions/checkout, use dtolnay/rust-toolchain, use actions/cache"
+            "read contents x4, use actions/checkout x4, use dtolnay/rust-toolchain x4, use "
+            "actions/cache x4"
         ),
         "rust-lint/lint-watchdog": "read contents, use actions/checkout, use dtolnay/rust-toolchain",
         "search-service-conformance/select/select": "read contents, token, run",
@@ -451,6 +495,7 @@ CONDITIONAL = re.compile(
 )
 SWITCH = re.compile(r"(!?)inputs\.([\w-]+)")
 LOCAL = re.compile(r"\./\.github/workflows/([\w.-]+\.ya?ml)")
+HANDED_IN = re.compile(r"\$\{\{ fromJSON\(inputs\.([\w-]+) \|\| '([^']*)'\) \}\}")
 LOCAL_ACTION = re.compile(r"\.(?:/(?!\.\.?(?:/|$))[\w.-]+)+")
 # What may be left of an expression in a local action: the names that are read as such anyway.
 READABLE = re.compile(r"github\.token|(?:secrets|vars)\.[\w-]+", re.I)
@@ -480,6 +525,55 @@ runs:
       run: '& "$env:GITHUB_ACTION_PATH/setup-msvc-env.ps1" -Target "$env:TARGET" -HostArch "$env:HOST_ARCH"'
 """
 }
+
+# Two matrices that no reading of the files can work out, because their lists hang on the version or
+# the runner. Each text was read by hand for the most runs it can make; another text is refused.
+MOST_RUNS = {
+    (
+        "${{ fromJSON(inputs.version == '0.9.12' && "
+        """'[{"runner":"windows-latest","target":"x86_64-pc-windows-msvc","arch":"x64"}]' || """
+        """'[{"runner":"windows-11-arm","target":"aarch64-pc-windows-msvc","arch":"arm64"}, """
+        """{"runner":"windows-latest","target":"x86_64-pc-windows-msvc","arch":"x64"}]') }}"""
+    ): 2,
+    (
+        """${{ fromJSON(format('[{{"arch":"{0}","runner":"{1}","binaries":"ragon-binaries"}}{2}]', """
+        "endsWith(inputs.desktop_runner, '-arm') && 'arm64' || 'amd64', inputs.desktop_runner, "
+        "(inputs.build_clients && endsWith(inputs.desktop_runner, '-arm')) && "
+        """',{"arch":"amd64","runner":"ubuntu-24.04","""
+        """"binaries":"ragon-client-x86_64-unknown-linux-gnu"}' || '')) }}"""
+    ): 2,
+}
+# The names that two jobs of one release workflow share today, with the files they stand in. The
+# run time refuses them all; one more is an issue of the list, so that it is seen before a release.
+SHARED = {
+    "release.yml": {
+        "select": "amd-linux-platform.yml search-service-conformance.yml",
+        "build": "build-clients.yml jetbrains-plugin.yml mac-engine.yml mac-preview.yml release.yml",
+        "homebrew": "build-clients.yml package-channels.yml",
+        "open-vsx": "ide-extension.yml release.yml",
+        "publish": "jetbrains-plugin.yml release-promote.yml",
+        "messengers-e2e": "messengers-e2e.yml release-build.yml",
+        "winget": "package-channels.yml release.yml",
+        "desktop": "release-build.yml windows.yml",
+        "ragon": "release-build.yml windows.yml",
+        "suites": "release-check-suites.yml release.yml",
+    },
+    "release-candidate.yml": {
+        "select": "amd-linux-platform.yml search-service-conformance.yml",
+        "build": "build-clients.yml mac-engine.yml mac-preview.yml release-candidate.yml",
+        "messengers-e2e": "messengers-e2e.yml release-build.yml",
+        "desktop": "release-build.yml windows.yml",
+        "ragon": "release-build.yml windows.yml",
+        "suites": "release-candidate.yml release-check-suites.yml",
+    },
+    "release-check-suites.yml": {
+        "select": "amd-linux-platform.yml search-service-conformance.yml",
+    },
+    "launcher-macos.yml": {
+        "select": "amd-linux-platform.yml launcher-macos.yml",
+    },
+}
+RENAME = "rename one of the jobs of this name: a run tells only the name, not which of them it is"
 
 
 class RefusalError(Exception):
@@ -526,6 +620,7 @@ class Job(NamedTuple):
     environment: str
     grants: dict | None
     bare: bool  # outside an environment that another variant of the same job is in
+    run: int  # the same for the two sides of one run whose environment only the run knows
 
 
 def _loader(yaml):
@@ -630,13 +725,46 @@ def _fixed(value):
     return value if plain and not EXPRESSION.search(str(value)) else None
 
 
-def _variants(strategy):
-    """Yield a lookup of ``matrix.X`` for each variant of a job."""
+def _written_out(matrix, lookup):
+    """Return a matrix whose runs can be counted; one that cannot be worked out is refused."""
+    if isinstance(matrix, str):
+        raise RefusalError("unresolved-workflow")
+    lists = {}
+    for key, value in matrix.items():
+        text = " ".join(value.split()) if isinstance(value, str) else ""
+        if text in MOST_RUNS:
+            value = [{}] * MOST_RUNS[text]
+        elif text:
+            match = HANDED_IN.fullmatch(text)
+            given = lookup(match[1]) if match else None
+            try:
+                value = json.loads(match[2] if given in EMPTY else given)
+            except (ValueError, TypeError):
+                value = None
+        if not isinstance(value, list):
+            raise RefusalError("unresolved-workflow")
+        lists[key] = value
+    axes = {key: value for key, value in lists.items() if key not in {"include", "exclude"}}
+    left_out = lists.get("exclude", [])
+    entries = [*left_out, *lists.get("include", [])]
+    values = [*itertools.chain(*axes.values()), *(v for entry in entries for v in entry.values())]
+    # Without an axis each included entry is one run, whatever its values are.
+    if (axes and None in map(_fixed, values)) or not all(
+        entry and entry.keys() <= axes.keys() for entry in left_out
+    ):
+        raise RefusalError("unresolved-workflow")
+    return lists
+
+
+def _variants(strategy, lookup=None):
+    """Yield a lookup of ``matrix.X`` for each variant; with ``lookup`` every run must be known."""
     matrix = (strategy or {}).get("matrix") or {}
     if isinstance(matrix, str):
         matrix = {"include": matrix}
-    axes = {key: value for key, value in matrix.items() if key not in {"include", "exclude"}}
     open_ended = any(isinstance(value, str) for value in matrix.values())
+    if lookup:
+        matrix = _written_out(matrix, lookup)
+    axes = {key: value for key, value in matrix.items() if key not in {"include", "exclude"}}
     lists = [[None] if isinstance(v, str) else [_fixed(item) for item in v] for v in axes.values()]
     found = [dict(zip(axes, values, strict=True)) for values in itertools.product(*lists)]
     left_out, added = (
@@ -757,10 +885,12 @@ def _passed_secrets(call, secrets):
 class Walk:
     """Expand one workflow into the jobs that run, through every workflow it calls."""
 
-    def __init__(self, workflows, entry):
-        """Start at ``entry`` with nothing handed in."""
+    def __init__(self, workflows, entry, *, counted=False):
+        """Start at ``entry`` with nothing handed in; ``counted`` refuses unknown matrices."""
         self.workflows = workflows
         self.entry = entry
+        self.counted = counted
+        self.runs = itertools.count()
 
     def jobs(self):
         """Yield each variant of each effective job of the entry."""
@@ -776,9 +906,10 @@ class Walk:
             place = {"workflow": self.entry, "path": "/".join(path), "file": name, "key": key}
             with _at(workflow=name, job=key):
                 grants = _permissions(body, document, ceiling)
-                variants = list(_variants(body.get("strategy")))
+                variants = list(_variants(body.get("strategy"), lookup if self.counted else None))
                 if USES not in body:
-                    yield from self._alternatives(place, body, document, secrets, grants, lookup)
+                    inherited = document, secrets, grants, lookup
+                    yield from self._alternatives(place, body, variants, *inherited)
                     continue
                 called, declared = self._called(body, chain)
                 passed = _passed_secrets(body, secrets)
@@ -786,7 +917,8 @@ class Walk:
                 # What the call itself reads belongs to the calling job.
                 own = {k: v for k, v in body.items() if k not in {"secrets", USES, PERMISSIONS}}
                 own = {"with": _fill(own, "matrix", variant), STEPS: []}
-                yield Job(**place, body=own, shared={}, secrets=secrets, **OUTER)
+                run = next(self.runs)
+                yield Job(**place, body=own, shared={}, secrets=secrets, run=run, **OUTER)
                 call = (own["with"].get("with") or {}, declared)
                 yield from self._expand(
                     called,
@@ -797,15 +929,15 @@ class Walk:
                     lambda item, call=call, up=lookup: _input(item, call, up),
                 )
 
-    def _alternatives(self, place, body, document, secrets, grants, lookup):
+    def _alternatives(self, place, body, variants, document, secrets, grants, lookup):  # noqa: PLR0913
         shared = {"env": document.get("env") or {}, "defaults": document.get("defaults")}
         sides = [
-            (variant, environment)
-            for variant in _variants(body.get("strategy"))
+            (variant, environment, run)
+            for variant, run in zip(variants, self.runs, strict=False)
             for environment in _environments(body.get("environment"), lookup, variant)
         ]
-        entered = any(environment != NONE for _, environment in sides)
-        for variant, environment in sides:
+        entered = any(environment != NONE for _, environment, _ in sides)
+        for variant, environment, run in sides:
             yield Job(
                 **place,
                 body=_fill(body, "matrix", variant),
@@ -814,6 +946,7 @@ class Walk:
                 environment=environment,
                 grants=grants,
                 bare=entered and environment == NONE,
+                run=run,
             )
 
     def _called(self, body, chain):
@@ -1098,24 +1231,50 @@ def _counted(text):
 
 
 def _outside(workflows, name, actions):
-    """Hold a workflow outside the list to what it uses today."""
-    jobs = {}
-    for job in Walk(workflows, name).jobs():
+    """Hold a workflow outside the list to what all its runs together use today."""
+    runs, jobs, files = {}, {}, {}
+    for job in Walk(workflows, name, counted=True).jobs():
         with _at(workflow=job.file, job=job.key):
-            # The variants of a job are alternatives, so each use counts once.
-            jobs[job.path] = jobs.get(job.path, Counter()) | _spent(job, actions)
-    if name in COUNTED:
-        allowed = {path: _counted(uses) for path, uses in COUNTED[name].items()}
-        for path in sorted(jobs.keys() | allowed.keys()):
-            now, before = jobs.get(path, Counter()), allowed.get(path, Counter())
-            if now != before:
-                use = min((now - before) or (before - now))
-                raise RefusalError("unlisted-workflow", workflow=name, job=path, use=use)
-        return
-    for path, uses in jobs.items():
-        kinds = {use for use in uses if use.partition(" ")[0] in {"env", "secret", WRITE}}
-        if not kinds <= OUTSIDE.get(name, set()):
-            raise RefusalError("unlisted-workflow", workflow=name, job=path)
+            # The two sides of one run are alternatives; the runs are not.
+            one = job.path, job.run
+            runs[one] = runs.get(one, Counter()) | _spent(job, actions)
+            files[job.path] = job.file
+    for (path, _), spent in runs.items():
+        jobs[path] = jobs.get(path, Counter()) + spent
+    allowed = {path: _counted(uses) for path, uses in COUNTED.get(name, {}).items()}
+    for path in sorted(jobs.keys() | allowed.keys()):
+        now, before = jobs.get(path, Counter()), allowed.get(path, Counter())
+        changed = (now - before) or (before - now)
+        if name not in COUNTED:
+            changed = [use for use in now if use.partition(" ")[0] in {"env", "secret", WRITE}]
+        if changed:
+            use = min(changed)
+            numbers = {"listed": str(before[use]), "found": str(now[use])}
+            where = {"workflow": name, "job": path, "file": files.get(path, name), "use": use}
+            raise RefusalError("unlisted-workflow", **where, **numbers)
+
+
+def _shared_names(workflows, entry):
+    """Return each name that two jobs of the entry and all it calls have, with their files."""
+    files, names = [entry], {}
+    for name in files:
+        for body in workflows[name][0]["jobs"].values():
+            match = LOCAL.fullmatch(body.get(USES) or "")
+            if match and match[1] in workflows and match[1] not in files:
+                files.append(match[1])
+    for name in sorted(files):
+        for key in workflows[name][0]["jobs"]:
+            names.setdefault(key, []).append(name)
+    return {(entry, key): places for key, places in names.items() if len(places) > 1}
+
+
+def _places(shared):
+    """Say where the jobs of each shared name are, and what to do."""
+    return [
+        {"entry": entry, "workflow": name, "job": key, "do": RENAME}
+        for (entry, key), names in shared.items()
+        for name in names
+    ]
 
 
 class Found(NamedTuple):
@@ -1123,17 +1282,19 @@ class Found(NamedTuple):
 
     uses: list
     defaults: dict
-    inner: set  # the places whose called job has its caller's name
+    shared: dict  # the names of an entry that more than one job has
     files: set
 
 
 def effective_rights(root):
     """Return every right of the release workflows, and each job's setting defaults."""
     workflows, actions = read_workflows(root)
-    found, owners, defaults, inner = {}, {}, {}, set()
+    found, owners, defaults, shared = {}, {}, {}, {}
     started = [name for name, (_, triggers, _) in workflows.items() if triggers != {RUNNABLE}]
     for name in started:
-        if name not in RELEASE:
+        if name in RELEASE:
+            shared.update(_shared_names(workflows, name))
+        else:
             _outside(workflows, name, actions)
     for job in (job for name in started if name in RELEASE for job in Walk(workflows, name).jobs()):
         owner = job.file, job.key
@@ -1145,9 +1306,7 @@ def effective_rights(root):
         found = {**rights.uses, **found}
         place = job.workflow, job.path
         defaults[place] = {**defaults.get(place, {}), **rights.defaults}
-        if job.file != job.workflow and job.key == job.path:
-            inner.add(place)
-    return Found(list(found.values()), defaults, inner, set(workflows))
+    return Found(list(found.values()), defaults, shared, set(workflows))
 
 
 def compare(found, rows):
@@ -1203,7 +1362,14 @@ def inventory(root, raw):
         }
         for use in missing
     ]
-    return rows, found, sorted(issues | policy(rows)), where
+    new = {
+        (entry, key): names
+        for (entry, key), names in found.shared.items()
+        if SHARED.get(entry, {}).get(key) != " ".join(names)
+    }
+    if new:
+        issues.add("ambiguous-job")
+    return rows, found, sorted(issues | policy(rows)), where + _places(new)
 
 
 def _unique(pairs):
@@ -1315,16 +1481,17 @@ def check(args, raw):
     document, answers = _read_evidence(args.evidence)
     _bind(args, document, hashlib.sha256(raw).hexdigest())
     rows, found, issues, where = inventory(args.root, raw)
+    place = (args.workflow, args.job)
+    # Inside a called workflow the runner names the inner job. Where another job has that name too,
+    # nothing tells the two apart, so neither is believed.
+    if place in found.shared:
+        where = _places({place: found.shared[place]})
+        return {"rows": {}, "issues": ["ambiguous-job"], "where": where}, 2
     if issues:
         return {"rows": {}, "issues": issues, "where": where}, 2
-    place = (args.workflow, args.job)
     mine = {key: row for key, row in rows.items() if (row["workflow"], row["job"]) == place}
     if not mine:
         raise RefusalError("unknown-job")
-    # Inside a called workflow the runner names the inner job. Where that is the caller's name too,
-    # nothing tells the two apart, so neither is believed.
-    if place in found.inner:
-        raise RefusalError("wrong-job")
     if not answers.keys() <= mine.keys():
         raise RefusalError("unknown-answer")
     judged = {key: _judge(row, found.defaults.get(place, {}), answers) for key, row in mine.items()}
@@ -1378,8 +1545,9 @@ def _run():
         raise RefusalError("invalid-inventory") from None
     if args.command == CHECK:
         return check(args, raw)
-    issues, where = inventory(args.root, raw)[2:]
-    return {"issues": issues, "where": where}, 2 if issues else 0
+    _, found, issues, where = inventory(args.root, raw)
+    notes = _places(found.shared)
+    return {"issues": issues, "where": where, "notes": notes}, 2 if issues else 0
 
 
 def _shown(place):
@@ -1397,9 +1565,10 @@ def main():
         answer, status = {"rows": {}, "issues": [str(refusal)], "where": [refusal.where]}, 2
     except Exception:  # noqa: BLE001 - never show a private diagnostic
         answer, status = {"rows": {}, "issues": ["invalid-input"]}, 2
-    places = [_shown(place) for place in answer.pop("where", []) if place]
-    if places:
-        answer["where"] = places
+    for part in ("where", "notes"):
+        places = [_shown(place) for place in answer.pop(part, []) if place]
+        if places:
+            answer[part] = places
     sys.stdout.write(json.dumps(answer, sort_keys=True) + "\n")
     return status
 
