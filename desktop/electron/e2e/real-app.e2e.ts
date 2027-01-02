@@ -87,9 +87,11 @@ test("the `ragon` inside the package is the release build's and answers its own 
   expect(help.status, help.stderr).toBe(0);
 });
 
-// The release script runs this case with its disposable primary; keep the existing smoke count.
+// Only runs/7125.sh runs this case. It has a name of its own because the release build counts the lines that
+// begin with `test(` and wants that many passes.
 if (process.env.RAGON_E2E_ADVISOR === "1") {
-  test("#7125 the packaged Advisor panel shows the launcher's status, answer and refusal", async () => {
+  const ownRun = test;
+  ownRun("#7125 the packaged Advisor panel shows the launcher's status, answer and refusal", async () => {
     test.setTimeout(240_000);
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-advisor-e2e-"));
     const codexHome = path.join(home, ".ragon");
@@ -98,6 +100,7 @@ if (process.env.RAGON_E2E_ADVISOR === "1") {
     const question = `What should this fixture do? ${randomUUID()}`;
     const marker = `Review marker ${randomUUID()}`;
     let available = true;
+    let offered = true;
     const asked: string[] = [];
     let primary: Awaited<ReturnType<typeof startPrimary>> | undefined;
     let app: DrivenApp | null = null;
@@ -109,7 +112,7 @@ if (process.env.RAGON_E2E_ADVISOR === "1") {
           const reply = (status: number, body: unknown) =>
             res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
           if (route === "GET /ragon/v1/info") {
-            reply(200, { node_id: id, node_name: "fixture-primary", primary_id: id, accounts: false, advisor: true });
+            reply(200, { node_id: id, node_name: "fixture-primary", primary_id: id, accounts: false, advisor: offered });
           } else if (route === "GET /ragon/v1/advisor/v1/models") {
             reply(available ? 200 : 503, available ? { data: [{ id: "fixture-advisor", state: "ready" }] } : {});
           } else if (route === "POST /ragon/v1/advisor/v1/chat/completions") {
@@ -200,6 +203,12 @@ if (process.env.RAGON_E2E_ADVISOR === "1") {
       await expect(panel.locator("pre")).toHaveCount(0);
       await expect(box).toHaveValue(retry);
       expect(asked).toHaveLength(1);
+
+      // The node stops offering an advisor: the panel shows the built launcher's unavailable status.
+      offered = false;
+      expect(await cli("advise", "--status")).toMatch(/^advisor node: none\nlevel: verdict \(moot: /m);
+      await page.reload();
+      await expect(status).toHaveText("Advisor: off (no advisor node)");
     } finally {
       try {
         await closeDriven(app);
@@ -457,6 +466,59 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
     // And the real session asked our model with the question inside the request.
     expect(stub.requests.length).toBeGreaterThan(0);
     expect(stub.requests.some((body) => JSON.stringify(body).includes("Is the real app-server there?"))).toBe(true);
+  });
+
+  test("#7125 a packaged Ask turn is stopped, asked again and its predicted message is taken", async () => {
+    test.setTimeout(240_000);
+    const first = "Count the retries slowly.";
+    const second = "Just name the retry limit.";
+    const predicted = "Add a test for the retry limit";
+    // The first turn stays running until the spec lets it go, after Stop.
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await stub.close();
+    stub = await startStub(async (request) => {
+      const text = userTexts(request).at(-1) ?? "";
+      if (text.includes("most likely to send next")) return predicted;
+      if (text.includes(second)) return "Three retries.";
+      if (text.includes(first)) {
+        await held;
+        return "The stopped turn's answer.";
+      }
+      return "pong";
+    });
+    try {
+      const { page } = await start();
+      const box = page.getByPlaceholder("Ask anything…");
+      await expect(box).toBeVisible({ timeout: 90_000 });
+      await page.keyboard.press("ControlOrMeta+,");
+      const settings = page.getByRole("region", { name: "Settings" });
+      await settings.getByRole("button", { name: "Suggested prompts" }).click();
+      await settings.getByRole("checkbox", { name: "Predict my next message when a turn ends" }).check();
+      await page.keyboard.press("Escape");
+
+      const composer = page.getByRole("textbox", { name: "Message", exact: true });
+      const stop = page.getByRole("button", { name: "Stop", exact: true });
+      await composer.fill(first);
+      await page.getByRole("button", { name: "Send" }).click();
+      await expect.poll(() => stub.requests.some((body) => userTexts(body).at(-1)?.includes(first)), { timeout: 120_000 }).toBe(true);
+      await stop.click();
+      await expect(stop).toHaveCount(0, { timeout: 30_000 });
+      release();
+
+      await composer.fill(second);
+      await page.getByRole("button", { name: "Send" }).click();
+      await expect(page.getByText("Three retries.").first()).toBeVisible({ timeout: 120_000 });
+      await expect(page.getByText("The stopped turn's answer.")).toHaveCount(0);
+      // The prediction waits in grey in the empty composer; Tab takes it into the draft and does not send it.
+      await expect(composer).toHaveAttribute("placeholder", `${predicted}   (Tab to use)`, { timeout: 60_000 });
+      await composer.focus();
+      await page.keyboard.press("Tab");
+      await expect(composer).toHaveValue(predicted);
+      await expect(page.locator(".item.user", { hasText: predicted })).toHaveCount(0);
+    } finally {
+      release();
+    }
   });
 
   test("the window's own app-server is up and the page shows no connection error", async () => {
