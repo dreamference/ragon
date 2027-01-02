@@ -5,7 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 head=$(git rev-parse HEAD)
 platform=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)}
-issue=4801
+issue=${1:-4801}
+shift || true
 fixture=
 finish() {
     local status=$? result=FAIL
@@ -26,5 +27,7 @@ unset DREAMFERENCE_CONFIG_PATH DREAMFERENCE_VLLM_HOST DREAMFERENCE_MODEL \
     DREAMFERENCE_SERVER_ENGINE DREAMFERENCE_USE_TENSORIZER DREAMFERENCE_RAGON_GMAIL \
     DREAMFERENCE_RAGON_COMPACTION_LEDGER DREAMFERENCE_RAGON_AIRGAPPED RAGON_LOG \
     DREAMFERENCE_RAGON_PROMPT DREAMFERENCE_RAGON_REFINE DREAMFERENCE_RAGON_REFINE_VERSION
-"${RUN_PYTHON:-python3}" -m pytest -q --basetemp "$fixture/pytest" \
-    tests/test_cli_controller_inspect_streams.py::test_status_uses_the_selected_config
+if (( $# == 0 )); then
+    set -- tests/test_cli_controller_inspect_streams.py::test_status_uses_the_selected_config
+fi
+"${RUN_PYTHON:-python3}" -m pytest -q --basetemp "$fixture/pytest" "$@"

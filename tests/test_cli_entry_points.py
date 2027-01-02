@@ -541,7 +541,14 @@ def test_init_keeps_every_option_it_was_given(run_init, tmp_path):
 
     run_init(
         *("--config", str(config), "--agent", "codex", "--hf-token", "hf_example", "init"),
-        *("--vllm-host", INIT_HOST, "--model", "org/model", "--draft-model", "org/draft"),
+        *(
+            "--vllm-host",
+            INIT_HOST,
+            "--model",
+            "qwen3.8-27b-nvfp4-dflash2",
+            "--draft-model",
+            "org/draft",
+        ),
     )
 
     saved = ConfigFileStorageManager.parse_config_file(config)
@@ -549,7 +556,7 @@ def test_init_keeps_every_option_it_was_given(run_init, tmp_path):
         "agent_runner": "codex",
         "hf_token": "hf_example",
         "vllm_host": INIT_HOST,
-        "model": "org/model",
+        "model": "qwen3.8-27b-nvfp4-dflash2",
         "draft_model": "org/draft",
     }
     if os.name == "posix":
@@ -594,7 +601,7 @@ def test_init_leaves_the_old_file_whole_when_the_write_breaks(run_init, tmp_path
 
     monkeypatch.setattr("toml.dump", half)
     with pytest.raises(SystemExit) as stopped:
-        run_init("--config", str(config), "init", "--model", "org/model")
+        run_init("--config", str(config), "init", "--model", "qwen3.8-27b-nvfp4-dflash2")
 
     assert "disk full" in str(stopped.value.code)
     assert config.read_text() == SETTINGS
@@ -621,3 +628,14 @@ def test_init_refuses_an_empty_option(run_init, tmp_path, flag):
 
     assert f"{flag} was given an empty value" in str(stopped.value.code)
     assert not (tmp_path / "dreamference.toml").exists()
+
+
+@pytest.mark.parametrize("model", ["unknown-model", "example/unlisted-model"])
+def test_init_refuses_an_unoffered_model_before_writing(run_init, tmp_path, model):
+    path = tmp_path / "named.toml"
+    path.write_text(SETTINGS, encoding="utf-8")
+    with pytest.raises(SystemExit) as stopped:
+        run_init("--config", str(path), "init", "--model", model)
+    assert "not a model Ragon offers" in str(stopped.value.code)
+    assert path.read_text(encoding="utf-8") == SETTINGS
+    assert not list(tmp_path.glob("named.toml.bak*"))

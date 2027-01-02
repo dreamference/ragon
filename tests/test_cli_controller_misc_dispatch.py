@@ -33,6 +33,8 @@ def test_logs_mcp_unreadable_database(monkeypatch, tmp_path, capsys):
 
 
 def test_logs_mcp_lists_lifecycle_entries(monkeypatch, tmp_path, capsys):
+    tmp_path = tmp_path / "session%20logs"
+    tmp_path.mkdir()
     _home(monkeypatch, tmp_path)
     conn = sqlite3.connect(tmp_path / "logs_2.sqlite")
     conn.execute("CREATE TABLE logs (msg TEXT)")
