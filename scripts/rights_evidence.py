@@ -1,8 +1,9 @@
 """Try signing keys on a made-up file; read lesser evidence for rights that cannot be tried.
 
 Exit 0: every row is green, or is fresh "not tried" evidence its policy accepts. Exit 1: a right was
-denied, or the policy stops on "not tried". Exit 2: no trustworthy answer, and no receipt of this run
-when the program itself was stopped or refused its input. A receipt that exists is never replaced.
+denied, with a proof of that, or the policy stops on "not tried". Exit 2: no trustworthy answer, and
+no receipt of this run when the program itself was stopped or refused its input. A receipt that
+exists is never replaced.
 
 The folder .local/state/release-rights in the home folder keeps what must outlive a run: each upload
 that may have been sent, and the latest time seen. Nothing here removes it.
@@ -15,6 +16,7 @@ import io
 import ipaddress
 import json
 import os
+import posixpath
 import re
 import secrets
 import shutil
@@ -32,7 +34,7 @@ from http import HTTPStatus
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from typing import NamedTuple
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import rights_image as image
 import rights_night as night
@@ -63,10 +65,22 @@ NO_ADAPTER = "no-adapter"
 NATIVE_CHECK = "native-check-owed"
 ALREADY = "already-attempted"
 SET_BACK = "clock-set-back"
+TOOL_FAILED = "tool-failed"
+DIFFERS = "evidence-differs"
+NO_CONTROL = "control-not-proven"
+NO_CREDENTIAL = "credential-not-proven"
+CONTROL = "control"
 RED = "red"
 ACCEPT = "accept"
 ARTIFACT = "artifact"
+# The only codes that mean a missing grant, for each kind of row. A bad token is none.
+DENIALS = {
+    ARTIFACT: {"DENIED", "insufficient_scope"},
+    "nt": {"DENIED", "insufficient_scope", "write_package"},
+}
+HINTS = {NO_CREDENTIAL: ": look at the credential, not at the grant"}
 NT, SSH, JETBRAINS, WINDOWS = "nt", "ssh", "jetbrains", "windows"
+LINUX = "linux"
 HTTP, HTTPS = "http", "https"
 ED25519 = "ssh-ed25519"
 ED25519_HEADER = bytes.fromhex("302a300506032b6570032100")  # the fixed start of its public key form
@@ -111,6 +125,8 @@ PLAN = {
     "run": "[1-9][0-9]*",
     "attempt": "[1-9][0-9]*",
 }
+# A read at the host of the row that tells whose credential this is: a top-level field and its text.
+CONTROLS = {"path": r"/[A-Za-z0-9._~:@/-]*", "field": "[A-Za-z_][A-Za-z0-9_]*", "expected": ".+"}
 ROW = {"id": SLUG, "target": NAME, "environment": NAME, "credential": "[A-Z][A-Z0-9_]*"}
 ROWS = {
     SSH: ({**ROW, "trust": ".+"}, {"namespaces"}),
@@ -165,6 +181,34 @@ class Interrupts:
 
 def _unknown(cause=UNAVAILABLE):
     return image.ProbeError(MISSING, cause)
+
+
+class Refusal(NamedTuple):
+    """A service said no: is its code on the list, and why the control read fails to confirm it."""
+
+    listed: bool
+    gap: str | None
+
+
+class Signature(NamedTuple):
+    """The key of a signature that the independent check found valid over our own bytes."""
+
+    key: bytes
+    trusted: list
+
+
+def _word(found):
+    """Give a row its outcome and cause. Here alone a right is called denied, by its proof."""
+    if isinstance(found, Refusal):
+        if found.gap:
+            return MISSING, found.gap
+        return (RED, night.DENIED) if found.listed else (MISSING, NO_CREDENTIAL)
+    if isinstance(found, Signature):
+        if found.key in found.trusted:
+            return night.GREEN, "verified"
+        return RED, night.DENIED
+    words = {"uploaded": night.GREEN, "lesser-evidence": NOT_TRIED}
+    return words.get(found, MISSING), found
 
 
 class Folder(NamedTuple):
@@ -454,8 +498,11 @@ class Probes:
                 os.close(mark)
         return value, False
 
-    def ask(self, url, token, headers=None, body=None):
+    def ask(self, url, token, until, headers=None, body=None):
         """Send one request to one host, which no proxy or redirect changes, and end it in time."""
+        left = until - time.monotonic()
+        if left <= 0:
+            return 0, b"", 0
         parts = urlsplit(url)
         if parts.scheme == HTTPS:
             conn = HTTPSConnection(
@@ -471,13 +518,29 @@ class Probes:
             **(headers or {}),
         }
         try:
-            with self.stop.wait(self.limit):
+            with self.stop.wait(left):
                 conn.request("GET" if body is None else "POST", path, body=body, headers=sent)
                 return _answer(conn)
         except (OSError, ValueError, HTTPException):
             return 0, b"", 0
         finally:
             conn.close()
+
+    def refusal(self, row, url, token, until, answer):
+        """Ask who we are at the host that said no, in the time left; None if it did not say no."""
+        status, raw, _ = answer
+        listed = _listed(row["probe"], raw)
+        if status != HTTPStatus.UNAUTHORIZED and not (status == HTTPStatus.FORBIDDEN and listed):
+            return None
+        control = row.get(CONTROL)
+        if not control:
+            return Refusal(listed, NO_CONTROL)
+        address = urlsplit(url)._replace(path=control["path"], query="").geturl()
+        status, raw, _ = self.ask(address, token, until)
+        if status == HTTPStatus.UNAUTHORIZED:
+            return Refusal(listed, NO_CREDENTIAL)
+        named = status == HTTPStatus.OK and _object(raw).get(control["field"])
+        return Refusal(listed, None if named == control["expected"] else NO_CONTROL)
 
     def claim(self, name):
         """Record on disk, before it is sent, that this upload may have been sent. Only one call can."""
@@ -491,13 +554,16 @@ class Probes:
             finally:
                 os.close(record)
 
-    def upload(self, name):
+    def upload(self, row):
         """Make the one fixed upload. No call repeats it: nothing here can read whether it arrived."""
+        name, url = row["target"], self.plan["artifact_url"]
         token = bearer(RUNTIME_TOKEN)
         self.claim(name)
-        status, raw, _ = self.ask(
-            self.plan["artifact_url"],
+        until = time.monotonic() + self.limit
+        reply = self.ask(
+            url,
             token,
+            until,
             {
                 "Content-Type": "application/octet-stream",
                 "X-Artifact-Name": name,
@@ -505,8 +571,9 @@ class Probes:
             },
             FIXTURE,
         )
-        if _refused(status, raw):
-            raise image.ProbeError(RED, night.DENIED)
+        if refusal := self.refusal(row, url, token, until, reply):
+            return refusal
+        status, raw, _ = reply
         answer = _object(raw)
         number = answer.get("id")
         if (
@@ -516,7 +583,7 @@ class Probes:
             or answer.get("name") != name
         ):
             raise _unknown()
-        return night.GREEN, "uploaded"
+        return "uploaded"
 
     def nt(self, row, notes):
         """Read the lesser evidence. Its best result is "not tried"."""
@@ -526,13 +593,14 @@ class Probes:
         self.now()
         attempts = notes["attempts"] = []
         for attempt in range(2):
-            status, raw, pause = self.ask(row["url"], token)
+            until = time.monotonic() + self.limit
+            status, raw, pause = reply = self.ask(row["url"], token, until)
             if status == HTTPStatus.OK:
                 attempts.append("answered")
                 break
-            if _refused(status, raw):
-                attempts.append(night.DENIED)
-                raise image.ProbeError(RED, night.DENIED)
+            if refusal := self.refusal(row, row["url"], token, until, reply):
+                attempts.append("refused")
+                return refusal
             attempts.append(UNAVAILABLE)
             if attempt == 0:
                 with self.stop.wait():
@@ -540,7 +608,7 @@ class Probes:
         else:
             raise _unknown()
         notes["evidence"] = self.evidence(row, _object(raw))
-        return NOT_TRIED, "lesser-evidence"
+        return "lesser-evidence"
 
     def evidence(self, row, proof):
         """Accept a proof of this line and these settings, read in the last day, fact by fact."""
@@ -568,8 +636,9 @@ class Probes:
             for name in expected
             if name in facts and type(facts[name]) is type(expected[name])
         }
+        # It stops the release, but it may be another tag or draft just as well as a missing grant.
         if any(value != expected[name] for name, value in found.items()):
-            raise image.ProbeError(RED, night.DENIED)
+            raise _unknown(DIFFERS)
         if len(found) != len(expected):
             raise _unknown(NO_EVIDENCE)
         return {"time": read.isoformat(), "checks": sorted(found)}
@@ -592,26 +661,26 @@ class Probes:
             )
         except OSError:
             scratch.tool_ended()
-            raise _unknown() from None
+            raise _unknown(TOOL_FAILED) from None
         try:
             scratch.note_tool(process.pid)
             with self.stop.wait():
                 code = process.wait(timeout=self.limit)
         except subprocess.TimeoutExpired:
-            raise _unknown() from None
+            raise _unknown(TOOL_FAILED) from None
         finally:
             with suppress(OSError):
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()
             scratch.tool_ended()
         if code < 0:
-            raise _unknown()
+            raise _unknown(TOOL_FAILED)
         return code
 
     def sign(self, argv, folder, env, signature):
-        """Let a tool sign. Its refusal is red; its success is only a file that still proves nothing."""
+        """Let a tool sign. Its failure is no denial; its success is a file that proves nothing yet."""
         if self.tool(argv, folder, env):
-            raise image.ProbeError(RED, night.DENIED)
+            raise _unknown(TOOL_FAILED)
         try:
             return _read(folder.fd, signature)
         except (OSError, ValueError):
@@ -633,10 +702,10 @@ class Probes:
                 argv = [program, "-q", "-Y", "sign", "-f", folder.path / "key", "-n", namespace]
                 argv.append(folder.path / name)
                 signature = self.sign(argv, folder, env, name + ".sig")
-                key = self.signed_by(signature, namespace, fixture)
-                if key not in trusted:
-                    raise image.ProbeError(RED, night.DENIED)
-        return night.GREEN, "verified"
+                found = Signature(self.signed_by(signature, namespace, fixture), trusted)
+                if found.key not in trusted:
+                    break
+        return found
 
     def signed_by(self, armored, namespace, fixture):
         """Return the public key that signed our own bytes for this use; anything else is no answer."""
@@ -664,7 +733,7 @@ class Probes:
         return key
 
     def signer(self, row, folder):
-        """Use the whole credential set of a platform. Its tool can show a refusal, never a success."""
+        """Use the whole credential set of a platform. Whatever its tool says, it proves nothing."""
         probe = row["probe"]
         key_name, password_name, public = SETS[probe]
         given = {
@@ -678,12 +747,14 @@ class Probes:
             given["RIGHTS_ARCHIVE"] = "pkcs12"
         if not Path(row["trust"]).is_file():
             raise _unknown(NO_INPUT)
+        if row["credential"] == password_name and not _locked(probe, given["RIGHTS_KEY"]):
+            raise _unknown(NO_EVIDENCE)
+        if sys.platform == LINUX:
+            raise _unknown(NATIVE_CHECK)
         env = {**_child_environment(folder), **given}
         _write(folder.fd, "payload", _payload(probe, _fresh_fixture()))
         argv = [_program(row["tool"]), "sign", folder.path / "payload", folder.path / "signature"]
         self.sign(argv, folder, env, "signature")
-        if row["credential"] == password_name and not _locked(probe, given["RIGHTS_KEY"]):
-            raise _unknown(NO_EVIDENCE)
         # No verifier of ours reads this platform's own format, and the signer's word is no proof.
         raise _unknown(NATIVE_CHECK)
 
@@ -692,21 +763,21 @@ class Probes:
         notes = {}
         try:
             if row["probe"] == ARTIFACT:
-                outcome, cause = self.upload(row["target"])
+                found = self.upload(row)
             elif row["probe"] == NT:
-                outcome, cause = self.nt(row, notes)
+                found = self.nt(row, notes)
             else:
                 folder = self.scratch.room(f"row-{number}")
                 try:
                     run = self.ssh if row["probe"] == SSH else self.signer
-                    outcome, cause = run(row, folder)
+                    found = run(row, folder)
                 finally:
                     os.close(folder.fd)
         except image.ProbeError as answer:
-            outcome, cause = answer.outcome, answer.cause
+            found = answer.cause
         except Exception:  # noqa: BLE001 - never disclose a private diagnostic
-            outcome, cause = MISSING, UNAVAILABLE
-        return _record(row, outcome, cause, **notes)
+            found = UNAVAILABLE
+        return _record(row, *_word(found), **notes)
 
     def run(self):
         """Judge every row by itself, but sign nothing after a failed upload."""
@@ -718,6 +789,7 @@ class Probes:
                 "target": f"rights-try-{self.plan['run']}-{self.plan['attempt']}",
                 "credential": RUNTIME_TOKEN,
                 "environment": "job",
+                CONTROL: self.plan.get(CONTROL),
             }
             records.append(self.judge(0, row))
             if records[0]["outcome"] != night.GREEN:
@@ -750,10 +822,14 @@ def _object(raw):
     return answer if isinstance(answer, dict) else {}
 
 
-def _refused(status, raw):
-    """Know the refusal codes of the image probe, in a list of errors or as the answer itself."""
+def _listed(probe, raw):
+    """Say whether an answer names a code, in a list of errors or by itself, and only listed ones."""
     answer = _object(raw)
-    return any(image._denied(status, json.dumps(form)) for form in (answer, {"errors": [answer]}))
+    try:
+        codes = {error["code"] for error in answer.get("errors", [answer])}
+    except (TypeError, KeyError):
+        return False
+    return bool(codes) and codes <= DENIALS[probe]
 
 
 def _utc(text):
@@ -893,10 +969,25 @@ def _local(url):
     return loopback
 
 
+def _place(path):
+    """Name an address in one way, however it is spelled."""
+    return posixpath.normpath("/" + unquote(path).lstrip("/")).casefold()
+
+
+def _check_control(control, url):
+    """Refuse a control that is not understood, or that only asks the judged address again."""
+    _require(control, CONTROLS, set())
+    if _place(control["path"]) == _place(urlsplit(url).path):
+        raise ValueError
+
+
 def _check_row(row):
     patterns, others = ROWS[row["probe"]]
-    _require(row, patterns, others | {"probe"})
+    optional = {CONTROL} & set(row) if row["probe"] == NT else set()
+    _require(row, patterns, others | {"probe"} | optional)
     probe, credential = row["probe"], row["credential"]
+    if optional:
+        _check_control(row[CONTROL], row["url"])
     if probe == NT:
         facts = row["expected"]
         if (
@@ -927,7 +1018,10 @@ def load_plan(path, fixed_clock):
     """Refuse the whole plan before any key is read if one part of it is not understood."""
     plan = json.loads(path.read_bytes(), object_pairs_hook=night.unique_fields)
     upload = {"artifact_url"} & set(plan)
-    _require(plan, PLAN, {"rows"} | upload)
+    optional = {CONTROL} & set(plan) if upload else set()
+    _require(plan, PLAN, {"rows"} | upload | optional)
+    if optional:
+        _check_control(plan[CONTROL], plan["artifact_url"])
     rows = plan["rows"]
     if not isinstance(rows, list) or not rows:
         raise ValueError
@@ -996,7 +1090,9 @@ def run(args, stop):
         ]
     publish(args.receipt, {**{key: plan[key] for key in PLAN}, "time": observed, "rows": records})
     for record in records:
-        sys.stdout.write(f"{record['id']} {record['outcome']} ({record['cause']})\n")
+        sys.stdout.write(
+            f"{record['id']} {record['outcome']} ({record['cause']}){HINTS.get(record['cause'], '')}\n"
+        )
     return exit_code(plan, records, clean)
 
 
