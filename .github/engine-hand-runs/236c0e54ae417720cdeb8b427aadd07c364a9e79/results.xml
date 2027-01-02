@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)"
+	tests="21"
+	failures="0"
+	disabled="0"
+	skipped="0"
+	hostname=""
+	time="392"
+	timestamp="2027-01-02T11:13:49"
+	>
+	<testcase name="tiny_chat" classname="tiny_chat" time="5.22975" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>.........                                                                [100%]
+9 passed in 5.01s
+</system-out>
+	</testcase>
+	<testcase name="tiny_chat_fields" classname="tiny_chat_fields" time="13.2771" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>........................................................................ [ 90%]
+........                                                                 [100%]
+80 passed in 13.11s
+</system-out>
+	</testcase>
+	<testcase name="tiny_structured" classname="tiny_structured" time="8.08871" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>.......................                                                  [100%]
+23 passed in 7.96s
+</system-out>
+	</testcase>
+	<testcase name="tiny_context_limit" classname="tiny_context_limit" time="0.966788" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>...                                                                      [100%]
+3 passed in 0.82s
+</system-out>
+	</testcase>
+	<testcase name="tiny_sessions" classname="tiny_sessions" time="2.72736" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>.                                                                        [100%]
+1 passed in 2.58s
+</system-out>
+	</testcase>
+	<testcase name="tiny_memory_gate" classname="tiny_memory_gate" time="2.98167" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>..                                                                       [100%]
+2 passed in 2.84s
+</system-out>
+	</testcase>
+	<testcase name="tiny_request_span" classname="tiny_request_span" time="13.5279" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>.................                                                        [100%]
+17 passed in 13.36s
+</system-out>
+	</testcase>
+	<testcase name="tiny_http" classname="tiny_http" time="13.9005" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>..........................                                               [100%]
+26 passed in 13.75s
+</system-out>
+	</testcase>
+	<testcase name="tiny_fairness" classname="tiny_fairness" time="41.6835" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>.....                                                                    [100%]
+5 passed in 41.53s
+</system-out>
+	</testcase>
+	<testcase name="tiny_prefix_store" classname="tiny_prefix_store" time="4.03897" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>....                                                                     [100%]
+4 passed in 3.89s
+</system-out>
+	</testcase>
+	<testcase name="tiny_kv_fp8" classname="tiny_kv_fp8" time="6.5643" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>...                                                                      [100%]
+3 passed in 6.43s
+</system-out>
+	</testcase>
+	<testcase name="tiny_paged_flat" classname="tiny_paged_flat" time="3.12479" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>.                                                                        [100%]
+1 passed in 2.99s
+</system-out>
+	</testcase>
+	<testcase name="tiny_beside" classname="tiny_beside" time="18.9053" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>......                                                                   [100%]
+6 passed in 18.75s
+</system-out>
+	</testcase>
+	<testcase name="tiny_kv_pool" classname="tiny_kv_pool" time="7.24051" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>......                                                                   [100%]
+6 passed in 7.10s
+</system-out>
+	</testcase>
+	<testcase name="tiny_drafter" classname="tiny_drafter" time="182.516" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>........................................................................ [ 84%]
+.............                                                            [100%]
+85 passed in 182.36s (0:03:02)
+</system-out>
+	</testcase>
+	<testcase name="tiny_tokenizer" classname="tiny_tokenizer" time="1.41684" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>.....                                                                    [100%]
+5 passed in 1.26s
+</system-out>
+	</testcase>
+	<testcase name="tiny_flags" classname="tiny_flags" time="33.5449" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>..................                                                       [100%]
+=============================== warnings summary ===============================
+../../python/lib/python3.12/site-packages/_pytest/python.py:124
+  ~/work/rel13-eng-pin-4/python/lib/python3.12/site-packages/_pytest/python.py:124: PytestRemovedIn10Warning: Passing a non-Collection iterable to parametrize is deprecated.
+  Test: tiny_flags.py::test_a_failed_capture_of_a_batch_leaves_its_answers, argvalues type: enumerate
+  Please convert to a list or tuple.
+  See https://docs.pytest.org/en/stable/deprecations.html#parametrize-iterators
+    metafunc.parametrize(*marker.args, **marker.kwargs, _param_mark=marker)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+18 passed, 1 warning in 33.41s
+</system-out>
+	</testcase>
+	<testcase name="tiny_ragon_run" classname="tiny_ragon_run" time="3.90221" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>....                                                                     [100%]
+4 passed in 3.75s
+</system-out>
+	</testcase>
+	<testcase name="tiny_app_server" classname="tiny_app_server" time="20.0013" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>..........                                                               [100%]
+10 passed in 19.85s
+</system-out>
+	</testcase>
+	<testcase name="tiny_drafter_routes" classname="tiny_drafter_routes" time="4.56341" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>...................                                                      [100%]
+19 passed in 4.40s
+</system-out>
+	</testcase>
+	<testcase name="tiny_repetition" classname="tiny_repetition" time="3.86258" status="run">
+		<properties>
+			<property name="cmake_labels" value="validate"/>
+		</properties>
+		<system-out>............................                                             [100%]
+28 passed in 3.73s
+</system-out>
+	</testcase>
+</testsuite>
