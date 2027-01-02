@@ -665,7 +665,8 @@ mod tests {
                 assert!(!matches!(peer.next().await, Some(Ok(Message::Text(_)))),
                     "the push listener must not send requests after refused initialization");
             };
-            tokio::join!(listen_to(server, None, client), refuse);
+            let heard = AtomicBool::new(false);
+            tokio::join!(listen_to(server, None, client, &heard), refuse);
         }).await.expect("the push listener must close after refused initialization");
     }
 
