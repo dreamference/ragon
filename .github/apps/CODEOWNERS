@@ -4052,6 +4052,9 @@
 /runs/7280-k12.sh @dreamference/release
 /tests/test_rights_night.py @dreamference/release
 /tests/test_rights_inputs.py @dreamference/release
+/tests/test_rights_inputs_closed.py @dreamference/release
+/scripts/rights_inputs.py @dreamference/release @dreamference/security
+/runs/7280-k4.sh @dreamference/release
 /.github/workflows/release-rights.yml @dreamference/release @dreamference/security
 /scripts/rights_night.py @dreamference/release @dreamference/security
 /runs/7280-k3.sh @dreamference/release

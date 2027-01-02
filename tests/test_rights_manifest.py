@@ -15,17 +15,30 @@ def read(path):
     return subprocess.run([sys.executable, READER, path], capture_output=True, text=True, timeout=5)
 
 
+def test_the_night_still_gets_exactly_the_two_image_rows(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import rights_image
+    import rights_night
+
+    assert list(rights_night.inventory.load()) == ["image-write-gb10", "image-write-hip"]
+    assert rights_night.inventory.load().keys() == rights_image.PLATFORMS.keys()
+
+
 def test_two_package_targets_and_duplicate_or_unknown_keys(tmp_path):
     result = read(MANIFEST)
     assert result.returncode == 0, result.stderr
     source = MANIFEST.read_text()
-    rows = tomllib.loads(source)["right"]
+    # The list holds every right; the two that the night tries are its image rows, and only they.
+    listed = tomllib.loads(source)["right"]
+    rows = [row for row in listed if row["id"].startswith("image-write-")]
+    assert len(listed) > len(rows)
     assert {row["target"] for row in rows} == {
         "ghcr.io/dreamference/ragon-serve",
         "ghcr.io/dreamference/ragon-serve-hip",
     }
     assert len(rows) == 2
     first, second = rows
+    parts = source.split("[[right]]")
     path = tmp_path / "rights.toml"
     bad = [
         (source.replace(second["id"], "unknown-right"), "id"),
@@ -38,7 +51,7 @@ def test_two_package_targets_and_duplicate_or_unknown_keys(tmp_path):
         (source.replace('not_tried = "stop"', 'not_tried = "accept"'), "not_tried"),
         (source.replace("human = true", 'human = "true"'), "human"),
         (source.split("[[right]]")[0], "fields"),
-        (source.rsplit("[[right]]", 1)[0], "inventory"),
+        ("[[right]]".join(part for part in parts if second["id"] not in part), "inventory"),
         ("", "fields"),
     ]
     for key in ("target", "environment", "credential", "not_tried"):
