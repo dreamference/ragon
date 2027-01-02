@@ -963,10 +963,8 @@ class ModelGateTls:
             if bounds is None:
                 # The flat layout from older releases did not record its validity window.
                 try:
-                    chain = [
-                        ssl._ssl._test_decode_cert(str(snapshot / name))
-                        for name in (CA_CERT, SERVER_CERT)
-                    ]
+                    decoder = importlib.import_module("_ssl")._test_decode_cert
+                    chain = [decoder(str(snapshot / name)) for name in (CA_CERT, SERVER_CERT)]
                     bounds = (
                         max(ssl.cert_time_to_seconds(cert["notBefore"]) for cert in chain),
                         min(ssl.cert_time_to_seconds(cert["notAfter"]) for cert in chain),
