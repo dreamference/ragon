@@ -95,7 +95,9 @@ def test_standalone_crates_get_temporary_data_directories(tmp_path):
     calls = [line.split("|") for line in done.stdout.splitlines()]
     assert [crate for crate, _, _ in calls] == [
         "airgapped",
+        "deny-read",
         "node-locator",
+        "sandbox-network",
         "skills",
         "model-transfer",
     ]

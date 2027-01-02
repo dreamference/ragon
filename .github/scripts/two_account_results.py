@@ -35,7 +35,7 @@ REASONS = (
     "without an access list",
     "its setup marker cannot be used",
     "this setup's own files cannot be used",
-    "this setup's network settings could not be read",
+    "this setup's network settings are not written down",
     "it is not a plain file with one name",
     "it is not a plain folder",
     "it is reached through a link",
