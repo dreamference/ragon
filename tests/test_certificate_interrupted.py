@@ -1,4 +1,4 @@
-"""Restart the gate from disk after renewal is interrupted."""
+"""Restart the gate from disk after certificate publication is interrupted."""
 
 import errno
 import os
@@ -91,6 +91,33 @@ def test_restart_after_each_write_flush_and_switch(tmp_path, mode):
         assert ModelGateTls.stage(ModelGateTls.ensure(folder, [*NAMES, "new.local"], **clock), gate)
         assert (gate / "tls" / "server.pem").read_bytes() != old_leaf
         _https_works(folder, gate)
+    else:
+        pytest.fail("the writer never reached an uninterrupted publication")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX SIGKILL and symlink publication")
+@pytest.mark.parametrize("mode", ["stop", "full"])
+def test_restart_after_each_first_issue_boundary(tmp_path, mode):
+    now = datetime.now(UTC).replace(microsecond=0)
+    epoch = str(int(now.timestamp()))
+    for boundary in range(1, 150):
+        root = tmp_path / str(boundary)
+        folder = root / "tls"
+        gate = root / "gate"
+        root.mkdir()
+        gate.mkdir()
+        exit_code = subprocess.run(
+            [sys.executable, "-c", WRITER, str(folder), str(gate), str(boundary), mode, epoch],
+            check=False,
+            timeout=60,
+        ).returncode
+        if exit_code == 0:
+            assert boundary > 10, "the trace must reach writes, flushes and both publications"
+            break
+        assert exit_code == (-signal.SIGKILL if mode == "stop" else 72)
+        recovered = ModelGateTls.ensure(folder, ["localhost", "new.local"], now=now)
+        assert ModelGateTls.stage(recovered, gate)
+        assert ModelGateTls.server_context(gate / "tls") is not None
     else:
         pytest.fail("the writer never reached an uninterrupted publication")
 
