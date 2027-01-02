@@ -1182,6 +1182,70 @@ def test_a_failed_check_names_the_first_reply(tmp_path, monkeypatch, ok):
         assert kept.stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.parametrize("first_fails", [False, True])
+def test_failure_diagnostic_is_correlated_and_body_free(
+    tmp_path, monkeypatch, capsys, first_fails
+):
+    live_run = _load_suite_run()
+    state = tmp_path / "state"
+    notices = []
+    monkeypatch.setattr("mlive.paths.telegram_dir", lambda: state)
+    monkeypatch.setattr(live_run.paths, "cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.setattr(live_run, "tested_build", lambda cache: {})
+    monkeypatch.setattr(live_run.gate, "update_marker", lambda *args: live_run.MARKER_KEPT)
+    monkeypatch.setattr(live_run, "NOTIFY", tmp_path)
+    monkeypatch.setattr(live_run.subprocess, "run", lambda argv, **kw: notices.append(argv))
+
+    first_reply = (
+        "Ragon is not reachable right now: connection refused first-question-body"
+        if first_fails
+        else "bash zsh first-question-body"
+    )
+    second_reply = "Ragon is not reachable right now: request timed out second-question-body"
+
+    def failing(run, *args):
+        suite = telegram_suite.TelegramSuite(
+            SimpleNamespace(listeners=[]), 1, 2, tmp_path, tmp_path, run
+        )
+        began = time.monotonic() + 1
+        starts = {11: began, 22: began + 3}
+        suite.driver = SimpleNamespace(send_text=lambda text, topic: starts[topic])
+        suite.tracker.wait = lambda predicate, timeout: predicate()
+        replies = [
+            (11, 1, first_reply),
+            (22, 2, "Ragon is not reachable right now: HTTP status 503 stale-reply-body"),
+            (22, 4, "Heard: transcription-body"),
+            (22, 5, second_reply),
+            (22, 6, "later-reply-body"),
+        ]
+        for ident, (topic, delay, body) in enumerate(replies, 1):
+            suite.tracker.messages[ident] = telegram_suite.Seen(
+                ident, topic, True, began + delay,
+                {"@type": "messageText", "text": {"text": body}}, None,
+            )
+        suite.check_two_topics(11, 22)
+
+    monkeypatch.setattr(live_run, "run_telegram", failing)
+    assert live_run.run_suite("telegram", False, False, True, False) == 1
+
+    reports = tmp_path / "cache" / "reports"
+    json_report = (reports / "latest.json").read_text()
+    assert "topic 2 first reply: not reachable (timed out)" in json_report
+    assert ("topic 1 first reply: not reachable (refused)" in json_report) is first_fails
+    assert "HTTP 503" not in json_report
+    for output in (
+        json_report,
+        (reports / "latest.md").read_text(),
+        capsys.readouterr().out,
+        " ".join(notices[0][1:]),
+    ):
+        assert "-body" not in output
+    kept = (state / "first-replies.txt").read_text()
+    assert second_reply in kept
+    assert (first_reply in kept) is first_fails
+    assert all(body not in kept for body in ("stale-reply-body", "transcription-body", "later-reply-body"))
+
+
 @pytest.mark.parametrize(
     ("reply", "label"),
     [
