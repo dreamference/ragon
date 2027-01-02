@@ -274,12 +274,7 @@ def test_run_sh_stages_every_module_the_gate_imports(tmp_path):
     for path in support.split("=", 1)[1].strip('"').split():
         shutil.copy(repo / "dreamference" / path, tmp_path)
     start = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-c",
-            "import sys; sys.path.insert(0, '.'); import model_gate_service",
-        ],
+        [sys.executable, "-I", "-S", "model_gate_service.py", "--help"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
