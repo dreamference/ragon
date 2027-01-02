@@ -11,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Head = if ($env:RUN_HEAD) { $env:RUN_HEAD } else { 'unknown' }
 $Result = 'FAIL'
+$TempRoot = $null
 Push-Location $Root
 try {
   # What a program writes to its error stream is no error of this script.
@@ -23,7 +24,9 @@ try {
   if ($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host 'this window is elevated: start the script in a plain one'
   } else {
-    & $Python -m pytest -q -p no:cacheprovider `
+    # An explicit base bypasses pytest's numbered directories and its pytest-current link.
+    $TempRoot = Join-Path $env:TEMP ("ragon-4914-" + [guid]::NewGuid())
+    & $Python -m pytest -q -p no:cacheprovider --basetemp $TempRoot `
       'tests/test_advisor_real.py::test_a_purge_during_the_download_ends_it' `
       'tests/test_advisor_command.py::test_an_entry_exchanged_at_its_deletion_is_kept' | Tee-Object -Variable Lines | Out-Host
     # Seven cases: one that is gone, skipped or renamed is no pass.
@@ -33,6 +36,9 @@ try {
 } catch {
   Write-Host "$_"
 } finally {
+  if ($TempRoot -and (Test-Path -LiteralPath $TempRoot)) {
+    Remove-Item -LiteralPath $TempRoot -Recurse -Force
+  }
   Pop-Location
 }
 "RUN-RESULT issue=4914 result=$Result platform=windows head=$Head needs=none"
