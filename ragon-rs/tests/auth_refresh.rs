@@ -177,6 +177,10 @@ async fn codex_refreshes_an_expired_password_sign_in() {
     sign_in("ann", &home).await;
     assert_eq!(stored(&home)["tokens"]["account_id"], "uid-ann");
     assert_eq!(payload(stored(&home)["tokens"]["access_token"].as_str().unwrap())["generation"], 0);
+    // The sign-in is as old as its token. Codex renews one of less than a minute ago only after a 401 (#6991).
+    let mut entry = stored(&home);
+    entry["last_refresh"] = json!((chrono::Utc::now() - chrono::Duration::minutes(61)).to_rfc3339());
+    std::fs::write(home.join("auth.json"), entry.to_string()).unwrap();
 
     // Codex's first use of an access token that expired: the proactive refresh.
     let manager = codex(&home).await;
