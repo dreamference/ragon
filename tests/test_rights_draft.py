@@ -189,7 +189,7 @@ def test_interrupted_create_is_reconciled_by_nonce(lab):
     owned = lab.interrupted()
     distractor = dict(owned, id=50, tag_name="rights-try-100-1")
     lab.host.update(releases=[distractor, owned])
-    lab.probe(11)
+    assert lab.probe(11, code=2)["cause"] == "recovered"
     assert lab.writes() == [["POST", "/releases"], ["DELETE", "/releases/1"]]
     assert lab.host.load()["releases"] == [distractor]
 
@@ -226,7 +226,7 @@ def test_interrupted_delete_confirms_absence_without_repeating_write(lab):
     assert lab.host.load()["releases"] == []
     call_count = len(lab.host.load()["calls"])
     lab.host.update(fault="", completed=[10])
-    lab.probe(11)
+    assert lab.probe(11, code=2)["cause"] == "absent"
     assert lab.writes() == [["POST", "/releases"], ["DELETE", "/releases/1"]]
     assert any(
         method == "GET" and route in {"/releases", "/releases/1"}
@@ -238,7 +238,7 @@ def test_second_page_of_drafts_is_read_before_cleanup(lab):
     owned = lab.interrupted()
     unrelated = release()
     lab.host.update(releases=[unrelated, owned], page_size=1)
-    lab.probe(11)
+    assert lab.probe(11, code=2)["cause"] == "recovered"
     assert lab.host.load()["releases"] == [unrelated]
     assert lab.writes() == [["POST", "/releases"], ["DELETE", "/releases/1"]]
 
@@ -249,7 +249,7 @@ def test_real_release_starting_between_writes_defers_cleanup(lab):
     assert lab.writes() == [["POST", "/releases"]]
     assert lab.host.load()["releases"][0]["draft"] is True
     lab.host.update(fault="", busy=False, completed=[10])
-    lab.probe(11)
+    assert lab.probe(11, code=2)["cause"] == "recovered"
     assert lab.writes() == [["POST", "/releases"], ["DELETE", "/releases/1"]]
 
 
