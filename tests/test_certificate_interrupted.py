@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from dreamference.vllm_server import model_gate, model_gate_tls
+from dreamference.vllm_server import model_gate, model_gate_tls, model_gate_tls
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 from tests.test_model_gate_tls import NAMES, ask, client_context, run_gate, stop_gate
@@ -165,6 +165,7 @@ def test_restored_host_and_gate_with_links_followed(tmp_path, monkeypatch):
     monkeypatch.setattr(model_gate, "GATE_DIR", gate_copy)
     monkeypatch.setattr(ModelGate, "restart_plain_web", lambda: None)
     with monkeypatch.context() as patch:
+
         def full():
             raise OSError(errno.ENOSPC, "disk full")
 
@@ -238,6 +239,7 @@ def test_keeps_legacy_renewal_on_full_disk_then_adopts_it(tmp_path, monkeypatch)
     new_leaf = (legacy / "server.pem").read_bytes()
     (folder / "server.pem").write_bytes(new_leaf)
     with monkeypatch.context() as patch:
+
         def full(*args):
             raise OSError(errno.ENOSPC, "disk full")
 
@@ -295,3 +297,94 @@ def test_writer_runs_without_fcntl_or_o_directory(tmp_path, monkeypatch):
     folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
     assert ModelGateTls.stage(folder, tmp_path / "gate")
     assert ModelGateTls.server_context(folder) is not None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Unix symlink layout")
+def test_restored_directories_stage_and_serve(tmp_path):
+    folder = ModelGateTls.ensure(tmp_path / "host", NAMES)
+    gate = tmp_path / "gate"
+    assert ModelGateTls.stage(folder, gate)
+    restored = shutil.copytree(folder, tmp_path / "restored")
+    staged = shutil.copytree(gate, tmp_path / "restored-gate")
+    leaf = (folder / "server.pem").read_bytes()
+    assert ModelGateTls.server_context(staged / "tls") is not None
+    assert ModelGateTls.stage(ModelGateTls.ensure(restored, NAMES), staged)
+    assert (staged / "tls" / "server.pem").read_bytes() == leaf
+    _https_works(restored, staged)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Unix symlink layout")
+@pytest.mark.parametrize("restore", ["omit-links", "dangling-current", "damaged-current"])
+def test_recovers_authority_from_disk(tmp_path, restore):
+    folder = ModelGateTls.ensure(tmp_path / "host", NAMES)
+    first = next(ModelGateTls.snapshots(folder))
+    original_key = (first / "ca.key").read_bytes()
+    ModelGateTls.ensure(folder, [*NAMES, "new.local"])
+    newest = next(ModelGateTls.snapshots(folder))
+    if restore == "damaged-current":
+        (newest / "ca.pem").write_bytes(b"")
+    else:
+        for path in folder.iterdir():
+            if path.is_symlink():
+                path.unlink()
+        if restore == "dangling-current":
+            (folder / "current").symlink_to("generations/" + "0" * 32, target_is_directory=True)
+    (folder / "last-look").write_text("", encoding="ascii")
+    ModelGateTls.ensure(folder, NAMES)
+    assert (folder / "ca.key").read_bytes() == original_key
+    assert ModelGateTls.server_context(folder) is not None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Unix symlink layout")
+def test_downgrade_leaf_write_keeps_generation_and_survives_full_disk(tmp_path, monkeypatch):
+    folder = ModelGateTls.ensure(tmp_path / "host", NAMES)
+    generation = next(ModelGateTls.snapshots(folder))
+    original_leaf = (generation / "server.pem").read_bytes()
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    for name in ("ca.pem", "ca.key"):
+        shutil.copyfile(generation / name, legacy / name)
+    wanted = [*NAMES, "new.local"]
+    ModelGateTls.create_server_certificate(legacy, wanted)
+    legacy_leaf = (legacy / "server.pem").read_bytes()
+
+    # 0.9.12 replaces server.key and writes server.pem in place.
+    (legacy / "server.key").replace(folder / "server.key")
+    (folder / "server.pem").write_bytes(legacy_leaf)
+
+    def full(*args):
+        raise OSError(errno.ENOSPC, "disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ModelGateTls, "_new_generation", full)
+        with pytest.raises(OSError, match="disk full"):
+            ModelGateTls.ensure(folder, wanted)
+    assert (generation / "server.pem").read_bytes() == original_leaf
+    assert (folder / "server.pem").read_bytes() == legacy_leaf
+    ModelGateTls._checked_pair(folder)
+    ModelGateTls.ensure(folder, wanted)
+    assert (next(ModelGateTls.snapshots(folder)) / "server.pem").read_bytes() == legacy_leaf
+
+
+@pytest.mark.skipif(os.name == "nt", reason="simulates Windows primitives on Unix")
+def test_windows_publishes_without_symlinks_or_flock(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    locks = []
+    msvcrt = SimpleNamespace(
+        LK_LOCK=1, LK_UNLCK=0, locking=lambda fd, operation, length: locks.append(operation)
+    )
+    monkeypatch.setitem(sys.modules, "msvcrt", msvcrt)
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    monkeypatch.setattr(model_gate_tls, "_WINDOWS", True, raising=False)
+
+    def unsupported(*args, **kwargs):
+        pytest.fail("publishing Windows TLS attempted to create a symlink")
+
+    monkeypatch.setattr(os, "symlink", unsupported)
+    folder = ModelGateTls.ensure(tmp_path / "host", NAMES)
+    gate = tmp_path / "gate"
+    assert ModelGateTls.stage(folder, gate)
+    assert ModelGateTls.staged_leaf_path(gate).is_file()
+    assert ModelGateTls.server_context(gate / "tls") is not None
+    assert locks == [1, 0, 1, 0]
