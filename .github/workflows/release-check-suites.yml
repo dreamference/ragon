@@ -37,44 +37,25 @@ permissions:
   actions: read
 
 # The parts of this check (scripts/suite_parts.py): each suite, each packaged Admin entry, the web page step and
-# each other required check job. Every attempt of a run uploads a row for each part it ran (suite-parts-ATTEMPT).
-# A second attempt runs only the parts without a green row for the same files; `required-parts` passes only when
-# every part has one. A step or job that is added here must be a part, or the list of parts stops with its name.
+# each other required check job. The job that did the work uploads its own rows (suite-parts-ATTEMPT, and
+# suite-parts-ATTEMPT-JOB) and says in which attempt it ran. A second attempt runs only the parts without a green
+# row for the same files; `required-parts` passes only when every part has one and the archives of the release are
+# still the tested ones. Every step here is a part or stands word for word in KNOWN_STEPS of that script: a new or
+# changed one stops the list of parts with its name.
 jobs:
   live-sidecars:
     uses: ./.github/workflows/search-service-conformance.yml
-
-  # The row of each required check that is a job of its own. A rerun of failed jobs repeats this job only with
-  # the check it reports, so that the row keeps the attempt its result is from.
-  required-jobs-rows:
-    needs: [live-sidecars]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Write the rows
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/suite-parts"
-          python3 scripts/suite_parts.py list > "$RUNNER_TEMP/suite-parts-list.json"
-          python3 scripts/suite_parts.py jobs --manifest "$RUNNER_TEMP/suite-parts-list.json" \
-            --run "$GITHUB_RUN_ID" --commit "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" \
-            > "$RUNNER_TEMP/suite-parts/rows.jsonl"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: suite-parts-${{ github.run_attempt }}-jobs
-          path: ${{ runner.temp }}/suite-parts/rows.jsonl
-          if-no-files-found: error
+    with:
+      part: live-sidecars
 
   suites:
     if: ${{ !startsWith(github.event_name, 'pull_request') && vars.RELEASE_CHECK_SUITES_RUNNER != '' }}
     runs-on: ${{ fromJSON(vars.RELEASE_CHECK_SUITES_RUNNER) }}
     # the Admin cases of web-candidate alone may take two hours
     timeout-minutes: 240
+    outputs:
+      attempt: ${{ github.run_attempt }}
+      arch: ${{ runner.arch }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: What the machine must bring, all of it named
@@ -213,14 +194,12 @@ jobs:
           mkdir -p "$parts" "$RUNNER_TEMP/suite-parts-earlier"
           python3 scripts/suite_parts.py list > "$parts/list.json"
           key=(--manifest "$parts/list.json" --run "$GITHUB_RUN_ID" --commit "$GITHUB_SHA")
+          key+=(--attempt "$GITHUB_RUN_ATTEMPT")
+          python3 scripts/suite_parts.py key "${key[@]}" > "$parts/key.json"
+          : > "$parts/rows.jsonl"
           python3 scripts/suite_parts.py archives --manifest "$parts/list.json" > "$parts/archives.json"
-          python3 scripts/suite_parts.py sums "${key[@]}" --attempt "$GITHUB_RUN_ATTEMPT" \
-            --archives "$parts/archives.json" > "$parts/sums.json"
-          rows=()
-          while IFS= read -r -d '' file; do rows+=(--rows "$file"); done \
-            < <(find "$RUNNER_TEMP/suite-parts-earlier" -name rows.jsonl -print0)
           python3 scripts/suite_parts.py select "${key[@]}" --archives "$parts/archives.json" \
-            "${rows[@]}" > "$parts/pending.json"
+            --uploads "$RUNNER_TEMP/suite-parts-earlier" > "$parts/pending.json"
           python3 scripts/suite_parts.py outputs --pending "$parts/pending.json" | tee -a "$GITHUB_OUTPUT"
           echo "RAGON_SUITE_PARTS=$parts" >> "$GITHUB_ENV"
       - name: Every switch and tool, before the first suite
@@ -289,6 +268,19 @@ jobs:
             exit 0
           fi
           python3 scripts/release_check_suites.py --only web-candidate
+      # The sums of the files as the last part left them: the join compares each part's own with these. They are
+      # taken once more, so a tool that changed after its part is seen. Without them there is no join.
+      - name: Sums of the tested files after the last part
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          parts="$RUNNER_TEMP/suite-parts"
+          python3 scripts/suite_parts.py archives --manifest "$parts/list.json" > "$parts/archives.json"
+          python3 scripts/suite_parts.py sums --manifest "$parts/list.json" --run "$GITHUB_RUN_ID" \
+            --commit "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" --archives "$parts/archives.json" \
+            > "$parts/final.json.partial"
+          mv "$parts/final.json.partial" "$parts/final.json"
       # Also after a red or stopped part: a part that began has a row. Only names and sums are in these files.
       - name: Rows of this attempt
         if: always()
@@ -297,7 +289,7 @@ jobs:
           name: suite-parts-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/suite-parts/rows.jsonl
-            ${{ runner.temp }}/suite-parts/sums.json
+            ${{ runner.temp }}/suite-parts/final.json
           if-no-files-found: warn
       - name: Stop the candidate's node
         if: always()
@@ -311,10 +303,10 @@ jobs:
           echo "::error::RELEASE_CHECK_SUITES_RUNNER is not set: the env-gated suites did not run"
           exit 1
 
-  # Every part exactly once, green, for the files of the newest attempt that had the machine; anything else is
-  # red, and with it the whole check.
+  # Every part exactly once, green, in a proven attempt, for the archives of the release as they are now: they are
+  # downloaded and unpacked here again. Anything else is red, and with it the whole check.
   required-parts:
-    needs: [live-sidecars, required-jobs-rows, suites]
+    needs: [live-sidecars, suites]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
@@ -327,19 +319,49 @@ jobs:
           path: ${{ runner.temp }}/suite-parts
           run-id: ${{ github.run_id }}
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ragon-binaries
+          path: ${{ runner.temp }}/candidate-dl
+          run-id: ${{ inputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: desktop-bundles-${{ needs.suites.outputs.arch == 'ARM64' && 'arm64' || 'amd64' }}
+          path: ${{ runner.temp }}/app-dl
+          run-id: ${{ inputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      # as `suites` unpacks them, for the machine it ran on
+      - name: Unpack the release's archives again
+        shell: bash
+        env:
+          ARCH: ${{ needs.suites.outputs.arch == 'ARM64' && 'aarch64' || 'x86_64' }}
+        run: |
+          set -euo pipefail
+          target="$ARCH-unknown-linux-gnu"
+          mkdir -p "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/app"
+          for packed in "$RUNNER_TEMP/candidate-dl/"*"-$target.gz"; do
+            gunzip -c "$packed" > "$RUNNER_TEMP/candidate/$(basename "$packed" "-$target.gz")"
+          done
+          debs=("$RUNNER_TEMP"/app-dl/*/*.deb)
+          [ "${#debs[@]}" = 1 ] || { echo "::error::expected one packaged app, found: ${debs[*]}"; exit 1; }
+          dpkg-deb -x "${debs[0]}" "$RUNNER_TEMP/app"
       - name: Join the parts of all attempts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/suite-parts"
+          # the host's own list: a download that brought less than it names stops the join
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            > "$RUNNER_TEMP/artifacts.json"
           python3 scripts/suite_parts.py list > "$RUNNER_TEMP/suite-parts-list.json"
-          proof=()
-          while IFS= read -r -d '' file; do proof+=(--rows "$file"); done \
-            < <(find "$RUNNER_TEMP/suite-parts" -name rows.jsonl -print0)
-          while IFS= read -r -d '' file; do proof+=(--sums "$file"); done \
-            < <(find "$RUNNER_TEMP/suite-parts" -name sums.json -print0)
-          [[ " ${proof[*]} " == *" --sums "* ]] || { echo "::error::no attempt had the machine"; exit 1; }
           python3 scripts/suite_parts.py join --manifest "$RUNNER_TEMP/suite-parts-list.json" \
-            --run "$GITHUB_RUN_ID" --commit "$GITHUB_SHA" "${proof[@]}"
+            --run "$GITHUB_RUN_ID" --commit "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --uploads "$RUNNER_TEMP/suite-parts" --listing "$RUNNER_TEMP/artifacts.json" \
+            --candidate "$RUNNER_TEMP/candidate" --app "$RUNNER_TEMP/app/usr/lib/ragon"
 
   required-suites:
     needs: [suites]

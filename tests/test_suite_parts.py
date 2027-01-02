@@ -86,6 +86,8 @@ def proof_args(directory, listing, archives):
         RUN,
         "--commit",
         COMMIT,
+        "--attempt",
+        "3",
         "--archives",
         save_json(directory / "archives.json", archives),
     ]
