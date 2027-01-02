@@ -745,14 +745,14 @@ def test_the_patches_stay_small():
     assert sizes.pop("0081-http-log-without-body.patch") <= 862
     # #3802: patch-specific allowance approved 2026-12-27T05:19Z.
     assert sizes.pop("0082-patch-approval-waiters.patch") <= 4_269
-    # Tracker #2824: 0084 asks ragon-rs/sandbox-network before the Windows sandbox's shared network
+    # Tracker #2824: 0111 asks ragon-rs/sandbox-network before the Windows sandbox's shared network
     # is opened, and before an air-gapped command starts. Its allowance is its own size.
-    assert sizes.pop("0084-sandbox-network-record.patch") <= 4_728
-    # Tracker #4168: 0085 writes down which passwords file a setup made. Its allowance is its own size.
-    assert sizes.pop("0085-sandbox-passwords-record.patch") <= 836
-    # Tracker #1256: 0086 has ragon-rs/deny-read take a read denial off once nothing relies on it. Its
+    assert sizes.pop("0111-sandbox-network-record.patch") <= 4_728
+    # Tracker #4168: 0112 writes down which passwords file a setup made. Its allowance is its own size.
+    assert sizes.pop("0112-sandbox-passwords-record.patch") <= 836
+    # Tracker #1256: 0113 has ragon-rs/deny-read take a read denial off once nothing relies on it. Its
     # allowance is its own size.
-    assert sizes.pop("0086-windows-lift-deny-read.patch") <= 6_318
+    assert sizes.pop("0113-windows-lift-deny-read.patch") <= 6_318
     # The join of 0.9.13's fixes; each new patch's allowance is its own size. #5678, #5689:
     # `exec` reports a last message it could not write.
     assert sizes.pop("0083-exec-last-message-write.patch") <= 3_348
@@ -799,13 +799,14 @@ def test_the_patches_stay_small():
     # 136,179 after. Raised from 136,180, by what was needed, for 0047's growth (1,138 bytes,
     # #6013), 0087 (601 bytes, #6229) and 0088 (1,121 bytes, #6464); 139,039 after.
     # Raised from 139,040, by what was needed, for 0040 (243 bytes, #4938); 139,282 after.
-    assert sum(sizes.values()) - sign_in_growth - log_growth < 139_283
+    # #5600: allow only the added TUI branding hunks from 0001.
+    assert sum(sizes.values()) - sign_in_growth - log_growth - 3_283 < 139_283
 
 
 def test_the_windows_sandbox_network_is_asked_about_before_it_changes_and_before_an_airgapped_start():
     # Tracker #2824. The decisions are tested in ragon-rs/sandbox-network; this holds where they are asked.
     patch = Path(
-        next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0084-"))
+        next(p for p in CodexBrandedBuilder.patches() if Path(p).name == "0111-sandbox-network-record.patch")
     ).read_text(encoding="utf-8")
     after = {}
     for part in patch.split("diff --git ")[1:]:
@@ -839,7 +840,7 @@ def test_the_windows_sandbox_network_is_asked_about_before_it_changes_and_before
 def test_a_sandboxed_command_holds_its_read_denials_from_before_the_setup_to_its_last_process():
     # Tracker #1256. What comes off is tested in ragon-rs/deny-read; this holds where it is asked.
     patch = Path(
-        next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0086-"))
+        next(p for p in CodexBrandedBuilder.patches() if Path(p).name == "0113-windows-lift-deny-read.patch")
     ).read_text(encoding="utf-8")
     after = {}
     for part in patch.split("diff --git ")[1:]:
@@ -876,7 +877,7 @@ def test_a_sandboxed_command_holds_its_read_denials_from_before_the_setup_to_its
 def test_the_windows_setup_writes_down_its_passwords_before_the_file_is_there():
     # Tracker #4168: sharing takes only a file the machine's record names (ragon-rs/src/sandbox_share.rs).
     patch = Path(
-        next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0085-"))
+        next(p for p in CodexBrandedBuilder.patches() if Path(p).name == "0112-sandbox-passwords-record.patch")
     ).read_text(encoding="utf-8")
     lines = [line[1:].strip() for line in patch.splitlines() if line[:1] in {"+", " "}]
     text = "\n".join(lines)

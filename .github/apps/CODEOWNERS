@@ -798,9 +798,9 @@
 /codex-patches/0082-patch-approval-waiters.patch @dreamference/agent
 /codex-patches/0110-cut-answer-is-incomplete.patch @dreamference/agent
 /runs/6378.sh @dreamference/agent
-/codex-patches/0084-sandbox-network-record.patch @dreamference/agent
-/codex-patches/0085-sandbox-passwords-record.patch @dreamference/agent
-/codex-patches/0086-windows-lift-deny-read.patch  @dreamference/agent
+/codex-patches/0111-sandbox-network-record.patch @dreamference/agent
+/codex-patches/0112-sandbox-passwords-record.patch @dreamference/agent
+/codex-patches/0113-windows-lift-deny-read.patch  @dreamference/agent
 /ragon-rs/deny-read/                              @dreamference/agent
 /runs/                                            @dreamference/quality
 /ragon-rs/tests/direct_executor.rs @dreamference/agent
