@@ -90,6 +90,8 @@ def test_release_scripts_get_a_jq_that_is_outside_the_default_path(tmp_path: Pat
 LIBRESSL_ADDEXT_CASES: Final[list[str]] = [
     "tests/test_model_gate_claude_image_urls.py::test_https_checks_the_certificate_for_the_name",
     "tests/test_remote_conform_t1.py::test_the_stand_in_primary_is_trusted_only_through_its_ca",
+    "tests/test_cluster_certificates.py::test_a_request_decides_nothing_but_the_key",
+    "tests/test_frontdoor_two_box.py::test_a_node_without_a_port_in_its_address_is_asked_again_on_443",
 ]
 
 
@@ -108,11 +110,11 @@ def test_https_image_and_stand_in_primary_tests_handle_libressl_without_addext(
     wrapper = bin_dir / "openssl"
     wrapper.write_text(
         "#!/bin/sh\n"
-        "sign= digest=\n"
+        "sub=${1:-} sign= digest=\n"
         'for word in "$@"; do\n'
         "    case $word in\n"
         '        -addext) echo "unknown option -addext" >&2; exit 1 ;;\n'
-        '        ec_paramgen_curve:*) echo "parameter error" >&2; exit 1 ;;\n'
+        '        ec_paramgen_curve:*) [ "$sub" != req ] || { echo "parameter error" >&2; exit 1; } ;;\n'
         "        -req|-x509) sign=1 ;;\n"
         "        -sha256) digest=1 ;;\n"
         "    esac\n"

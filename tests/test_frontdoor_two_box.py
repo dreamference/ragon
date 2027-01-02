@@ -1013,8 +1013,15 @@ def test_a_waiter_that_runs_before_a_seat_is_free_is_red(name, lookup, waiter):
 def self_signed(tmp_path):
     def make(name):
         key, cert = tmp_path / f"{name}.key", tmp_path / f"{name}.pem"
-        command = ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"]
-        command += ["-subj", "/CN=node", "-addext", "subjectAltName=IP:127.0.0.1"]
+        config = tmp_path / f"{name}.cnf"
+        config.write_text(
+            "[req]\ndistinguished_name = name\nx509_extensions = leaf\n[name]\n[leaf]\n"
+            "subjectAltName = IP:127.0.0.1\n"
+            "subjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid:always\n",
+            encoding="utf-8",
+        )
+        command = ["openssl", "req", "-x509", "-sha256", "-newkey", "rsa:2048", "-nodes"]
+        command += ["-days", "2", "-subj", "/CN=node", "-config", str(config)]
         command += ["-keyout", str(key), "-out", str(cert)]
         subprocess.run(command, check=True, capture_output=True)
         return key, cert
