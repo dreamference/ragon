@@ -598,8 +598,9 @@ enum MigrationWrite<'a> {
     Adopt {
         update: &'a SignInUpdate,
         archive: &'a serde_json::Map<String, Value>,
+        auth: &'a ObservedFile,
     },
-    Repeat,
+    Repeat { auth: &'a ObservedFile },
 }
 
 fn publish_with_update(
@@ -713,7 +714,7 @@ fn publish_with_update(
         credential: old_auth,
         history: bytes_if_present(&home.join(HISTORY))?,
         migration: match migration {
-            MigrationWrite::Repeat => None,
+            MigrationWrite::Repeat { .. } => None,
             _ => Some(MigrationBefore {
                 update: bytes_if_present(&home.join(UPDATE))?,
                 archive: bytes_if_present(&home.join(ARCHIVE))?,
@@ -731,7 +732,7 @@ fn publish_with_update(
         if changed_history {
             rename(&staged.join(HISTORY), &home.join(HISTORY))?;
         }
-        if !matches!(migration, MigrationWrite::Repeat) {
+        if !matches!(migration, MigrationWrite::Repeat { .. }) {
             move_file(&staged.join("primary.json"), &record)?;
         }
         if entry.is_some() {
@@ -750,7 +751,7 @@ fn publish_with_update(
                 }
                 move_file(&staged.join(UPDATE), &home.join(UPDATE))?;
             }
-            MigrationWrite::Repeat => {}
+            MigrationWrite::Repeat { .. } => {}
         }
         // From here on the new sign-in is the stored one.
         move_file(&home.join(BEFORE), &staged.join("before.json"))
@@ -1465,7 +1466,7 @@ pub fn adopt_sign_in_update(
                 &home,
                 &record,
                 Some(&legacy.entry),
-                MigrationWrite::Repeat,
+                MigrationWrite::Repeat { auth: &now.auth },
                 rename,
             )?;
         } else {
@@ -1482,6 +1483,7 @@ pub fn adopt_sign_in_update(
                 MigrationWrite::Adopt {
                     update: &update,
                     archive: &legacy.archive,
+                    auth: &now.auth,
                 },
                 rename,
             )?;
@@ -2393,6 +2395,45 @@ input()
         assert!(!directory.join("auth.json").exists());
     }
 
+    #[test]
+    fn an_unlocked_renewal_before_publication_wins() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let auth = home.join("auth.json");
+        let old = include_bytes!("../tests/fixtures/0.9.11.1-two/auth.json");
+        fs::write(&auth, old).unwrap();
+        let files = AdoptionFiles::read(home, None).unwrap();
+        let snapshot = files.snapshot("0.9.13", None);
+        write_update(home, &snapshot).unwrap();
+        let legacy = files.legacy.unwrap();
+        let record = authority("primary").with_entry(&legacy.entry).unwrap();
+        let update = SignInUpdate {
+            result: Some(AdoptionOutcome::Adopted),
+            ..snapshot.clone()
+        };
+        let renewed = [old.as_slice(), b"\n"].concat();
+        fs::write(&auth, &renewed).unwrap();
+
+        publish_with_update(
+            home,
+            &record,
+            Some(&legacy.entry),
+            MigrationWrite::Adopt {
+                update: &update,
+                archive: &legacy.archive,
+                auth: &files.auth,
+            },
+            rename,
+        )
+        .unwrap();
+
+        assert!(fs::read(&auth).unwrap() == renewed, "the renewed file must win");
+        assert!(!home.join("primary.json").exists());
+        assert!(!home.join(ARCHIVE).exists());
+        assert!(!home.join(BEFORE).exists());
+        assert!(read_sign_in_update(home).unwrap().as_ref() == Some(&snapshot));
+    }
+
     /// The replacement of `first` by `next` ends without a rollback before `step` is in place.
     #[test]
     fn adoption_recovers_each_published_file_as_one_transaction() {
@@ -2424,6 +2465,7 @@ input()
                     MigrationWrite::Adopt {
                         update: &update,
                         archive,
+                        auth: &files.auth,
                     },
                     |source, target| {
                         rename(source, target)?;
