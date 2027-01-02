@@ -427,6 +427,7 @@ jobs "Node engine - windows-gfx1151@self-hosted|$engine_steps"
 expect '689 running candidate beside an older standalone proof' 0
 
 issue=5089
+export RUN_5089_HOSTED=1
 entry=$scratch/5089.sh
 sed "s/6209257db053dc9794a5593d91d6d0230417858a/$fix/" "$test_dir/5089.sh" > "$entry"
 dry_jobs=(
@@ -443,6 +444,7 @@ grep -Fq 'set RUN_BUILD_REPO' "$scratch/out" || failed=1
 fresh; run 1 "$entry_head"
 jobs 'build / test|Install the programs the remote tests run|!Test' "${dry_jobs[@]}"
 expect '5089 required test step failure' 1
+unset RUN_5089_HOSTED
 
 issue=4968
 entry=$scratch/4968.sh
