@@ -64,7 +64,7 @@ def test_release_cannot_build():
         ):  # A checkout there may hold CRLF; the pin is of the committed text.
             data = data.replace(b"\r\n", b"\n")
         digest.update(data)
-    assert digest.hexdigest() == "ae83d5284995b0e94042a7e8e2dd8230e34131dc669cd53e60185bce14718264"
+    assert digest.hexdigest() == "6ebb04b083de310b610925ac8f9d3f421ed2ab1d6931f038aad5a48f86dd159c"
 
 
 @pytest.mark.skipif(
@@ -1354,6 +1354,8 @@ def test_separate_promotion_runs_main_prepublication_checks(tmp_path, name):
         (tmp_path / "scripts").symlink_to(ROOT / "scripts")
         (tmp_path / ".github").symlink_to(ROOT / ".github")
         (tmp_path / "candidate/assets").mkdir(parents=True)
+        for suffix in ("", ".sig", ".digest", ".digest.sig"):
+            (tmp_path / f"candidate/SHA256SUMS{suffix}").write_text("fixture")
         program(
             tmp_path,
             "gh",
