@@ -11,6 +11,7 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from socketserver import BaseRequestHandler, UDPServer
@@ -176,6 +177,14 @@ def local_lego(
             yield wrapper
 
 
+def served_serial(listener: Listener) -> int:
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.check_hostname = False
+    client.verify_mode = ssl.CERT_NONE
+    with listener.connect(client) as conn:
+        return x509.load_der_x509_certificate(conn.getpeercert(binary_form=True)).serial_number
+
+
 def test_ct5_names_renews_through_dns_and_authority_failures(
     tmp_path: Path,
     certificate_clock: CertificateClock,  # noqa: F811
@@ -202,14 +211,7 @@ def test_ct5_names_renews_through_dns_and_authority_failures(
         def failure_count():
             return listener.text().count("certificate renewal failed")
 
-        def serial():
-            client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            client.check_hostname = False
-            client.verify_mode = ssl.CERT_NONE
-            with listener.connect(client) as conn:
-                return x509.load_der_x509_certificate(
-                    conn.getpeercert(binary_form=True)
-                ).serial_number
+        serial = partial(served_serial, listener)
 
         with listener.running(settings=settings):
             eventually(failure_count, lambda n: n == 1)
