@@ -228,12 +228,29 @@ def test_a_container_on_the_node_is_served_and_no_other_private_address(gate, mo
         ({"secondary": True}, False),  # paired the old way and not yet again (R57)
     ],
 )
-def test_other_machines_stay_as_they_are(gate, record, paired):
+@pytest.mark.parametrize("engine_is_local", [True, False])
+def test_other_machines_stay_as_they_are(gate, record, paired, engine_is_local, monkeypatch):
     follows(gate.state, **record)
     if paired:
         certificate(gate.folder)
+    upstream = gate.service.upstream
+    if not engine_is_local:
+        open_connection = asyncio.open_connection
+        peer_engine = ("192.0.2.1", upstream[1])
+        gate.service.upstream = gate.service.adapters.upstream = peer_engine
+
+        async def open_peer(host, port):
+            assert (host, port) == peer_engine
+            return await open_connection(*upstream)
+
+        monkeypatch.setattr(asyncio, "open_connection", open_peer)
+
     assert gate.call(ask("/v1/models"), THIRD)[0] == 200
-    assert len(SEEN) == 1
+    requests = [request.split(b" ", 2)[:2] for request in SEEN]
+    expected = [[b"GET", b"/v1/models"]]
+    if engine_is_local:
+        expected.append([b"GET", b"/metrics"])
+    assert requests == expected
 
 
 def test_the_port_closes_at_the_next_request_once_the_node_is_paired(gate):

@@ -29,7 +29,7 @@ set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 # Every model_gate_*.py the gate can import, also those a switch loads later (tests/test_router_proof.py).
-GATE_FILES="service adapters guard tls listener door auth compat placement managed control_access relay relay_link router control pause cloud exec_registry exec_entry exec_harness nodes report trace openai pdf claude claude_access claude_betas claude_images claude_keys claude_route claude_stream claude_thinking claude_tools claude_web api_error api_services key_usage key_meter raw_usage unframed turns heard metered_answer"
+GATE_FILES="service adapters guard tls listener door auth compat placement managed control_access relay relay_link router control pause cloud exec_registry exec_entry exec_harness nodes report metrics trace openai pdf claude claude_access claude_betas claude_images claude_keys claude_route claude_stream claude_thinking claude_tools claude_web api_error api_services key_usage key_meter raw_usage unframed turns heard metered_answer"
 WORK="work/router-proof"
 SOCKET='/run/user/$(id -u)/ragon/app-server.sock'
 
