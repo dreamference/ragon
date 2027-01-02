@@ -16,6 +16,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "real_services.py"
 @contextmanager
 def serve(responses):
     """Serve scripted replies on loopback, including truncated HTTP bodies."""
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             status, headers, body = responses[self.path]()
@@ -44,16 +45,24 @@ def reply(status=200, body=b'{"value":7}', **headers):
 
 def plan(tmp_path, base, *names):
     source = tmp_path / "plan.json"
-    source.write_text(json.dumps({
-        "line": "next/1.2", "commit": "a" * 40, "sums": {"search": "b" * 64},
-        "questions": [
+    source.write_text(
+        json.dumps(
             {
-                "service": "search", "question": name, "url": f"{base}/{name}?key=secret-fixture",
-                "fields": {"value": "int"},
+                "line": "next/1.2",
+                "commit": "a" * 40,
+                "sums": {"search": "b" * 64},
+                "questions": [
+                    {
+                        "service": "search",
+                        "question": name,
+                        "url": f"{base}/{name}?key=secret-fixture",
+                        "fields": {"value": "int"},
+                    }
+                    for name in names
+                ],
             }
-            for name in names
-        ],
-    }))
+        )
+    )
     return source
 
 
@@ -70,6 +79,7 @@ def test_an_unknown_failure_counts_as_a_wrong_answer(tmp_path):
         "/wrong?key=secret-fixture": reply(body=b'{"value":"secret-answer"}'),
         "/empty?key=secret-fixture": reply(body=b""),
         "/cut?key=secret-fixture": reply(body=b'{"x":', **{"Content-Length": "50"}),
+        "/early-eof?key=secret-fixture": reply(**{"Content-Length": "50"}),
         "/absent?key=secret-fixture": reply(body=b'{"other":7}'),
         "/unauthorized?key=secret-fixture": reply(401),
     }
@@ -84,10 +94,19 @@ def test_an_unknown_failure_counts_as_a_wrong_answer(tmp_path):
     assert receipt["result"] == "wrong answer"
     rows = receipt["requests"]
     assert {row["question"]: row["kind"] for row in rows} == {
-        "ok": "right answer", "refused": "outage", "wrong": "wrong answer",
-        "empty": "unknown", "cut": "unknown", "absent": "wrong answer", "unauthorized": "unknown",
+        "ok": "right answer",
+        "refused": "outage",
+        "wrong": "wrong answer",
+        "empty": "unknown",
+        "cut": "unknown",
+        "early-eof": "unknown",
+        "absent": "wrong answer",
+        "unauthorized": "unknown",
     }
-    assert all(set(row) == {"service", "question", "kind", "start", "end", "attempt", "wait"} for row in rows)
+    assert all(
+        set(row) == {"service", "question", "kind", "start", "end", "attempt", "wait"}
+        for row in rows
+    )
 
 
 @pytest.mark.parametrize(
@@ -130,7 +149,9 @@ def test_interrupted_night_and_competing_writer(tmp_path):
     responses = {"/first?key=secret-fixture": reply(), "/second?key=secret-fixture": second}
     with serve(responses) as base:
         source = plan(tmp_path, base, "first", "second")
-        with subprocess.Popen(command(source, output), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
+        with subprocess.Popen(
+            command(source, output), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        ) as child:
             try:
                 assert entered.wait(10)
                 interrupted = output.read_bytes()
@@ -148,3 +169,119 @@ def test_interrupted_night_and_competing_writer(tmp_path):
         assert output.read_bytes() == interrupted
         assert subprocess.run(command(source, output), timeout=10).returncode == 0
     assert len(json.loads(output.read_text())["requests"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("probe", "expected"), [(None, "unknown"), (200, "unknown"), (503, "outage"), (-1, "outage")]
+)
+def test_timeout_needs_an_independent_failed_plain_request(tmp_path, probe, expected):
+    from scripts import real_services as night
+
+    source = plan(tmp_path, "http://localhost", "one")
+    config = json.loads(source.read_text())
+    if probe is not None:
+        config["questions"][0]["plain_url"] = "http://localhost/plain"
+    source.write_text(json.dumps(config))
+
+    def send(url, *_args):
+        if url.endswith("/plain") and probe != -1:
+            return probe, "", b""
+        raise TimeoutError
+
+    output = tmp_path / "receipt.json"
+    night.run(source, output, send=send)
+    assert json.loads(output.read_text())["requests"][0]["kind"] == expected
+
+
+def test_a_limit_on_a_nonrepeatable_question_is_not_retried(tmp_path):
+    from scripts import real_services as night
+
+    source = plan(tmp_path, "http://localhost", "once")
+    config = json.loads(source.read_text())
+    config["questions"][0]["method"] = "POST"
+    source.write_text(json.dumps(config))
+    output = tmp_path / "receipt.json"
+    assert night.run(source, output, send=lambda *_args: (502, "6", b"")) == "outage"
+    assert len(json.loads(output.read_text())["requests"]) == 1
+
+
+@pytest.mark.parametrize(
+    "bad_plan",
+    [
+        "absent",
+        "duplicate",
+        "empty",
+        "wrong-commit",
+        "wrong-sum",
+        "same-question",
+        "wrong-url",
+        "wrong-method",
+        "wrong-fields",
+        "wrong-values",
+        "wrong-status",
+        "wrong-repeat",
+        "wrong-digest",
+    ],
+)
+def test_bad_plan_cannot_leave_an_old_green_receipt(tmp_path, bad_plan):
+    source = plan(tmp_path, "http://localhost", "one")
+    config = json.loads(source.read_text())
+    question = config["questions"][0]
+    changes = {
+        "wrong-url": {"url": "file:///fixture"},
+        "wrong-method": {"method": "PUT"},
+        "wrong-fields": {"fields": {"value": "bogus"}},
+        "wrong-values": {"equals": []},
+        "wrong-status": {"status": 7},
+        "wrong-repeat": {"repeat": "no"},
+        "wrong-digest": {"sha256": "bad"},
+    }
+    if bad_plan in changes:
+        question.update(changes[bad_plan])
+    if bad_plan == "empty":
+        config["questions"].clear()
+    if bad_plan == "wrong-commit":
+        config["commit"] = "bad"
+    if bad_plan == "wrong-sum":
+        config["sums"] = {"search": "bad"}
+    if bad_plan == "same-question":
+        config["questions"].append(question)
+    source.write_text(json.dumps(config))
+    if bad_plan == "absent":
+        source.unlink()
+    if bad_plan == "duplicate":
+        source.write_text('{"line":"first","line":"second"}')
+    output = tmp_path / "receipt.json"
+    output.write_text('{"result":"right answer"}')
+
+    completed = subprocess.run(command(source, output), capture_output=True, timeout=10)
+    assert completed.returncode == 2
+    assert json.loads(output.read_text())["result"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "extra", "expected"),
+    [
+        (200, b"recorded", {"sha256": "0" * 64}, "wrong answer"),
+        (200, b"", {"sha256": "0" * 64}, "unknown"),
+        (200, b'{"value":7}', {"equals": {"value": 8}}, "wrong answer"),
+        (200, b'{"value":7}', {"equals": {"value": 7}}, "right answer"),
+        (500, b'{"value":7}', {}, "wrong answer"),
+        (
+            200,
+            b'{"value":7,"unresponsive_engines":[["engine","wrong format"]]}',
+            {},
+            "right answer",
+        ),
+        (
+            200,
+            b'{"results":[1],"unresponsive_engines":[["engine","forbidden"]]}',
+            {},
+            "wrong answer",
+        ),
+    ],
+)
+def test_answer_contract(status, body, extra, expected):
+    from scripts import real_services as night
+
+    assert night.classify(status, body, {"fields": {"value": "int"}, **extra}) == expected
