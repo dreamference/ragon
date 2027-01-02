@@ -542,6 +542,8 @@ fn clean_up(codex_home: &Path, dir: &Path) -> (usize, Vec<String>) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (0, Vec::new()),
         Err(err) => return (0, vec![format!("Could not check earlier worktrees: {err}")]),
     };
+    #[cfg(test)]
+    tests::reached("first lock");
     let here = git_text(dir, &["rev-parse", "--show-toplevel"]).map(|top| canonical(Path::new(&top)));
     let (mut changed, mut held) = (0, Vec::new());
     for session in sessions(codex_home) {
@@ -1492,6 +1494,8 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
         Ok(lock) => lock,
         Err(error) => return (vec![format!("Not discarded: {error}")], 1),
     };
+    #[cfg(test)]
+    tests::reached("first lock");
     let Some(session) = Session::read(&session.home) else {
         return (vec!["Not discarded: could not read the session record.".into()], 1);
     };
@@ -3426,6 +3430,109 @@ mod tests {
             clean_up(&fixture.home(), &fixture.repo());
             assert_late_not_lost(&session, &answer, point);
             assert!(!session.home.exists(), "{point}");
+        }
+    }
+
+    /// One process discards a finished session by id while another cleans up at its start. Each stops where
+    /// it has its first lock until the other has one too, or 2 s: both must still end.
+    #[test]
+    fn a_discard_and_a_clean_up_of_the_same_session_both_end() {
+        const PART: &str = "RAGON_TEST_WORKTREE_LOCK_PART";
+        const ROOT: &str = "RAGON_TEST_WORKTREE_LOCK_ROOT";
+        const ID: &str = "RAGON_TEST_WORKTREE_LOCK_SESSION";
+        const PARTS: [&str; 2] = ["discard", "clean-up"];
+        let has_lock = |root: &Path, part: &str| root.join(format!("{part}.has-a-lock"));
+        if let Ok(part) = std::env::var(PART) {
+            let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+            let other = PARTS.into_iter().find(|other| *other != part).unwrap();
+            let (mine, other) = (has_lock(&root, &part), has_lock(&root, other));
+            AT.set(Some(("first lock", Box::new(move || {
+                std::fs::write(mine, "").unwrap();
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while !other.exists() && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }))));
+            let (home, repo) = (root.join("home"), root.join("repo"));
+            let lines = if part == "discard" {
+                command(&home, &repo, &format!("discard {}", std::env::var(ID).unwrap()), false).0
+            } else {
+                clean_up(&home, &repo).1
+            };
+            std::fs::write(root.join(format!("{part}.said")), lines.join("\n")).unwrap();
+            return;
+        }
+
+        for case in ["work", "staged", "nothing"] {
+            let fixture = Fixture::new(&format!("two-locks-{case}"));
+            let text = if case == "staged" { "staged\n" } else { "def login():\n    return False\n" };
+            let session = session_with_staged(&fixture, text, None);
+            if case == "work" {
+                std::fs::write(session.checkout.join("auth.py"), "work\n").unwrap();
+            }
+            let mut children = PARTS.map(|part| {
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "worktree::tests::a_discard_and_a_clean_up_of_the_same_session_both_end", "--include-ignored"])
+                    .envs([(PART, part), (ID, session.id.as_str())])
+                    .env(ROOT, &fixture.root)
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                (part, child)
+            });
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let mut ended = PARTS.map(|_| None);
+            while ended.iter().any(Option::is_none) && std::time::Instant::now() < until {
+                for ((_, child), ended) in children.iter_mut().zip(&mut ended) {
+                    *ended = child.try_wait().unwrap();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            for ((_, child), ended) in children.iter_mut().zip(&ended) {
+                if ended.is_none() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            for ((part, _), ended) in children.iter().zip(&ended) {
+                let locks = PARTS.map(|part| (part, has_lock(&fixture.root, part).exists()));
+                let ended = ended.unwrap_or_else(|| panic!("{case}: the {part} did not end in 60 s; who had a lock: {locks:?}"));
+                assert!(ended.success(), "{case}: the {part} failed: {ended}");
+            }
+            let said = PARTS.map(|part| std::fs::read_to_string(fixture.root.join(format!("{part}.said"))).unwrap());
+            if case == "staged" {
+                assert_staged_stays(&fixture, &session, &said);
+                continue;
+            }
+            assert!(!session.home.exists(), "{case}: {said:?}");
+            assert_eq!(run_git(&fixture.repo(), &["branch", "--list", &session.branch]), "", "{case}: {said:?}");
+            if case == "work" {
+                assert_eq!(run_git(&fixture.repo(), &["show", &format!("{SNAPSHOTS}/{}:auth.py", session.id)]), "work", "{said:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_discard_without_its_locks_changes_nothing() {
+        for (case, inside) in [("root", false), ("root", true), ("session", false), ("session", true)] {
+            let fixture = Fixture::new("no-lock");
+            let session = session_with_staged(&fixture, "staged\n", Some("staged\n"));
+            std::fs::write(session.checkout.join("new.py"), "new\n").unwrap();
+            // A folder of that name cannot be opened as the lock.
+            let lock = if case == "root" { session.home.parent().unwrap().join(".cleanup.lock") } else { session.home.join(APPLY_LOCK) };
+            let _ = std::fs::remove_file(&lock);
+            std::fs::create_dir(&lock).unwrap();
+            let before = run_git(&session.checkout, &["status", "--porcelain"]);
+            let (lines, code) = if inside {
+                command(&fixture.home(), &session.checkout, "discard", true)
+            } else {
+                discard_by_id(&fixture, &session)
+            };
+            assert_eq!(code, 1, "{case}, inside {inside}: {lines:?}");
+            assert!(lines[0].starts_with("Not discarded: Could not "), "{case}, inside {inside}: {lines:?}");
+            assert_eq!(run_git(&session.checkout, &["status", "--porcelain"]), before, "{case}, inside {inside}");
+            assert_eq!(run_git(&fixture.repo(), &["for-each-ref", SNAPSHOTS]), "", "{case}, inside {inside}");
+            assert!(Session::read(&session.home).is_some(), "{case}, inside {inside}");
         }
     }
 
