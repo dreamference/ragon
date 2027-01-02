@@ -69,10 +69,9 @@ export async function pairAt(page, origin, command) {
   await page.waitForURL(url => url.origin === at && url.pathname !== "/pair");
 }
 
-// What the page's storage holds before it loads: the shared token, unless every attempt signs in
-// for itself (`--fresh-login`), in which case the sign-in link is the only way in.
-export function storedLogin(config, token) {
-  if (config.freshLogin === undefined) return { token };
+// A null token requests a fresh account sign-in, for one row or for the whole run.
+export function storedLogin(config, token, command = {}) {
+  if (config.freshLogin === undefined) return { token: command.fresh_session ? null : token };
   if (!config.login) throw new Error("--fresh-login needs --login");
   return { token: null };
 }
@@ -629,14 +628,16 @@ async function main() {
         const page = await context.newPage();
         page.setDefaultTimeout(Number(config.timeout));
         let pageToken = process.env.RAGON_ASK_TOKEN;
-        if (!served && config.freshLogin !== undefined && storedLogin(config, pageToken).token === null)
-          pageToken = await freshSession(url, process.env.RAGON_ASK_ADMIN, password);
+        if (!served) {
+          pageToken = storedLogin(config, pageToken, command).token;
+          if (pageToken === null) pageToken = await freshSession(url, process.env.RAGON_ASK_ADMIN, password);
+        }
         if (served) await mockHost(page, url);
         // A new home shows the welcome page over everything, so a real node starts as welcomed.
         else await page.addInitScript(token => {
           if (token) localStorage.setItem("ragon.account.token", token);
           localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
-        }, config.freshLogin === undefined ? storedLogin(config, pageToken).token : pageToken);
+        }, pageToken);
         if (!served && config.login) await page.goto(signInLink(config.login));
         const origin = command.url ?? url;
         if (!served && new URL(origin).origin !== new URL(url).origin) await pairAt(page, origin, config.pair);

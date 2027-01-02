@@ -755,7 +755,6 @@ def test_a_clarified_row_is_audited_with_the_answer():
     assert not judge(CASES["69"], seen, ACTIONS)["passed"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4433: dashboard row reuses Ask session history")
 def test_ambiguous_dashboard_row_starts_a_fresh_ask_session():
     planned = {c["id"]: c for c in commands([CASES["43"], CASES["44"]], seed_values(), "advisor")}
 

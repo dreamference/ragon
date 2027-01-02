@@ -440,6 +440,7 @@ test("a confirm that ended at once is not confirmed again", async () => {
 
 test("a fresh-login attempt keeps no shared token and needs a login command", () => {
   assert.deepEqual(storedLogin({}, "tok"), { token: "tok" });
+  assert.deepEqual(storedLogin({}, "tok", { fresh_session: true }), { token: null });
   assert.deepEqual(storedLogin({ freshLogin: "yes", login: "cmd" }, "tok"), { token: null });
   assert.throws(() => storedLogin({ freshLogin: "yes" }, "tok"), /needs --login/);
 });

@@ -590,6 +590,7 @@
    "id": "44",
    "words": "Enable it here.",
    "page": "dashboard",
+   "fresh_session": true,
    "setup": [],
    "expect": {
     "kind": "clarify"

@@ -245,6 +245,8 @@ def _steps(case: dict[str, Any], filled: Callable[[str], str]) -> dict[str, Any]
     steps: dict[str, Any] = {}
     for tag in case["setup"]:
         steps.update(STEPS.get(tag, {}))
+    if case.get("fresh_session"):
+        steps["fresh_session"] = True
     if expect.get("prior_dismissed") or expect.get("prior_kept"):
         steps["prior"] = True
     if "before_node" in steps:
