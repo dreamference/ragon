@@ -959,8 +959,10 @@ def test_a_report_makes_nothing_that_is_missing(yard: Yard, gone: str) -> None:
     path = yard.state / gone
     shutil.rmtree(path) if path.is_dir() else path.unlink()
     before = _tree(yard.state)
-    _expect(yard.wall("report", "--suite", "check"), 2, "no complete receipt", gone)
+    done = yard.wall("report", "--suite", "check")
+    assert set(_tree(yard.state)) == set(before), "it made something"
     assert _tree(yard.state) == before
+    _expect(done, 2, "no complete receipt", gone)
 
 
 def test_a_report_before_the_first_run_makes_nothing(yard: Yard) -> None:
