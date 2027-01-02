@@ -1154,7 +1154,10 @@ mod git_reader_tests {
         let pid = fs::read_to_string(marker).unwrap().trim().to_string();
         let filter = format!("PID eq {pid}");
         let listed = || {
-            let output = Command::new("tasklist").args(["/nh", "/fo", "csv", "/fi", &filter]).output().unwrap();
+            let output = Command::new("tasklist")
+                .args(["/nh", "/fo", "csv", "/fi", &filter])
+                .output()
+                .unwrap();
             assert!(output.status.success());
             String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
         };
@@ -1162,6 +1165,9 @@ mod git_reader_tests {
         while listed() && Instant::now() < give_up {
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(!listed(), "the program the wrapper started still runs: {pid}");
+        assert!(
+            !listed(),
+            "the program the wrapper started still runs: {pid}"
+        );
     }
 }

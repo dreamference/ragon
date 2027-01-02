@@ -404,7 +404,9 @@ mod tree {
         }
 
         /// Start `cmd`, which the caller has put in a process group of its own.
-        pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<(std::process::Child, Self)> {
+        pub fn spawn(
+            cmd: &mut std::process::Command,
+        ) -> std::io::Result<(std::process::Child, Self)> {
             let child = cmd.spawn()?;
             let tree = Self::of(&child);
             Ok((child, tree))
@@ -482,7 +484,9 @@ mod tree {
             if resumed {
                 Ok(())
             } else {
-                Err(std::io::Error::other("the started program could not be resumed"))
+                Err(std::io::Error::other(
+                    "the started program could not be resumed",
+                ))
             }
         }
     }
@@ -505,13 +509,17 @@ mod tree {
 
         /// Start `cmd` suspended, put it in the job and only then let it run, so that nothing it
         /// starts is outside. Fails, and ends the program before it ran, when Windows refuses.
-        pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<(std::process::Child, Self)> {
+        pub fn spawn(
+            cmd: &mut std::process::Command,
+        ) -> std::io::Result<(std::process::Child, Self)> {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(CREATE_SUSPENDED);
             let mut child = cmd.spawn()?;
             let tree = Self::of(&child);
             let started = if tree.0.is_null() {
-                Err(std::io::Error::other("the program could not be put in a job"))
+                Err(std::io::Error::other(
+                    "the program could not be put in a job",
+                ))
             } else {
                 resume(child.id())
             };
