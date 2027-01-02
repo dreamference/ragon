@@ -20,7 +20,7 @@ def add_row(
 ) -> None:
     """One account, with an ID made from its name."""
     db.execute(
-        "INSERT INTO users (user_id, username, username_lower, password_hash, role, created)"
+        "INSERT INTO people (user_id, username, username_lower, password_hash, role, created)"
         " VALUES (?, ?, ?, ?, ?, 1)",
         (name.encode().hex().ljust(32, "0")[:32], name, name.lower(), password_hash, role),
     )

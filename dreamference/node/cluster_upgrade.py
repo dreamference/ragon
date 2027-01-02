@@ -13,7 +13,6 @@ again and change nothing then.
 import socket
 import sqlite3
 import sys
-from contextlib import closing
 from typing import Final, TextIO
 
 from dreamference.node.accounts_unread_error import AccountsUnreadError
@@ -264,8 +263,7 @@ class ClusterUpgrade:
         if not store.exists():
             return False
         try:
-            where = f"{store.as_uri()}?mode=ro"
-            with closing(sqlite3.connect(where, uri=True, timeout=ACCOUNTS_WAIT_S)) as db:
+            with AccountsStore.reading(store, ACCOUNTS_WAIT_S) as db:
                 return db.execute(PEOPLE).fetchone() is not None
         except sqlite3.Error as error:
             raise AccountsUnreadError(str(error)) from error

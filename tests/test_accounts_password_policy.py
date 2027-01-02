@@ -227,7 +227,7 @@ def test_the_second_step_refuses_an_admins_below_policy_password_and_flags_it(tm
     state.set_state("mode", "optional")
     assert store.verify_password("boss", "weak") is not None
     store.db.execute("DELETE FROM password_checks")
-    store.db.execute("UPDATE users SET must_change = 0")
+    store.db.execute("UPDATE people SET must_change = 0")
     store.db.commit()
 
     step_up = AccountsStepUp(store)

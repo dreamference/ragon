@@ -314,7 +314,7 @@ def test_legacy_live_or_kept_namesakes_need_verified_attribution(node: Node, ear
     node.old_file(more={"bob": {"sessions": 2, "tokensPerDay": None}})
     if earlier == "row-only":  # a removal from before the kept record existed
         with node.open() as store:
-            store.db.execute("UPDATE users SET removed = 5.0 WHERE username = ?", (NAME,))
+            store.db.execute("UPDATE people SET removed = 5.0 WHERE username = ?", (NAME,))
             store.db.commit()
     else:
         node.remove_first(erase=earlier == "erased")
@@ -375,15 +375,14 @@ def as_0_9_12(path: Path) -> None:
     with contextlib.closing(sqlite3.connect(path)) as db:
         for name in accounts_cutover.FENCED:
             db.execute(f"DROP TRIGGER {name}")
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'people'").fetchone():
-            db.execute("DROP VIEW users")
-            db.execute("ALTER TABLE people RENAME TO users")
+        db.execute("DROP VIEW users")
+        db.execute("ALTER TABLE people RENAME TO users")
         db.commit()
 
 
 def assert_taken_over(node: Node, old: bytes) -> None:
     """Fenced, every setting of a person set aside, and the kept pair is what 0.9.12 left."""
-    with pytest.raises(sqlite3.DatabaseError, match=accounts_cutover.ADMISSION):
+    with pytest.raises(sqlite3.DatabaseError, match="views may not be indexed"):
         old_program_opens(node.path)
     data = json.loads(node.groups.read_bytes())
     assert data["version"] == 2
@@ -814,7 +813,7 @@ def test_erase_retries_until_policy_absence_is_durable(node: Node, way: str, fau
             node.lifecycle(store, clock=clock).sweep()
 
     def first_left() -> bool:
-        with contextlib.closing(sqlite3.connect(node.path)) as db:
+        with AccountsStore.reading(node.path) as db:
             found = db.execute("SELECT 1 FROM users WHERE user_id = ?", (node.first,)).fetchone()
         return found is not None
 
@@ -864,7 +863,7 @@ def test_accounts_of_an_older_release_are_fenced_before_they_are_installed(
     other = tmp_path / "elsewhere" / "accounts.db"
     store = AccountsStore(other, "other", audit_sink=lambda _line: True)
     store.create_user("root", "strong-admin-pass")
-    store.db.execute("UPDATE users SET user_id = ?", (node.admin["id"],))
+    store.db.execute("UPDATE people SET user_id = ?", (node.admin["id"],))
     add_person(store, NAME, SECOND_ID)
     store.db.close()
     as_0_9_12(other)
@@ -884,7 +883,7 @@ def test_accounts_of_an_older_release_are_fenced_before_they_are_installed(
 
     install(other.read_bytes())
 
-    with pytest.raises(sqlite3.DatabaseError, match=accounts_cutover.ADMISSION):
+    with pytest.raises(sqlite3.DatabaseError, match="views may not be indexed"):
         old_program_opens(node.path)
     node.assert_has_nothing(SECOND_ID)
 
@@ -898,7 +897,7 @@ def test_legacy_backup_and_move_never_activate_unpaired_policy(
     other = tmp_path / "elsewhere" / "accounts.db"
     store = AccountsStore(other, "other", audit_sink=lambda _line: True)
     store.create_user("root", "strong-admin-pass")
-    store.db.execute("UPDATE users SET user_id = ?", (node.admin["id"],))
+    store.db.execute("UPDATE people SET user_id = ?", (node.admin["id"],))
     add_person(store, NAME, SECOND_ID)
     store.db.close()
     if form == "old-file":

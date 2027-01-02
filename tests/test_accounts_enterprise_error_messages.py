@@ -90,7 +90,7 @@ def test_the_second_step_refusals_say_what_to_do(state, monkeypatch):
     state.accounts.create_user("acct-3", PASSWORD)
     state.accounts.set_role("acct-3", "admin")
     state.accounts.db.execute(
-        "UPDATE users SET password_hash = ? WHERE username = ?", ("!", "acct-3")
+        "UPDATE people SET password_hash = ? WHERE username = ?", ("!", "acct-3")
     )
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
     no_pw = refusal(lambda: AccountsEnterpriseLinkAdmin.second_step(state, "acct-3"))

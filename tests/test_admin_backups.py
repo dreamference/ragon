@@ -888,7 +888,7 @@ def _build_paired_backup_fleet(
     store = AccountsStore(AdminBackups(primary_home).accounts_path, audit_sink=lambda _: None)
     with contextlib.closing(store.db) as db, db:
         db.executemany(
-            "INSERT INTO users (user_id, username, username_lower, password_hash, role, created) "
+            "INSERT INTO people (user_id, username, username_lower, password_hash, role, created) "
             "VALUES (?, ?, ?, '', 'admin', 0)",
             [("admin-u1", "alice", "alice"), ("admin-u2", "bob", "bob")],
         )
@@ -1120,9 +1120,9 @@ def test_runner_refuses_unknown_and_inactive_accounts_and_allows_accounts_off_ow
     request = {"action": "backup.now", "inputs": {"nodes": [primary_id, member_id]}}
     read_request = {"action": "backup.destinations", "inputs": {"node": member_id}}
     with contextlib.closing(open_store(AdminBackups(primary_home).accounts_path)) as db, db:
-        db.execute("UPDATE users SET removed = 1 WHERE user_id = ?", (other_actor["id"],))
+        db.execute("UPDATE people SET removed = 1 WHERE user_id = ?", (other_actor["id"],))
         db.executemany(
-            "INSERT INTO users (user_id, username, username_lower, password_hash, role, service, created) "
+            "INSERT INTO people (user_id, username, username_lower, password_hash, role, service, created) "
             "VALUES (?, ?, ?, '', ?, ?, 0)",
             [
                 (demoted_actor["id"], demoted_actor["username"], "charlie", "admin", 0),
@@ -1142,7 +1142,7 @@ def test_runner_refuses_unknown_and_inactive_accounts_and_allows_accounts_off_ow
                 ),
             ],
         )
-        db.execute("UPDATE users SET role = 'user' WHERE user_id = ?", (demoted_actor["id"],))
+        db.execute("UPDATE people SET role = 'user' WHERE user_id = ?", (demoted_actor["id"],))
     for caller in (
         {"id": "missing"},
         {"id": other_actor["id"]},

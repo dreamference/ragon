@@ -375,7 +375,7 @@ def test_promote_restores_the_primary_backup_from_a_share_onto_a_secondary_with_
     answer = emergency.answer("promote", json.dumps({"code": "12345678", "passphrase": passphrase}))
     assert answer["ok"] is True and answer["restored"] == primary_file
     assert seen["promoted"] == 1
-    with contextlib.closing(sqlite3.connect(member.accounts_path)) as conn:
+    with AccountsStore.reading(member.accounts_path) as conn:
         assert conn.execute("select username from users").fetchall() == [("first-admin",)]
 
 

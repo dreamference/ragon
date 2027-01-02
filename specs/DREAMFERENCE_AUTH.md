@@ -423,7 +423,7 @@ How the node knows: `GET /ragon/v1/setup` (public) answers `{"setup": <no accoun
 
 | Table | Columns |
 |---|---|
-| `users` | user id (random, stable), username, lower-cased username (unique), argon2id hash, role, service flag, must-change-password flag, created, removed |
+| `people`, read through the view `users` (from 0.9.13: the view calls a function that only 0.9.13 and later register, so an older program, running or started later, reads and changes no account; `accounts_cutover.py`) | user id (random, stable), username, lower-cased username (unique), argon2id hash, role, service flag, must-change-password flag, created, removed |
 | `tokens` | SHA-256 of the refresh token, user id, client id, machine name, created, last use, revoked |
 | `keys` | SHA-256 of the key, user id, key name (unique per user), created, last use, revoked |
 | `device_codes` | SHA-256 of the device code, user code, client id, expires, approved user id, consumed |

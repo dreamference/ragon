@@ -7,7 +7,6 @@ said this of is a primary with no nodes, and serves as before.
 
 import sqlite3
 import sys
-from contextlib import closing
 from typing import Final
 
 from dreamference.node.node_settings import (
@@ -88,7 +87,7 @@ class UnpairedNode:
         if not store.exists() or store.stat().st_size == 0:
             return None
         try:
-            with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as db:
+            with AccountsStore.reading(store) as db:
                 used = db.execute(PEOPLE).fetchone()
         except sqlite3.Error as error:
             return f"The accounts on this machine cannot be read ({error})."

@@ -123,7 +123,7 @@ class AccountsPasswordPolicy:
         self.record(row["user_id"], below)
         if below and row["role"] == ROLE_ADMIN:
             self.store.db.execute(
-                "UPDATE users SET must_change = 1 WHERE user_id = ?", (row["user_id"],)
+                "UPDATE people SET must_change = 1 WHERE user_id = ?", (row["user_id"],)
             )
             self.store.db.commit()
         return below

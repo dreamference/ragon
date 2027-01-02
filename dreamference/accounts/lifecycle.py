@@ -53,7 +53,7 @@ WIPE_IO_SCOPE: Final[ContextVar[Callable[[], AbstractContextManager[None]] | Non
 
 TEXT: Final[dict[str, str]] = {
     "lifecycle.removed": "{name} is disabled. Their keys and devices are revoked. Their data is kept until {date}.",
-    "lifecycle.restored": "{name} is back as it was. Their old keys and sessions stay revoked.",
+    "lifecycle.restored": "{name} is restored. Their previous keys and sessions stay revoked.",
     "lifecycle.restored_settings": "They are {group}, {limits}.",
     "lifecycle.restored_group": "in the group {group}",
     "lifecycle.restored_no_group": "in no group",
@@ -316,7 +316,7 @@ class AccountLifecycle:
             if taken:
                 raise AccountsError(self.text("lifecycle.name_taken", name=row["username"]))
             uid = row["user_id"]
-            self.store.db.execute("UPDATE users SET removed = NULL WHERE user_id = ?", (uid,))
+            self.store.db.execute("UPDATE people SET removed = NULL WHERE user_id = ?", (uid,))
             for kind, identity, created, *since in json.loads(row["bindings"]):
                 if since and since[0] and self.store.suspension_over(since[0], self.clock()):
                     continue
@@ -519,7 +519,7 @@ class AccountLifecycle:
                 "lifecycle_exports",
                 "lifecycle_notices",
                 "lifecycle_removed",
-                "users",
+                "people",
             ):
                 db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
             db.execute("DELETE FROM device_codes WHERE approved_user_id = ?", (user_id,))

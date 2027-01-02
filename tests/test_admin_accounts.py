@@ -134,7 +134,7 @@ def test_danger_actions_require_step_up_and_non_empty_admin_password(
         empty_admin = store.create_user("nopass", "a-long-test-pass-1")
         store.set_role("nopass", "admin")
         store.db.execute(
-            "UPDATE users SET password_hash = ? WHERE username_lower = 'nopass'",
+            "UPDATE people SET password_hash = ? WHERE username_lower = 'nopass'",
             (store._hasher.hash(""),),
         )
         store.db.commit()

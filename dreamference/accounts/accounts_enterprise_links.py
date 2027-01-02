@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS enterprise_company_sessions (
     session_id INTEGER PRIMARY KEY, user_id TEXT NOT NULL
 );
 CREATE TRIGGER IF NOT EXISTS enterprise_unlink_removed
-AFTER UPDATE OF removed ON users
+AFTER UPDATE OF removed ON people
 WHEN NEW.removed IS NOT NULL
 BEGIN
     INSERT OR REPLACE INTO enterprise_deny (digest, user_id, username, created)
@@ -565,7 +565,7 @@ class AccountsEnterpriseLinks:
                     )
                 user_id = uuid.uuid4().hex
                 db.execute(
-                    "INSERT INTO users (user_id, username, username_lower, password_hash, role,"
+                    "INSERT INTO people (user_id, username, username_lower, password_hash, role,"
                     " service, must_change, created) VALUES (?, ?, ?, ?, ?, 0, 0, ?)",
                     (
                         user_id,

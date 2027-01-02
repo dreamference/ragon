@@ -123,7 +123,7 @@ def test_reset_of_an_account_with_no_password_is_refused_before_anything_changes
     chat = _bound_person(store, inv)
     token = store.issue_refresh_token("ann", "c", "m")
     store.db.execute(
-        "UPDATE users SET password_hash = ? WHERE username = 'ann'", (NO_PASSWORD_HASH,)
+        "UPDATE people SET password_hash = ? WHERE username = 'ann'", (NO_PASSWORD_HASH,)
     )
     store.db.commit()
 

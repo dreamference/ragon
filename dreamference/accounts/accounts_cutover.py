@@ -2,18 +2,20 @@
 
 The groups file of 0.9.12 names people by username (`groups.py`). A program of that release would
 go on reading it so, and its restore and purge would change accounts behind this release's back. At
-the first open by this release the store therefore gets a fence: triggers that call a function only
-this release registers on its connections. An older program, one that is running as well as one that
-is started later, then fails at every change of who an account is, and at every new open; what it
-serves without such a change goes on until it is restarted. A copy of the database carries the fence
-with it.
+the first open by this release the store therefore gets a fence: the table `users` is now `people`,
+and `users` is a view that calls a function only this release registers on its connections. Every
+request of an older program reads `users` first, so an older service that is still running answers
+nobody from that moment on, whatever groups file lies beside the store, and neither it nor another
+older program opens the store again. This release reads `users` and writes `people`; a connection
+that is not made by `AccountsStore` is admitted with `admit`. Triggers that call the same function
+guard the changes of who an account is a second time. A copy of the database carries the fence.
 
 Before the fence the two files are copied as they are, together, to `before-0.9.13`: with both put
 back, and only then, release 0.9.12 works again. The next erasure of an account removes that copy.
 
 The steps are in this order, and each open does what is missing: the pair, the fence (one
-transaction), the groups file. A stop between two of them loses nothing and gives nobody a setting,
-because the old file is read the same way before and after its conversion.
+transaction), the groups file. A stop between two of them loses nothing and gives nobody a setting:
+the old file is read the same way before and after its conversion, and by this release only.
 """
 
 import os
@@ -32,14 +34,28 @@ if TYPE_CHECKING:
     from dreamference.accounts.accounts_store import AccountsStore
 
 PAIR_DIR: Final[str] = "before-0.9.13"
-# An older program shows this name in its error: "no such function: ...".
+# A running older program shows this name in its error: "no such function: ...".
 ADMISSION: Final[str] = "this_accounts_store_needs_ragon_0_9_13"
+# What `users` is behind the fence.
+FENCE: Final[str] = "view"
+PEOPLE: Final[str] = """
+CREATE TABLE people (
+    user_id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    username_lower TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL,
+    service INTEGER NOT NULL DEFAULT 0,
+    must_change INTEGER NOT NULL DEFAULT 0,
+    created REAL NOT NULL,
+    removed REAL
+)"""
 # `key_references`: release 0.9.12 inserts into it at every open of a store.
 FENCED: Final[dict[str, str]] = {
     "needs_0_9_13_open": "INSERT ON key_references",
-    "needs_0_9_13_create": "INSERT ON users",
-    "needs_0_9_13_erase": "DELETE ON users",
-    "needs_0_9_13_change": "UPDATE OF user_id, username, username_lower, removed ON users",
+    "needs_0_9_13_create": "INSERT ON people",
+    "needs_0_9_13_erase": "DELETE ON people",
+    "needs_0_9_13_change": "UPDATE OF user_id, username, username_lower, removed ON people",
 }
 
 
@@ -48,51 +64,60 @@ class AccountsCutover:
 
     @staticmethod
     def admit(db: sqlite3.Connection) -> None:
-        """Lets a connection of this release change accounts; before its first statement."""
-        # A build of SQLite can refuse every plain function in a trigger.
+        """Lets a connection of this release read and change accounts; before its first statement."""
+        # A build of SQLite can refuse every plain function in a view or a trigger.
         db.execute("PRAGMA trusted_schema = ON")
         db.create_function(ADMISSION, 0, lambda: 1, deterministic=True)
 
     @classmethod
-    def run(cls, store: "AccountsStore") -> None:
-        """Brings the store and the groups file beside it to this release, if they are not."""
+    def fence(cls, store: "AccountsStore") -> None:
+        """Keeps older programs out of the store, or makes an empty one; before its other tables."""
+        if cls.fenced(store.db):
+            return
         groups = store.path.with_name(GROUPS_FILE)
-        if not cls.fenced(store.db):
-            with exclusive(groups):
-                cls._fence(store, groups)
-        # A damaged file, or one that cannot be written, stays: reading it fails closed.
-        with suppress(OSError, AccountsError):
-            AccountsGroups(groups).convert()
-
-    @staticmethod
-    def fenced(db: sqlite3.Connection) -> bool:
-        """Whether an older program is kept out of this store."""
-        marks = ", ".join("?" * len(FENCED))
-        (found,) = db.execute(
-            f"SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name IN ({marks})",
-            tuple(FENCED),
-        ).fetchone()
-        return found == len(FENCED)
-
-    @classmethod
-    def _fence(cls, store: "AccountsStore", groups: Path) -> None:
-        """Keeps the pair and sets the triggers while nobody else changes either file."""
-        db = store.db
-        with db:
+        with exclusive(groups), store.db as db:
             db.execute("BEGIN IMMEDIATE")
             if cls.fenced(db):
                 return
-            if db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
-                try:
-                    cls._keep_pair(store.path, groups)
-                except (OSError, sqlite3.Error) as error:
-                    # Every setting stays in the converted file; only the way back is missing.
-                    store.audit("accounts-copy", "-", PAIR_DIR, type(error).__name__)
-            for name, change in FENCED.items():
-                db.execute(
-                    f"CREATE TRIGGER IF NOT EXISTS {name} BEFORE {change}"
-                    f" BEGIN SELECT {ADMISSION}(); END"
-                )
+            if cls._kind(db) is None:
+                db.execute(PEOPLE)
+            else:
+                cls._keep_people(store, groups)
+                db.execute("ALTER TABLE users RENAME TO people")
+            db.execute(f"CREATE VIEW users AS SELECT * FROM people WHERE {ADMISSION}()")
+
+    @staticmethod
+    def finish(store: "AccountsStore") -> None:
+        """The second guard, and the groups file beside the store in this release's form."""
+        for name, change in FENCED.items():
+            store.db.execute(
+                f"CREATE TRIGGER IF NOT EXISTS {name} BEFORE {change}"
+                f" BEGIN SELECT {ADMISSION}(); END"
+            )
+        # A damaged file, or one that cannot be written, stays: reading it fails closed.
+        with suppress(OSError, AccountsError):
+            AccountsGroups(store.path.with_name(GROUPS_FILE)).convert()
+
+    @staticmethod
+    def _kind(db: sqlite3.Connection) -> str | None:
+        """What `users` is in this store: a table of an older release, this one's view, or nothing."""
+        row = db.execute("SELECT type FROM sqlite_master WHERE name = 'users'").fetchone()
+        return None if row is None else str(row[0])
+
+    @classmethod
+    def fenced(cls, db: sqlite3.Connection) -> bool:
+        """Whether older programs are kept out of this store."""
+        return cls._kind(db) == FENCE
+
+    @classmethod
+    def _keep_people(cls, store: "AccountsStore", groups: Path) -> None:
+        """Keeps the pair of a store with accounts; the change goes on without it."""
+        if store.db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+            try:
+                cls._keep_pair(store.path, groups)
+            except (OSError, sqlite3.Error) as error:
+                # Every setting stays in the converted file; only the way back is missing.
+                store.audit("accounts-copy", "-", PAIR_DIR, type(error).__name__)
 
     @classmethod
     def _keep_pair(cls, path: Path, groups: Path) -> None:

@@ -343,7 +343,7 @@ def test_a_primary_a_paired_node_and_a_box_with_accounts_do_not_become_one(capsy
     assert admin("node", "wait") == 1 and not NodeSettings.unpaired()
     assert "have accounts" in capsys.readouterr().out
     with closing(open_store(store)) as db, db:
-        db.execute("UPDATE users SET removed = 1")
+        db.execute("UPDATE people SET removed = 1")
     assert admin("node", "wait") == 0 and NodeSettings.unpaired()
     assert admin("node", "wait") == 0  # once more changes nothing
 

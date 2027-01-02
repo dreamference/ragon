@@ -1400,7 +1400,7 @@ def _reserve_elsewhere(store, node, *, keyed):
         try:
             with other:
                 other.execute(
-                    "INSERT INTO users (user_id, username, username_lower, password_hash, role,"
+                    "INSERT INTO people (user_id, username, username_lower, password_hash, role,"
                     " service, must_change, created) VALUES ('elsewhere', ?, ?, '', 'user', 1, 0, 1)",
                     (name, name),
                 )

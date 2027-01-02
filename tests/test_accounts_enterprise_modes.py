@@ -240,7 +240,7 @@ def test_required_refuses_a_users_reset_and_gives_the_link_back(p):
 
 def test_required_keeps_an_admins_reset(p):
     p.store.create_user("ivy", USER_PW)
-    p.store.db.execute("UPDATE users SET role = 'admin' WHERE username = 'ivy'")
+    p.store.db.execute("UPDATE people SET role = 'admin' WHERE username = 'ivy'")
     p.store.db.commit()
     link = invites(p).reset("root", "ivy", hand_over=True, step_up=True)["once"]
     required(p)

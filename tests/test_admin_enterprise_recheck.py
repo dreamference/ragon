@@ -262,7 +262,7 @@ def test_the_listing_gives_the_stable_id_and_whether_a_password_exists(env):
     store = env.open_store()
     with store.db:
         store.db.execute(
-            "UPDATE users SET password_hash = ? WHERE username_lower = 'ana'", (NO_PASSWORD_HASH,)
+            "UPDATE people SET password_hash = ? WHERE username_lower = 'ana'", (NO_PASSWORD_HASH,)
         )
     users = {
         user["username"]: user

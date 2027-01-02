@@ -13,7 +13,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
-from contextlib import closing, suppress
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -572,9 +572,7 @@ class AdminAccounts:
         if self._verified_actor() is None:
             return None, True
         try:
-            with closing(
-                sqlite3.connect(f"{self.store_path.resolve().as_uri()}?mode=ro", uri=True)
-            ) as db:
+            with AccountsStore.reading(self.store_path) as db:
                 db.row_factory = sqlite3.Row
                 return self._regular_keys_rows(db), False
         except (OSError, sqlite3.Error, AccountsError):
