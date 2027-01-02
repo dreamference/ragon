@@ -36,9 +36,39 @@ permissions:
   contents: read
   actions: read
 
+# The parts of this check (scripts/suite_parts.py): each suite, each packaged Admin entry, the web page step and
+# each other required check job. Every attempt of a run uploads a row for each part it ran (suite-parts-ATTEMPT).
+# A second attempt runs only the parts without a green row for the same files; `required-parts` passes only when
+# every part has one. A step or job that is added here must be a part, or the list of parts stops with its name.
 jobs:
   live-sidecars:
     uses: ./.github/workflows/search-service-conformance.yml
+
+  # The row of each required check that is a job of its own. A rerun of failed jobs repeats this job only with
+  # the check it reports, so that the row keeps the attempt its result is from.
+  required-jobs-rows:
+    needs: [live-sidecars]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Write the rows
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/suite-parts"
+          python3 scripts/suite_parts.py list > "$RUNNER_TEMP/suite-parts-list.json"
+          python3 scripts/suite_parts.py jobs --manifest "$RUNNER_TEMP/suite-parts-list.json" \
+            --run "$GITHUB_RUN_ID" --commit "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" \
+            > "$RUNNER_TEMP/suite-parts/rows.jsonl"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: suite-parts-${{ github.run_attempt }}-jobs
+          path: ${{ runner.temp }}/suite-parts/rows.jsonl
+          if-no-files-found: error
 
   suites:
     if: ${{ !startsWith(github.event_name, 'pull_request') && vars.RELEASE_CHECK_SUITES_RUNNER != '' }}
@@ -162,6 +192,37 @@ jobs:
           echo "RAGON_REMOTE_REACHABILITY_BIN_DIR=$bin_dir" >> "$GITHUB_ENV"
       - name: The candidate's node on this machine
         run: bash .github/scripts/release_check_machine.sh start
+      # The rows of this run's earlier attempts; the first attempt finds none. A run started by hand on the
+      # artifacts of another run finds that run's rows, which never count: it runs every part.
+      - name: Rows of the earlier attempts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: suite-parts-*
+          path: ${{ runner.temp }}/suite-parts-earlier
+          run-id: ${{ inputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      # Before `ready`, so that a selection that stops starts no part. An empty group is the word `none`;
+      # an output that is not there never reads as "nothing to do".
+      - name: The parts that still have to run
+        id: parts
+        shell: bash
+        run: |
+          set -euo pipefail
+          parts="$RUNNER_TEMP/suite-parts"
+          rm -rf "$parts"
+          mkdir -p "$parts" "$RUNNER_TEMP/suite-parts-earlier"
+          python3 scripts/suite_parts.py list > "$parts/list.json"
+          key=(--manifest "$parts/list.json" --run "$GITHUB_RUN_ID" --commit "$GITHUB_SHA")
+          python3 scripts/suite_parts.py archives --manifest "$parts/list.json" > "$parts/archives.json"
+          python3 scripts/suite_parts.py sums "${key[@]}" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --archives "$parts/archives.json" > "$parts/sums.json"
+          rows=()
+          while IFS= read -r -d '' file; do rows+=(--rows "$file"); done \
+            < <(find "$RUNNER_TEMP/suite-parts-earlier" -name rows.jsonl -print0)
+          python3 scripts/suite_parts.py select "${key[@]}" --archives "$parts/archives.json" \
+            "${rows[@]}" > "$parts/pending.json"
+          python3 scripts/suite_parts.py outputs --pending "$parts/pending.json" | tee -a "$GITHUB_OUTPUT"
+          echo "RAGON_SUITE_PARTS=$parts" >> "$GITHUB_ENV"
       - name: Every switch and tool, before the first suite
         id: ready
         run: bash .github/scripts/release_check_machine.sh check
@@ -169,30 +230,48 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           PYTHONPATH: ${{ runner.temp }}/terminal-deps
-        run: python3 scripts/release_check_suites.py
+          PENDING: ${{ steps.parts.outputs.suites }}
+        run: |
+          [[ -n "$PENDING" ]] || { echo "::error::the selection of the suites is missing"; exit 1; }
+          names=()
+          [[ "$PENDING" == none ]] || read -ra names <<< "$PENDING"
+          python3 scripts/release_check_suites.py --only "${names[@]}"
       # Each case gets its own fresh primary in its own network namespace (accounts on; `local`: accounts off).
       # restart and cli must pass. company and local are known not to pass in 0.9.11 and ship so: there, and only
       # there, the one failure each is known for (exit 10: read from the test's report) is reported by name and
       # does not fail the step. A case that stopped anywhere else did not run, and that always fails it.
+      # PENDING names the entries that still have to run; without it all four do.
       - name: Check packaged Admin entry on the disposable primaries
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           RAGON_GATE_VERSION: ${{ inputs.version }}
+          PENDING: ${{ steps.parts.outputs.admin }}
         run: |
           set -eu
           failed=0
+          row() {
+            [[ -n "${RAGON_SUITE_PARTS:-}" ]] || return 0
+            python3 scripts/suite_parts.py record --folder "$RAGON_SUITE_PARTS" "$@"
+          }
           for entry in restart cli company local; do
+            case " ${PENDING:-admin:$entry} " in
+              *" admin:$entry "*) ;;
+              *) echo "ADMIN_CASE $entry: not run again, its row is green"; continue ;;
+            esac
+            row "admin:$entry" begin || { echo "::error::ADMIN_CASE $entry: no row, not run"; failed=1; continue; }
             rc=0
             bash .github/scripts/release_check_machine.sh admin "$entry" || rc=$?
             case "$rc" in 0) result=PASS ;; 10) result=FAIL ;; *) result="DID NOT RUN" ;; esac
+            state=green
             case "$RAGON_GATE_VERSION:$entry:$result" in
               0.9.11:company:FAIL | 0.9.11:local:FAIL)
                 echo "::warning::ADMIN_CASE $entry: FAIL (known, not passing in 0.9.11)" ;;
               0.9.11:company:PASS | 0.9.11:local:PASS)
                 echo "::warning::ADMIN_CASE $entry: PASS (unexpected: known as not passing in 0.9.11)" ;;
               *:PASS) echo "ADMIN_CASE $entry: PASS" ;;
-              *) echo "::error::ADMIN_CASE $entry: $result"; failed=1 ;;
+              *) echo "::error::ADMIN_CASE $entry: $result"; failed=1; state=red ;;
             esac
+            row "admin:$entry" "$state" || { echo "::error::ADMIN_CASE $entry: no green row"; failed=1; }
           done
           exit "$failed"
       # Ask in the candidate's own web page and in its Admin, in a browser, answered by a real ragon-engine.
@@ -201,7 +280,25 @@ jobs:
       # it comes last, so that such a machine still runs and reports everything above.
       - name: Ask in the candidate's web page on the real engine
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: python3 scripts/release_check_suites.py --only web-candidate
+        env:
+          PENDING: ${{ steps.parts.outputs.explicit }}
+        run: |
+          [[ -n "$PENDING" ]] || { echo "::error::the selection of the page step is missing"; exit 1; }
+          if [[ " $PENDING " != *" web-candidate "* ]]; then
+            echo "web-candidate: not run again, its row is green"
+            exit 0
+          fi
+          python3 scripts/release_check_suites.py --only web-candidate
+      # Also after a red or stopped part: a part that began has a row. Only names and sums are in these files.
+      - name: Rows of this attempt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: suite-parts-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/suite-parts/rows.jsonl
+            ${{ runner.temp }}/suite-parts/sums.json
+          if-no-files-found: warn
       - name: Stop the candidate's node
         if: always()
         run: bash .github/scripts/release_check_machine.sh stop
@@ -213,6 +310,36 @@ jobs:
       - run: |
           echo "::error::RELEASE_CHECK_SUITES_RUNNER is not set: the env-gated suites did not run"
           exit 1
+
+  # Every part exactly once, green, for the files of the newest attempt that had the machine; anything else is
+  # red, and with it the whole check.
+  required-parts:
+    needs: [live-sidecars, required-jobs-rows, suites]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: suite-parts-*
+          path: ${{ runner.temp }}/suite-parts
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Join the parts of all attempts
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/suite-parts"
+          python3 scripts/suite_parts.py list > "$RUNNER_TEMP/suite-parts-list.json"
+          proof=()
+          while IFS= read -r -d '' file; do proof+=(--rows "$file"); done \
+            < <(find "$RUNNER_TEMP/suite-parts" -name rows.jsonl -print0)
+          while IFS= read -r -d '' file; do proof+=(--sums "$file"); done \
+            < <(find "$RUNNER_TEMP/suite-parts" -name sums.json -print0)
+          [[ " ${proof[*]} " == *" --sums "* ]] || { echo "::error::no attempt had the machine"; exit 1; }
+          python3 scripts/suite_parts.py join --manifest "$RUNNER_TEMP/suite-parts-list.json" \
+            --run "$GITHUB_RUN_ID" --commit "$GITHUB_SHA" "${proof[@]}"
 
   required-suites:
     needs: [suites]
