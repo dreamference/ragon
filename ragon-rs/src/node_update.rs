@@ -3271,10 +3271,10 @@ esac
         let fresh = std::fs::read(&journal).unwrap();
         let archive = std::fs::read(sidecar_archive(&install.root, b"model v3")).unwrap();
 
-        // The first update. An old install has no rollback state, so this lock is all that keeps the second out.
-        let first = crate::update::acquire_destination_lock(&install.root).unwrap();
         let (done, second) = std::sync::mpsc::channel();
         std::thread::scope(|threads| {
+            // Hold the first update's lock here so unwinding releases it before the worker is joined.
+            let first = crate::update::acquire_destination_lock(&install.root).unwrap();
             let install = &install;
             threads.spawn(move || done.send(update_with_sidecar_archive(install, archive)).unwrap());
             let early = second.recv_timeout(std::time::Duration::from_secs(2));
