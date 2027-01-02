@@ -160,6 +160,12 @@ teams = ["agent"]
 package = "ragon-automations-sched"
 paths = ["ragon-rs/automations-sched/src/"]
 
+[rust."rust:ragon-bridge-wait"]
+class = "P"
+teams = ["messengers"]
+package = "ragon-bridge-wait"
+paths = ["ragon-rs/bridge-wait/src/"]
+
 [rust."rust:ragon-browser"]
 class = "P"
 teams = ["agent"]

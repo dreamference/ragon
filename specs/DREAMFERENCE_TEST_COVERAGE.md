@@ -99,6 +99,7 @@ Test commands: the launcher and the crates built into `ragon` run in the export 
 | `ragon-rs/automations`, `-cli`, `-runner`, `-sched` | agent | 4,462 / 4,181 / 2,327 / 3,546 | 7 / 18 / 41 / 52 | P |
 | `ragon-rs/sync` | agent | 4,229 | 78 | P |
 | `ragon-rs/monitor` | agent | 4,145 | 75 | P |
+| `ragon-rs/bridge-wait` | messengers | 445 | 16 | P |
 | `ragon-rs/profile` | agent | 4,025 | 25 | P |
 | `ragon-rs/image-search` | web | 3,373 | 64 | P |
 | `ragon-rs/airgapped` | security | 3,155 | 61 | S |
