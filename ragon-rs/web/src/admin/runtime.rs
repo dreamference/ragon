@@ -117,6 +117,17 @@ pub(super) fn resolve_admin_executable_for(
     path_env: Option<&OsStr>,
     is_windows: bool,
 ) -> std::io::Result<PathBuf> {
+    resolve_admin_executable_on(home, launcher, env_override, path_env, is_windows, cfg!(target_os = "macos"))
+}
+
+fn resolve_admin_executable_on(
+    home: &Path,
+    launcher: &Path,
+    env_override: Option<&OsStr>,
+    path_env: Option<&OsStr>,
+    is_windows: bool,
+    _is_macos: bool,
+) -> std::io::Result<PathBuf> {
     if let Some(raw) = env_override.filter(|v| !v.is_empty()) {
         let explicit = ragon_safegit::programs::chosen(raw, Path::new("."))?;
         if !explicit.is_file() {
@@ -3106,6 +3117,22 @@ exec "$HOME/runner-tests" --exact admin::runtime::tests::native_admin_worker_fix
             assert_eq!(resolve_admin_executable_for(&node.home, &elsewhere, None, None, true).unwrap(), link);
             std::fs::remove_file(&link).unwrap();
         }
+    }
+
+    #[test]
+    fn mac_node_admin_mode_falls_back_to_the_launcher() {
+        let home = tempfile::tempdir().unwrap();
+        let launcher = home.path().join("ragon");
+        let node_id = home.path().join(".config/dreamference/node-id");
+        std::fs::create_dir_all(node_id.parent().unwrap()).unwrap();
+        std::fs::write(&launcher, "launcher").unwrap();
+        std::fs::write(&node_id, "11111111-1111-4111-8111-111111111111\n").unwrap();
+        let python = home.path().join(".local/bin/ragon-admin");
+        let resolve = |mac| resolve_admin_executable_on(home.path(), &launcher, None, None, false, mac).unwrap();
+        assert_eq!(resolve(false), python, "Linux nodes use ragon-admin");
+        assert_eq!(resolve(true), launcher, "Mac nodes use admin-exec without ragon-admin");
+        std::fs::remove_file(node_id).unwrap();
+        assert_eq!(resolve(true), python, "a Mac client uses ragon-admin");
     }
 
     #[test]

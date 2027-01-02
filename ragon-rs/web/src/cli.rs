@@ -2618,6 +2618,7 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
 
         let file = settings.join("node-advertise.json");
         for (text, passes) in [
+            (r#"{"picture_input": true}"#, true),
             (r#"{"advertise": true, "web": true}"#, true),
             (r#"{"advertise": true, "web": false}"#, false),
             (r#"{"advertise": false}"#, false),
