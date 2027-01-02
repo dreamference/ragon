@@ -1187,7 +1187,9 @@ def test_a_failed_check_names_the_first_reply(tmp_path, monkeypatch, ok):
 def test_a_notice_is_never_a_topics_answer(tmp_path, monkeypatch):
     monkeypatch.setattr("mlive.paths.telegram_dir", lambda: tmp_path / "state")
     run = report.Run()
-    suite = telegram_suite.TelegramSuite(SimpleNamespace(listeners=[]), 1, 2, tmp_path, tmp_path, run)
+    suite = telegram_suite.TelegramSuite(
+        SimpleNamespace(listeners=[]), 1, 2, tmp_path, tmp_path, run
+    )
     at = time.monotonic() + 1
     suite.driver = SimpleNamespace(send_text=lambda text, topic: at)
     suite.tracker.wait_answer = lambda topic, after: suite.tracker.bot_messages(topic, after)
