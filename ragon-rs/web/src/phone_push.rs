@@ -683,6 +683,41 @@ mod tests {
         }), "bug #7147 P07: report that the push listener's initialization was refused");
     }
 
+    #[test]
+    #[ignore = "bug #7309"]
+    fn concurrent_first_use_keeps_the_same_notification_key() {
+        use std::sync::{Barrier, mpsc};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        let lock = std::fs::File::create(state.join(KEY_FILE).with_extension("lock")).unwrap();
+        lock.lock().unwrap();
+        let ready = Barrier::new(3);
+        let (sender, received) = mpsc::channel();
+
+        let returned_while_locked = std::thread::scope(|scope| {
+            for _ in 0..2 {
+                let ready = &ready;
+                let sender = sender.clone();
+                scope.spawn(move || {
+                    ready.wait();
+                    let key = Push::default().public_key(state).unwrap();
+                    sender.send(key).unwrap();
+                });
+            }
+            ready.wait();
+            let returned = received.recv_timeout(Duration::from_secs(2)).is_ok();
+            drop(lock);
+            returned
+        });
+
+        assert!(!returned_while_locked, "first use returned before the shared key lock was released");
+        let saved = Push::default().public_key(state).unwrap();
+        let keys: Vec<_> = received.try_iter().collect();
+        assert_eq!(keys, [saved.clone(), saved]);
+    }
+
     fn bytes(text: &str) -> Vec<u8> {
         base64url_decode(text).unwrap()
     }
