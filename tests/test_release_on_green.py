@@ -46,6 +46,10 @@ class FakeRepo:
         self.notes_on_main = ""
         self.calls: list[list[str]] = []
         self.head_after = HEAD
+        self.receipt: str | None = (
+            f"DESKTOP_ASK_RELEASE_RECEIPT PASS issue=6896 version=0.9.3 head={HEAD} "
+            f"run=77 arch=amd64 sha256={'0' * 64}"
+        )
 
     def __call__(self, argv: Sequence[str]) -> str:
         self.calls.append(list(argv))
@@ -90,7 +94,7 @@ class FakeRepo:
         return answer
 
     def decide(self, mod: Any, switch: str | None = "true") -> tuple[list[str] | None, str]:
-        return mod.ReleaseOnGreen("o/r", self, NOW).decide(switch)
+        return mod.ReleaseOnGreen("o/r", self, NOW, self.receipt).decide(switch)
 
 
 def run_entry(
