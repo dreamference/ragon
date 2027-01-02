@@ -330,10 +330,16 @@ def test_the_call_sites_run_the_whole_script_and_keep_its_exit() -> None:
             for s in data["jobs"]["suites"]["steps"]
             if "release_check_suites.py" in s.get("run", "")
         ]
-        assert runs == [
-            "python3 scripts/release_check_suites.py",
-            "python3 scripts/release_check_suites.py --only web-candidate",
+        calls = [
+            [line.strip() for line in run.splitlines() if "release_check_suites.py" in line]
+            for run in runs
         ]
+        assert calls == [
+            ['python3 scripts/release_check_suites.py --only "${names[@]}"'],
+            ["python3 scripts/release_check_suites.py --only web-candidate"],
+        ]
+        # each call is the last command of its step, so that its exit is the step's
+        assert all(run.endswith(call) for run, (call,) in zip(runs, calls, strict=True))
     for name in ("release.yml", "release-dry-run.yml"):
         jobs = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())["jobs"]
         assert jobs["suites"]["uses"] == "./.github/workflows/release-check-suites.yml"
@@ -413,7 +419,8 @@ def test_the_release_requires_the_real_engine_web_proof_of_its_own_candidate(
     assert len(found) == 1, "the release check does not run the web-candidate suite"
     (step,) = found
     # The prepared candidate remains required even if an earlier check failed.
-    assert set(step) == {"name", "if", "run"}
+    assert set(step) == {"name", "if", "env", "run"}
+    assert step["env"] == {"PENDING": "${{ steps.parts.outputs.explicit }}"}
     assert step["if"] == "${{ !cancelled() && steps.ready.outcome == 'success' }}"
     unpack = next(s for s in steps if s.get("name") == "Unpack the candidate")
     block = _github_env_block(unpack["run"])
@@ -436,8 +443,10 @@ def test_the_release_requires_the_real_engine_web_proof_of_its_own_candidate(
         "RAGON_E2E_RAGON": _fake_binary(tmp_path, "1.2.3"),
         "RAGON_CANDIDATE_VERSION": "1.2.3",
         "RAGON_E2E_PLAYWRIGHT_DIR": str(tmp_path),
+        "PATH": f"{Path(sys.executable).parent}:{env['PATH']}",
+        "PENDING": "web-candidate",
     }
-    command = [sys.executable, *step["run"].split()[1:]]
+    command = ["bash", "-e", "-c", step["run"]]
     done = subprocess.run(
         command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120, check=False
     )
