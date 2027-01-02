@@ -183,7 +183,8 @@ def bind(node, host, phone, state, port, *options):
 
 def test_two_named_bridges_answer_each_from_the_account_of_its_own_user(claim, tmp_path, askers):
     with messenger_node.running(claim, tmp_path) as node, SignalHost(node) as host:
-        other = second_user(node, claim, "bob")
+        second_account = "second-operator"
+        other = second_user(node, claim, second_account)
         port = json.loads((node.codex_home / "web/server.json").read_text())["port"]
         people = []
         for user, name, number, web in (
@@ -200,22 +201,23 @@ def test_two_named_bridges_answer_each_from_the_account_of_its_own_user(claim, t
             people.append((user, phone))
             wait_for_link(host, name)
 
+        accounts = (USER, second_account)
         for _ in range(2):
             asked = [(phone, node.question()) for _, phone in people]
             for phone, question in asked:
                 phone.say(question)
             for phone, question in asked:
                 answered(phone, MARK + node.reply_to(question))
-        for (user, _), (_, question), account in zip(people, asked, (USER, "bob"), strict=True):
-            number = messenger_node.QUESTION_ID.search(question)[0]
-            assert askers[number] == account
-            saved = [
-                each.home.name
-                for each, _ in people
-                for thread in (each.codex_home / "sessions").rglob("*.jsonl")
-                if number in thread.read_text()
-            ]
-            assert saved == [user.home.name], "the conversation is not only its own user's"
+            for (user, _), (_, question), account in zip(people, asked, accounts, strict=True):
+                number = messenger_node.QUESTION_ID.search(question)[0]
+                assert askers[number] == account
+                saved = [
+                    each.home.name
+                    for each, _ in people
+                    for thread in (each.codex_home / "sessions").rglob("*.jsonl")
+                    if number in thread.read_text()
+                ]
+                assert saved == [user.home.name], "the conversation is not only its own user's"
         assert bindings(node) == [("signal", OWN)]
         assert bindings(other) == [("signal", SECOND)]
 

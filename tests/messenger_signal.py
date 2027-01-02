@@ -229,7 +229,7 @@ class SignalHost(socketserver.ThreadingTCPServer):
         # localhost is found.
         names = Path("/etc/resolv.conf").resolve()
         if names.is_file() and names.is_relative_to("/run"):
-            words += ["--ro-bind", str(names.parent), str(names.parent)]
+            words += ["--ro-bind", str(names), str(names)]
         return [*words, "--", *map(str, command)]
 
     def account(self, config):
