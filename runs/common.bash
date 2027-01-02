@@ -323,15 +323,18 @@ check_linux_desktop_display() {
 
 # Unpack any Xvfb or Electron/Chromium shared libraries missing on a headless Debian/Ubuntu host into $fixture.
 prepare_linux_desktop_runtime() {
-    local target=$1
+    local target=$1 ldd_output
     if command -v xvfb-run >/dev/null 2>&1 && command -v Xvfb >/dev/null 2>&1 &&
-       command -v xauth >/dev/null 2>&1 && ! ldd "$target" | grep -q '=> not found'; then
+       command -v xauth >/dev/null 2>&1 && ldd_output=$(ldd "$target") &&
+       [[ $ldd_output != *'=> not found'* ]]; then
         check_linux_desktop_display
         return $?
     fi
     if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-deb >/dev/null 2>&1; then
         printf 'Missing desktop runtime dependencies for %s\n' "$target" >&2
-        ldd "$target" | grep '=> not found' >&2 || true
+        if ldd_output=$(ldd "$target"); then
+            printf '%s\n' "$ldd_output" | grep '=> not found' >&2 || true
+        fi
         return 1
     fi
     local group pkg
@@ -380,9 +383,9 @@ prepare_linux_desktop_runtime() {
             export LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         fi
     done
-    if ldd "$target" | grep -q '=> not found'; then
+    if ! ldd_output=$(ldd "$target") || [[ $ldd_output == *'=> not found'* ]]; then
         printf 'Unresolved shared libraries remain for %s\n' "$target" >&2
-        ldd "$target" | grep '=> not found' >&2
+        printf '%s\n' "${ldd_output:-}" | grep '=> not found' >&2 || true
         return 1
     fi
     check_linux_desktop_display
