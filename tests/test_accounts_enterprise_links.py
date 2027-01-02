@@ -82,14 +82,16 @@ class Primary(Node):
         assert status == 200, tokens
         return tokens
 
-    def call(self, method: str, path: str, tokens: dict, **fields) -> tuple[int, dict]:
+    def call(
+        self, method: str, path: str, tokens: dict, *, peer: str = "192.0.2.7", **fields
+    ) -> tuple[int, dict]:
         status, _headers, answer = self.oauth.handle(
             method,
             path,
             {
                 "content-type": "application/json",
                 "authorization": "Bearer " + tokens["access_token"],
-                "x-ragon-peer": "192.0.2.7",
+                "x-ragon-peer": peer,
             },
             json.dumps(fields).encode() if fields else b"",
         )
@@ -284,10 +286,17 @@ def test_a_company_account_has_no_password_at_all_not_the_empty_one(primary):
     assert primary.store.verify_password("dana", "") is None
     assert primary.store.password_state("dana", "") == "none"
     assert not primary.oauth.step_up.has_password("dana")
-    status, answer = primary.call(
-        "POST", "/ragon/v1/users/me/password", tokens, current="", new=PASSWORD
-    )
-    assert (status, answer["error"]["code"]) == (403, "no_password")
+
+    def change(peer: str, current: str) -> tuple[int, str]:
+        status, answer = primary.call(
+            "POST", "/ragon/v1/users/me/password", tokens, peer=peer, current=current, new=PASSWORD
+        )
+        return status, answer["error"]["code"]
+
+    assert change("127.0.0.1", "") == (403, "no_password")
+    assert change("192.0.2.7", PASSWORD) == (403, "no_password")
+    # From elsewhere an empty password is refused alike for every account (#7303).
+    assert change("192.0.2.7", "") == (403, "invalid_password")
     for refused in (
         lambda: primary.store.set_password("dana", PASSWORD),
         lambda: primary.store.reset_password("dana"),
