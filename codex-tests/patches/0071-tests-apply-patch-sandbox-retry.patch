@@ -147,3 +147,41 @@ index ebfbe59..aaa34f2 100644
  #[tokio::test]
  async fn approval_action_preserves_patch_path_uris() {
      let path = PathUri::parse("file:///C:/workspace/guardian-apply-patch-test.txt")
+diff --git a/codex-rs/core/tests/suite/unified_exec_process_events.rs b/codex-rs/core/tests/suite/unified_exec_process_events.rs
+index ff85b4f..4830a2c 100644
+--- a/codex-rs/core/tests/suite/unified_exec_process_events.rs
++++ b/codex-rs/core/tests/suite/unified_exec_process_events.rs
+@@ -194,6 +194,7 @@ async fn serve_exec_with_pushed_events(
+     let mut websocket = accept_initialized_exec_server(listener).await;
+     send_environment_info(&mut websocket, scenario).await;
+ 
++    let mut denied_write = None;
+     let process_start = loop {
+         // The runtime may still be finishing local setup before its first tool call.
+         let request = read_exec_server_json(&mut websocket, STARTUP_TIMEOUT).await;
+@@ -240,6 +241,13 @@ async fn serve_exec_with_pushed_events(
+                     }),
+                 )
+                 .await;
++                // Ragon reads the file back after a refused write, before it asks for approval.
++                if let Some(process_start) = denied_write {
++                    return PushedExecServerResult {
++                        process_read_requests: 0,
++                        process_start,
++                    };
++                }
+             }
+             Some("fs/readFile") if unrestricted_patch => {
+                 send_exec_server_json(
+@@ -267,10 +275,7 @@ async fn serve_exec_with_pushed_events(
+                 )
+                 .await;
+                 if matches!(scenario, PushedExecScenario::SandboxedDirectPatchDenied) {
+-                    return PushedExecServerResult {
+-                        process_read_requests: 0,
+-                        process_start: request,
+-                    };
++                    denied_write = Some(request);
+                 }
+             }
+             Some("fs/writeFile")
