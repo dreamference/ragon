@@ -160,7 +160,7 @@ def _installed_timer(monkeypatch, home):
 
     calls = []
 
-    def systemctl(*arguments):
+    def systemctl(*arguments, **_kwargs):
         calls.append(arguments)
         return subprocess.CompletedProcess(arguments, 0)
 
@@ -597,7 +597,6 @@ def test_root_refuses_another_accounts_node(scheduled_node, monkeypatch, capsys,
     from pathlib import Path
 
     _clock, folder, _gate, _staged, _old, _timer, _arguments = scheduled_node
-    home = folder.parents[3]
     lstat = Path.lstat
 
     def owned_by_other(path):

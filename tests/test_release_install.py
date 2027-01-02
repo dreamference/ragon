@@ -2901,7 +2901,9 @@ def _installed_satisfies(metadata, requirement):
         return False
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="real wheel and Linux user units")
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="install.sh is the Linux/macOS POSIX shell installer"
+)
 def test_a_node_installs_the_real_wheel_and_the_real_ragon_admin_runs(
     tmp_path, release_server, monkeypatch
 ):
@@ -2962,10 +2964,11 @@ def test_a_node_installs_the_real_wheel_and_the_real_ragon_admin_runs(
         },
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert logged(tmp_path, "cert-systemctl.log").splitlines() == [
-        "--user daemon-reload",
-        "--user enable --now ragon-certificates.timer",
-    ]
+    if sys.platform == "linux":
+        assert logged(tmp_path, "cert-systemctl.log").splitlines() == [
+            "--user daemon-reload",
+            "--user enable --now ragon-certificates.timer",
+        ]
     admin = tmp_path / ".local/bin/ragon-admin"
     assert admin.is_symlink() and admin.resolve() == (venv / "bin/ragon-admin").resolve()
     env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
