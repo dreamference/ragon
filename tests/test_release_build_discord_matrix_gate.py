@@ -110,6 +110,10 @@ def test_the_provisioned_homeserver_is_a_required_job_on_a_machine_of_its_own() 
     assert job["runs-on"] == fresh
     for part in (job, *job["steps"]):
         assert {"if", "continue-on-error"}.isdisjoint(part)
+    supervised = job["steps"][-2]
+    assert "pytest -q -rs tests/test_messenger_matrix_supervised.py " in supervised["run"]
+    assert "grep -q '^2 passed in '" in supervised["run"]
+    assert supervised["env"]["RAGON_RELEASE_GATE"] == "1"
     last = job["steps"][-1]
     assert last["run"] == "bash scripts/messenger_live/matrix_bridge.sh"
     assert last["env"]["RAGON_MATRIX_DISPOSABLE"] == "1"
