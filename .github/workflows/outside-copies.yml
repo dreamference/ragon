@@ -38,12 +38,22 @@ jobs:
         env:
           PRIVATE_REPOSITORY: ${{ vars.OUTSIDE_COPIES_PRIVATE_REPOSITORY }}
           PRIVATE_TOKEN: ${{ secrets.OUTSIDE_COPIES_PRIVATE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 -P - <<'PY'
           import hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, urllib.parse
           from pathlib import Path
 
           PLAIN_REPOSITORY = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+          POSITIVE_INT = re.compile(r"\A[1-9][0-9]*\Z")
+          PART_ASSET = re.compile(r"\Aoutside-copies-([1-9][0-9]*)-part-([0-9]{4,})\.tar\Z")
+          LIST_ASSET = re.compile(r"\Aoutside-copies-([1-9][0-9]*)-parts\.json\Z")
+          ALLOWED_EVENTS = {"schedule", "push", "workflow_dispatch"}
+          # The code host refuses release assets of 2 GiB (2,147,483,648 B) or more.
+          # Capping every part at 7/8 of the host limit (1,792 MiB = 1,879,048,192 B) leaves
+          # 256 MiB below 2 GiB and >120 MB below decimal 2 GB while keeping part counts small.
+          HOST_ASSET_LIMIT = 2 * 1024 * 1024 * 1024
+          MIN_ASSET_LIMIT = 2048
 
 
           def plain_repository(value):
@@ -61,6 +71,14 @@ jobs:
               return dict(pairs)
 
 
+          def strict_json(raw_bytes):
+              return json.loads(
+                  raw_bytes.decode("utf-8"),
+                  object_pairs_hook=unique_object,
+                  parse_constant=lambda _: (_ for _ in ()).throw(ValueError("invalid constant")),
+              )
+
+
           def verified_private_store(repository, this_repository, env, token):
               probe = subprocess.run(
                   ["gh", "api", f"repos/{repository}"],
@@ -71,11 +89,7 @@ jobs:
               if probe.returncode:
                   return None
               try:
-                  answer = json.loads(
-                      probe.stdout.decode("utf-8"),
-                      object_pairs_hook=unique_object,
-                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError("invalid constant")),
-                  )
+                  answer = strict_json(probe.stdout)
               except (UnicodeDecodeError, ValueError):
                   return None
               if type(answer) is not dict:
@@ -94,6 +108,8 @@ jobs:
 
           env = dict(os.environ)
           token = env.pop("PRIVATE_TOKEN", "")
+          read_token = env.pop("GH_TOKEN", "")
+          raw_limit = env.pop("OUTSIDE_COPIES_ASSET_LIMIT", "")
           repository = env.get("PRIVATE_REPOSITORY", "")
           this_repository = env.get("GITHUB_REPOSITORY", "")
           if not plain_repository(this_repository):
@@ -105,6 +121,12 @@ jobs:
               return subprocess.run(command, env=env, check=False, **kwargs)
 
 
+          def stop(names, reason):
+              for name in names or ["(no name)"]:
+                  oc.refuse_copy(name, reason)
+              sys.exit(1)
+
+
           listed = tool("list", capture_output=True, text=True)
           if listed.returncode:
               sys.exit("own copy missing, old or damaged: the list cannot be read\n" + listed.stderr)
@@ -112,24 +134,239 @@ jobs:
           identity = hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
           private_names = [row["name"] for row in rows if not row["redistributable"]]
+          all_names = [row["name"] for row in rows]
+          if raw_limit:
+              if not POSITIVE_INT.fullmatch(raw_limit) or not (MIN_ASSET_LIMIT <= int(raw_limit) <= HOST_ASSET_LIMIT):
+                  stop(private_names or all_names, "the release asset limit is invalid")
+              host_limit = int(raw_limit)
+          else:
+              host_limit = HOST_ASSET_LIMIT
+          part_limit = (host_limit * 7) // 8
+
           if repository and not plain_repository(repository):
-              for name in private_names or [row["name"] for row in rows] or ["(no name)"]:
-                  oc.refuse_copy(name, "the private repository variable is not plain owner/name")
-              sys.exit(1)
+              stop(private_names or all_names, "the private repository variable is not plain owner/name")
           if repository and repository.casefold() == this_repository.casefold():
-              for name in private_names or [row["name"] for row in rows] or ["(no name)"]:
-                  oc.refuse_copy(name, "private, and the private repository is this one")
-              sys.exit(1)
+              stop(private_names or all_names, "private, and the private repository is this one")
           keeps_private = bool(token and repository)
           if private_names and not keeps_private:
-              for name in private_names:
-                  oc.refuse_copy(name, "private, and there is no private repository and token to keep it")
-              sys.exit(1)
+              stop(private_names, "private, and there is no private repository and token to keep it")
+          raw_run = env.get("GITHUB_RUN_ID", "")
+          if private_names and not POSITIVE_INT.fullmatch(raw_run):
+              stop(private_names, "GITHUB_RUN_ID is not a positive run number")
+          this_run = int(raw_run) if POSITIVE_INT.fullmatch(raw_run) else 0
+
+
+          def require_target(names, expected=None):
+              current = verified_private_store(repository, this_repository, env, token)
+              if not current:
+                  stop(names, "the private store is not a separate private repository")
+              if expected is not None and current.casefold() != expected.casefold():
+                  stop(names, "the private store changed identity during upload")
+              return current
+
+
+          def parse_http_json(raw_bytes, names):
+              try:
+                  text = raw_bytes.decode("utf-8")
+              except UnicodeDecodeError:
+                  stop(names, "the private store gave an unreadable release answer")
+              while True:
+                  sep = "\r\n\r\n" if "\r\n\r\n" in text else ("\n\n" if "\n\n" in text else "")
+                  if not sep:
+                      stop(names, "the private store gave an incomplete release answer")
+                  headers, rest = text.split(sep, 1)
+                  first = headers.splitlines()[0] if headers else ""
+                  match = re.fullmatch(r"HTTP/[0-9.]+ ([0-9]{3})(?: .*)?", first)
+                  if not match:
+                      stop(names, "the private store gave an invalid release status")
+                  code = int(match.group(1))
+                  if code != 100:
+                      break
+                  text = rest
+              try:
+                  body = strict_json(rest.encode("utf-8"))
+              except ValueError:
+                  stop(names, "the private store gave an invalid release answer")
+              if type(body) is not dict:
+                  stop(names, "the private store release answer is not an object")
+              return code, body
+
+
+          def ensure_release_assets(target, names, *, create_if_missing):
+              probe = subprocess.run(
+                  ["gh", "api", "-i", f"repos/{target}/releases/tags/outside-copies"],
+                  env=env | {"GH_TOKEN": token},
+                  capture_output=True,
+                  check=False,
+              )
+              code, answer = parse_http_json(probe.stdout, names)
+              if probe.returncode == 0 and code == 200:
+                  assets = answer.get("assets")
+                  if (
+                      answer.get("tag_name") != "outside-copies"
+                      or answer.get("draft") is not False
+                      or type(assets) is not list
+                      or any(type(a) is not dict or type(a.get("name")) is not str or not a["name"] for a in assets)
+                  ):
+                      stop(names, "the private store release is not a published release")
+                  asset_names = [a["name"] for a in assets]
+                  if len(asset_names) != len(set(asset_names)):
+                      stop(names, "the private store release lists an asset twice")
+                  return asset_names
+              if create_if_missing and probe.returncode != 0 and code == 404 and answer.get("message") == "Not Found":
+                  checked = require_target(names, target)
+                  create = subprocess.run(
+                      [
+                          "gh", "release", "create", "outside-copies",
+                          "--repo", checked,
+                          "--title", "Outside copies",
+                          "--notes", "Private outside copies.",
+                          "--latest=false",
+                      ],
+                      env=env | {"GH_TOKEN": token},
+                      capture_output=True,
+                      check=False,
+                  )
+                  if create.returncode:
+                      stop(names, "the private store did not create the release")
+                  return []
+              stop(names, "the private store did not confirm the release")
+
+
+          def upload_asset(path, target, names):
+              checked = require_target(names, target)
+              upload = ["gh", "release", "upload", "outside-copies", str(path), "--repo", checked, "--clobber"]
+              if subprocess.run(upload, env=env | {"GH_TOKEN": token}, capture_output=True, check=False).returncode:
+                  stop(names, "the private store did not take it")
+
+
+          class PartUploader:
+              def __init__(self, folder, run_number, limit, target, names):
+                  self.folder = folder
+                  self.run_number = run_number
+                  self.limit = limit
+                  self.target = target
+                  self.names = names
+                  self.parts = []
+                  self.index = 0
+                  self.current_path = None
+                  self.current_file = None
+                  self.current_size = 0
+                  self.current_hash = None
+
+              def write(self, data):
+                  view = memoryview(data)
+                  offset = 0
+                  while offset < len(view):
+                      if self.current_file is None:
+                          self.index += 1
+                          asset = f"outside-copies-{self.run_number}-part-{self.index:04d}.tar"
+                          self.current_path = self.folder / asset
+                          self.current_file = self.current_path.open("xb")
+                          self.current_size = 0
+                          self.current_hash = hashlib.sha256()
+                      room = self.limit - self.current_size
+                      chunk = view[offset : offset + room]
+                      self.current_file.write(chunk)
+                      self.current_hash.update(chunk)
+                      self.current_size += len(chunk)
+                      offset += len(chunk)
+                      if self.current_size == self.limit:
+                          self.flush_part()
+                  return len(data)
+
+              def flush_part(self):
+                  if self.current_file is None:
+                      return
+                  self.current_file.close()
+                  self.current_file = None
+                  path = self.current_path
+                  self.current_path = None
+                  try:
+                      size = path.stat().st_size
+                      if size != self.current_size or size <= 0 or size > self.limit:
+                          stop(self.names, "a private part exceeded the size limit")
+                      upload_asset(path, self.target, self.names)
+                      self.parts.append({"name": path.name, "size": size, "sha256": self.current_hash.hexdigest()})
+                  finally:
+                      path.unlink(missing_ok=True)
+
+
+          def protected_green_runs(names):
+              own_env = env | ({"GH_TOKEN": read_token} if read_token else {})
+              done = subprocess.run(
+                  [
+                      "gh", "run", "list", "--repo", this_repository,
+                      "--workflow", "outside-copies.yml", "--branch", "main",
+                      "--status", "success", "--limit", "20",
+                      "--json", "databaseId,headBranch,headSha,status,conclusion,event",
+                  ],
+                  env=own_env,
+                  capture_output=True,
+                  check=False,
+              )
+              if done.returncode:
+                  stop(names, "could not read the copy job's green run list")
+              try:
+                  runs = strict_json(done.stdout)
+              except (UnicodeDecodeError, ValueError):
+                  stop(names, "the copy job's green run list is unreadable")
+              if type(runs) is not list or any(type(r) is not dict for r in runs):
+                  stop(names, "the copy job's green run list is invalid")
+              own = [r for r in runs if r.get("event", "schedule") in ALLOWED_EVENTS]
+              green = [
+                  r for r in own
+                  if (r.get("headBranch"), r.get("status"), r.get("conclusion")) == ("main", "completed", "success")
+              ]
+              if not green:
+                  return set()
+              newest = green[0]
+              run_id = newest.get("databaseId")
+              if type(run_id) is not int or run_id <= 0 or not re.fullmatch(r"[0-9a-f]{40}", str(newest.get("headSha"))):
+                  stop(names, "the newest green run has no number or commit")
+              return {run_id}
+
+
+          def prune_older_runs(target, expected_this_run, names):
+              asset_names = ensure_release_assets(target, names, create_if_missing=False)
+              if not (expected_this_run <= set(asset_names)):
+                  stop(names, "the private store does not list every uploaded part")
+              own_lists = {}
+              own_parts = {}
+              for asset in asset_names:
+                  if match := LIST_ASSET.fullmatch(asset):
+                      own_lists[asset] = int(match.group(1))
+                  elif match := PART_ASSET.fullmatch(asset):
+                      own_parts[asset] = int(match.group(1))
+              to_delete = sorted(
+                  asset for asset, run_id in own_parts.items()
+                  if run_id == this_run and asset not in expected_this_run
+              )
+              other_runs = {run_id for run_id in (*own_lists.values(), *own_parts.values()) if run_id != this_run}
+              if other_runs:
+                  protected = protected_green_runs(names)
+                  good_runs = sorted(set(own_lists.values()) & set(own_parts.values()))
+                  keep_runs = set(good_runs[-2:]) | protected | {this_run}
+                  to_delete.extend(sorted(a for a, r in own_lists.items() if r not in keep_runs))
+                  to_delete.extend(sorted(a for a, r in own_parts.items() if r not in keep_runs))
+              for old_asset in to_delete:
+                  checked = require_target(names, target)
+                  deleted = subprocess.run(
+                      ["gh", "release", "delete-asset", "outside-copies", old_asset, "--repo", checked, "--yes"],
+                      env=env | {"GH_TOKEN": token},
+                      capture_output=True,
+                      check=False,
+                  )
+                  if deleted.returncode:
+                      stop(names, "the private store did not remove an older part")
+
 
           # The parents of a checked folder may hold no link.
           temp = Path(os.path.realpath(env["RUNNER_TEMP"]))
           work = Path(tempfile.mkdtemp(prefix="outside-copies-private-", dir=temp))
           roots = {True: temp / "outside-copies-public", False: work / "bundle"}
+          shutil.rmtree(roots[True], ignore_errors=True)
+          completed = False
           try:
               for public, root in roots.items():
                   (root / "copies").mkdir(parents=True)
@@ -170,23 +407,45 @@ jobs:
                       (root / "wheel-filenames.json").write_text(json.dumps(wheels[public], sort_keys=True))
 
               if taken[False]:
-                  archive = work / f"outside-copies-{int(env['GITHUB_RUN_ID'])}.tar"
-                  with tarfile.open(archive, "w") as out:
-                      for path in sorted(roots[False].rglob("*")):
-                          if path.is_file():
-                              out.add(path, path.relative_to(roots[False]).as_posix())
-                  target = verified_private_store(repository, this_repository, env, token)
-                  if not target:
-                      for name in taken[False]:
-                          oc.refuse_copy(name, "the private store is not a separate private repository")
-                      sys.exit(1)
-                  upload = ["gh", "release", "upload", "outside-copies", str(archive), "--repo", target, "--clobber"]
-                  if subprocess.run(upload, env=env | {"GH_TOKEN": token}, capture_output=True, check=False).returncode:
-                      for name in taken[False]:
-                          oc.refuse_copy(name, "the private store did not take it")
-                      sys.exit(1)
+                  target = require_target(taken[False])
+                  ensure_release_assets(target, taken[False], create_if_missing=True)
+                  uploader = PartUploader(work, this_run, part_limit, target, taken[False])
+                  private_files = [p for p in sorted(roots[False].rglob("*")) if p.is_file()]
+                  try:
+                      with tarfile.open(fileobj=uploader, mode="w|", bufsize=512) as out:
+                          for path in private_files:
+                              item = tarfile.TarInfo(path.relative_to(roots[False]).as_posix())
+                              item.size = path.stat().st_size
+                              with path.open("rb") as handle:
+                                  out.addfile(item, handle)
+                              path.unlink()
+                      uploader.flush_part()
+                  finally:
+                      if uploader.current_file is not None:
+                          uploader.current_file.close()
+                      if uploader.current_path is not None:
+                          uploader.current_path.unlink(missing_ok=True)
+                  if not uploader.parts:
+                      stop(taken[False], "no private part was written")
+                  list_path = work / f"outside-copies-{this_run}-parts.json"
+                  manifest = {
+                      "format": 1,
+                      "run": this_run,
+                      "inventory_sha256": identity,
+                      "parts": uploader.parts,
+                  }
+                  list_path.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
+                  if list_path.stat().st_size > part_limit:
+                      stop(taken[False], "the private parts list exceeds the part size limit")
+                  upload_asset(list_path, target, taken[False])
+                  expected_assets = {list_path.name, *(p["name"] for p in uploader.parts)}
+                  list_path.unlink(missing_ok=True)
+                  prune_older_runs(target, expected_assets, taken[False])
+              completed = True
           finally:
               shutil.rmtree(work, ignore_errors=True)
+              if not completed:
+                  shutil.rmtree(roots[True], ignore_errors=True)
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -40,6 +40,8 @@ runs:
         sys.path.insert(0, str(workspace / "scripts"))
         import outside_copies as oc
 
+        PLAIN_REPOSITORY = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+        SHA256_HEX = re.compile(r"\A[0-9a-f]{64}\Z")
         MARKER = ".own-copies"
         OFFLINE = {
             "CARGO_NET_OFFLINE": "true",
@@ -51,9 +53,56 @@ runs:
         }
         env = dict(os.environ)
         private_token = env.pop("PRIVATE_TOKEN", "")
+        read_token = env.pop("GH_TOKEN", "")
         private_repository = env.get("PRIVATE_REPOSITORY", "")
-        repository = env["GITHUB_REPOSITORY"]
+        repository = env.get("GITHUB_REPOSITORY", "")
         names = env.get("NAMES", "").split()
+
+
+        def plain_repository(value):
+            return (
+                type(value) is str
+                and bool(PLAIN_REPOSITORY.fullmatch(value))
+                and not value.casefold().endswith(".git")
+            )
+
+
+        def unique_object(pairs):
+            keys = [key for key, _ in pairs]
+            if len(keys) != len(set(keys)):
+                raise ValueError("duplicate key")
+            return dict(pairs)
+
+
+        def strict_json(raw_bytes):
+            return json.loads(
+                raw_bytes.decode("utf-8"),
+                object_pairs_hook=unique_object,
+                parse_constant=lambda _: (_ for _ in ()).throw(ValueError("invalid constant")),
+            )
+
+
+        def verified_private_store(store, this_repository, base_env, token):
+            probe = subprocess.run(
+                ["gh", "api", f"repos/{store}"],
+                env=base_env | {"GH_TOKEN": token},
+                capture_output=True,
+                check=False,
+            )
+            if probe.returncode:
+                return None
+            try:
+                answer = strict_json(probe.stdout)
+            except (UnicodeDecodeError, ValueError):
+                return None
+            if type(answer) is not dict:
+                return None
+            if answer.get("private") is not True or answer.get("visibility", "private") != "private":
+                return None
+            target = answer.get("full_name")
+            if not plain_repository(target) or target.casefold() == this_repository.casefold():
+                return None
+            return target
 
 
         def stop(reason, refused=None):
@@ -67,8 +116,8 @@ runs:
             return subprocess.run(command, env=env, check=False, **kwargs)
 
 
-        def gh(*args, token=None):
-            own = env if token is None else env | {"GH_TOKEN": token}
+        def gh(*args):
+            own = env | ({"GH_TOKEN": read_token} if read_token else {})
             done = subprocess.run(["gh", *args], env=own, capture_output=True, text=True, check=False)
             sys.stderr.write(done.stderr)
             if done.returncode:
@@ -76,16 +125,29 @@ runs:
             return done.stdout
 
 
+        def gh_private(*args, refused):
+            own = env | {"GH_TOKEN": private_token}
+            done = subprocess.run(["gh", *args], env=own, capture_output=True, check=False)
+            if done.returncode:
+                stop("the private store did not supply the copies", refused)
+
+
         def read_json(path):
             return oc.metadata(path.read_bytes())
 
 
         def last_green_run():
-            listed = json.loads(gh(
+            raw = gh(
                 "run", "list", "--repo", repository, "--workflow", "outside-copies.yml",
                 "--branch", "main", "--status", "success", "--limit", "20",
                 "--json", "databaseId,headBranch,headSha,status,conclusion,event",
-            ))
+            )
+            try:
+                listed = strict_json(raw.encode("utf-8"))
+            except ValueError:
+                stop("the copy job's run list is invalid")
+            if type(listed) is not list or any(type(r) is not dict for r in listed):
+                stop("the copy job's run list is invalid")
             # A pull request may come from a branch that is also called main.
             own = [r for r in listed if r.get("event", "schedule") in {"schedule", "push", "workflow_dispatch"}]
             if not own:
@@ -93,28 +155,183 @@ runs:
             run = own[0]
             if (run.get("headBranch"), run.get("status"), run.get("conclusion")) != ("main", "completed", "success"):
                 stop("the copy job's run is not a completed green run on main")
-            if type(run.get("databaseId")) is not int or not re.fullmatch(r"[0-9a-f]{40}", str(run.get("headSha"))):
+            if (
+                type(run.get("databaseId")) is not int
+                or run["databaseId"] <= 0
+                or not re.fullmatch(r"[0-9a-f]{40}", str(run.get("headSha")))
+            ):
                 stop("the copy job's run has no number or no commit")
             return str(run["databaseId"])
 
 
-        def same_list(bundle, identity):
+        def same_list(bundle, identity, refused=None):
             record = bundle / "inventory-sha256"
             if not record.is_file() or record.read_text().strip() != identity:
-                stop("the copies are of another list, or of none")
+                stop("the copies are of another list, or of none", refused)
 
 
-        def unpack_private(archive, bundle, wanted):
+        def read_parts_manifest(work, target, run, identity, wanted):
+            list_name = f"outside-copies-{run}-parts.json"
+            list_dir = work / "manifest"
+            list_dir.mkdir(parents=True)
+            gh_private(
+                "release", "download", "outside-copies",
+                "--repo", target, "--pattern", list_name, "--dir", str(list_dir),
+                refused=wanted,
+            )
+            list_path = list_dir / list_name
+            if [p.name for p in list_dir.iterdir()] != [list_name] or list_path.is_symlink() or not list_path.is_file():
+                stop("the private copies list is missing", wanted)
+            try:
+                manifest = strict_json(list_path.read_bytes())
+            except (UnicodeDecodeError, ValueError):
+                stop("the private copies list is damaged", wanted)
+            list_path.unlink(missing_ok=True)
+            if type(manifest) is not dict or set(manifest.keys()) != {"format", "run", "inventory_sha256", "parts"}:
+                stop("the private copies list has unexpected fields", wanted)
+            if type(manifest["format"]) is not int or manifest["format"] != 1:
+                stop("the private copies list has an unsupported format", wanted)
+            if type(manifest["run"]) is not int or str(manifest["run"]) != run:
+                stop("the private copies list is of another run", wanted)
+            if manifest["inventory_sha256"] != identity:
+                stop("the copies are of another list, or of none", wanted)
+            parts = manifest["parts"]
+            if type(parts) is not list or not parts:
+                stop("the private copies list names no parts", wanted)
+            for index, part in enumerate(parts, start=1):
+                if type(part) is not dict or set(part.keys()) != {"name", "size", "sha256"}:
+                    stop("a part record in the private list is invalid", wanted)
+                if part["name"] != f"outside-copies-{run}-part-{index:04d}.tar":
+                    stop("the private list has a missing, doubled or foreign part", wanted)
+                if type(part["size"]) is not int or part["size"] <= 0:
+                    stop("a part record in the private list has an invalid size", wanted)
+                if type(part["sha256"]) is not str or not SHA256_HEX.fullmatch(part["sha256"]):
+                    stop("a part record in the private list has an invalid sum", wanted)
+            return parts
+
+
+        class PartsStream:
+            def __init__(self, work, target, parts, wanted):
+                self.part_dir = work / "asset"
+                self.target = target
+                self.parts = parts
+                self.wanted = wanted
+                self.next_index = 0
+                self.current_path = None
+                self.current_handle = None
+                self.bytes_read = 0
+                self.last_block = b""
+
+            def cleanup(self):
+                if self.current_handle is not None:
+                    self.current_handle.close()
+                    self.current_handle = None
+                if self.current_path is not None:
+                    self.current_path.unlink(missing_ok=True)
+                    self.current_path = None
+                shutil.rmtree(self.part_dir, ignore_errors=True)
+
+            def _open_next(self):
+                self.cleanup()
+                if self.next_index >= len(self.parts):
+                    return False
+                part = self.parts[self.next_index]
+                self.next_index += 1
+                self.part_dir.mkdir(parents=True)
+                gh_private(
+                    "release", "download", "outside-copies",
+                    "--repo", self.target, "--pattern", part["name"], "--dir", str(self.part_dir),
+                    refused=self.wanted,
+                )
+                candidate = self.part_dir / part["name"]
+                if (
+                    [p.name for p in self.part_dir.iterdir()] != [part["name"]]
+                    or candidate.is_symlink()
+                    or not candidate.is_file()
+                ):
+                    stop("a part of the private copies is missing", self.wanted)
+                if candidate.stat().st_size != part["size"]:
+                    stop("a part of the private copies is cut or wrong in size", self.wanted)
+                with candidate.open("rb") as verify_handle:
+                    if oc.stream_sum(verify_handle) != part["sha256"]:
+                        stop("a part of the private copies failed its sum", self.wanted)
+                self.current_path = candidate
+                self.current_handle = candidate.open("rb")
+                return True
+
+            def read(self, size=-1):
+                if size == 0:
+                    return b""
+                chunks = []
+                remaining = size
+                while remaining != 0:
+                    if self.current_handle is None and not self._open_next():
+                        break
+                    piece = self.current_handle.read() if remaining < 0 else self.current_handle.read(remaining)
+                    if not piece:
+                        if not self._open_next():
+                            break
+                        continue
+                    chunks.append(piece)
+                    if remaining > 0:
+                        remaining -= len(piece)
+                data = b"".join(chunks)
+                self.bytes_read += len(data)
+                if size == tarfile.BLOCKSIZE:
+                    self.last_block = data
+                return data
+
+
+        def unpack_private_parts(work, target, parts, bundle, wanted):
             members = {f"copies/{name}.copy" for name in wanted}
             members |= {"inventory-sha256", "licences.json", "wheel-filenames.json"}
-            with tarfile.open(archive, "r:") as source:
-                listed = source.getnames()
-                if len(listed) != len(set(listed)):
-                    stop("the private copies list an entry twice", wanted)
-                for member in source.getmembers():
-                    if member.name in members and member.isfile():
-                        with source.extractfile(member) as data, (bundle / member.name).open("xb") as out:
-                            shutil.copyfileobj(data, out)
+            seen = set()
+            stream = PartsStream(work, target, parts, wanted)
+            try:
+                try:
+                    with tarfile.open(fileobj=stream, mode="r|", bufsize=tarfile.BLOCKSIZE) as source:
+                        for member in source:
+                            if member.name in seen:
+                                stop("the private copies list an entry twice", wanted)
+                            seen.add(member.name)
+                            if not member.isfile():
+                                stop("the private copies hold a non-file entry", wanted)
+                            if member.name in members:
+                                extracted = source.extractfile(member)
+                                if extracted is None:
+                                    stop("missing private copy member", wanted)
+                                out_path = bundle / member.name
+                                with extracted, out_path.open("xb") as out:
+                                    shutil.copyfileobj(extracted, out)
+                                if out_path.stat().st_size != member.size:
+                                    stop("truncated private copy", wanted)
+                        end_offset = source.offset
+                except (tarfile.TarError, OSError):
+                    stop("the private copies archive is damaged", wanted)
+
+                record_size = tarfile.RECORDSIZE
+                expected_total = ((end_offset + 2 * tarfile.BLOCKSIZE + record_size - 1) // record_size) * record_size
+                listed_total = sum(p["size"] for p in parts)
+                if (
+                    listed_total != expected_total
+                    or stream.last_block != b"\x00" * tarfile.BLOCKSIZE
+                    or stream.bytes_read != end_offset + tarfile.BLOCKSIZE
+                ):
+                    stop("the private copies archive is cut or doubled", wanted)
+                trailing = 0
+                while tail := stream.read(65536):
+                    if any(tail):
+                        stop("the private copies have trailing data", wanted)
+                    trailing += len(tail)
+                if (
+                    stream.next_index != len(parts)
+                    or stream.bytes_read != expected_total
+                    or trailing < tarfile.BLOCKSIZE
+                    or trailing > record_size
+                ):
+                    stop("the private copies have missing or doubled parts", wanted)
+            finally:
+                stream.cleanup()
 
 
         def payload(envelope, out):
@@ -164,6 +381,8 @@ runs:
 
 
         def place(work):
+            if not plain_repository(repository):
+                stop("GITHUB_REPOSITORY is not plain owner/name")
             listed = tool("list", capture_output=True, text=True)
             if listed.returncode:
                 sys.stderr.write(listed.stderr)
@@ -180,10 +399,12 @@ runs:
 
             private = [name for name in names if not rows[name]["redistributable"]]
             public = [name for name in names if rows[name]["redistributable"]]
+            if private_repository and not plain_repository(private_repository):
+                stop("the private repository is not plain owner/name", private or names)
+            if private_repository and private_repository.casefold() == repository.casefold():
+                stop("private, and the private repository is this one", private or names)
             if private and not (private_token and private_repository):
                 stop("private, and no private repository and token are given", private)
-            if private and private_repository.casefold() == repository.casefold():
-                stop("private, and the private repository is this one", private)
 
             destination = env.get("DESTINATION") or str(Path(env["RUNNER_TEMP"]) / "outside-copies")
             if "\n" in destination or "\r" in destination or not os.path.isabs(destination):
@@ -195,14 +416,13 @@ runs:
             gh("run", "download", run, "--repo", repository, "--name", "outside-copies", "--dir", str(bundles["public"]))
             same_list(bundles["public"], identity)
             if private:
+                target = verified_private_store(private_repository, repository, env, private_token)
+                if not target:
+                    stop("the private store is not a separate private repository", private)
                 (bundles["private"] / "copies").mkdir(parents=True)
-                asset = f"outside-copies-{run}.tar"
-                gh(
-                    "release", "download", "outside-copies", "--repo", private_repository,
-                    "--pattern", asset, "--dir", str(work / "asset"), token=private_token,
-                )
-                unpack_private(work / "asset" / asset, bundles["private"], private)
-                same_list(bundles["private"], identity)
+                parts = read_parts_manifest(work, target, run, identity, private)
+                unpack_private_parts(work, target, parts, bundles["private"], private)
+                same_list(bundles["private"], identity, private)
             for side, wanted in (("public", public), ("private", private)):
                 licences = bundles[side] / "licences.json"
                 licences = read_json(licences) if licences.is_file() else {}
