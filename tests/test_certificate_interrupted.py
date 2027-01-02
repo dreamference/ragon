@@ -237,14 +237,19 @@ def test_recovers_newest_whole_generation_when_links_are_lost(tmp_path, damage):
 
 @POSIX_LAYOUT
 def test_incomplete_authority_stops_with_folder(tmp_path):
-    folder = tmp_path / "tls"
-    generation = folder / "generations" / ("a" * 32)
-    generation.mkdir(parents=True)
-    (generation / "ca.key").write_bytes(b"damaged")
+    folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
+    generation = (folder / "current").resolve()
+    original_key = (generation / "ca.key").read_bytes()
+    for path in folder.iterdir():
+        if path.is_symlink():
+            path.unlink()
+    (generation / "validity").unlink()
+    (generation / "server.pem").unlink()
     with pytest.raises(ValueError, match=re.escape(str(folder))):
         ModelGateTls.ensure(folder, NAMES)
     assert not (folder / "current").exists()
-    assert (generation / "ca.key").read_bytes() == b"damaged"
+    assert list((folder / "generations").iterdir()) == [generation]
+    assert (generation / "ca.key").read_bytes() == original_key
 
 
 @POSIX_LAYOUT
