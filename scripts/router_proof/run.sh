@@ -56,7 +56,7 @@ on() { # on ROLE COMMAND... : runs a command on a node (or prints it with --dry-
 
 gate_up() { # gate_up ROLE: starts the role's proof gate unless its port listens, then waits for it
   on "$1" "cd $WORK && if ! ss -ltn | grep -q ':$RP_PORT '; then RAGON_APP_SERVER_SOCKET=$SOCKET \
-setsid nohup python3 -I gate/model_gate_service.py --listen 0.0.0.0:$RP_PORT --upstream 127.0.0.1:9 \
+setsid nohup python3 -I -S gate/model_gate_service.py --listen 0.0.0.0:$RP_PORT --upstream 127.0.0.1:9 \
 --state state --tls tls >> gate.log 2>&1 < /dev/null & echo \$! > gate.pid; fi; \
 for i in \$(seq 30); do ss -ltn | grep -q ':$RP_PORT ' && exit 0; sleep 1; done; exit 1"
 }
