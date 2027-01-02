@@ -94,6 +94,14 @@ pub fn cli(home: &Path, memory_gb: Option<u32>, args: &[String]) -> Result<Strin
     }
 }
 
+/// Runs the picture command for a daemon node under an effective user ID.
+pub fn daemon_cli(home: &Path, memory_gb: Option<u32>, caller: u32, _role_uid: Option<u32>, args: &[String]) -> Result<String, String> {
+    if caller == 0 && let [arg] = args && matches!(arg.as_str(), "on" | "off") {
+        return Err(format!("Run this command as the node account: sudo -u {} ragon server pictures {arg}.", crate::macos_launchd::ROLE_ACCOUNT));
+    }
+    cli(home, memory_gb, args)
+}
+
 /// Apply just before a child starts so changes also reach watchdog and model-swap restarts.
 /// The built-in Mac command uses env with its projection setting, even in saved launchd plists.
 pub fn apply(
@@ -180,6 +188,69 @@ mod tests {
             "advertise": true, "cluster_name": "test node", "picture_input": true
         }).as_object().unwrap().clone());
         assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
+    #[test]
+    fn mac_pictures_daemon_tells_root_and_other_accounts_the_command() {
+        let home = tempfile::tempdir().unwrap();
+        for (caller, role_uid, arg) in [(0, Some(401), "on"), (501, Some(401), "off"), (501, None, "on")] {
+            assert_eq!(
+                daemon_cli(home.path(), Some(64), caller, role_uid, &[arg.into()]).unwrap_err(),
+                format!("sudo -u _ragon /usr/local/lib/ragon/bin/ragon server pictures {arg}"),
+                "caller {caller}, role UID {role_uid:?}"
+            );
+        }
+        assert!(!home.path().join(SETTINGS).exists());
+    }
+
+    #[test]
+    fn mac_pictures_daemon_role_writes_and_the_owner_can_read_the_first_setting() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(daemon_cli(home.path(), Some(64), 401, Some(401), &["on".into()]).unwrap().starts_with("Saved."));
+        let mode = fs::metadata(home.path().join(SETTINGS)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "the owner can read, only the service account can write");
+        assert!(daemon_cli(home.path(), Some(64), 501, Some(401), &[]).unwrap().starts_with("Picture input is on."));
+    }
+
+    #[test]
+    fn mac_pictures_reach_the_engine_the_supervisor_starts() {
+        use crate::cli::{self, NodeHooks};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        struct Mac(std::path::PathBuf);
+        impl NodeHooks for Mac {
+            fn mac_pictures(&self) -> Option<(std::path::PathBuf, Option<u32>)> {
+                Some((self.0.clone(), Some(64)))
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        change(home.path(), Some(64), true).unwrap();
+        let engine = home.path().join("ragon-serve");
+        let seen = home.path().join("argv");
+        fs::write(&engine, r#"#!/bin/sh
+if [ "$1" = --help ]; then echo '[--vision on|off]' >&2; exit 0; fi
+printf '%s\n' "$@" > "$0.argv"
+mv "$0.argv" "$(dirname "$0")/argv"
+exec sleep 30
+"#).unwrap();
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o700)).unwrap();
+        let state = home.path().join("state");
+        let args = ["run", "--state-dir", state.to_str().unwrap(), "--", "/usr/bin/env",
+            "RAGON_METAL_PROJ=q4", engine.to_str().unwrap(), "--model", "fixture"].map(String::from);
+        let opts = cli::parse(&args).unwrap();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let runner = scope.spawn(|| cli::supervise_with(&opts, &stop, &mut Mac(home.path().to_path_buf())));
+            let until = Instant::now() + Duration::from_secs(10);
+            while !seen.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            stop.store(true, Ordering::SeqCst);
+            assert_eq!(runner.join().unwrap(), 0);
+        });
+        assert!(fs::read_to_string(&seen).unwrap().ends_with("--vision\non\n"));
     }
 
     #[test]

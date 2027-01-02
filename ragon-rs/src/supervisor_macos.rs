@@ -274,6 +274,19 @@ mod mac {
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn mac_node_hook_supplies_its_home_and_memory_for_pictures() {
+            use ragon_supervisor::cli::{self, NodeHooks};
+
+            let home = tempfile::tempdir().unwrap();
+            let state = home.path().join("state");
+            let args = ["run", "--state-dir", state.to_str().unwrap(), "--", "/x/ragon-serve"].map(String::from);
+            let opts = cli::parse(&args).unwrap();
+            let node = super::MacNode::at(home.path().to_path_buf(), &opts);
+            let memory = ragon_supervisor::mac_pictures::memory_gb().expect("installed Mac memory");
+            assert_eq!(node.mac_pictures(), Some((home.path().to_path_buf(), Some(memory))));
+        }
+
         /// The pin is where the installed service keeps it, not in its account's home.
         #[test]
         fn an_installed_node_announces_the_primary_it_follows() {
