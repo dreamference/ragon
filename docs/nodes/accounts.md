@@ -78,8 +78,10 @@ removing the session from the account's session list ends it at once.
 
 ## Sign in from the command line
 
+On a client, the plain prompt says “Press Enter with no name for other ways to sign in”.
+
 ```bash
-ragon login                                        # a plain prompt; Esc then Enter for more choices
+ragon login                                        # a plain prompt
 printf '%s' "$PASSWORD" | ragon login --username alice --password-stdin
 ragon login --device-auth                          # a one-time code, approved on another device
 printf '%s' "$KEY" | ragon login --with-api-key    # an sk-ragon- key from stdin
