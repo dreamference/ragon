@@ -4,7 +4,7 @@ diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manage
 @@ -204,2 +204,3 @@ const TOKEN_REFRESH_INTERVAL: i64 = 8;
  const CHATGPT_ACCESS_TOKEN_REFRESH_WINDOW_MINUTES: i64 = 5;
 +const PROACTIVE_RENEWAL_INTERVAL: Duration = Duration::from_secs(60);
-
+ 
 @@ -2060,2 +2061,3 @@ pub struct AuthManager {
      refresh_lock: Semaphore,
 +    last_renewal: Mutex<Option<Instant>>,
@@ -74,7 +74,7 @@ diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manage
 +        }
          result
 @@ -2945,2 +2976,8 @@ impl AuthManager {
-
+ 
 +    fn record_renewal(&self) {
 +        if let Ok(mut last) = self.last_renewal.lock() {
 +            *last = Some(Instant::now());
