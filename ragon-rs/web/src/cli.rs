@@ -2684,6 +2684,49 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #5610"]
+    fn mac_lan_denies_unresolved_policy() {
+        let scratch = scratch("mac-lan-unresolved-policy");
+        let (home, node, daemons) = (scratch.join("home"), scratch.join("node-home"), scratch.join("daemons"));
+        let (own, settings) = (home.join(".config/dreamference"), node.join(".config/dreamference"));
+        for folder in [&own, &settings, &daemons] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let user_policy = own.join("node-advertise.json");
+        let allow = r#"{"advertise": true, "web": true}"#;
+        std::fs::write(&user_policy, allow).unwrap();
+        MAC_DAEMONS.set(Some(daemons.clone()));
+        let no_daemon = shares_web(&home);
+
+        let state = node.join("node").display().to_string();
+        let words = ["/x/ragon", "server", "run", "--state-dir", &state, "--", "/x/engine"].map(String::from).to_vec();
+        let install = |name| {
+            let daemon = ragon_supervisor::macos_launchd::Daemon::new(name, words.clone(), "/x");
+            let file = daemons.join(format!("ai.dreamference.{name}.plist"));
+            std::fs::write(file, ragon_supervisor::macos_launchd::plist(&daemon)).unwrap();
+        };
+        install("ragon-node");
+        std::fs::write(settings.join("node-id"), "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001\n").unwrap();
+        std::fs::remove_file(&user_policy).unwrap();
+        std::os::unix::fs::symlink(own.join("missing.json"), &user_policy).unwrap();
+        let dangling_user_policy = shares_web(&home);
+
+        std::fs::remove_file(&user_policy).unwrap();
+        std::fs::write(&user_policy, allow).unwrap();
+        install("ragon-node-other");
+        let ambiguous_daemons = shares_web(&home);
+        MAC_DAEMONS.set(None);
+        std::fs::remove_dir_all(&scratch).unwrap();
+
+        assert_eq!(
+            (no_daemon, dangling_user_policy, ambiguous_daemons),
+            (true, false, false),
+            "LAN sharing for an absent daemon, a dangling user policy and ambiguous daemons",
+        );
+    }
+
     /// A port that is none is an argument error on every machine, whatever it advertises.
     #[test]
     fn start_reports_a_bad_port_before_the_lan_check() {
