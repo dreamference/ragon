@@ -4,12 +4,16 @@ Every test runs the command on a made-up checkout, target folder, cargo home and
 with nothing wrong, in the forms cargo 1.95 writes; each test changes one thing in it.
 """
 
+import gzip
 import hashlib
+import io
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -33,13 +37,31 @@ paths = ["only-mac"]
 environment = ["ONLY_MAC"]
 machine = { rustc = ["rustc", "-vV"], linker = ["ld", "-v"], library = ["sdk"], node = ["node"], python = ["py"] }
 """
+
+
+def packed(crate: str, files: dict[str, str]) -> bytes:
+    """A crate's archive as the registry serves it; the same files give the same bytes."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        for name, text in files.items():
+            member = tarfile.TarInfo(f"{crate}/{name}")
+            member.size = len(text.encode())
+            archive.addfile(member, io.BytesIO(text.encode()))
+    return gzip.compress(data.getvalue(), mtime=0)
+
+
+def checksum(crate: str) -> str:
+    return hashlib.sha256(packed(crate, {"src/lib.rs": "x\n"})).hexdigest()
+
+
+INDEX = "registry+https://github.com/rust-lang/crates.io-index"
 LOCK = f"""version = 4
 
 [[package]]
 name = "md-5"
 version = "0.10.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "{"a" * 64}"
+checksum = "{checksum("md-5-0.10.6")}"
 
 [[package]]
 name = "nucleo"
@@ -54,7 +76,7 @@ version = "0.1.0"
 name = "serde"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "{"b" * 64}"
+checksum = "{checksum("serde-1.0.1")}"
 """
 
 
@@ -127,6 +149,8 @@ class Build:
                 "PROBE_UNSET",
             ],
         )
+        for crate in ("md-5-0.10.6", "serde-1.0.1"):
+            self.unpack(crate, {"src/lib.rs": "x\n"})
         self.serde = self.dep(
             self.out / "deps/libserde-22.rlib", [str(put(self.registry / "serde-1.0.1/src/lib.rs"))]
         )
@@ -152,6 +176,53 @@ class Build:
         return put(
             path, rules + phony + "".join(f"\n# env-dep:{name}" for name in names or []) + "\n"
         )
+
+    def archive(self, crate: str) -> Path:
+        return self.cargo / "registry/cache" / self.registry.name / f"{crate}.crate"
+
+    def unpack(self, crate: str, files: dict[str, str]) -> str:
+        """Fetch a crate: its archive, its unpacked files and cargo's own mark. Gives the sum."""
+        for name, text in {**files, ".cargo-ok": '{"v":1}'}.items():
+            put(self.registry / crate / name, text)
+        data = packed(crate, files)
+        self.archive(crate).parent.mkdir(parents=True, exist_ok=True)
+        self.archive(crate).write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
+
+    def scripted(self, name: str, version: str, text: str = "", runs: int = 1) -> list[Path]:
+        """Add a registry crate with a build script, and the records cargo keeps of it."""
+        crate = f"{name}-{version}"
+        files = {"src/lib.rs": "x\n", "build.rs": "x\n", "src/deep/a.txt": "x\n"}
+        entry = f'\n[[package]]\nname = "{name}"\nversion = "{version}"\nsource = "{INDEX}"\n'
+        known = self.lock.read_text(encoding="utf-8").split("\n[[package]]")
+        kept = [part for part in known if f'name = "{name}"\nversion = "{version}"\n' not in part]
+        total = self.unpack(crate, files)
+        put(self.lock, "\n[[package]]".join(kept) + f'{entry}checksum = "{total}"\n')
+        root = self.registry / crate
+        self.dep(self.out / f"deps/lib{name}-{version}.rlib", [str(root / "src/lib.rs")])
+        unit = f"{name}-{hashlib.sha256(crate.encode()).hexdigest()[:16]}"
+        host = self.target / "release"
+        self.dep(host / f"build/{unit}/build_script_build-{unit[-16:]}", [str(root / "build.rs")])
+        number = int(unit[-16:], 16)
+        put(
+            host / f".fingerprint/{unit}/build-script-build-script-build",
+            number.to_bytes(8, "little").hex(),
+        )
+        outputs = []
+        for run_number in range(runs):
+            ran = f"{name}-{hashlib.sha256(f'{crate} {run_number}'.encode()).hexdigest()[:16]}"
+            record = {"deps": [[7, "other", False, 8], [9, "build_script_build", False, number]]}
+            put(
+                self.out / f".fingerprint/{ran}/run-build-script-build-script-build.json",
+                json.dumps(record),
+            )
+            outputs.append(put(self.out / f"build/{ran}/output", text))
+        return outputs
+
+    def record(self, output: Path) -> Path:
+        """What cargo keeps about the run that wrote this output."""
+        folder = self.out / ".fingerprint" / output.parent.name
+        return folder / "run-build-script-build-script-build.json"
 
     def reads(self, *sources: str | Path, names: tuple[str, ...] = ()) -> None:
         """One more compile of the crate serde, which also read these files and names."""
@@ -320,7 +391,9 @@ def test_a_path_is_judged_by_where_it_ends(build: Build, place: str) -> None:
 
 
 def test_a_registry_crate_without_a_checksum_is_red(build: Build) -> None:
-    build.lock.write_text(LOCK.replace(f'checksum = "{"b" * 64}"\n', ""), encoding="utf-8")
+    build.lock.write_text(
+        LOCK.replace(f'checksum = "{checksum("serde-1.0.1")}"\n', ""), encoding="utf-8"
+    )
     code, out, _ = run(build.arguments(), build.top)
     assert (code, out) == (1, f"undeclared file: {build.registry}/serde-1.0.1/src/lib.rs\n")
 
@@ -475,14 +548,7 @@ def test_an_escaped_backslash_in_a_value_cannot_hide_the_next_name(build: Build)
 
 
 def test_a_changed_unpacked_source_is_red_against_the_cached_archive(build: Build) -> None:
-    root = build.registry / "serde-1.0.1"
-    source = root / "src/lib.rs"
-    archive = build.cargo / "registry/cache" / build.registry.name / (root.name + ".crate")
-    archive.parent.mkdir(parents=True)
-    with tarfile.open(archive, "w:gz") as crate:
-        crate.add(source, arcname=root.name + "/src/lib.rs")
-    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
-    put(build.lock, LOCK.replace("b" * 64, checksum))
+    source = build.registry / "serde-1.0.1/src/lib.rs"
     assert run(build.arguments(), build.top) == (0, "", "")
     put(source, "changed")
     assert run(build.arguments(), build.top) == (1, f"undeclared file: {source}\n", "")
@@ -521,3 +587,297 @@ def test_relative_c_dependencies_under_script_out_have_no_known_base(build: Buil
     out = next(build.target.rglob("output")).parent / "out"
     put(out / "native.d", "native.o: relative.h\n")
     refused(run(build.arguments(), build.top), "native.d")
+
+
+def green(build: Build) -> None:
+    assert run(build.arguments(), build.top) == (0, "", "")
+
+
+def red(build: Build, *lines: str) -> None:
+    assert run(build.arguments(), build.top) == (1, "".join(f"undeclared {x}\n" for x in lines), "")
+
+
+def test_an_unpacked_crate_without_its_archive_is_refused(build: Build) -> None:
+    put(build.registry / "serde-1.0.1/src/lib.rs", "changed\n")
+    build.archive("serde-1.0.1").unlink()
+    refused(run(build.arguments(), build.top), "serde 1.0.1")
+
+
+def test_an_archive_with_another_sum_proves_nothing(build: Build) -> None:
+    build.archive("serde-1.0.1").write_bytes(packed("serde-1.0.1", {"src/lib.rs": "x\n", "a": ""}))
+    red(build, f"file: {build.registry}/serde-1.0.1/src/lib.rs")
+
+
+@pytest.mark.parametrize(
+    "watch", ["", "cargo:rerun-if-changed=src\n", "cargo:rerun-if-changed=.\n"]
+)
+def test_a_registry_crate_may_watch_its_own_folder(build: Build, watch: str) -> None:
+    build.scripted("serde", "1.0.1", watch)
+    green(build)
+
+
+def test_a_registry_crate_may_watch_its_own_file(build: Build) -> None:
+    build.scripted("serde", "1.0.1", "cargo:rerun-if-changed=build.rs\n")
+    green(build)
+
+
+def swap_for_a_link(path: Path) -> None:
+    same = put(path.parent.parent / "build.rs")
+    path.unlink()
+    path.symlink_to(same)
+
+
+FOLDERS: dict[str, tuple[Callable[[Path], object], str]] = {
+    "a changed file": (lambda src: put(src / "deep/a.txt", "changed\n"), "deep/a.txt"),
+    "a file more": (lambda src: put(src / "deep/b.txt"), "deep/b.txt"),
+    "a file less": (lambda src: (src / "deep/a.txt").unlink(), "deep/a.txt"),
+    "a link to equal words": (lambda src: swap_for_a_link(src / "deep/a.txt"), "deep/a.txt"),
+    "a linked folder": (lambda src: link(src / "more", src / "deep"), "more"),
+    "cargo's mark in the wrong place": (lambda src: put(src / ".cargo-ok"), ".cargo-ok"),
+}
+
+
+@pytest.mark.parametrize("watch", ["", "cargo:rerun-if-changed=src\n"])
+@pytest.mark.parametrize("change", FOLDERS)
+def test_a_watched_crate_folder_must_be_what_the_archive_holds(
+    build: Build, change: str, watch: str
+) -> None:
+    build.scripted("serde", "1.0.1", watch)
+    act, name = FOLDERS[change]
+    source = build.registry / "serde-1.0.1/src"
+    act(source)
+    red(build, f"file: {source}/{name}")
+
+
+def test_two_versions_of_a_crate_with_one_script_are_told_apart(build: Build) -> None:
+    build.scripted("serde", "2.0.0", "cargo:rerun-if-changed=build.rs\n")
+    green(build)
+
+
+def test_every_crate_of_our_lock_with_several_versions_and_a_script_is_green(build: Build) -> None:
+    lock = SCRIPT.parent.parent / "codex-patches/Cargo.lock"
+    packages = tomllib.loads(lock.read_text(encoding="utf-8"))["package"]
+    for name in ("thiserror", "nix", "getrandom", "rustix"):
+        versions = [package["version"] for package in packages if package["name"] == name]
+        assert len(versions) > 1, name
+        for version in versions:
+            # Without --target the crate runs for the host and for the target in one folder.
+            build.scripted(name, version, f"cargo:rustc-env=MADE_BY={VALUE}\n", runs=2)
+            build.dep(
+                build.out / f"deps/lib{name}-{version}-b.rlib",
+                [str(build.registry / f"{name}-{version}/src/lib.rs")],
+                [f"MADE_BY={VALUE}"],
+            )
+    green(build)
+
+
+def test_a_script_of_one_version_does_not_serve_the_other(build: Build) -> None:
+    build.scripted("serde", "2.0.0", f"cargo:rustc-env=MADE_BY={VALUE}\n")
+    build.reads(names=(f"MADE_BY={VALUE}",))  # serde 1.0.1
+    red(build, "name: MADE_BY")
+
+
+def test_runs_of_one_crate_that_set_different_names_are_refused(build: Build) -> None:
+    first, _ = build.scripted("serde", "1.0.1", runs=2)
+    first.write_text(f"cargo:rustc-env=MADE_BY={VALUE}\n", encoding="utf-8")
+    green(build)  # nobody reads it
+    build.reads(names=(f"MADE_BY={VALUE}",))
+    refused(run(build.arguments(), build.top), "serde 1.0.1", "MADE_BY")
+
+
+def same_mark_twice(build: Build, output: Path) -> None:
+    """Two crates claim the compile that this run came from."""
+    build.scripted("serde", "3.0.0")
+    marks = sorted((build.target / "release/.fingerprint").glob("serde-*/build-script-*"))
+    assert len(marks) == 2
+    for mark in marks:
+        put(
+            mark,
+            int(json.loads(build.record(output).read_text())["deps"][1][3])
+            .to_bytes(8, "little")
+            .hex(),
+        )
+
+
+def compiled(build: Build) -> Path:
+    return next((build.target / "release/.fingerprint").glob("serde-*/build-script-*"))
+
+
+JOINS: dict[str, Callable[[Build, Path], object]] = {
+    "no record of the run": lambda b, out: b.record(out).unlink(),
+    "two records of the run": lambda b, out: put(
+        b.record(out).with_name("run-build-script-build-script-main.json"), "{}"
+    ),
+    "a record cut short": lambda b, out: put(b.record(out), '{"deps": [['),
+    "a record of another form": lambda b, out: put(b.record(out), "[]"),
+    "a record with other units": lambda b, out: put(b.record(out), '{"deps": [[1, 2]]}'),
+    "a mark that is no number": lambda b, out: put(
+        b.record(out), '{"deps": [[1, "build_script_build", false, -1]]}'
+    ),
+    "a run of a script nobody compiled": lambda b, out: put(
+        b.record(out), '{"deps": [[1, "build_script_build", false, 5]]}'
+    ),
+    "a record of an older build": lambda b, out: older(b.record(out)),
+    "no record of the compile": lambda b, out: compiled(b).unlink(),
+    "a compile record of another form": lambda b, out: put(compiled(b), "x"),
+    "a compile record of an older build": lambda b, out: older(compiled(b)),
+    "one mark for two versions": same_mark_twice,
+}
+
+
+@pytest.mark.parametrize("gap", JOINS)
+def test_a_script_that_cannot_be_joined_to_its_version_is_refused(build: Build, gap: str) -> None:
+    [output] = build.scripted("serde", "2.0.0", "cargo:rerun-if-changed=../../../../../../x\n")
+    JOINS[gap](build, output)
+    refused(run(build.arguments(), build.top), "serde-")
+
+
+def replay(build: Build, name: str) -> None:
+    """Put the records of a captured build into the made-up one."""
+    records = (SCRIPT.parent.parent / "tests/fixtures/build_inputs_seen" / name).read_text()
+    for record in records.split("=== TARGET/")[1:]:
+        relative, _, contents = record.partition("\n")
+        path = build.target / relative
+        words = contents.replace("TARGET/", f"{blanks(build.target)}/")
+        put(path, words.replace("CARGO/", f"{blanks(build.cargo)}/"))
+        if path.suffix == ".d":
+            materialize_products(build.target, path, contents)
+
+
+def test_cargos_own_records_tell_two_versions_apart(tmp_path: Path) -> None:
+    build = Build(tmp_path)
+    shutil.rmtree(build.target)
+    entries = ""
+    for version in ("1.0.69", "2.0.18"):
+        crate = f"thiserror-{version}"
+        total = build.unpack(
+            crate, {"src/lib.rs": "x\n", "build.rs": "x\n", "build/probe.rs": "x\n"}
+        )
+        entries += f'[[package]]\nname = "thiserror"\nversion = "{version}"\nsource = "{INDEX}"\nchecksum = "{total}"\n'
+        source = str(build.registry / crate / "src/lib.rs")
+        build.dep(build.target / f"release/deps/libthiserror-{version}.rlib", [source])
+    put(build.lock, "version = 4\n" + entries)
+    put(build.list, LIST.replace("PROBE_UNSET", "RUSTC_BOOTSTRAP"))
+    replay(build, "cargo-1.95-two-versions.txt")
+    green(build)
+    put(build.registry / "thiserror-1.0.69/build/probe.rs", "changed\n")
+    red(build, f"file: {build.registry}/thiserror-1.0.69/build/probe.rs")
+
+
+def two_from_one_commit(build: Build) -> Path:
+    """A second package of the nucleo checkout, as h3 and h3-quinn share one."""
+    source = f"git+https://example.com/nucleo.git?rev={COMMIT}#{COMMIT}"
+    entry = f'\n[[package]]\nname = "nucleo-matcher"\nversion = "0.3.1"\nsource = "{source}"\n'
+    put(build.lock, LOCK + entry)
+    top = build.git / COMMIT[:7]
+    put(top / "Cargo.toml", '[workspace]\nmembers = ["matcher"]\n[package]\nname = "nucleo"\n')
+    put(top / "matcher/Cargo.toml", '[package]\nname = "nucleo-matcher"\n')
+    build.dep(build.out / "deps/libnucleo_matcher-1.rlib", [str(put(top / "matcher/src/lib.rs"))])
+    return top
+
+
+def test_two_packages_of_one_commit_are_told_apart(build: Build) -> None:
+    top = two_from_one_commit(build)
+    green(build)
+    script = str(put(top / "matcher/build.rs"))
+    build.dep(build.target / "release/build/nucleo-matcher-1/build_script_build-1", [script])
+    put(build.out / "build/nucleo-matcher-2/output", "cargo:rerun-if-changed=data/a.txt\n")
+    put(top / "matcher/data/a.txt")  # relative to the package, not to the checkout
+    green(build)
+
+
+def test_a_package_of_a_commit_that_the_lock_does_not_name_is_refused(build: Build) -> None:
+    top = two_from_one_commit(build)
+    put(top / "matcher/Cargo.toml", '[package]\nname = "stranger"\n')
+    refused(run(build.arguments(), build.top), "nucleo_matcher-1.d")
+    for manifest in (top / "matcher/Cargo.toml", top / "Cargo.toml"):
+        manifest.unlink()
+    refused(run(build.arguments(), build.top), ".d")
+
+
+# What a script tells the linker, with OUTSIDE for an undeclared place and OUT for the script's own folder.
+LINK_RED = (
+    "rustc-link-search=OUTSIDE",
+    "rustc-link-search=native=OUTSIDE",
+    ":rustc-link-search=framework=OUTSIDE",
+    "rustc-link-lib=static=OUTSIDE/x y.txt",
+    "rustc-flags=-L native=LIBRARY -l z",
+    "rustc-flags=-lz -LLIBRARY",
+    "rustc-link-arg=OUTSIDE/x y.txt",
+    "rustc-link-arg=-LOUTSIDE",
+    "rustc-link-arg=-Wl,-z,now,-T,OUTSIDE/x y.txt",
+    "rustc-link-arg=-Wl,--version-script=OUTSIDE/x y.txt",
+    "rustc-link-arg=@OUTSIDE/x y.txt",
+    "rustc-link-arg=/LIBPATH:OUTSIDE",
+    "rustc-link-arg-bins=-fuse-ld=OUTSIDE/x y.txt",
+    "rustc-link-arg-bin=probe=-LOUTSIDE",
+    "rustc-cdylib-link-arg=-LOUTSIDE",
+)
+LINK_GREEN = (
+    "rustc-link-search=native=OUT",
+    "rustc-link-search=dependency=OUT",
+    "rustc-link-lib=lzma",
+    "rustc-link-lib=static:+whole-archive=zstd",
+    "rustc-link-lib=framework=Security",
+    "rustc-flags=-L OUT -l z",
+    "rustc-link-arg=/ignore:4099",
+    "rustc-link-arg=/NODEFAULTLIB:libcmt.lib",
+    "rustc-link-arg=/DEBUG",
+    "rustc-link-arg=-Wl,--export=__instance_terminated",
+    "rustc-link-arg=-Wl,-Bstatic,-z,now,-LOUT",
+    "rustc-link-arg=-Wl,-rpath,$ORIGIN/../lib",
+    "rustc-link-arg=-Wl,-rpath,@executable_path/../lib",
+    "rustc-link-arg=-framework",
+)
+LINK_REFUSED = (
+    "rustc-link-search=",
+    "rustc-link-search",
+    "rustc-link-search=native=libs",
+    "rustc-link-lib=static=libs/z",
+    "rustc-flags=-L",
+    "rustc-flags=-O3",
+    "rustc-link-arg=-Tmemory.x",
+    "rustc-link-arg=-Wl,-T,memory",
+    "rustc-link-arg=memory.x",
+    "rustc-link-arg=-L",
+    "rustc-link-arg=-oddlibs/z",
+    "rustc-link-arg=/DEF:words.def",
+    "rustc-link-arg-bin=probe",
+)
+
+
+def links(build: Build, line: str) -> None:
+    for word, place in (
+        ("OUTSIDE", build.repo / "outside"),
+        ("LIBRARY", put(build.repo / "library/z.a").parent),
+        ("OUT", build.script.parent / "out"),
+    ):
+        line = line.replace(word, str(place))
+    build.says(f"cargo:{line}")
+
+
+@pytest.mark.parametrize("line", LINK_RED)
+def test_a_link_line_that_names_an_undeclared_place_is_red(build: Build, line: str) -> None:
+    links(build, line)
+    place = "library" if "LIBRARY" in line else "outside" + "/x y.txt" * line.endswith("x y.txt")
+    red(build, f"file: {place}")
+
+
+@pytest.mark.parametrize("line", LINK_GREEN)
+def test_a_link_line_that_names_no_undeclared_place_is_green(build: Build, line: str) -> None:
+    links(build, line)
+    green(build)
+
+
+@pytest.mark.parametrize("line", LINK_REFUSED)
+def test_a_link_line_with_a_place_nobody_can_know_is_refused(build: Build, line: str) -> None:
+    links(build, line)
+    refused(run(build.arguments(), build.top), "probe-one-66")
+
+
+def test_a_library_folder_of_the_system_is_declared_by_the_caller(build: Build) -> None:
+    system = put(build.top / "usr/lib/liblzma.so").parent
+    build.says(f"cargo:rustc-link-search=native={system}\ncargo:rustc-link-lib=lzma")
+    red(build, f"file: {system}")
+    given = [*build.arguments(), "--toolchain", str(system)]
+    assert run(given, build.top) == (0, "", "")
