@@ -754,6 +754,8 @@ def test_the_shipped_test_patches_touch_only_test_files():
     network_test_modules = {
         "codex-rs/network-proxy/src/http_proxy.rs": 1211,
         "codex-rs/network-proxy/src/socks5.rs": 853,
+        # #6992: the file ends in its `cfg(all(test, unix))` module, after all client code.
+        "codex-rs/tui/src/ide_context/ipc.rs": 873,
     }
     for name in (entry.name for entry in pathlib.Path(runner_module.TEST_PATCHES_DIR).iterdir()):
         with (pathlib.Path(runner_module.TEST_PATCHES_DIR) / name).open(encoding="utf-8") as handle:

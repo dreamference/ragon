@@ -51,9 +51,17 @@ for name, feature in required.items():
     print(f'{name} = {{ version = "={version}"{features} }}')
 PY
 
+# macOS allows 103 bytes in a socket path, and the fixture's TMPDIR leaves too few for the sockets.
+short=$(mktemp -d /tmp/r6992.XXXXXX)
+cleanup_run() { rm -rf -- "$short"; }
+short=$(cd "$short" && pwd -P)
 umask 002
-cargo test --lib -j "${CARGO_BUILD_JOBS:-4}" --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" ide_context::ipc::tests \
-    2>&1 | tee "$RUN_EVIDENCE/6992-ipc.log"
+ipc_test() {
+    TMPDIR="$short" cargo test --lib -j "${CARGO_BUILD_JOBS:-4}" --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" "$@"
+}
+# The umask test first and alone: without the fix another test of the module waits forever.
+ipc_test ide_context::ipc::tests::fetch_ide_context_fixture_works_under_umask_002 -- --exact
+ipc_test ide_context::ipc::tests 2>&1 | tee "$RUN_EVIDENCE/6992-ipc.log"
 grep -Fxq 'test ide_context::ipc::tests::fetch_ide_context_fixture_works_under_umask_002 ... ok' \
     "$RUN_EVIDENCE/6992-ipc.log"
 finish_run
