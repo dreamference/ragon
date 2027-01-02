@@ -172,9 +172,17 @@ pub(super) fn bound_authority(home: &Path, id: &str, digest: &str) -> anyhow::Re
     Ok(None)
 }
 
+fn read_pin_text(target: &Path) -> anyhow::Result<Option<String>> {
+    let Some(bytes) = read_file(target).map_err(anyhow::Error::msg)? else { return Ok(None) };
+    Ok(Some(String::from_utf8(bytes)?))
+}
+
 fn renew_pin_locked(home: &Path, target: &Path, presented: &str) -> anyhow::Result<bool> {
-    let Some(old) = read_file(target).map_err(anyhow::Error::msg)? else { return Ok(false) };
-    let old = std::str::from_utf8(&old)?;
+    let Some(old) = read_pin_text(target)? else { return Ok(false) };
+    renew_matching_pin_locked(home, target, &old, presented)
+}
+
+fn renew_matching_pin_locked(home: &Path, target: &Path, old: &str, presented: &str) -> anyhow::Result<bool> {
     if !same_authority(old, presented) {
         return Ok(false);
     }
@@ -203,9 +211,14 @@ pub(super) fn refresh_known(home: &Path, id: &str, file: &Path, presented: &str)
 pub(super) fn renew_held(home: &Path, id: &str, presented: &str) -> anyhow::Result<()> {
     let primary = path(home, id);
     let lock = lock_pins(&primary)?;
-    let main = renew_pin_locked(home, &primary, presented)?;
-    let door = renew_pin_locked(home, &door_path(home, id), presented)?;
-    let machine = renew_pin_locked(home, &machine_path(home, id), presented)?;
+    // The primary was already proven. An unreadable copy cannot vouch for a renewal.
+    let renew_copy = |target: &Path| match read_pin_text(target) {
+        Ok(Some(old)) => renew_matching_pin_locked(home, target, &old, presented),
+        Ok(None) | Err(_) => Ok(false),
+    };
+    let main = renew_copy(&primary)?;
+    let door = renew_copy(&door_path(home, id))?;
+    let machine = renew_copy(&machine_path(home, id))?;
     drop(lock);
     let door_id = format!("{id}-door");
     let names: Vec<_> = [(main || machine, id), (door, door_id.as_str())].into_iter()
