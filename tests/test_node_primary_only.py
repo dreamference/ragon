@@ -236,7 +236,7 @@ def test_other_machines_stay_as_they_are(gate, record, paired, engine_is_local, 
     upstream = gate.service.upstream
     if not engine_is_local:
         open_connection = asyncio.open_connection
-        peer_engine = ("192.0.2.1", upstream[1])
+        peer_engine = ("engine.example.invalid", upstream[1])
         gate.service.upstream = gate.service.adapters.upstream = peer_engine
 
         async def open_peer(host, port):

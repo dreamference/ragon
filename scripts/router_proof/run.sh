@@ -195,17 +195,19 @@ done
 
 # Stage the branch's gate modules and fresh test certificates on both nodes.
 archive_args=(-C "$repo/dreamference/vllm_server")
-for module in $GATE_FILES; do
+read -r -a gate_modules <<< "$GATE_FILES"
+read -r -a gate_support <<< "$GATE_SUPPORT_FILES"
+for module in "${gate_modules[@]}"; do
   archive_args+=("model_gate_$module.py")
 done
-for source in $GATE_SUPPORT_FILES; do
+for source in "${gate_support[@]}"; do
   archive_args+=(-C "$repo/dreamference/${source%/*}" "${source##*/}")
 done
 staged=1
 for role in P S; do
   name="router-proof-$(echo "$role" | tr PS ps)"
   names="'$name'"; [ "$role" = P ] && names="'$name', '$RP_PADDR'"
-  if [ "$RP_DRY" = 1 ]; then echo "[dry-run] $role: unpack gate modules into ~/$WORK/gate"
+  if [ "$RP_DRY" = 1 ]; then echo "[dry-run] $role: unpack $(("${#gate_modules[@]}" + "${#gate_support[@]}")) gate modules into ~/$WORK/gate"
   else tar -cf - "${archive_args[@]}" | on "$role" "rm -rf $WORK && mkdir -p $WORK/gate $WORK/state && tar -C $WORK/gate -xf -" || die "$role: staging failed"; fi
   on "$role" "cd $WORK && python3 -I -c \"import sys; sys.path.insert(0, 'gate'); from pathlib import Path; \
 from model_gate_tls import ModelGateTls as T; sys.exit(not T.stage(T.ensure(Path('tls-src'), [$names]), Path('.')))\"" \
