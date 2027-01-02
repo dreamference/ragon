@@ -585,7 +585,7 @@ elif args[0] == "api":
         sys.exit(f"not simulated: {args}")
 elif args[0] == "issue" and args[1] in ("create", "edit", "comment", "close"):
     with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as log:
-        log.write(" ".join(args[1:3] if args[1] != "create" else args[1:2]) + "\\n")
+        log.write(" ".join(args[1:3] if args[1] != "create" else args[1:2]) + "\n")
 else:
     sys.exit(f"not simulated: {args}")
 '''
