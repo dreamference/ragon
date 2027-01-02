@@ -593,6 +593,44 @@ fn damaged_index_graph_does_not_hide_exact_results() {
 }
 
 #[test]
+fn damaged_graph_coverage_does_not_hide_exact_results() {
+    let f = fixture();
+    let graph = rusqlite::Connection::open(&f.graph_db).unwrap();
+    // Keep the schema valid and fail specifically when decoding coverage, before file stamps.
+    graph
+        .execute(
+            "INSERT INTO index_coverage (project, rel_path, kind) VALUES (?1, x'00', 'not_indexed_dir')",
+            [&f.project],
+        )
+        .unwrap();
+    drop(graph);
+
+    let (code, answer) = f.run(&["def", "make_circle"]);
+    assert_eq!(code, 0, "{answer}");
+    assert!(answer.contains("universal layer unavailable"), "{answer}");
+    assert!(answer.contains("reading graph coverage"), "{answer}");
+    assert!(answer.contains("exact shapes/geometry.py:26"), "{answer}");
+}
+
+#[test]
+fn damaged_graph_only_does_not_advertise_ready_tools() {
+    let f = fixture();
+    std::fs::remove_dir_all(f.repo.scip_dir()).unwrap();
+    let (code, ready) = f.run(&["prompt-block", "--tools"]);
+    assert_eq!(code, 0, "{ready}");
+    assert!(ready.contains("code_def"), "{ready}");
+
+    rusqlite::Connection::open(&f.graph_db)
+        .unwrap()
+        .execute_batch("CREATE TABLE extra (x);")
+        .unwrap();
+
+    let (code, damaged) = f.run(&["prompt-block", "--tools"]);
+    assert_eq!(code, 0, "{damaged}");
+    assert!(!damaged.contains("code_def"), "{damaged}");
+}
+
+#[test]
 fn an_unknown_graph_schema_is_not_read() {
     let f = fixture();
     rusqlite::Connection::open(&f.graph_db)
