@@ -297,6 +297,8 @@ fn user_pid(name: &str) -> Option<u32> {
     (pid.to_string() == spelling).then_some(pid)
 }
 
+/// One clean-up or discard at a time, and no start while one runs. The order for every path that takes more
+/// than one lock: this one, then the session's Apply lock, then git's lock on the index, which never waits.
 fn lock_cleanup(root: &Path) -> std::io::Result<std::fs::File> {
     let file = std::fs::OpenOptions::new()
         .write(true)
@@ -1490,12 +1492,18 @@ fn apply_between_with(
 /// stay); otherwise the worktree, its branch and its folder are removed, unless another git
 /// repository is in it. Either way refused while only the index has a staged version.
 fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
+    // The root lock before the session's, as the clean-up at a start takes them: in the other order the two
+    // could wait for each other for ever. What is checked below is read under both.
+    let _cleanup = match session.home.parent().ok_or_else(|| std::io::ErrorKind::NotFound.into()).and_then(lock_cleanup) {
+        Ok(lock) => lock,
+        Err(error) => return (vec![format!("Not discarded: Could not lock the worktree sessions: {error}.")], 1),
+    };
+    #[cfg(test)]
+    tests::reached("first lock");
     let _lock = match lock_apply(&session.home) {
         Ok(lock) => lock,
         Err(error) => return (vec![format!("Not discarded: {error}")], 1),
     };
-    #[cfg(test)]
-    tests::reached("first lock");
     let Some(session) = Session::read(&session.home) else {
         return (vec!["Not discarded: could not read the session record.".into()], 1);
     };
@@ -1503,15 +1511,13 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
     if !in_session && session.in_use_elsewhere() {
         return (vec![format!("Session {} is still running (pid {}): discard it from that session, with /worktree discard.", session.id, session.pid)], 1);
     }
-    // One discard or clean-up at a time.
-    let cleanup = session.home.parent().and_then(|root| lock_cleanup(root).ok());
     let in_place = in_session && session.checkout.is_dir();
     // Before anything is written.
     if !in_place && let Some(held_by) = held_by(session) {
         return (std::iter::once(format!("Not discarded: {}", held_by.reason)).chain(held_by.steps).collect(), 1);
     }
     // Held until the index is gone or back at the base: what is checked here is what goes.
-    let index = match IndexLock::take(session, cleanup.is_some()) {
+    let index = match IndexLock::take(session, true) {
         Ok(index) => index,
         Err(err) => return (vec![format!("Not discarded: {err}.")], 1),
     };
