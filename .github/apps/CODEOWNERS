@@ -1760,6 +1760,7 @@
 /dreamference/admin/root_ticket_error.py       @dreamference/nodes @dreamference/security
 /dreamference/admin/update_generations.py      @dreamference/security @dreamference/web
 /dreamference/admin/update_power_actions.py    @dreamference/security @dreamference/web
+/dreamference/admin/no_release_redirect.py     @dreamference/security @dreamference/web
 /tests/test_admin_x14_3.py                     @dreamference/security @dreamference/web
 /tests/test_admin_forced_power.py             @dreamference/security @dreamference/web
 /tests/test_admin_update_generations.py           @dreamference/security @dreamference/web

@@ -25,6 +25,7 @@ from typing import Any, ClassVar, Final
 
 from dreamference import __version__
 from dreamference.admin.jobs import OPEN_STATES, AdminJobs
+from dreamference.admin.no_release_redirect import NoReleaseRedirect
 from dreamference.admin.root_ticket import RootTicket
 from dreamference.admin.root_ticket_error import RootTicketError
 from dreamference.admin.update_generations import CODES, MANUAL, VERB, UpdateGenerations
@@ -163,13 +164,6 @@ LINUX: Final[str] = "linux"
 MICROSECONDS: Final[int] = 1_000_000
 
 
-class _NoReleaseRedirect(urllib.request.HTTPRedirectHandler):
-    """Expose the response from /releases/latest without visiting its Location."""
-
-    def redirect_request(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-
 def _release_metadata(url: str, *, optional: bool = False) -> bytes | None:
     try:
         with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_S) as response:
@@ -213,7 +207,7 @@ def _fetch_public_release(repo: str) -> dict[str, Any]:
     root = f"{GITHUB_RELEASES_WEB}/{repo}/releases"
     tag_prefix = f"{root}/tag/"
     location = ""
-    opener = urllib.request.build_opener(_NoReleaseRedirect())
+    opener = urllib.request.build_opener(NoReleaseRedirect())
     try:
         with opener.open(f"{root}/latest", timeout=HTTP_TIMEOUT_S):
             pass
@@ -364,7 +358,7 @@ class AdminUpdatePowerActions:
         try:
             # API redirects must never forward an explicit token to another host.
             fetch = (
-                urllib.request.build_opener(_NoReleaseRedirect()).open
+                urllib.request.build_opener(NoReleaseRedirect()).open
                 if authenticated
                 else urllib.request.urlopen
             )
