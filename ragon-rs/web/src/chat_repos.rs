@@ -11400,6 +11400,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn switch_to_main_keeps_an_unpushed_commit_on_main_under_full_access() {
+        let s = scratch("full-access-on-main");
+        let (server, cookie, opened) = node_with_a_checkout(&s).await;
+        std::fs::write(
+            server.config.user_config.as_ref().unwrap(),
+            "[chat_repos]\nallow_main = [\"org/first\"]\nfull_access = true\n",
+        )
+        .unwrap();
+        let thread = opened["thread"].as_str().unwrap();
+        let wt = Path::new(opened["cwd"].as_str().unwrap());
+        let nonce = get_nonce(&server, &cookie, thread, "access").await;
+        let (status, access, body) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/access",
+            json!({ "thread": thread, "level": "full", "typed": "FULL ACCESS org/first", "confirm": nonce }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(access["level"], "full");
+
+        git_sync(wt, &["checkout", "main"]);
+        let default_ref = "refs/heads/main";
+        assert_eq!(git_stdout(wt, &["symbolic-ref", "HEAD"]).trim(), default_ref);
+        std::fs::write(wt.join("unpushed.txt"), "not on the forge yet\n").unwrap();
+        git_sync(wt, &["add", "unpushed.txt"]);
+        git_sync(
+            wt,
+            &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Unpushed work"],
+        );
+        let committed = git_stdout(wt, &["rev-parse", default_ref]);
+        let bare = s.dir.join("forge-bares/org/first.git");
+        let forge_tip = git_stdout(&bare, &["rev-parse", default_ref]);
+        assert_ne!(committed, forge_tip);
+        assert!(git_stdout(wt, &["status", "--porcelain"]).trim().is_empty());
+
+        let (status, state, body) =
+            get_json(&server, &cookie, &format!("/api/repos/state?thread={thread}")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(state["full_access"], true);
+        assert!(state["branch_mismatch"].is_string(), "{state}");
+
+        let nonce = get_nonce(&server, &cookie, thread, "main").await;
+        let (status, switched, body) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/main",
+            json!({ "thread": thread, "confirm": nonce }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(switched["branch"], "main");
+        assert_eq!(git_stdout(wt, &["rev-parse", default_ref]), committed);
+        assert_eq!(git_stdout(wt, &["rev-parse", "HEAD"]), committed);
+        assert_eq!(git_stdout(&bare, &["rev-parse", default_ref]), forge_tip);
+    }
+
+    #[tokio::test]
     async fn repo_main_again_keeps_the_commits_not_yet_pushed() {
         let s = scratch("main-again");
         let bare = make_bare_repo(&s.dir, "org/mainrepo");
