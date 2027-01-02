@@ -47,6 +47,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO, Any, ClassVar, Final
 
+from dreamference.accounts.accounts_cutover import AccountsCutover
 from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_BYTES, SECRET_KEY_FILE
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.admin.fleet_busy_error import FleetBusyError
@@ -1422,6 +1423,7 @@ class MovePrimary:
                 has_setup = move_key and cls.accounts_have_company_sign_in(staged)
                 if has_setup and not key:
                     return {"ok": False, "summary": TEXT["company_key_missing"]}
+                AccountsCutover.take_over(staged, target)
                 # A copy built aside leaves this node's key alone.
                 if target == paths["accounts"]:
                     cls._install_accounts(staged, target, key if move_key else None)

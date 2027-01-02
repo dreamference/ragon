@@ -14,6 +14,7 @@ import os
 import secrets
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1264,8 +1265,10 @@ class ModelGate:
         if NodeSettings.role() == ROLE_SECONDARY:
             return
         try:
-            BudgetFile(GATE_DIR).prepare(AccountsStore.default_path().with_name(GROUPS_FILE))
-        except (ValueError, OSError, KeyError, AccountsError) as error:
+            path = AccountsStore.default_path()
+            people = AccountsStore.read_live_people(path) if path.exists() else {}
+            BudgetFile(GATE_DIR).prepare(path.with_name(GROUPS_FILE), people)
+        except (ValueError, OSError, KeyError, sqlite3.Error, AccountsError) as error:
             print(f"Usage budgets unavailable: {error}")  # noqa: T201 - server start reports damaged state
 
     @classmethod

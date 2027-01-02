@@ -1,5 +1,6 @@
 """The primary's version two usage policy, stored in the gate's read-only mount."""
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -30,23 +31,34 @@ class BudgetFile:
         """Read a complete policy; report damaged or missing state to the caller."""
         return read_policy(self.path.parent)
 
-    def prepare(self, legacy: Path) -> dict:
-        """Stage a first snapshot, keeping unconfirmed raw counts apart from active budgets."""
+    def prepare(self, legacy: Path, people: Mapping[str, str] | None = None) -> dict:
+        """Stage a first snapshot, keeping unconfirmed raw counts apart from active budgets.
+
+        Args:
+            legacy: The groups file, which names people by account ID.
+            people: The live accounts, ID to username: a budget names a person by username. Whoever
+                is not in it has no part in the snapshot.
+        """
+        people = people or {}
         with exclusive(self.path):
             try:
                 return self.read()
             except FileNotFoundError:
                 pass
-            old = AccountsGroups(legacy)._load()
-            suggestions: dict[str, Any] = {
-                "default": old["fleet"]["tokensPerDay"],
-                "groups": {},
-                "users": {},
+            old = AccountsGroups(legacy).read()
+            named = {
+                "groups": old["groups"],
+                "users": {
+                    people[user_id]: row
+                    for user_id, row in old["users"].items()
+                    if user_id in people
+                },
             }
-            for scope in ("groups", "users"):
+            suggestions: dict[str, Any] = {"default": old["fleet"]["tokensPerDay"]}
+            for scope, entries in named.items():
                 suggestions[scope] = {
                     name: row["tokensPerDay"]
-                    for name, row in old[scope].items()
+                    for name, row in entries.items()
                     if row["tokensPerDay"] is not None
                 }
             doc = {
@@ -56,7 +68,7 @@ class BudgetFile:
                 "groups": [
                     {
                         "name": name,
-                        "members": group["members"],
+                        "members": sorted(people[m] for m in group["members"] if m in people),
                         "shared": empty_periods(),
                         "eachMember": empty_periods(),
                         "action": "slow",

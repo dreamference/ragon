@@ -308,66 +308,36 @@ def _account_rows(env: PrimaryAccountsEnv) -> list[str]:
     return rows + ["kept"] * len(kept)
 
 
-@pytest.mark.parametrize("purge_too", [False, True], ids=["remove", "purge"])
 @pytest.mark.parametrize("damage", ["{", "[" * 10_000 + "]" * 10_000], ids=["syntax", "nesting"])
-def test_remove_and_purge_succeed_and_say_so_with_damaged_groups(
-    primary_env: PrimaryAccountsEnv, purge_too: bool, damage: str
+def test_remove_needs_no_groups_file_and_purge_waits_for_its_repair(
+    primary_env: PrimaryAccountsEnv, damage: str
 ) -> None:
-    """A finished remove or purge is not reported as failed over the groups file."""
+    """A removal changes accounts only; an erasure is finished when the file is cleared too."""
     assert primary_env.run("node.group.set", {"group": "research", "members": ["ana"]})["ok"]
-    if purge_too:
-        assert primary_env.run("node.user.remove", {"name": "ana"}, step_up=True)["ok"]
     groups = AdminAccounts(primary_env.home).groups_path
+    good = groups.read_bytes()
     groups.write_text(damage, encoding="utf-8")
 
-    action = "node.user.purge" if purge_too else "node.user.remove"
-    answer = primary_env.run(action, {"name": "ana"}, step_up=True)
-
+    answer = primary_env.run("node.user.remove", {"name": "ana"}, step_up=True)
     assert answer["ok"] is True, answer
-    assert "groups.json" in answer["summary"]
-    assert "later account called ana" in answer["summary"]
+    assert "groups" not in answer["summary"]
+
+    answer = primary_env.run("node.user.purge", {"name": "ana"}, step_up=True)
+    assert answer["ok"] is False
+    assert str(groups) in answer["summary"] and "damaged" in answer["summary"]
     # The damaged file is left for the admin; nothing is guessed from it.
     assert groups.read_text(encoding="utf-8") == damage
-    assert _account_rows(primary_env) == ([] if purge_too else ["removed", "kept"])
-
-
-@pytest.mark.parametrize("purge_too", [False, True], ids=["remove", "purge"])
-@pytest.mark.parametrize("failure", ["lookup", "replacement"])
-def test_remove_and_purge_succeed_and_say_so_when_groups_cleanup_fails(
-    primary_env: PrimaryAccountsEnv, monkeypatch: pytest.MonkeyPatch, purge_too: bool, failure: str
-) -> None:
-    """A groups file I/O error is mentioned after a finished remove or purge."""
-    assert primary_env.run("node.group.set", {"group": "research", "members": ["ana"]})["ok"]
-    if purge_too:
-        assert primary_env.run("node.user.remove", {"name": "ana"}, step_up=True)["ok"]
-    groups = AdminAccounts(primary_env.home).groups_path
-    before = groups.read_bytes()
-    real_stat = Path.stat
-
-    def refused(self: Path, **options: Any) -> Any:
-        if self == groups:
-            raise PermissionError(13, "Permission denied", str(self))
-        return real_stat(self, **options)
-
-    real_replace = Path.replace
-
-    def missing_temp(self: Path, target: str | Path) -> Path:
-        if target == groups:
-            raise FileNotFoundError(2, "No such file or directory", str(self))
-        return real_replace(self, target)
-
-    if failure == "lookup":
-        monkeypatch.setattr(Path, "stat", refused)
-    else:
-        monkeypatch.setattr(Path, "replace", missing_temp)
-    action = "node.user.purge" if purge_too else "node.user.remove"
-    answer = primary_env.run(action, {"name": "ana"}, step_up=True)
-
-    assert answer["ok"] is True, answer
-    assert "groups.json" in answer["summary"]
-    assert "later account called ana" in answer["summary"]
-    assert groups.read_bytes() == before
-    assert _account_rows(primary_env) == ([] if purge_too else ["removed", "kept"])
+    assert _account_rows(primary_env) == ["removed", "kept"]
+    store = primary_env.open_store()
+    try:
+        (entry,) = AdminAccounts(primary_env.home)._read_removed(store.db)
+        assert str(groups) in entry["erasurePending"]
+        groups.write_bytes(good)
+        assert AccountLifecycle(store).sweep() == ["ana"]
+    finally:
+        store.db.close()
+    assert _account_rows(primary_env) == []
+    assert primary_env.ana_id not in groups.read_text(encoding="utf-8")
 
 
 def test_invites_reset_groups_limits_stop_and_lifecycle(
@@ -641,7 +611,7 @@ def test_group_session_limit_edit_preserves_members_and_daily_limit(primary_env)
     assert primary_env.run("node.group.set", made)["ok"]
     assert primary_env.run("node.group.set", {"group": "research", "sessions": 4})["ok"]
     assert groups.list_groups()["research"] == {
-        "members": ["ana"],
+        "members": [primary_env.ana_id],
         "sessions": 4,
         "tokensPerDay": 50000,
     }
@@ -660,7 +630,8 @@ def test_group_edit_clears_only_the_fields_sent_empty(primary_env) -> None:
         assert answer["ok"], answer
         assert answer["fields"] == {"group": "research", **saved}
         listed = primary_env.run("node.group.list")["fields"]["groups"]
-        assert listed == [{"name": "research", **saved}]
+        ids = [primary_env.ana_id] if saved["members"] else []
+        assert listed == [{"name": "research", **saved, "memberIds": ids, "removedMembers": 0}]
 
 
 def test_group_membership_edit_refuses_a_stale_snapshot(primary_env) -> None:
@@ -677,6 +648,8 @@ def test_group_membership_edit_refuses_a_stale_snapshot(primary_env) -> None:
         {
             "name": "research",
             "members": ["ana", "root"],
+            "memberIds": [primary_env.ana_id, primary_env.admin["id"]],
+            "removedMembers": 0,
             "sessions": None,
             "tokensPerDay": None,
         }
@@ -695,7 +668,7 @@ def test_user_session_limit_edit_keeps_the_daily_limit(primary_env) -> None:
     saved = {"sessions": 4, "tokensPerDay": 50000}
     assert answer["fields"]["new"] == saved
     groups = AccountsGroups(primary_env.store_path.parent / GROUPS_FILE)
-    assert groups.effective_limits("ana") == saved
+    assert groups.effective_limits(primary_env.ana_id) == saved
 
 
 def test_user_limit_edit_clears_only_the_limit_sent_as_null(primary_env) -> None:
@@ -711,3 +684,71 @@ def test_user_limit_edit_clears_only_the_limit_sent_as_null(primary_env) -> None
         answer = primary_env.run("node.user.limits", {"name": "ana", **sent})
         assert answer["ok"], answer
         assert answer["fields"]["new"] == saved
+
+
+def test_the_pickers_account_ids_decide_over_a_name_that_went_to_someone_else(primary_env) -> None:
+    """The page sends the IDs it showed: an edit of an account that is gone is refused."""
+    first = primary_env.ana_id
+    assert primary_env.run("node.user.remove", {"name": "ana"}, step_up=True)["ok"]
+    store = primary_env.open_store()
+    try:
+        second = store.create_user("ana", "another-person")["user_id"]
+    finally:
+        store.db.close()
+    for action, inputs in (
+        ("node.user.limits", {"name": "ana", "userId": first, "sessions": 3}),
+        ("node.group.set", {"group": "research", "members": ["ana"], "memberIds": [first]}),
+        ("node.group.set", {"group": "research", "memberIds": [first]}),
+    ):
+        answer = primary_env.run(action, inputs)
+        assert answer["ok"] is False
+        assert "not the one you chose" in answer["summary"]
+    assert not AdminAccounts(primary_env.home).groups_path.exists()
+    for action, inputs in (
+        ("node.user.limits", {"name": "ana", "userId": second, "sessions": 3}),
+        ("node.group.set", {"group": "research", "memberIds": [second]}),
+    ):
+        assert primary_env.run(action, inputs)["ok"]
+    (group,) = primary_env.run("node.group.list")["fields"]["groups"]
+    assert (group["members"], group["memberIds"]) == (["ana"], [second])
+
+
+def test_an_admin_gives_or_drops_what_an_old_groups_file_held(primary_env) -> None:
+    """Nobody has it by itself; the list shows it, and the admin decides for a picked account."""
+    limits = {"sessions": 3, "tokensPerDay": None}
+    document = {
+        "version": 1,
+        "fleet": {"sessions": None, "tokensPerDay": None},
+        "groups": {"research": {**limits, "members": ["ana", "gone"]}},
+        "users": {"ana": {"sessions": 2, "tokensPerDay": 70}},
+    }
+    groups = AdminAccounts(primary_env.home).groups_path
+    groups.write_text(json.dumps(document), encoding="utf-8")
+
+    listed = primary_env.run("node.group.list")
+    assert listed["fields"]["setAside"] == [
+        {
+            "name": "ana",
+            "userId": primary_env.ana_id,
+            "group": "research",
+            "sessions": 2,
+            "tokensPerDay": 70,
+        },
+        {
+            "name": "gone",
+            "userId": None,
+            "group": "research",
+            "sessions": None,
+            "tokensPerDay": None,
+        },
+    ]
+    assert "ana: group research, 2 sessions at once, 70 tokens per day" in listed["summary"]
+    inputs = {"name": "ana", "userId": primary_env.ana_id}
+    given = primary_env.run("node.user.limits", {**inputs, "setAside": "give"})
+    assert given["ok"], given
+    assert given["fields"]["effective"] == {"sessions": 2, "tokensPerDay": 70}
+    listed = primary_env.run("node.group.list")["fields"]
+    assert listed["groups"][0]["members"] == ["ana"]
+    assert [entry["name"] for entry in listed["setAside"]] == ["gone"]
+    again = primary_env.run("node.user.limits", {**inputs, "setAside": "give"})
+    assert again["ok"] is False and "set aside under the name ana" in again["summary"]

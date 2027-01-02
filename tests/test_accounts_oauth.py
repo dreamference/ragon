@@ -321,7 +321,8 @@ def test_me_profile_userinfo_and_an_api_key(oauth, users, store):
 def test_userinfo_can_return_the_callers_current_placement_group(oauth, users, store):
     group_path = store.path.with_name(GROUPS_FILE)
     groups = AccountsGroups(group_path)
-    groups.set_group("render", ["t-alice"])
+    alice, bob = (store.user_by_name(name)["user_id"] for name in ("t-alice", "t-bob"))
+    groups.set_group("render", [alice])
     session = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
     key = store.mint_key("t-bob")
     path = "/oauth/userinfo?include=placement_group"
@@ -330,7 +331,7 @@ def test_userinfo_can_return_the_callers_current_placement_group(oauth, users, s
     assert call(oauth, "GET", path, session)[2]["placement_group"] == "render"
     assert call(oauth, "GET", path, key)[2]["placement_group"] is None
 
-    groups.set_group("render", ["t-bob"])
+    groups.set_group("render", [bob])
     assert call(oauth, "GET", path, session)[2]["placement_group"] is None
     assert call(oauth, "GET", path, key)[2]["placement_group"] == "render"
 

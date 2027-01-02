@@ -261,6 +261,7 @@ class AccountsStore:
         Raises:
             AccountsError: When this node's accounts are aside for a change of its cluster.
         """
+        from dreamference.accounts.accounts_cutover import AccountsCutover
         from dreamference.accounts.primary_writer import PrimaryWriter
 
         self.path = path or self.default_path()
@@ -280,10 +281,12 @@ class AccountsStore:
         # request at a time, so the connection is never used by two threads at once.
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        AccountsCutover.admit(self.db)
         self.db.executescript(SCHEMA)
         self._migrate_devices()
         self.db.commit()
         self._migrate_pairing_audit()
+        AccountsCutover.run(self)
         # Made before the first request, so an unknown name never pays for the generation.
         self._dummy = self._hasher.hash(secrets.token_urlsafe(24))
 
@@ -930,6 +933,23 @@ class AccountsStore:
         with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
             db.row_factory = sqlite3.Row
             return cls._active_user(db, user_id)
+
+    def live_people(self) -> dict[str, str]:
+        """Every live person's account, ID to username; the nodes' service accounts are no people."""
+        return self._live_people(self.db)
+
+    @classmethod
+    def read_live_people(cls, path: Path) -> dict[str, str]:
+        """`live_people` without creating, migrating or changing the store."""
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            return cls._live_people(db)
+
+    @staticmethod
+    def _live_people(db: sqlite3.Connection) -> dict[str, str]:
+        rows = db.execute(
+            "SELECT user_id, username FROM users WHERE removed IS NULL AND NOT service"
+        )
+        return {row[0]: row[1] for row in rows}
 
     def sessions(self, user_id: str) -> list[dict[str, Any]]:
         """Lists the user's live sessions: id, client, machine, creation and last use."""

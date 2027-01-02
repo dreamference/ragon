@@ -471,7 +471,7 @@ class GatePlacement:
         self.unusable = False
         self.used: dict[str, float] = {}
         self.last: dict[str, str] | None = None
-        # Account -> placement group, from the credential check of its last request.
+        # Account ID -> placement group, from the credential check of its last request.
         self.groups: dict[str, str] = {}
         self.reports: dict[str, tuple[float, dict[str, Any] | None]] = {}
 
@@ -617,26 +617,31 @@ class GatePlacement:
             }
         return parsed
 
-    def note_group(self, user: str, group: object) -> None:
-        """Records the group the accounts service named for an account (None: in no group)."""
-        self.groups.pop(user, None)
+    def note_group(self, subject: str | None, group: object) -> None:
+        """Records the group the accounts service named for an account ID (None: in no group)."""
+        if not subject:
+            return
+        self.groups.pop(subject, None)
         if isinstance(group, str) and group:
             while len(self.groups) >= TABLE_LIMIT:
                 self.groups.pop(next(iter(self.groups)))
-            self.groups[user] = group
+            self.groups[subject] = group
 
-    def groups_of(self, user: str) -> list[str]:
-        """The account's noted placement group, as `node_allows_user` takes it."""
-        group = self.groups.get(user)
+    def groups_of(self, subject: str | None) -> list[str]:
+        """The noted placement group of an account ID, as `node_allows_user` takes it.
+
+        Never by username: another person can have the name since the group was noted.
+        """
+        group = self.groups.get(subject or "")
         return [group] if group else []
 
-    def barred(self, config: Config, user: str) -> Decision | None:
+    def barred(self, config: Config, user: str, subject: str | None) -> Decision | None:
         """The refusal of an account that the owner's rules keep from every node; None otherwise.
 
         A rule on one of several nodes only says who may use that node's model. An account that no
         node takes, such as any other account on a single box reserved for one, stays refused.
         """
-        groups = self.groups_of(user)
+        groups = self.groups_of(subject)
         if any(
             self.node_allows_user(config, node, user, groups)
             for node in (config.node_id, *config.peers)
@@ -900,9 +905,13 @@ class GatePlacement:
         self.sweep(table, self.clock())
         return len(table) < TABLE_LIMIT
 
-    def refused(self, config: Config, user: str) -> Decision | None:
+    def refused(self, config: Config, user: str, subject: str | None) -> Decision | None:
         """Why the account's next session cannot start now; None when it can."""
-        return self.check_maintenance() or self.barred(config, user) or self.full(config, user)
+        return (
+            self.check_maintenance()
+            or self.barred(config, user, subject)
+            or self.full(config, user)
+        )
 
     def full(self, config: Config, user: str) -> Decision | None:
         """The refusal of a primary that holds as many sessions as its `capacity`; None otherwise.
@@ -914,7 +923,9 @@ class GatePlacement:
             return None
         return self.refusal(HTTP_UNAVAILABLE, "No node can take the session now.", "no_node")
 
-    def place(self, config: Config, user: str, via: str | None) -> Decision:
+    def place(
+        self, config: Config, user: str, via: str | None, subject: str | None = None
+    ) -> Decision:
         """Where an account's session runs: on the primary, always (FrontDoor R48).
 
         Refused in maintenance, when the node rules keep the account from every node (`barred`) and
@@ -924,8 +935,9 @@ class GatePlacement:
             config: The primary's config.
             user: The account, taken from a bearer the primary verified.
             via: The secondary that asked, or None for an attach at the primary.
+            subject: The account's ID, for the rules about its group; without it, in no group.
         """
-        refused = self.refused(config, user)
+        refused = self.refused(config, user, subject)
         if refused is not None:
             return refused
         decision = Decision(LOCAL)
@@ -956,9 +968,11 @@ class GatePlacement:
             }
         }
 
-    async def view_document(self, config: Config, user: str) -> dict[str, Any]:
+    async def view_document(
+        self, config: Config, user: str, subject: str | None = None
+    ) -> dict[str, Any]:
         """The account's view: its next session runs on the primary, and the primary's load."""
-        refused = self.refused(config, user)
+        refused = self.refused(config, user, subject)
         following = (
             {"node": config.node_id, "reason": ON_PRIMARY}
             if refused is None

@@ -897,7 +897,7 @@ class AccountsOauth:
         if headers.get(":query") == PLACEMENT_GROUP_QUERY:
             groups = AccountsGroups(self.store.path.with_name(GROUPS_FILE))
             with contextlib.suppress(AccountsError, OSError):
-                info["placement_group"] = groups.group_of(user["username"])
+                info["placement_group"] = groups.group_of(user["user_id"])
         return 200, {}, info
 
     def forgejo_claims(self, user: dict[str, Any]) -> dict[str, Any]:

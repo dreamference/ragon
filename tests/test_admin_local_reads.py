@@ -354,7 +354,7 @@ def test_node_user_usage_groups_by_user_group_and_day(monkeypatch, tmp_path: Pat
     finally:
         store.db.close()
     groups = AccountsGroups(accounts_dir / "groups.json")
-    groups.set_group("research", ["alice"], sessions=4, tokens_per_day=10000)
+    groups.set_group("research", [uid], sessions=4, tokens_per_day=10000)
     actor = {"id": uid, "username": "alice"}
 
     unverified = AdminRunner.run(

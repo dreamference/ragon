@@ -460,16 +460,10 @@ class AdminLocalReads:
 
     @staticmethod
     def _read_group_membership(groups_path: Path) -> dict[str, str]:
+        """Account ID to group name."""
         from dreamference.accounts.groups import AccountsGroups
 
-        if not groups_path.is_file():
-            return {}
-        raw_groups = AccountsGroups(groups_path).list_groups()
-        return {
-            str(member): str(gname)
-            for gname, gdata in raw_groups.items()
-            for member in gdata.get("members", ())
-        }
+        return AccountsGroups(groups_path).user_groups()
 
     @classmethod
     def _aggregate_usage(
@@ -491,15 +485,15 @@ class AdminLocalReads:
                 (start_day, end_day),
             ).fetchall()
             token_rows = store.db.execute(
-                "SELECT u.username, t.machine FROM tokens t"
+                "SELECT u.user_id, t.machine FROM tokens t"
                 " JOIN users u ON u.user_id = t.user_id"
                 " WHERE u.removed IS NULL AND t.revoked IS NULL",
             ).fetchall()
             key_rows = store.db.execute(
-                "SELECT u.username, COUNT(*) AS cnt FROM keys k"
+                "SELECT u.user_id, COUNT(*) AS cnt FROM keys k"
                 " JOIN users u ON u.user_id = k.user_id"
                 " WHERE u.removed IS NULL AND k.revoked IS NULL"
-                " GROUP BY u.username",
+                " GROUP BY u.user_id",
             ).fetchall()
         finally:
             store.db.close()
@@ -507,25 +501,25 @@ class AdminLocalReads:
         user_devices: dict[str, set[str]] = {}
         user_sessions: dict[str, int] = {}
         for row in token_rows:
-            uname = str(row["username"])
-            user_sessions[uname] = user_sessions.get(uname, 0) + 1
+            uid = str(row["user_id"])
+            user_sessions[uid] = user_sessions.get(uid, 0) + 1
             machine = str(row["machine"] or "")
             if machine:
-                user_devices.setdefault(uname, set()).add(machine)
-        user_keys = {str(r["username"]): int(r["cnt"]) for r in key_rows}
+                user_devices.setdefault(uid, set()).add(machine)
+        user_keys = {str(r["user_id"]): int(r["cnt"]) for r in key_rows}
 
         buckets: dict[str, dict[str, Any]] = {}
         for row in usage_rows:
-            uname = str(row["username"])
+            uid = str(row["user_id"])
             if by == BY_DAY:
                 label = str(row["day"])
             elif by == BY_GROUP:
-                label = membership.get(uname, UNGROUPED_LABEL)
+                label = membership.get(uid, UNGROUPED_LABEL)
             else:
-                label = uname
+                label = str(row["username"])
             bucket = buckets.setdefault(label, {"tokens": 0, "users": set()})
             bucket["tokens"] += int(row["input_tokens"] or 0) + int(row["output_tokens"] or 0)
-            bucket["users"].add(uname)
+            bucket["users"].add(uid)
 
         out: list[dict[str, Any]] = []
         for label in sorted(buckets):

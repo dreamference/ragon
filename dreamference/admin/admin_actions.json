@@ -984,8 +984,10 @@
     "node.user.limits": {
       "inputs": {
         "name": "pick:node.user.list",
+        "userId": "text:32?",
         "sessions": "int:0..64?",
-        "tokensPerDay": "int:0..100000000?"
+        "tokensPerDay": "int:0..100000000?",
+        "setAside": "one:give|drop?"
       },
       "risk": "change",
       "long": false,
@@ -1007,6 +1009,7 @@
       "inputs": {
         "group": "name",
         "members": "list:pick:node.user.list?",
+        "memberIds": "list:text:32?",
         "expectedMembers": "text:17501?",
         "sessions": "int:0..64?",
         "tokensPerDay": "int:0..100000000?"

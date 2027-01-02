@@ -11,7 +11,6 @@ from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_step_up import CHANGE_TEXT
 from dreamference.accounts.accounts_store import ROLE_ADMIN, ROLE_USER
-from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 from dreamference.accounts.invites import AccountsInvites
 from dreamference.accounts.lifecycle import AccountLifecycle
 
@@ -105,10 +104,7 @@ class AccountsUserAdmin:
         if action == RESET:
             return self._reset(user, admin)
         if action == REMOVE:
-            out = AccountLifecycle(self.store).remove(name, admin)
-            groups = self.store.path.with_name(GROUPS_FILE)
-            kept = AccountsGroups(groups).forget_removed(name)
-            return {"message": out["message"] + kept}
+            return {"message": AccountLifecycle(self.store).remove(name, admin)["message"]}
         role = ROLE_ADMIN if action == PROMOTE else ROLE_USER
         self.store.set_role(name, role)
         self.store.audit(f"role:{user['role']}->{role}:by={admin}", name, "admin", "ok")

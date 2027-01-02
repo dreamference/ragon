@@ -1,9 +1,9 @@
 //! Per-user limits of the web crate (specs/DREAMFERENCE_RAGON_ADMIN_UI.md §12.4, RQ-29.1, RQ-29.2,
 //! RQ-60.1): sessions at once and tokens per UTC day, from the user, their group or the fleet
-//! default, in that order. The table is the file `dreamference/accounts/groups.py` writes.
+//! default, in that order. The table is the file `dreamference/accounts/groups.py` writes; it names a
+//! person by the account's ID.
 //!
-//! Every limit fails closed: a table that cannot be read, a name that breaks the account name
-//! rule and a field that is out of range all refuse the session, never allow it. A limit of 0
+//! Every limit fails closed: a table that cannot be read, what is no account ID and a field that is out of range all refuse the session, never allow it. A limit of 0
 //! allows nothing; "no limit" is only a limit that is absent at every level. A user in two
 //! groups gets the stricter of them. The refusal is a plain message that names the limit and
 //! when it resets. The module has no clock of its own: the caller passes the time.
@@ -19,14 +19,16 @@ pub const MAX_SESSIONS: u64 = 64;
 /// Highest tokens-per-day limit the table may hold.
 pub const MAX_TOKENS_PER_DAY: u64 = 100_000_000;
 /// The version of the table's shape.
-pub const VERSION: u64 = 1;
+///
+/// 2: people by account ID. 1, by username, is refused: a name can belong to someone else by now.
+pub const VERSION: u64 = 2;
 
 /// The words of every refusal, in one place so a translation table can take them in one step.
 pub mod text {
     pub const SESSIONS: &str = "You have reached your limit of {limit} sessions at once. Close a session to start another; the limit is checked again as soon as one ends.";
     pub const TOKENS: &str = "You have used your {limit} tokens for today. The count restarts at {reset} UTC.";
     pub const CLOSED: &str = "Limits cannot be checked right now, so no new session can start. Ask an administrator.";
-    pub const UNKNOWN_USER: &str = "This account name cannot be checked against the limits, so no new session can start. Ask an administrator.";
+    pub const UNKNOWN_USER: &str = "This account cannot be checked against the limits, so no new session can start. Ask an administrator.";
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -53,6 +55,18 @@ struct Raw {
     fleet: Pair,
     groups: BTreeMap<String, GroupRow>,
     users: BTreeMap<String, Pair>,
+    /// What an older release kept by username; it counts for nobody until an admin gives it.
+    #[serde(rename = "setAside")]
+    set_aside: BTreeMap<String, SetAside>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetAside {
+    group: Option<String>,
+    sessions: Option<u64>,
+    #[serde(rename = "tokensPerDay")]
+    tokens_per_day: Option<u64>,
 }
 
 /// The limits that count for one user; `None` is no limit.
@@ -86,6 +100,11 @@ fn in_range(p: &Pair) -> bool {
     p.sessions.is_none_or(|n| n <= MAX_SESSIONS) && p.tokens_per_day.is_none_or(|n| n <= MAX_TOKENS_PER_DAY)
 }
 
+/// An account ID: 32 lower-case hex digits.
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 impl Limits {
     /// Parses the table; an error names nothing a person wrote.
     pub fn parse(json: &str) -> Result<Limits, &'static str> {
@@ -96,13 +115,19 @@ impl Limits {
         let mut groups = Vec::new();
         for (name, g) in &raw.groups {
             let pair = Pair { sessions: g.sessions, tokens_per_day: g.tokens_per_day };
-            if !valid_user(name) || !in_range(&pair) || g.members.iter().any(|m| !valid_user(m)) {
+            if !valid_user(name) || !in_range(&pair) || g.members.iter().any(|m| !valid_id(m)) {
                 return Err("limits table is malformed");
             }
             groups.push((pair, g.members.clone()));
         }
-        for (name, p) in &raw.users {
-            if !valid_user(name) || !in_range(p) {
+        for (id, p) in &raw.users {
+            if !valid_id(id) || !in_range(p) {
+                return Err("limits table is malformed");
+            }
+        }
+        for (name, e) in &raw.set_aside {
+            let pair = Pair { sessions: e.sessions, tokens_per_day: e.tokens_per_day };
+            if !valid_user(name) || !in_range(&pair) || e.group.as_ref().is_some_and(|g| !valid_user(g)) {
                 return Err("limits table is malformed");
             }
         }
@@ -114,19 +139,19 @@ impl Limits {
         json.and_then(|j| Limits::parse(j).ok()).unwrap_or(Limits::Closed)
     }
 
-    /// The limits for `user`: their own, else their group's (the stricter of two), else the fleet's.
-    /// `None` when the table is closed or the name breaks the account name rule.
-    pub fn effective(&self, user: &str) -> Option<Effective> {
+    /// The limits for the account `id`: its own, else its group's (the stricter of two), else the fleet's.
+    /// `None` when the table is closed or `id` is no account ID.
+    pub fn effective(&self, id: &str) -> Option<Effective> {
         let Limits::Open { fleet, groups, users } = self else {
             return None;
         };
-        if !valid_user(user) {
+        if !valid_id(id) {
             return None;
         }
-        let own = users.get(user).copied().unwrap_or_default();
+        let own = users.get(id).copied().unwrap_or_default();
         let mut group = Pair::default();
         for (pair, members) in groups {
-            if members.iter().any(|m| m == user) {
+            if members.iter().any(|m| m == id) {
                 group.sessions = strictest(group.sessions, pair.sessions);
                 group.tokens_per_day = strictest(group.tokens_per_day, pair.tokens_per_day);
             }
@@ -136,10 +161,10 @@ impl Limits {
         Some(Effective { sessions: sessions.map(|n| n as u32), tokens_per_day: tokens })
     }
 
-    /// May `user` start a session now? `running` is the sessions they have, `tokens_today` the
-    /// tokens they used on the UTC day of `now_secs`.
-    pub fn check_start(&self, user: &str, running: u32, tokens_today: u64, now_secs: u64) -> Verdict {
-        let Some(eff) = self.effective(user) else {
+    /// May the account `id` start a session now? `running` is the sessions it has, `tokens_today` the
+    /// tokens it used on the UTC day of `now_secs`.
+    pub fn check_start(&self, id: &str, running: u32, tokens_today: u64, now_secs: u64) -> Verdict {
+        let Some(eff) = self.effective(id) else {
             let msg = if matches!(self, Limits::Closed) { text::CLOSED } else { text::UNKNOWN_USER };
             return Verdict::Refuse(msg.to_string());
         };
