@@ -30,4 +30,12 @@ cargo test --release -j "${CARGO_BUILD_JOBS:-4}" --target-dir "${CARGO_TARGET_DI
     -p ragon-browser --lib -- --exact ext_tools::tests::an_older_close_event_does_not_overwrite_a_fresh_tab_list \
     2>&1 | tee "$RUN_EVIDENCE/browser-6.log"
 expect_cargo_pass "$RUN_EVIDENCE/browser-6.log" ext_tools::tests::an_older_close_event_does_not_overwrite_a_fresh_tab_list || exit 1
+cargo test --release -j "${CARGO_BUILD_JOBS:-4}" --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" \
+    -p ragon-browser --lib -- --exact ext_tools::tests::a_popup_adopted_before_closing_the_listed_tab_stays_visible \
+    2>&1 | tee "$RUN_EVIDENCE/browser-7.log"
+expect_cargo_pass "$RUN_EVIDENCE/browser-7.log" ext_tools::tests::a_popup_adopted_before_closing_the_listed_tab_stays_visible || exit 1
+cargo test --release -j "${CARGO_BUILD_JOBS:-4}" --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" \
+    -p ragon-browser --lib -- --exact ext_tools::tests::listing_or_opening_after_the_window_or_last_tab_closed_recovers \
+    2>&1 | tee "$RUN_EVIDENCE/browser-8.log"
+expect_cargo_pass "$RUN_EVIDENCE/browser-8.log" ext_tools::tests::listing_or_opening_after_the_window_or_last_tab_closed_recovers || exit 1
 finish_run
