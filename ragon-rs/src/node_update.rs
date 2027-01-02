@@ -1065,8 +1065,10 @@ pub fn lacks_release_sidecars(install: &NodeInstall, tag: &str, carried: bool) -
 
 /// Keeps the models of a fresh install whose journal is still pending: `install.ps1` settled it only once the
 /// engine was healthy, and a new node has no weights yet (tracker #6455). Only a journal with nothing to put back
-/// and every added model in place is settled, over a tree that has its sidecars and beside no version of an interrupted or failed update
-/// (`previous`, `failed`). Any other journal stays, and [`check_sidecars`] refuses the update.
+/// and every added model in place is settled, over a tree that has its sidecars and beside no version of an
+/// interrupted or failed update (`previous`, `failed`). Any other journal stays, and [`check_sidecars`] refuses
+/// the update. [`update`] holds the node's destination lock here: without it the journal read and the one removed,
+/// with the models beside it, could be two different updates'.
 fn settle_fresh_models(install: &NodeInstall) -> anyhow::Result<()> {
     let (store, tree) = (install.models(), install.current());
     let updated = [install.previous(), install.root.join("failed")].iter().any(|dir| dir.try_exists().unwrap_or(true));
@@ -3256,6 +3258,47 @@ esac
         assert_eq!(std::fs::read(&waiting).ok().as_deref(), Some(&b"model v1"[..]), "the staged model is kept: {error}");
         assert_eq!(std::fs::read(&journal).ok(), Some(before), "{error}");
         assert!(error.contains(MODELS_PENDING), "{error}");
+        std::fs::remove_dir_all(install.root.parent().unwrap()).unwrap();
+    }
+
+    /// Two updates of one fresh node: the second looks at the journal only when the first has let go of the node,
+    /// so it never drops the models that the first has staged or moved aside since.
+    #[test]
+    fn an_update_waits_for_another_before_it_settles_the_model_journal() {
+        let install = freshly_installed("second-updater");
+        let (store, model) = (install.models(), "whisper/ggml-small.bin");
+        let journal = store.join(".rollback/journal.json");
+        let fresh = std::fs::read(&journal).unwrap();
+        let archive = std::fs::read(sidecar_archive(&install.root, b"model v3")).unwrap();
+
+        // The first update. An old install has no rollback state, so this lock is all that keeps the second out.
+        let first = crate::update::acquire_destination_lock(&install.root).unwrap();
+        let (done, second) = std::sync::mpsc::channel();
+        std::thread::scope(|threads| {
+            let install = &install;
+            threads.spawn(move || done.send(update_with_sidecar_archive(install, archive)).unwrap());
+            let early = second.recv_timeout(std::time::Duration::from_secs(2));
+            let waits = Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+            assert_eq!(early, waits, "the second update ran beside the first");
+            assert_eq!(std::fs::read(&journal).ok(), Some(fresh), "the second update settled the journal beside the first");
+
+            // The first settles it, puts its own model in place and is cut short with another one still staged.
+            ragon_node_package::models::commit(&store).unwrap();
+            let zip = sidecar_archive(&install.root, b"model v2");
+            let staged = ragon_node_package::archive::stage(&zip, &install.root.join("first"), &store).unwrap();
+            ragon_node_package::models::apply(&store, &staged.incoming).unwrap();
+            let waiting = store.join(ragon_node_package::models::INCOMING).join("clip/vit.onnx");
+            std::fs::create_dir_all(waiting.parent().unwrap()).unwrap();
+            std::fs::write(&waiting, b"staged").unwrap();
+            let applied = std::fs::read(&journal).unwrap();
+            drop(first);
+
+            let error = second.recv().unwrap();
+            assert!(error.contains(MODELS_PENDING), "{error}");
+            assert_eq!(std::fs::read(&journal).ok(), Some(applied), "{error}");
+            assert_eq!(std::fs::read(store.join(".rollback").join(model)).ok().as_deref(), Some(&b"model v1"[..]), "{error}");
+            assert_eq!(std::fs::read(&waiting).ok().as_deref(), Some(&b"staged"[..]), "{error}");
+        });
         std::fs::remove_dir_all(install.root.parent().unwrap()).unwrap();
     }
 
