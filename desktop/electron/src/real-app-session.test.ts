@@ -15,7 +15,7 @@ afterEach(() => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-test.fails("skips a file that disappears after listing (#7278)", () => {
+test("skips a file that disappears after listing (#7278)", () => {
   const vanished = path.join(home, "queue_1.sqlite-wal");
   fs.writeFileSync(vanished, "marker");
   fs.writeFileSync(path.join(home, "retained.txt"), "marker");

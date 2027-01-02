@@ -47,7 +47,13 @@ export function filesHolding(root: string, text: string): string[] {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (entry.isFile() && fs.readFileSync(full).includes(text)) found.push(path.relative(root, full));
+      else if (entry.isFile()) {
+        try {
+          if (fs.readFileSync(full).includes(text)) found.push(path.relative(root, full));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
     }
   };
   walk(root);
