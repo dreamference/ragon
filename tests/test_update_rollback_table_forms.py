@@ -17,11 +17,16 @@ from pathlib import Path
 
 import pytest
 
-from dreamference.accounts import AccountsStore
+from dreamference.accounts import (
+    AccountsStore,
+    accounts_enterprise_links,
+    accounts_enterprise_store,
+)
 from dreamference.forge import forge_settings
 
 ROOT = Path(__file__).resolve().parent.parent
 LIST = ROOT / "ragon-rs/update-rollback/src/table_forms.json"
+OLD_SCHEMA = ROOT / "tests/data/accounts-0.9.12-schema.sql"
 MAKES = re.compile(r"CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX|TRIGGER|VIEW)\b")
 
 
@@ -79,6 +84,22 @@ def unlisted(known, forms):
 def test_every_table_of_the_accounts_is_in_the_list():
     forms = made_by_this_version()
     assert len({name for name, _ in forms}) >= 68
+    known = json.loads(LIST.read_text(encoding="utf-8"))
+    assert unlisted(known, forms) == [], f"add these to {LIST.name}, and keep the older ones"
+
+
+def test_an_accounts_store_taken_over_from_0_9_12_is_in_the_list(tmp_path):
+    """SQLite writes a renamed table, and what hangs on it, in words of its own (#6298)."""
+    path = tmp_path / "accounts.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(OLD_SCHEMA.read_text(encoding="utf-8"))
+        # Company sign-in adds its own tables, in this order; one trigger of theirs is on the accounts.
+        db.executescript(accounts_enterprise_store.SCHEMA)
+        db.executescript(accounts_enterprise_links.SCHEMA.replace("ON people", "ON users"))
+    AccountsStore(path, primary_name="box", audit_sink=lambda _line: None).db.close()
+    with closing(sqlite3.connect(path)) as db:
+        forms = definitions(db).items()
+    assert "people" in dict(forms)
     known = json.loads(LIST.read_text(encoding="utf-8"))
     assert unlisted(known, forms) == [], f"add these to {LIST.name}, and keep the older ones"
 
