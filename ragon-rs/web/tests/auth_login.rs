@@ -2438,7 +2438,7 @@ fn the_update_keeps_the_legacy_homes_served_account() {
 
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../primary-store/tests/fixtures");
     let recorded = fixtures.join("0.9.12-account");
-    let primary = serde_json::from_slice(&std::fs::read(recorded.join("primary.json")).unwrap()).unwrap();
+    let primary: ragon_primary_store::Primary = serde_json::from_slice(&std::fs::read(recorded.join("primary.json")).unwrap()).unwrap();
     for (name, expected) in [
         ("0.9.12-account", AdoptionOutcome::AlreadyBound),
         ("0.9.11.1-single", AdoptionOutcome::Adopted),

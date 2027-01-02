@@ -263,3 +263,94 @@ fn a_late_versioned_write_cannot_undo_a_new_sign_in() {
     assert!(read(home, AUTH) == legacy);
     assert!(!home.join(UPDATE).exists());
 }
+
+#[test]
+fn the_pre_update_pin_is_the_only_remote_proof_input() {
+    let dir = fixture("0.9.11.1-two");
+    let home = dir.path();
+    pin(home);
+    let at = fs::metadata(home.join(PIN)).unwrap().modified().unwrap();
+    let arrival = at + Duration::from_secs(5);
+    let result = adopt_sign_in_update(home, RELEASE, Some(arrival), |request| {
+        assert!(request.pin == Some(b"fixture pin".as_slice()));
+        Ok(AdoptionProof::Remote(binding()))
+    }).unwrap();
+    assert_eq!(result, AdoptionOutcome::Adopted);
+}
+
+#[test]
+fn a_new_pin_during_proof_leaves_the_original_snapshot() {
+    let dir = fixture("0.9.11.1-two");
+    let home = dir.path();
+    pin(home);
+    let at = fs::metadata(home.join(PIN)).unwrap().modified().unwrap();
+    let arrival = at + Duration::from_secs(5);
+    let observed = snapshot_sign_in_update(home, RELEASE, Some(arrival));
+    assert!(observed.is_ok());
+    let before = read(home, UPDATE);
+    let result = adopt_sign_in_update(home, RELEASE, Some(arrival), |request| {
+        assert!(request.pin == Some(b"fixture pin".as_slice()));
+        fs::write(home.join(PIN), b"other fixture pin")?;
+        Ok(AdoptionProof::Remote(binding()))
+    }).unwrap();
+    assert_eq!(result, AdoptionOutcome::Superseded);
+    assert!(!home.join(RECORD).exists());
+    assert!(read(home, UPDATE) == before);
+}
+
+#[test]
+fn a_late_versioned_write_from_a_different_session_cannot_be_used() {
+    let dir = fixture("0.9.11.1-two");
+    let home = dir.path();
+    let mut legacy: Value = serde_json::from_slice(&read(home, AUTH)).unwrap();
+    assert_eq!(adopt(home, local), AdoptionOutcome::Adopted);
+    let previous = [read(home, RECORD), read(home, ARCHIVE), read(home, UPDATE)];
+    let payload = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        br#"{"sub":"fixture-account","https://ragon.dev/auth":{"org":"primary","sid":28}}"#,
+    );
+    legacy["entries"]["primary"]["tokens"]["id_token"] = json!(format!("fixture.{payload}.unsigned"));
+    write_json(home, AUTH, &legacy);
+    assert_eq!(adopt(home, unexpected), AdoptionOutcome::Superseded);
+    assert!(ragon_primary_store::status(home).unwrap().is_none());
+    assert!([read(home, RECORD), read(home, ARCHIVE), read(home, UPDATE)] == previous);
+}
+
+#[test]
+fn interrupted_writes_recover_the_old_state_and_can_adopt_again() {
+    for completed_writes in 0..=4 {
+        let dir = fixture("0.9.11.1-two");
+        let home = dir.path();
+        snapshot_sign_in_update(home, RELEASE, None).unwrap();
+        let original = read(home, AUTH);
+        let snap = read(home, UPDATE);
+        let record = include_bytes!("fixtures/0.9.12-account/primary.json").as_slice();
+        let legacy: Value = serde_json::from_slice(&original).unwrap();
+        let pending = home.join(".sign-in-pending");
+        fs::create_dir(&pending).unwrap();
+        write_json(home, ".sign-in-pending/before.json", &json!({
+            "next": record, "record": null, "credential": original, "history": null,
+            "migration": { "update": snap, "archive": null }
+        }));
+        let mut completed: Value = serde_json::from_slice(&snap).unwrap();
+        completed["result"] = json!("adopted");
+        for (file, bytes) in [
+            (RECORD, record.to_vec()),
+            (AUTH, serde_json::to_vec(&legacy["entries"]["primary"]).unwrap()),
+            (ARCHIVE, serde_json::to_vec(&json!({"other": legacy["entries"]["other"]})).unwrap()),
+            (UPDATE, serde_json::to_vec(&completed).unwrap()),
+        ].into_iter().take(completed_writes) {
+            fs::write(home.join(file), bytes).unwrap();
+        }
+        assert!(read_sign_in_update(home).unwrap().unwrap().result.is_none());
+        assert_eq!(adopt(home, |request| {
+            assert!(read(home, AUTH) == original);
+            assert!(read(home, UPDATE) == snap);
+            assert!(!home.join(RECORD).exists());
+            assert!(!home.join(ARCHIVE).exists());
+            local(request)
+        }), AdoptionOutcome::Adopted);
+        assert!(home.join(ARCHIVE).exists());
+        assert_eq!(read_sign_in_update(home).unwrap().unwrap().result, Some(AdoptionOutcome::Adopted));
+    }
+}
