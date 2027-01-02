@@ -170,6 +170,32 @@ CLAUDE_SOURCES: Final[tuple[Path, ...]] = tuple(
         "model_gate_openai.py",
     )
 )
+GATE_SOURCES: Final[tuple[Path, ...]] = (
+    SERVICE_SOURCE,
+    ADAPTERS_SOURCE,
+    Path(__file__).with_name("model_gate_metrics.py"),
+    GUARD_SOURCE,
+    TLS_SOURCE,
+    LISTENER_SOURCE,
+    DOOR_SOURCE,
+    *PORT_SOURCES,
+    AUTH_SOURCE,
+    *RAW_USAGE_SOURCES,
+    Path(__file__).with_name("model_gate_usage_policy.py"),
+    Path(__file__).parents[1] / "accounts" / "usage_periods.py",
+    COMPAT_SOURCE,
+    PLACEMENT_SOURCE,
+    *CONTROL_SOURCES,
+    PAUSE_SOURCE,
+    MANAGED_SOURCE,
+    *TURNS_SOURCES,
+    CLOUD_SOURCE,
+    *EXEC_REGISTRY_SOURCES,
+    *CLAUDE_SOURCES,
+    *REPORT_SOURCES,
+    *TELEMETRY_SOURCES,
+)
+
 # PDFium as `ragon-admin docs setup` installs it, under each system's name for it.
 PDFIUM_NAMES: Final[tuple[str, ...]] = ("libpdfium.so", "libpdfium.dylib", "pdfium.dll")
 
@@ -619,31 +645,7 @@ class ModelGate:
         GATE_DIR.mkdir(parents=True, exist_ok=True)
         cls.write_auth_settings()  # First: it ends the start before anything else is changed.
         GateSettings(GATE_DIR).set_aside_legacy()
-        shutil.copyfile(SERVICE_SOURCE, GATE_DIR / SERVICE_COPY)
-        for source in (
-            ADAPTERS_SOURCE,
-            Path(__file__).with_name("model_gate_metrics.py"),
-            GUARD_SOURCE,
-            TLS_SOURCE,
-            LISTENER_SOURCE,
-            DOOR_SOURCE,
-            *PORT_SOURCES,
-            AUTH_SOURCE,
-            *RAW_USAGE_SOURCES,
-            Path(__file__).with_name("model_gate_usage_policy.py"),
-            Path(__file__).parents[1] / "accounts" / "usage_periods.py",
-            COMPAT_SOURCE,
-            PLACEMENT_SOURCE,
-            *CONTROL_SOURCES,
-            PAUSE_SOURCE,
-            MANAGED_SOURCE,
-            *TURNS_SOURCES,
-            CLOUD_SOURCE,
-            *EXEC_REGISTRY_SOURCES,
-            *CLAUDE_SOURCES,
-            *REPORT_SOURCES,
-            *TELEMETRY_SOURCES,
-        ):
+        for source in GATE_SOURCES:
             shutil.copyfile(source, GATE_DIR / source.name)
         cls.copy_front_door()
         cls.copy_pdf_library()

@@ -4575,8 +4575,6 @@ class ModelGateService:
         if not isinstance(record, dict):
             record = {}
         catalog = GateCompat.models(record, route if detail else target)
-        if not detail:
-            catalog["ragon_node_status"] = await self.benchmark_node_status()
         if detail:
             entry = next(
                 (
@@ -4589,6 +4587,8 @@ class ModelGateService:
             if entry is None:
                 return False
             catalog = entry
+        elif catalog.get("models", catalog.get("data")):
+            catalog["ragon_node_status"] = await self.benchmark_node_status()
         await self.respond(
             writer,
             HTTP_OK_FLOOR,
