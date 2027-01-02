@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=35 needs=none platform=mac scope=platform-specific kit=none tools=cargo
+# est_minutes=35 needs=none platform=mac scope=platform-specific kit=none tools=cargo,git,python3.11
 # Issue #4757: an update of a Mac node to the version it runs that fails before the engine folder is
 # moved aside leaves the live engine in place, and the daemon starts again. The tests make their own node
 # in a temporary folder; the machine's own node is not touched.

@@ -11,7 +11,6 @@ RUNS = Path(__file__).resolve().parents[1] / "runs"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="checks the Bash proof entrypoints")
-@pytest.mark.xfail(strict=True, reason="bug #5086: proof headers omit required tools")
 @pytest.mark.parametrize(
     ("issue", "missing"),
     [

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=35 needs=none platform=linux,mac scope=shared kit=none
+# est_minutes=35 needs=none platform=linux,mac scope=shared kit=none tools=cargo,git,python3.11
 # Tracker #4763: an interrupted desktop swap restores the recorded copy, and a failed publish is rolled back.
 set -euo pipefail
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux,spark scope=shared kit=none
+# est_minutes=3 needs=none platform=linux,spark scope=shared kit=none tools=python3.11
 # covers: starting adapters keeps user backups, shortcuts and entries of the hub library, and replaces only its own old links.
 # Not shown: the same on Windows, where links need Developer Mode.
 set -euo pipefail

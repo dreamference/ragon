@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=10 needs=none platform=mac scope=platform-specific kit=none
+# est_minutes=10 needs=none platform=mac scope=platform-specific kit=none tools=python3.11
 # covers: Mac half of #376. On a real Mac an undo with nothing to undo says so, an undo with a receipt (in a temporary
 # folder) is refused over SSH, and the real Remote Login state is the same before and after. The installer's consent
 # tests run against a disposable Mac with stand-ins for sudo, launchctl and systemsetup.

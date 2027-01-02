@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=5 needs=none platform=linux,spark,mac scope=shared kit=none
+# est_minutes=5 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo,python3.11
 # covers: a CAA listing that is not known to be whole, or holds a record that cannot be read, ends the certificate's issue before any DNS change, in Python and Rust.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
