@@ -74,6 +74,8 @@ mod linux {
 
         let filter = std::env::args().skip(1).find(|arg| !arg.starts_with('-'));
         let tests: &[(&str, fn())] = &[
+            ("public_update_with_rate_limited_api", public_update_with_rate_limited_api),
+            ("public_update_refuses_unverified_release", public_update_refuses_unverified_release),
             (
                 "two_version_loopback_release_updates_client_helpers_and_desktop_app_to_v2",
                 two_version_loopback_release_updates_client_helpers_and_desktop_app_to_v2,
@@ -305,6 +307,7 @@ mod linux {
         latest: String,
         releases: HashMap<String, ReleaseBundle>,
         requests: Vec<RecordedRequest>,
+        public: Option<&'static str>,
     }
 
     struct LoopbackReleaseServer {
@@ -334,6 +337,7 @@ mod linux {
                 latest: initial_latest.to_string(),
                 releases,
                 requests: Vec::new(),
+                public: None,
             }));
             let thread_state = Arc::clone(&state);
             let thread_api = api.clone();
@@ -404,13 +408,34 @@ mod linux {
             .lines()
             .any(|line| line.to_ascii_lowercase().starts_with("authorization:"));
 
+        let mut location = String::new();
         let (status, content_type, body) = {
             let mut guard = state.lock().expect("lock state");
             guard.requests.push(RecordedRequest {
                 path: path.clone(),
                 has_authorization,
             });
-            if path.ends_with("/releases/latest") {
+            if let Some(fault) = guard.public {
+                let tag = if fault == "wrong-tag" { "v0.9.3" } else { "v0.9.2" };
+                if path == "/dreamference/ragon/releases/latest" {
+                    if fault == "no-redirect" {
+                        ("200 OK", "text/plain", Vec::new())
+                    } else {
+                        let origin = if fault == "wrong-host" { "https://example.invalid/" } else { api };
+                        location = format!("Location: {origin}dreamference/ragon/releases/tag/{tag}\r\n");
+                        ("302 Found", "text/plain", Vec::new())
+                    }
+                } else if path.starts_with("/repos/") {
+                    ("403 Forbidden", "text/plain", b"rate limit".to_vec())
+                } else if let Some(name) = path.strip_prefix(&format!("/dreamference/ragon/releases/download/{tag}/")) {
+                    match guard.releases.get(V2).and_then(|b| b.files.get(name)) {
+                        Some(bytes) => ("200 OK", "application/octet-stream", bytes.clone()),
+                        None => ("404 Not Found", "text/plain", Vec::new()),
+                    }
+                } else {
+                    ("404 Not Found", "text/plain", Vec::new())
+                }
+            } else if path.ends_with("/releases/latest") {
                 let latest = guard.latest.clone();
                 match guard.releases.get(&latest) {
                     Some(bundle) => ("200 OK", "application/json", release_json(api, bundle)),
@@ -452,7 +477,7 @@ mod linux {
         };
 
         let header = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {status}\r\n{location}Content-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         );
         let _ = stream.write_all(header.as_bytes());
@@ -711,6 +736,49 @@ mod linux {
                     && line.contains("not updated")),
                 "{no_answer}: not said:\n{text}"
             );
+        }
+    }
+
+    fn public_update(fault: &'static str) {
+        let (dir, key, trusted) = setup_keys();
+        let mut bundle = signed_release(dir.path(), &key, V2, true);
+        let mut sums = String::from_utf8(bundle.files[SUMS_ASSET].clone()).unwrap();
+        let wheel = format!("dreamference-{V2}-py3-none-any.whl");
+        sums.push_str(&format!("{}  {wheel}\n", sha256_hex(b"wheel")));
+        let sig = if fault == "bad-signature" { b"invalid signature".to_vec() }
+                  else { sign_sums(dir.path(), &key, &sums) };
+        bundle.files.insert(SUMS_ASSET.into(), sums.into_bytes());
+        bundle.files.insert(SIGNATURE_ASSET.into(), sig);
+        let server = LoopbackReleaseServer::start_single(bundle);
+        server.state.lock().unwrap().public = Some(fault);
+        let client = Client::v1();
+        let before = client.snapshot();
+        let out = client.update_with_extra_env(&server.api, &trusted,
+            &[("RAGON_STANDIN_RELEASE_WEB", &server.api)]);
+        let text = combined_output(&out);
+        if fault.is_empty() {
+            assert!(out.status.success(), "{text}");
+            assert_eq!(client.version(), format!("ragon {V2}"));
+            assert!(!server.requests().iter().any(|r| r.path.starts_with("/repos/")));
+        } else {
+            assert!(!out.status.success() && text.contains("retry"), "{text}");
+            let after = client.snapshot();
+            assert_eq!(before.ragon, after.ragon);
+            assert_eq!(before.app_bin, after.app_bin);
+            assert_eq!(before.app_record, after.app_record);
+        }
+        let requests = server.requests();
+        assert_eq!(requests[0].path, "/dreamference/ragon/releases/latest");
+        assert!(!requests.iter().any(|r| r.path.contains("/releases/tag/")));
+    }
+
+    fn public_update_with_rate_limited_api() {
+        public_update("");
+    }
+
+    fn public_update_refuses_unverified_release() {
+        for fault in ["wrong-tag", "wrong-host", "no-redirect", "bad-signature"] {
+            public_update(fault);
         }
     }
 
