@@ -460,6 +460,65 @@ def no_archive(folder: Path) -> bool:
 
 
 @needs_pwsh
+@pytest.mark.xfail(strict=True, reason="bug #6816: engine ZIP omits the Microsoft CRT notice")
+def test_engine_zip_ships_the_microsoft_notice_for_pinned_runtime(tmp_path, monkeypatch):
+    runner = Runner(tmp_path)
+    name = "msvcp140.dll"
+    runtime = program()
+    runner.stage("engine.dll", program(name))
+    runner.stage(name, runtime)
+    redist = tmp_path / "redist"
+    crt = redist / "x64" / "Microsoft.VC143.CRT"
+    crt.mkdir(parents=True)
+    (crt / name).write_bytes(runtime)
+    monkeypatch.setenv("VCToolsRedistDir", str(redist))
+
+    code, said = runner.run("0.9.12", "0.9.12")
+
+    assert code == 0, said
+    assert name in runner.zipped("0.9.12")
+    path = tmp_path / "dist/ragon-engine-0.9.12-windows-gfx1151.zip"
+    with zipfile.ZipFile(path) as archive:
+        notice = "MICROSOFT-VC-RUNTIME-LICENSE.txt"
+        assert notice in archive.namelist()
+        assert b"https://aka.ms/vs/17/redistribution" in archive.read(notice)
+        assert notice.encode() in archive.read("ENGINE-MANIFEST.txt")
+
+
+@needs_pwsh
+@pytest.mark.xfail(strict=True, reason="bug #6816: engine ships CRT outside the toolset redist")
+@pytest.mark.parametrize("old_source", ["staged", "windows/System32"])
+def test_engine_packager_takes_runtime_from_toolset_redist(tmp_path, old_source):
+    runner = Runner(tmp_path)
+    name = "msvcp140.dll"
+    runner.stage("engine.dll", program(name))
+    (tmp_path / old_source / name).write_bytes(program())
+    redist = tmp_path / "redist"
+    crt = redist / "x64" / "Microsoft.VC143.CRT"
+    crt.mkdir(parents=True)
+    runtime = program("api-ms-win-crt-runtime-l1-1-0.dll")
+    (crt / name).write_bytes(runtime)
+    output = tmp_path / "dist"
+
+    done = subprocess.run(
+        [
+            PWSH, "-NoProfile", "-NonInteractive", "-File", str(PACKAGER),
+            "-BuildDir", str(runner.staged), "-Version", "0.9.12", "-OutDir", str(output),
+        ],
+        env={
+            **os.environ,
+            "SystemRoot": str(tmp_path / "windows"),
+            "VCToolsRedistDir": str(redist),
+        },
+        capture_output=True, text=True, timeout=120, check=False,
+    )  # fmt: skip
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    with zipfile.ZipFile(output / "ragon-engine-0.9.12-windows-gfx1151.zip") as archive:
+        assert archive.read(name) == runtime
+
+
+@needs_pwsh
 def test_the_zip_has_the_advisors_program_and_the_dlls_that_only_it_loads(tmp_path):
     """Tracker #3152: setup of a Windows pair starts this program from the installed node."""
     runner = Runner(tmp_path)
