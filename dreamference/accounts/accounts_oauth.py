@@ -111,6 +111,7 @@ BROWSER_HOME: Final[str] = "browser_home"
 RETRY_AFTER: Final[str] = "Retry-After"
 GRANT_PASSWORD: Final[str] = "password"
 GRANT_REFRESH: Final[str] = "refresh_token"
+GRANT_SESSION_REASON: Final[str] = "session_reason"
 JSON_TYPE: Final[str] = "application/json"
 RESERVED_CLIENT: Final[str] = WEB_CLIENT_ID
 
@@ -568,6 +569,7 @@ class AccountsOauth:
         handlers = {
             GRANT_PASSWORD: lambda sent: self.password_grant(sent, source),
             GRANT_REFRESH: self.refresh_grant,
+            GRANT_SESSION_REASON: self.session_reason_grant,
             GRANT_DEVICE: self.device_code_grant,
             GRANT_AUTH_CODE: self.auth_code_grant,
         }
@@ -712,6 +714,19 @@ class AccountsOauth:
             self.first_made()
         return None
 
+    def session_reason_grant(self, fields: dict[str, Any]) -> Answer:
+        """Answers only the end reason proved by the refresh credential (CHAT SW-4)."""
+        token = fields.get("refresh_token")
+        reason = (
+            self.store.session_end_reason(token, rotating=True)
+            if isinstance(token, str) and token
+            else None
+        )
+        headers = {"Cache-Control": "no-store"}
+        if reason is None:
+            return 404, headers, {}
+        return 200, headers, {"reason": reason}
+
     def refresh_grant(self, fields: dict[str, Any]) -> Answer:
         """Codex's refresh: a new access and id token and a successor refresh token (rotation)."""
         values = self.text_fields(fields, "refresh_token")
@@ -838,9 +853,9 @@ class AccountsOauth:
         if claims is not None:
             sid = claims.get(RAGON_AUTH_CLAIM, {}).get("sid")
             if isinstance(sid, int):
-                self.store.revoke_sessions(str(claims.get("sub")), sid)
+                self.store.revoke_sessions(str(claims.get("sub")), sid, signed_out=True)
         else:
-            self.rotation.revoke(token)
+            self.store.revoke_refresh_token(token, rotating=True)
         self.store.audit("revoke", "-", "ragon", "ok")
         return 200, {}, {}
 
@@ -1301,14 +1316,14 @@ class AccountsOauth:
 
     def end_session(self, user: dict[str, Any], session_id: int) -> Answer:
         """`DELETE /ragon/v1/users/me/sessions/<id>`: one of the caller's own sessions."""
-        if not self.store.revoke_sessions(user["user_id"], session_id):
+        if not self.store.revoke_sessions(user["user_id"], session_id, signed_out=True):
             return self.api_error(404, "session_not_found", "No such session.")
         self.store.audit("revoke", user["username"], "ragon", "ok")
         return 200, {}, {"revoked": 1}
 
     def end_all_sessions(self, user: dict[str, Any]) -> Answer:
         """`DELETE /ragon/v1/users/me/sessions` (`ragon logout --all`): every session of the caller."""
-        revoked = self.store.revoke_sessions(user["user_id"])
+        revoked = self.store.revoke_sessions(user["user_id"], signed_out=True)
         self.store.audit("revoke", user["username"], "ragon", f"all:{revoked}")
         return 200, {}, {"revoked": revoked}
 

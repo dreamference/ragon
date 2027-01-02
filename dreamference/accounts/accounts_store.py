@@ -284,6 +284,7 @@ class AccountsStore:
         self._migrate_devices()
         self.db.commit()
         self._migrate_pairing_audit()
+        self._migrate_session_reasons()
         # Made before the first request, so an unknown name never pays for the generation.
         self._dummy = self._hasher.hash(secrets.token_urlsafe(24))
 
@@ -307,6 +308,25 @@ class AccountsStore:
                 self.db.execute(
                     "ALTER TABLE pairing_audit_due ADD COLUMN tried INTEGER NOT NULL DEFAULT 1"
                 )
+
+    def _migrate_session_reasons(self) -> None:
+        """Adds an optional reason without changing the layout an old writer uses."""
+        query = "SELECT 1 FROM pragma_table_info('tokens') WHERE name = 'end_reason'"
+        if self.db.execute(query).fetchone() is None:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                if self.db.execute(query).fetchone() is None:
+                    self.db.execute(
+                        "ALTER TABLE tokens ADD COLUMN end_reason TEXT"
+                        " CHECK (end_reason IN ('reset', 'signed_out', 'removed', 'replaced'))"
+                    )
+        # Forced revocations elsewhere in the service (e.g. refresh reuse) replace the
+        # credential. Only this release's connections can label events they initiated.
+        self.db.execute(
+            "CREATE TEMP TRIGGER record_forced_session_end AFTER UPDATE OF revoked ON main.tokens"
+            " WHEN OLD.revoked IS NULL AND NEW.revoked IS NOT NULL AND NEW.end_reason IS NULL"
+            " BEGIN UPDATE tokens SET end_reason = 'replaced' WHERE rowid = NEW.rowid; END"
+        )
 
     @staticmethod
     def _refuse_while_aside() -> None:
@@ -608,7 +628,8 @@ class AccountsStore:
             (self._hasher.hash(one_time), row["user_id"]),
         )
         self.db.execute(
-            "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL",
+            "UPDATE tokens SET revoked = ?, end_reason = 'reset'"
+            " WHERE user_id = ? AND revoked IS NULL",
             (time.time(), row["user_id"]),
         )
         self.db.commit()
@@ -629,7 +650,9 @@ class AccountsStore:
         uid = row["user_id"]
         self.db.execute("UPDATE users SET removed = ? WHERE user_id = ?", (now, uid))
         self.db.execute(
-            "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL", (now, uid)
+            "UPDATE tokens SET revoked = ?, end_reason = 'removed'"
+            " WHERE user_id = ? AND revoked IS NULL",
+            (now, uid),
         )
         self.db.execute(
             "UPDATE keys SET revoked = ? WHERE user_id = ? AND revoked IS NULL", (now, uid)
@@ -835,7 +858,7 @@ class AccountsStore:
         if row is None:
             return None
         if revoke:
-            self.revoke_sessions(row["user_id"], row["session_id"])
+            self.revoke_sessions(row["user_id"], row["session_id"], signed_out=True)
         elif now - row["last_use"] >= DEVICE_TOUCH_S:
             with self.db:
                 self.db.execute(
@@ -1013,31 +1036,63 @@ class AccountsStore:
             raise AccountsError(KEY_UNAVAILABLE)
         return self._regular_key_metadata(row)
 
-    def revoke_refresh_token(self, token: str) -> bool:
-        """Revokes the session of a refresh token.
+    def session_end_reason(self, token: str, *, rotating: bool = False) -> str | None:
+        """Reads the reason for an ended refresh credential without recording a use.
+
+        A live credential, a spent predecessor and an end made by an old writer have no
+        reportable reason. The OAuth caller can also resolve its outstanding legacy offer.
+        """
+        digest = self._hash(token)
+        match = "token_hash = ?"
+        params = (digest,)
+        if rotating:
+            match += " OR rowid IN (SELECT session_id FROM refresh_chain WHERE offer_hash = ?)"
+            params += (digest,)
+        row = self.db.execute(
+            f"SELECT end_reason FROM tokens WHERE revoked IS NOT NULL AND ({match})", params
+        ).fetchone()
+        return row[0] if row is not None else None
+
+    def revoke_refresh_token(self, token: str, *, rotating: bool = False) -> bool:
+        """Signs out a refresh credential; OAuth also accepts offers and spent predecessors.
 
         Returns:
             bool: True when a live session was revoked; an unknown token is not an error.
         """
+        digest = self._hash(token)
+        match = "token_hash = ?"
+        params = (time.time(), digest)
+        if rotating:
+            match += (
+                " OR rowid IN (SELECT session_id FROM refresh_chain WHERE offer_hash = ?)"
+                " OR rowid IN (SELECT session_id FROM refresh_used WHERE token_hash = ?)"
+            )
+            params += (digest, digest)
         cursor = self.db.execute(
-            "UPDATE tokens SET revoked = ? WHERE token_hash = ? AND revoked IS NULL",
-            (time.time(), self._hash(token)),
+            f"UPDATE tokens SET revoked = ?, end_reason = 'signed_out'"
+            f" WHERE revoked IS NULL AND ({match})",
+            params,
         )
         self.db.commit()
         return cursor.rowcount > 0
 
-    def revoke_sessions(self, user_id: str, session_id: int | None = None) -> int:
+    def revoke_sessions(
+        self, user_id: str, session_id: int | None = None, *, signed_out: bool = False
+    ) -> int:
         """Revokes one of the user's sessions, or all of them.
 
         Args:
             user_id: The user.
             session_id: One session, or None for every session.
+            signed_out: The caller explicitly signed out the session.
 
         Returns:
             int: How many sessions were revoked.
         """
-        query = "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL"
-        params: tuple[Any, ...] = (time.time(), user_id)
+        query = (
+            "UPDATE tokens SET revoked = ?, end_reason = ? WHERE user_id = ? AND revoked IS NULL"
+        )
+        params: tuple[Any, ...] = (time.time(), "signed_out" if signed_out else "replaced", user_id)
         if session_id is not None:
             query += " AND rowid = ?"
             params += (session_id,)
