@@ -660,19 +660,19 @@ def test_the_patches_stay_small():
     # Tracker #6360, #6362, #6364, #6367 and patch 0100: each has its own allowance, its own size.
     # Tracker #2575: 0102 sends the launcher's note about a sandbox that cannot start to clients of the
     # app server (ragon-rs/src/userns.rs). Its allowance is its own size.
-    # Tracker #5849: 0104 reads a server's tools again when it says that they changed
+    # Tracker #5849: 0117 reads a server's tools again when it says that they changed
     # (ragon-rs/mcp_tools_changed.rs). Its allowance too.
-    # Tracker #5843: 0105 starts a stdio MCP server again that ended or did not start
+    # Tracker #5843: 0118 starts a stdio MCP server again that ended or did not start
     # (ragon-rs/mcp_restart.rs). Its allowance too.
     # Tracker #1037: 0103 takes the last rule of `ragon sandbox` on macOS from
     # ragon-rs/src/seatbelt_rule.rs. Its allowance too.
     # Tracker #6506: 0117 has Codex's config loader add ragon-rs/unsaved_defaults.rs to a config file the
     # launcher may not write. Its allowance too.
-    # Tracker #5898: 0104 selects a workspace-scoped editor endpoint before the legacy socket.
-    # Tracker #6106: 0104 stores the start of an edit, shows one that was cut, tells the model and
+    # Tracker #5898: 0111 selects a workspace-scoped editor endpoint before the legacy socket.
+    # Tracker #6106: 0115 stores the start of an edit, shows one that was cut, tells the model and
     # keeps the start when a legacy thread is migrated.
     # Its allowance too.
-    # Tracker #6937: 0108 sends a turn's request again when the turn's own account signed in once more.
+    # Tracker #6937: 0116 sends a turn's request again when the turn's own account signed in once more.
     for name, allowed in (
         ("0096-no-replay-of-written-patch.patch", 5_480),
         ("0097-patch-context-addition.patch", 834),
@@ -688,6 +688,7 @@ def test_the_patches_stay_small():
         ("0116-same-account-sign-in.patch", 6_037),
         ("0118-mcp-restart.patch", 12_550),
         ("0117-mcp-tools-changed.patch", 3_876),
+        ("0119-writable-memory-default.patch", 1_895),
     ):
         assert sizes.pop(name) <= allowed
     # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before

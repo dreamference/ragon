@@ -50,28 +50,7 @@ pytestmark = [
 ]
 
 
-# The launcher puts `-c memories.*=true` on the app-server for every key `config.toml` does not set
-# (ragon-rs/src/memories.rs), so a key the user's file already holds is the one a Settings write wins.
 SEEDED = "[features]\nmemories = true\n[memories]\nuse_memories = true\ngenerate_memories = true\n"
-
-
-class KnownSessionOverrideError(Exception):
-    """The one expected failure: the switch snaps back because the launcher's session flag wins."""
-
-
-# fresh-config is a known product bug (row 72): the write lands in config.toml but the app-server
-# reports "Overridden by session flags", so the switch snaps back. strict xfail: it turns the release
-# check red the day the bug is fixed, as a prompt to drop the marker.
-FRESH = pytest.param(
-    "",
-    False,
-    id="fresh-config",
-    marks=pytest.mark.xfail(
-        strict=True,
-        raises=KnownSessionOverrideError,
-        reason="bug #6552: session flags override writes to initially absent memory keys",
-    ),
-)
 
 
 def _accounts(tmp_path: Path, codex_home: Path):
@@ -127,7 +106,7 @@ def settings_root():
     ("seed", "long_tmp"),
     [
         pytest.param(SEEDED, False, id="config-holds-the-keys"),
-        FRESH,
+        pytest.param("", False, id="fresh-config"),
         pytest.param(SEEDED, True, id="long-pytest-path"),
     ],
 )
@@ -196,18 +175,6 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(
             text=True,
             timeout=180,
         )
-        if (
-            run.returncode != 0
-            and not seed
-            and "memories.generate_memories did not become false" in run.stderr
-        ):
-            # The known bug only when the real app-server answered this key's own write with okOverridden
-            # (the driver pairs answer and request by id; the UI itself shows nothing) AND the write
-            # reached disk; a missing write or any other outcome is a real failure.
-            written = tomllib.loads((codex_home / "config.toml").read_text())
-            reached_disk = written.get("memories", {}).get("generate_memories") is False
-            if "app-server answered this key's write: okOverridden" in run.stderr and reached_disk:
-                raise KnownSessionOverrideError(run.stderr[-600:])
         assert run.returncode == 0, run.stderr[-2000:]
         seen = json.loads(run.stdout.strip().splitlines()[-1])
         config = tomllib.loads((codex_home / "config.toml").read_text())

@@ -1476,7 +1476,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         .and_then(|index| command.find_subcommand(&user_args[index]))
         .is_some_and(|found| matches!(found.get_name(), "exec" | "review"));
     // Codex's memories: on for sessions someone reads, off for `exec` and `review` (memories.rs).
-    let (args, memories_on) = memories::prepare(args, &codex_home, &model.id, one_shot);
+    let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
+    let (args, memories_on) = memories::prepare(args, &codex_home, &model.id, one_shot, app_server);
     if memories_on && !one_shot && memories::first_start(&codex_home) {
         notice::say(memories::NOTICE);
     }
@@ -1491,7 +1492,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = docs_index::with_tools(args, &docs_block);
     // One MCP server per declared app (apps.rs).
     let args = apps::with_servers(command, args, &declared_apps, &codex_home).await;
-    let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
     let can_drive = ragon_browser::can_drive_browser();
     let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default(), can_drive).await;
     // `image_search`, when image search is set up on this node and the air gap is not `on` (images.rs).

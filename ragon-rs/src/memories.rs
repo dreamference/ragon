@@ -54,10 +54,10 @@ pub fn enabled(env: Option<&str>, settings: &toml::Table, one_shot: bool) -> boo
 
 /// For this launch: reads [`ENV`], the settings and `config.toml`, then [`with_memories`]. Returns
 /// the arguments and whether memories are on (a key the user set to false counts as off).
-pub fn prepare(args: Vec<OsString>, codex_home: &Path, model_id: &str, one_shot: bool) -> (Vec<OsString>, bool) {
+pub fn prepare(args: Vec<OsString>, codex_home: &Path, model_id: &str, one_shot: bool, app_server: bool) -> (Vec<OsString>, bool) {
     let on = enabled(std::env::var(ENV).ok().as_deref(), &compaction::dreamference_settings(), one_shot);
     let config = std::fs::read_to_string(codex_home.join("config.toml")).unwrap_or_default();
-    let args = with_memories(args, &config, model_id, on);
+    let args = with_memory_defaults(args, &config, model_id, on, app_server);
     let active = compaction::value_at(&args, &config, FEATURE_KEY).is_none_or(|value| value == "true");
     (args, active)
 }
@@ -66,6 +66,16 @@ pub fn prepare(args: Vec<OsString>, codex_home: &Path, model_id: &str, one_shot:
 /// `config.toml` (`config`) already sets it. Off, only `features.memories=false` goes in, so a
 /// `true` the user left in `config.toml` does not reach a one-shot caller.
 pub fn with_memories(args: Vec<OsString>, config: &str, model_id: &str, on: bool) -> Vec<OsString> {
+    with_memory_defaults(args, config, model_id, on, false)
+}
+
+fn with_memory_defaults(
+    args: Vec<OsString>,
+    config: &str,
+    model_id: &str,
+    on: bool,
+    app_server: bool,
+) -> Vec<OsString> {
     let mut args = args;
     let set = |args: Vec<OsString>, key: &str, value: toml::Value| {
         if compaction::value_at(&args, config, key).is_some() { args } else { compaction::with_assignment(args, key, value) }
@@ -75,10 +85,17 @@ pub fn with_memories(args: Vec<OsString>, config: &str, model_id: &str, on: bool
         // memories: it is overridden on the command line only when that caller said nothing.
         return set(args, FEATURE_KEY, toml::Value::Boolean(false));
     }
-    args = set(args, FEATURE_KEY, toml::Value::Boolean(true));
-    for key in ["memories.use_memories", "memories.generate_memories", "memories.dedicated_tools"] {
-        args = set(args, key, toml::Value::Boolean(true));
+    if app_server {
+        // The app-server reloads writable config after a Settings change. The config
+        // loader installs this as a packaged default, below the file and explicit flags.
+        args = compaction::with_assignment(args, "ragon_app_server_memory_default", toml::Value::Boolean(true));
+    } else {
+        args = set(args, FEATURE_KEY, toml::Value::Boolean(true));
+        for key in ["memories.use_memories", "memories.generate_memories"] {
+            args = set(args, key, toml::Value::Boolean(true));
+        }
     }
+    args = set(args, "memories.dedicated_tools", toml::Value::Boolean(true));
     if !model_id.is_empty() {
         for key in ["memories.extract_model", "memories.consolidation_model"] {
             args = set(args, key, toml::Value::String(model_id.to_string()));

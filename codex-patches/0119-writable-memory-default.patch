@@ -1,0 +1,46 @@
+diff --git a/codex-rs/config/src/loader/mod.rs b/codex-rs/config/src/loader/mod.rs
+--- a/codex-rs/config/src/loader/mod.rs
++++ b/codex-rs/config/src/loader/mod.rs
+@@ -155,6 +155,20 @@
+         strict_config,
+         cloud_config_bundle,
+     } = options.into();
++    // The launcher opts its app-server into a writable memory default. Consume the internal
++    // switch here so it never becomes a CLI override of the user's config.
++    let mut ragon_memory_default = false;
++    let cli_overrides: Vec<_> = cli_overrides
++        .iter()
++        .filter(|(key, value)| {
++            if key == "ragon_app_server_memory_default" {
++                ragon_memory_default = value.as_bool() == Some(true);
++                return false;
++            }
++            true
++        })
++        .cloned()
++        .collect();
+     let packaged_defaults_layer = if let Some(file) = &overrides.packaged_defaults_path {
+         let config = layer_io::read_config_from_path(
+             fs,
+@@ -184,7 +198,11 @@
+         )
+     } else {
+         let file = AbsolutePathBuf::from_absolute_path(std::env::current_exe()?)?;
+-        let raw_toml = include_str!("../../defaults.toml");
++        let raw_toml = if ragon_memory_default {
++            concat!(include_str!("../../defaults.toml"), "\n[features]\nmemories = true\n")
++        } else {
++            include_str!("../../defaults.toml")
++        };
+         let config = toml::from_str(raw_toml).map_err(|error| {
+             io::Error::new(
+                 io::ErrorKind::InvalidData,
+@@ -249,7 +267,7 @@
+     let cli_overrides_layer = if cli_overrides.is_empty() {
+         None
+     } else {
+-        let cli_overrides_layer = build_cli_overrides_layer(cli_overrides);
++        let cli_overrides_layer = build_cli_overrides_layer(&cli_overrides);
+         let base_dir = cwd
+             .as_ref()
+             .map(AbsolutePathBuf::as_path)
