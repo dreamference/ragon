@@ -8,6 +8,7 @@ import sys
 import threading
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import combinations
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -33,6 +34,12 @@ def api_handler(state, calls):
             calls.append((url.path.split("/")[-2], query["status"][0], page))
             self.send_response(503 if state["fail"] or page == 2 else 200)
             active = state["active"]
+            if "moving_run" in state:
+                workflow, status, _ = calls[-1]
+                before, after = state["moving_run"]
+                active = (workflow, status) == before
+                if (workflow, status) == after:
+                    state["moving_run"] = (after, after)
             if state.get("malformed_link"):
                 self.send_header("Link", "invalid")
             elif state["page"] and page == 1:
@@ -342,21 +349,28 @@ def test_workflow_question_covers_all_publish_callers(monkeypatch):
     from rights_night import RELEASE_WORKFLOWS
 
     paths = [*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]
-    publishers = {"release-promote.yml": "publish", "release.yml": "release"}
-    for workflow, key in publishers.items():
-        doc = yaml.safe_load((WORKFLOWS / workflow).read_text())
-        job = doc["jobs"][key]
-        assert job["environment"] == "release" and job["permissions"]["contents"] == "write"
-        assert write["concurrency"] != job.get("concurrency")
-        assert write["concurrency"] != doc.get("concurrency")
-    needed = set(publishers) | {"resign-sources.yml"}
+    workflows = {p.name: yaml.safe_load(p.read_text()) for p in paths}
+    needed = {"resign-sources.yml"}
+    for name, doc in workflows.items():
+        for key, job in doc["jobs"].items():
+            if (name, key) == ("release-rights.yml", "try"):
+                continue
+            permissions = job.get("permissions", doc.get("permissions", {}))
+            if permissions == "write-all" or (
+                isinstance(permissions, dict) and permissions.get("packages") == "write"
+            ):
+                needed.add(name)
+                assert job["environment"] == "release"
+                assert permissions == "write-all" or permissions.get("contents") == "write"
+                assert write["concurrency"] != job.get("concurrency")
+                assert write["concurrency"] != doc.get("concurrency")
     while True:
         callers = {
-            p.name
-            for p in paths
+            name
+            for name, doc in workflows.items()
             if any(
                 j.get("uses", "").partition("@")[0].split("/")[-1] in needed
-                for j in yaml.safe_load(p.read_text())["jobs"].values()
+                for j in doc["jobs"].values()
             )
         }
         if callers <= needed:
@@ -526,3 +540,27 @@ def test_verify_refuses_an_old_receipt_and_another_head(night):
     old = datetime.now(UTC) - timedelta(hours=25)
     path.write_text(json.dumps(dict(record, time=old.isoformat())))
     assert run("verify")[0] != 0
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        *combinations(("requested", "pending", "waiting", "queued", "in_progress"), 2),
+        ("in_progress", "waiting"),
+        ("in_progress", "queued"),
+    ],
+)
+def test_moving_release_defers_before_any_put(night, before, after):
+    run, state, _, puts, *_ = night
+    state["moving_run"] = (("release.yml", before), ("release.yml", after))
+    status, _, receipt = run()
+    assert status and {row["cause"] for row in receipt["rows"]} == {"deferred"}
+    assert not puts
+
+
+def test_called_workflow_returning_to_its_caller_defers(night):
+    run, state, _, puts, *_ = night
+    state["moving_run"] = (("release-promote.yml", "requested"), ("release.yml", "pending"))
+    status, _, receipt = run()
+    assert status and {row["cause"] for row in receipt["rows"]} == {"deferred"}
+    assert not puts
