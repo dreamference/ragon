@@ -13,7 +13,9 @@ fi
 run_pytest 18 tests/test_certificate_same_key.py \
     tests/test_cluster_certificates.py::test_the_daily_run_sends_the_reissued_authority_to_a_member
 
-git archive "$RUN_HEAD" ragon-rs | tar -xf - -C "$fixture"
+git archive "$RUN_HEAD" \
+    ragon-rs/airgapped ragon-rs/log ragon-rs/node-package ragon-rs/remote-node \
+    ragon-rs/safegit ragon-rs/supervisor ragon-rs/telemetry-store ragon-rs/vectors | tar -xf - -C "$fixture"
 manifest="$fixture/ragon-rs/remote-node/Cargo.toml"
 tests=(
     pairing_wire::tests::checks_the_shared_authority_cases
