@@ -1,6 +1,7 @@
 """More of the F10 command: several entries of a name, hostile archives, stops and the token."""
 
 import contextlib
+import importlib
 import io
 import json
 import os
@@ -21,6 +22,7 @@ from test_build_store import (
     NOW,
     PROGRAMS,
     RUN,
+    SCRIPT,
     ArtifactHost,
     ArtifactRequest,
     sha,
@@ -164,6 +166,7 @@ REGULAR, FOLDER = stat.S_IFREG | 0o755, stat.S_IFDIR | 0o755
         [("programs/file", b"", FOLDER)],
         [("programs/folder/", b"", REGULAR)],
         [("programs/folder/", b"hidden", FOLDER)],
+        [("programs/folder/", b"", FOLDER), ("programs/folder/", b"", FOLDER)],
         [("programs/RAGON", b"another program", REGULAR)],
         [("programs/Lib/a", b"a", REGULAR), ("programs/lib/b", b"b", REGULAR)],
         [("programs/ragon/below", b"a", REGULAR)],
@@ -203,6 +206,24 @@ def test_an_archive_is_held_to_the_sizes_it_states(store, stated):  # noqa: F811
     sums = {"programs/ragon": sha(whole[:5])}
     archive(store, files={"ragon": whole}, sums=sums, patch=patch)
     store.miss(4)
+
+
+def test_too_much_is_refused_before_anything_is_unpacked(store, monkeypatch):  # noqa: F811
+    """The limit itself is 3 GB; here it is made small, so that no test writes that much."""
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    build_store = importlib.import_module("build_store")
+    package = store.path / "upload"
+    package.write_bytes(store.host.answers[DOWNLOAD][1])
+    (store.path / "fits").mkdir()
+    build_store.unpack(package, store.path / "fits/programs")
+    for limit, value in (("MAX_UNPACKED", 100), ("MAX_MEMBERS", 3)):
+        folder = store.path / limit / "programs"
+        folder.parent.mkdir()
+        with monkeypatch.context() as small:
+            small.setattr(build_store, limit, value)
+            with pytest.raises(ValueError, match=r"size|members"):
+                build_store.unpack(package, folder)
+        assert not folder.exists()
 
 
 @pytest.mark.parametrize("following", [1, 2, 0, -1, True, "3"])
@@ -305,6 +326,12 @@ def test_a_folder_that_is_already_there_is_neither_used_nor_changed(store, full)
     assert [file.read_bytes() for file in store.output.iterdir()] == [b"somebody's"] * full
 
 
+def test_a_folder_that_appears_during_the_download_is_not_replaced(store):  # noqa: F811
+    store.host.on_download = store.output.mkdir
+    assert store.call("lookup") == {"decision": "build", "question": 4}
+    assert not list(store.output.iterdir())
+
+
 def test_the_token_goes_to_the_named_host_only(store, other):  # noqa: F811
     store.env["BUILD_STORE_TOKEN"] = TOKEN
     store.env["http_proxy"] = other.url
@@ -330,10 +357,13 @@ def test_an_answer_about_an_entry_is_never_taken_from_elsewhere(store, other, ro
     assert not other.reads
 
 
-@pytest.mark.parametrize("target", ["http://host.invalid/zip", "file:///etc/hostname", "circle"])
+@pytest.mark.parametrize("target", ["http://host.invalid/zip", "file", "circle"])
 def test_a_download_is_not_followed_to_an_open_address_or_in_a_circle(store, target):  # noqa: F811
     here = store.host.url + API + DOWNLOAD
-    watch(store.host).away[DOWNLOAD] = here if target == "circle" else target
+    good = store.path / "good.zip"
+    good.write_bytes(store.host.answers[DOWNLOAD][1])
+    target = {"circle": here, "file": good.as_uri()}.get(target, target)
+    watch(store.host).away[DOWNLOAD] = target
     store.miss(4)
     assert len(store.host.tokens) < 10
 
