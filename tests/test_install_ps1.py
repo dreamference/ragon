@@ -314,6 +314,8 @@ def test_install_echoes_sandbox_share_warnings_when_setup_exits_zero(tmp_path: P
         r"""
 param([string]$Installer, [string]$Log)
 $ErrorActionPreference = 'Stop'
+# Start from a legacy page, so that the next line is needed on every system.
+[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(28591)
 # Match the encoding used by subprocess.run to decode the piped output.
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $Tokens = $null; $Errors = $null

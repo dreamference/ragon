@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none platform=linux,spark scope=platform-specific kit=none tools=pwsh
+# est_minutes=2 needs=none platform=linux,spark,windows scope=platform-specific kit=none tools=pwsh
 set -euo pipefail
 export RUN_REPO=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd -P)}
 export RUN_ISSUE=${RUN_ISSUE:-6216}
-export RUN_PLATFORM=${RUN_PLATFORM:-linux}
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) os=windows ;; *) os=linux ;; esac
+export RUN_PLATFORM=${RUN_PLATFORM:-$os}
 export RUN_HEAD=${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}
 export RUN_EVIDENCE=${RUN_EVIDENCE:-$(mktemp -d)}
 source "$RUN_REPO/runs/common.bash"
