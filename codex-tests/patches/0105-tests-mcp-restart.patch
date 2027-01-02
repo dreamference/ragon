@@ -1,6 +1,6 @@
 --- a/codex-rs/codex-mcp/src/connection_manager_tests.rs
 +++ b/codex-rs/codex-mcp/src/connection_manager_tests.rs
-@@ -6753,2 +6753,65 @@ async fn tool_list_changed_refreshes_the_active_catalog() {
+@@ -6753,2 +6753,63 @@ async fn tool_list_changed_refreshes_the_active_catalog() {
      );
  }
 +
@@ -20,7 +20,6 @@
 +// bug #5843: a server that ended, or that failed its first start, stayed away from every later turn.
 +#[cfg(unix)]
 +#[tokio::test]
-+#[should_panic(expected = "bug #5843")]
 +async fn a_stdio_server_that_ended_is_back_on_a_later_turn() {
 +    let home = tempdir().expect("tempdir");
 +    let starts = |mode: &str| std::fs::read_to_string(home.path().join(mode)).unwrap().len();
@@ -51,7 +50,6 @@
 +
 +#[cfg(unix)]
 +#[tokio::test]
-+#[should_panic(expected = "bug #5843")]
 +async fn a_stdio_server_that_timed_out_is_back_on_a_later_turn() {
 +    let home = tempdir().expect("tempdir");
 +    let runtime = stdio_runtime(home.path(), &["slow"]).await;

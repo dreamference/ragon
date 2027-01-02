@@ -1,0 +1,117 @@
+--- a/codex-rs/codex-mcp/src/connection_manager.rs
++++ b/codex-rs/codex-mcp/src/connection_manager.rs
+@@ -6,4 +6,6 @@
+ //! running RMCP clients.
+ 
++#[path = "../../ragon/mcp_restart.rs"]
++mod mcp_restart;
+ #[path = "../../ragon/mcp_tools_changed.rs"]
+ mod mcp_tools_changed;
+--- a/codex-rs/codex-mcp/src/rmcp_client.rs
++++ b/codex-rs/codex-mcp/src/rmcp_client.rs
+@@ -209,5 +209,5 @@ impl CodexAppsStartupReconnect {
+     }
+ 
+-    fn reconnect_in_background(self: &Arc<Self>) {
++    fn reconnect_in_background(self: &Arc<Self>) -> Option<tokio::task::JoinHandle<()>> {
+         {
+             let mut state = self
+@@ -216,5 +216,5 @@ impl CodexAppsStartupReconnect {
+                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+             if state.current_client.is_some() || state.reconnect_in_flight {
+-                return;
++                return None;
+             }
+             if state
+@@ -222,5 +222,5 @@ impl CodexAppsStartupReconnect {
+                 .is_some_and(|retry_not_before| TokioInstant::now() < retry_not_before)
+             {
+-                return;
++                return None;
+             }
+             state.reconnect_in_flight = true;
+@@ -228,5 +228,5 @@ impl CodexAppsStartupReconnect {
+ 
+         let reconnect = Arc::clone(self);
+-        tokio::spawn(async move {
++        Some(tokio::spawn(async move {
+             let result = (reconnect.factory)().await;
+             let startup_status_context = reconnect.startup_status_context.clone();
+@@ -242,5 +242,6 @@ impl CodexAppsStartupReconnect {
+                         state.last_error = None;
+                         state.consecutive_failures = 0;
+-                        state.retry_not_before = None;
++                        // A server that ends again soon waits the longest time.
++                        state.retry_not_before = Some(TokioInstant::now() + CODEX_APPS_RECONNECT_MAX_BACKOFF);
+                         true
+                     }
+@@ -253,5 +254,5 @@ impl CodexAppsStartupReconnect {
+                             error = %error,
+                             retry_after_ms = retry_after.as_millis(),
+-                            "Apps MCP startup reconnect failed; continuing with cached tools"
++                            "MCP startup reconnect failed"
+                         );
+                         false
+@@ -272,5 +273,5 @@ impl CodexAppsStartupReconnect {
+                     .await;
+             }
+-        });
++        }))
+     }
+ }
+@@ -469,4 +470,5 @@ impl AsyncManagedClient {
+         let reconnect_server_name = server_name.clone();
+         let reconnect_tx_event = tx_event.clone();
++        let is_stdio = matches!(&server.config().transport, McpServerTransportConfig::Stdio { .. });
+         let cached_server_info = if is_codex_apps_mcp_server {
+             codex_apps_tools_cache_context
+@@ -501,5 +503,5 @@ impl AsyncManagedClient {
+         });
+         let client = startup.start();
+-        let startup_reconnect = is_codex_apps_mcp_server.then(|| {
++        let startup_reconnect = (is_codex_apps_mcp_server || is_stdio).then(|| {
+             let startup = Arc::clone(&startup);
+             Arc::new(
+@@ -555,5 +557,5 @@ impl AsyncManagedClient {
+ 
+     pub(crate) async fn reconnect_failed_startup(&self) {
+-        let Some(startup_reconnect) = self.startup_reconnect.as_ref() else {
++        let Some(startup_reconnect) = self.startup_reconnect.as_ref().filter(|_| self.is_codex_apps_mcp_server) else {
+             return;
+         };
+@@ -566,4 +568,27 @@ impl AsyncManagedClient {
+     }
+ 
++    /// Starts a stdio server again that ended or did not start, if it is due.
++    pub(crate) async fn restart_stopped_stdio(&self) -> Option<tokio::task::JoinHandle<()>> {
++        let startup_reconnect = self.startup_reconnect.as_ref().filter(|_| !self.is_codex_apps_mcp_server)?;
++        if !self.startup_complete.load(Ordering::Acquire) {
++            return None;
++        }
++        match self.client().await {
++            Err(StartupOutcomeError::Failed { .. }) => startup_reconnect.reconnect_in_background(),
++            // What an ended server left running goes before its successor starts.
++            Ok(ended) if !self.cancel_token.is_cancelled() && ended.client.is_closed().await => {
++                ended.client.shutdown().await;
++                startup_reconnect
++                    .state
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner)
++                    .current_client
++                    .take_if(|current| Arc::ptr_eq(&current.client, &ended.client));
++                startup_reconnect.reconnect_in_background()
++            }
++            _ => None,
++        }
++    }
++
+     pub(crate) async fn shutdown(&self) {
+         self.cancel_token.cancel();
+--- a/codex-rs/codex-mcp/src/runtime.rs
++++ b/codex-rs/codex-mcp/src/runtime.rs
+@@ -421,4 +421,5 @@ impl McpRuntime {
+         let current = self.current.load_full();
+         if let Some(config) = &current.config {
++            current.connections.restart_stopped_servers(config.optional_mcp_startup_grace).await;
+             current.connections.relist_changed_tools(config.optional_mcp_startup_grace).await;
+         }

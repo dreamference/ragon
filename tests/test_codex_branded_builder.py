@@ -662,6 +662,8 @@ def test_the_patches_stay_small():
     # app server (ragon-rs/src/userns.rs). Its allowance is its own size.
     # Tracker #5849: 0104 reads a server's tools again when it says that they changed
     # (ragon-rs/mcp_tools_changed.rs). Its allowance too.
+    # Tracker #5843: 0105 starts a stdio MCP server again that ended or did not start
+    # (ragon-rs/mcp_restart.rs). Its allowance too.
     # Tracker #1037: 0103 takes the last rule of `ragon sandbox` on macOS from
     # ragon-rs/src/seatbelt_rule.rs. Its allowance too.
     # Tracker #6506: 0117 has Codex's config loader add ragon-rs/unsaved_defaults.rs to a config file the
@@ -684,6 +686,7 @@ def test_the_patches_stay_small():
         ("0114-profile-without-a-file.patch", 2_514),
         ("0115-cut-edit.patch", 10_674),
         ("0116-same-account-sign-in.patch", 6_037),
+        ("0118-mcp-restart.patch", 5_213),
         ("0117-mcp-tools-changed.patch", 3_629),
     ):
         assert sizes.pop(name) <= allowed

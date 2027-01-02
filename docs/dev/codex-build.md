@@ -219,6 +219,8 @@ The cap went from 136,180 to 139,040 bytes, allowed by the coordinator on 2026-1
 
 `0117-mcp-tools-changed` (3,629 bytes; tracker #5849) has an allowance of its own too. Codex only logged an MCP server's word that its tools changed, so a thread kept the first list. Now the next step reads the list again through `ragon-rs/mcp_tools_changed.rs`. It waits for that as long as for an optional server that starts, and never for a call that still runs.
 
+`0118-mcp-restart` (5,213 bytes; tracker #5843) has an allowance of its own too. A stdio MCP server that ended, or whose first start failed, stayed away until the configuration was loaded again. Codex's own retry for the apps server, with its waits of 1 to 30 seconds, now serves stdio servers as well, and `ragon-rs/mcp_restart.rs` asks it before every step. A healthy server keeps its process.
+
 ### V8 is not denoland's
 
 Codex needs V8 built with pointer compression and the sandbox on, which denoland does not publish for aarch64 Linux, so the `v8` crate's own download 404s. `fetch_rusty_v8()` does what the submodule's `.github/actions/setup-rusty-v8` does: it fetches the upstream vendor's `rusty-v8-v<version>` release assets, checks them against `third_party/v8/rusty_v8_*_release_manifests.sha256` from the submodule, and passes them to Cargo as `RUSTY_V8_ARCHIVE` / `RUSTY_V8_SRC_BINDING_PATH`.
