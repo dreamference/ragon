@@ -233,7 +233,7 @@ class Machine(Rig):
         lines = [f"POST {path} HTTP/1.1", "Host: gate", "Content-Type: application/json", *headers]
         if not any(line.startswith(("Transfer-Encoding", "Content-Length")) for line in headers):
             lines.append(f"Content-Length: {len(data)}")
-        link = socket.create_connection(("127.0.0.1", self.port), timeout=20)
+        link = socket.create_connection(("127.0.0.1", self.port), timeout=30)
         link.sendall("\r\n".join([*lines, "", ""]).encode() + data)
         return link
 
@@ -1404,6 +1404,15 @@ def start_all(front, *others):
     front.start()
 
 
+def accounts_ready(port):
+    try:
+        url = f"http://127.0.0.1:{port}/internal/airgap-level"
+        with urllib.request.urlopen(url, timeout=2) as reply:
+            return reply.status == 200
+    except OSError:
+        return False
+
+
 @pytest.fixture
 def chatting(machines, tmp_path):
     """The machines with chat engines, stopped; the primary has the Messages API and a key."""
@@ -1414,12 +1423,15 @@ def chatting(machines, tmp_path):
         machine.engine.stop()
         machine.engine = ChatEngine(model)
     store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
+    store.db.execute("PRAGMA synchronous = OFF")
     user = store.create_user("t-alice", "correct horse battery")
     front.key = store.mint_key("t-alice", "work")
     front.reference = store.key_references(user["user_id"])["work"]
+    front.store = store
     accounts = AccountsService.server(AccountsService.build(store), port=0)
     threading.Thread(target=accounts.serve_forever, daemon=True).start()
     front.accounts = accounts.server_address[1]
+    front.until(lambda: accounts_ready(front.accounts))
     front.others = machines[1:]
     settings = json.loads((front.folder / "node.json").read_text())
     (front.folder / "node.json").write_text(json.dumps({**settings, "claude_api": True}))
@@ -1662,6 +1674,34 @@ def test_a_messages_request_beside_a_busy_primary_is_answered_by_a_node(messages
     assert len(asked) == 2
     streamed = next(each for each in asked if each["stream"])
     assert streamed["tool_stream"] is True
+
+
+def test_messages_waits_for_a_loaded_accounts_service(chatting, monkeypatch):
+    """#5121: a slow key lookup on a loaded host must not fail Messages turns with 529."""
+    front, a, b = chatting
+    second_key = front.store.mint_key("t-alice", "busy")
+    verify_key = front.store.verify_key
+    slowed: set[str] = set()
+
+    def slow_verify(key, **kwargs):
+        if key not in slowed:
+            slowed.add(key)
+            time.sleep(6)
+        return verify_key(key, **kwargs)
+
+    monkeypatch.setattr(front.store, "verify_key", slow_verify)
+    start_all(front, a, b)
+
+    home = answered_by(front, metadata={"user_id": "RAWNAME1"})
+    assert home in "ab"
+    assert answered_by(front, metadata={"user_id": "RAWNAME1"}) == home
+
+    front.engine.load = front.engine.cap
+    body, sent = ask(front)
+    headers = (f"x-api-key: {second_key}", *sent[1:])
+    answer = front.post(body, *headers, path=MESSAGES)
+    assert answer.startswith(b"HTTP/1.1 200 "), answer
+    assert len(slowed) == 2
 
 
 @pytest.mark.parametrize("path", [MESSAGES, CHAT])
