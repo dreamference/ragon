@@ -88,7 +88,7 @@ impl Fixture {
     fn new(answers: &[u16]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let address = format!("http://{}:6167", std::net::Ipv4Addr::LOCALHOST);
-    let paths = folder(dir.path(), &address);
+        let paths = folder(dir.path(), &address);
         let recorded = Recorded::default();
         *recorded.answers.borrow_mut() = answers.iter().map(|status| reply(*status)).collect();
         let sender = Sender::new(paths.clone(), recorded.clone());
