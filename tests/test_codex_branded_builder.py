@@ -666,13 +666,18 @@ def test_the_patches_stay_small():
     # (ragon-rs/mcp_restart.rs). Its allowance too.
     # Tracker #1037: 0103 takes the last rule of `ragon sandbox` on macOS from
     # ragon-rs/src/seatbelt_rule.rs. Its allowance too.
-    # Tracker #6506: 0117 has Codex's config loader add ragon-rs/unsaved_defaults.rs to a config file the
+    # Tracker #6506: 0120 has Codex's config loader add ragon-rs/unsaved_defaults.rs to a config file the
     # launcher may not write. Its allowance too.
     # Tracker #5898: 0111 selects a workspace-scoped editor endpoint before the legacy socket.
     # Tracker #6106: 0115 stores the start of an edit, shows one that was cut, tells the model and
     # keeps the start when a legacy thread is migrated.
     # Its allowance too.
     # Tracker #6937: 0116 sends a turn's request again when the turn's own account signed in once more.
+    # Tracker #2824: 0121 asks ragon-rs/sandbox-network before the Windows sandbox's shared network
+    # is opened, and before an air-gapped command starts. Its allowance is its own size.
+    # Tracker #4168: 0122 writes down which passwords file a setup made. Its allowance is its own size.
+    # Tracker #1256: 0123 has ragon-rs/deny-read take a read denial off once nothing relies on it. Its
+    # allowance is its own size.
     for name, allowed in (
         ("0096-no-replay-of-written-patch.patch", 5_480),
         ("0097-patch-context-addition.patch", 834),
@@ -681,7 +686,6 @@ def test_the_patches_stay_small():
         ("0100-exec-rejected-image.patch", 1_596),
         ("0102-sandbox-notice-to-clients.patch", 645),
         ("0103-sandbox-on-older-macos.patch", 440),
-        ("0117-defaults-of-an-unsaved-config.patch", 1_302),
         ("0111-ide-context-workspace-sockets.patch", 6_350),
         ("0112-project-doc-utf16.patch", 1_436),
         ("0113-hooks-json-bom.patch", 655),
@@ -691,6 +695,10 @@ def test_the_patches_stay_small():
         ("0118-mcp-restart.patch", 12_550),
         ("0117-mcp-tools-changed.patch", 3_876),
         ("0119-writable-memory-default.patch", 1_895),
+        ("0120-defaults-of-an-unsaved-config.patch", 1_302),
+        ("0121-sandbox-network-record.patch", 4_728),
+        ("0122-sandbox-passwords-record.patch", 836),
+        ("0123-windows-lift-deny-read.patch", 6_318),
     ):
         assert sizes.pop(name) <= allowed
     # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before
@@ -745,14 +753,6 @@ def test_the_patches_stay_small():
     assert sizes.pop("0081-http-log-without-body.patch") <= 862
     # #3802: patch-specific allowance approved 2026-12-27T05:19Z.
     assert sizes.pop("0082-patch-approval-waiters.patch") <= 4_269
-    # Tracker #2824: 0111 asks ragon-rs/sandbox-network before the Windows sandbox's shared network
-    # is opened, and before an air-gapped command starts. Its allowance is its own size.
-    assert sizes.pop("0111-sandbox-network-record.patch") <= 4_728
-    # Tracker #4168: 0112 writes down which passwords file a setup made. Its allowance is its own size.
-    assert sizes.pop("0112-sandbox-passwords-record.patch") <= 836
-    # Tracker #1256: 0113 has ragon-rs/deny-read take a read denial off once nothing relies on it. Its
-    # allowance is its own size.
-    assert sizes.pop("0113-windows-lift-deny-read.patch") <= 6_318
     # The join of 0.9.13's fixes; each new patch's allowance is its own size. #5678, #5689:
     # `exec` reports a last message it could not write.
     assert sizes.pop("0083-exec-last-message-write.patch") <= 3_348
@@ -806,7 +806,11 @@ def test_the_patches_stay_small():
 def test_the_windows_sandbox_network_is_asked_about_before_it_changes_and_before_an_airgapped_start():
     # Tracker #2824. The decisions are tested in ragon-rs/sandbox-network; this holds where they are asked.
     patch = Path(
-        next(p for p in CodexBrandedBuilder.patches() if Path(p).name == "0111-sandbox-network-record.patch")
+        next(
+            p
+            for p in CodexBrandedBuilder.patches()
+            if Path(p).name == "0121-sandbox-network-record.patch"
+        )
     ).read_text(encoding="utf-8")
     after = {}
     for part in patch.split("diff --git ")[1:]:
@@ -840,7 +844,11 @@ def test_the_windows_sandbox_network_is_asked_about_before_it_changes_and_before
 def test_a_sandboxed_command_holds_its_read_denials_from_before_the_setup_to_its_last_process():
     # Tracker #1256. What comes off is tested in ragon-rs/deny-read; this holds where it is asked.
     patch = Path(
-        next(p for p in CodexBrandedBuilder.patches() if Path(p).name == "0113-windows-lift-deny-read.patch")
+        next(
+            p
+            for p in CodexBrandedBuilder.patches()
+            if Path(p).name == "0123-windows-lift-deny-read.patch"
+        )
     ).read_text(encoding="utf-8")
     after = {}
     for part in patch.split("diff --git ")[1:]:
@@ -877,7 +885,11 @@ def test_a_sandboxed_command_holds_its_read_denials_from_before_the_setup_to_its
 def test_the_windows_setup_writes_down_its_passwords_before_the_file_is_there():
     # Tracker #4168: sharing takes only a file the machine's record names (ragon-rs/src/sandbox_share.rs).
     patch = Path(
-        next(p for p in CodexBrandedBuilder.patches() if Path(p).name == "0112-sandbox-passwords-record.patch")
+        next(
+            p
+            for p in CodexBrandedBuilder.patches()
+            if Path(p).name == "0122-sandbox-passwords-record.patch"
+        )
     ).read_text(encoding="utf-8")
     lines = [line[1:].strip() for line in patch.splitlines() if line[:1] in {"+", " "}]
     text = "\n".join(lines)

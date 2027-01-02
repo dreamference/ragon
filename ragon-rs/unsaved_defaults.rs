@@ -1,5 +1,5 @@
 //! The launcher's defaults for a `config.toml` that it may not write (tracker #6506). Codex's config loader
-//! includes this file (codex-patches/0117) and adds them to the layer of that file, so they weigh what the
+//! includes this file (codex-patches/0120) and adds them to the layer of that file, so they weigh what the
 //! same lines in the file would: a profile, a trusted project and the command line win over them. They hold
 //! for this process only.
 
