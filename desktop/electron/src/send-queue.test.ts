@@ -244,7 +244,7 @@ const offered = {
 };
 /** The page says that it puts these back now, and then that it has, or (null) could not: what it may, what counted, what is offered anew. */
 const restore = (window: string, back: ReturnedMessage[], done: boolean | null = false) =>
-  say<string[]>(window, { type: "send-queue/restore", ids: back.map(({ id }) => id), page: back[0].page, done });
+  say<string[]>(window, { type: "send-queue/restore", ids: back.map(({ id }) => id), page: back[0]?.page ?? 0, done });
 const changes = [["its page is loaded again", "1", () => hub.pageGone("1")], ["another window takes the composer", "2", takeOver]] as const;
 
 it.each(Object.keys(offered).flatMap((way) => changes.map((change) => [way, ...change] as const)))(
@@ -269,6 +269,7 @@ it("gives a message again when its page is loaded again while it puts it back, a
   expect(await restore("1", late)).toEqual(["A"]);
   hub.pageGone("1");
   const back = await say<ReturnedMessage[]>("1", { type: "send-queue/take" });
+  expect(back.map(({ id }) => id)).toEqual(["A"]);
   expect(await restore("1", late, true)).toEqual([]);
   expect(await restore("1", back)).toEqual(["A"]);
 });
@@ -401,4 +402,33 @@ it("makes what is sent to a new chat wait for the message that started it (#6311
   // Another window cannot end it.
   await settle("2", "B");
   expect(hub.sends.has("chat-new")).toBe(true);
+});
+
+it("answers settle again when its first answer was lost, unless the composer moved or the page reloaded (#7013)", async () => {
+  await put("1", "A");
+  expect((await settle("1", "A", "refused")).back.map(({ id }) => id)).toEqual(["A"]);
+  const again = await settle("1", "A", "refused");
+  expect(again.back.map(({ id }) => id)).toEqual(["A"]);
+  expect(await restore("1", again.back)).toEqual(["A"]);
+  expect(await restore("1", again.back, true)).toEqual(["A"]);
+  expect([await settle("1", "A", "refused"), hub.sends.busy]).toEqual([{ back: [], unsure: false }, false]);
+
+  await put("1", "B");
+  expect((await settle("1", "B", "refused")).back.map(({ id }) => id)).toEqual(["B"]);
+  takeOver();
+  expect(await settle("1", "B", "refused")).toEqual({ back: [], unsure: false });
+  expect([told("2"), await take("2"), hub.sends.busy]).toEqual([true, [["B", "refused"]], false]);
+
+  hub.show("1", CHAT, true);
+  await put("1", "C");
+  expect((await settle("1", "C", "refused")).back.map(({ id }) => id)).toEqual(["C"]);
+  hub.pageGone("1");
+  expect(await settle("1", "C", "refused")).toEqual({ back: [], unsure: false });
+  expect([await take("1"), hub.sends.busy]).toEqual([[["C", "refused"]], false]);
+
+  await put("1", "D");
+  ask("1", "D");
+  hub.reset();
+  expect(await settle("1", "D", "ended")).toEqual({ back: [], unsure: true });
+  expect(await settle("1", "D", "ended")).toEqual({ back: [], unsure: true });
 });
