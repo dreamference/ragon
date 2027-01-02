@@ -57,7 +57,7 @@ def test_release_cannot_build():
 
 
 @pytest.mark.skipif(
-    sys.platform == "win32", reason="the promotion job's bash script, run on Linux only"
+    sys.platform != "linux", reason="the promotion job uses Ubuntu shell tools"
 )
 @pytest.mark.parametrize(
     "mutate", ["none", "asset", "manifest", "both", "extra", "wrong-head", "public"]
@@ -102,11 +102,11 @@ def test_verify_private_draft(tmp_path, mutate):
         },
         check=False,
     )
-    assert (result.returncode == 0) == (mutate == "none")
+    assert result.returncode == (0 if mutate == "none" else 1)
 
 
 @pytest.mark.skipif(
-    sys.platform == "win32", reason="the promotion job's bash script, run on Linux only"
+    sys.platform != "linux", reason="the promotion job uses Ubuntu shell tools"
 )
 @pytest.mark.parametrize("phase", ["draft", "sealed", "published", "ambiguous", "foreign"])
 def test_resume_requires_one_release_at_the_proven_commit(tmp_path, phase):
@@ -155,7 +155,7 @@ def test_resume_requires_one_release_at_the_proven_commit(tmp_path, phase):
         check=False,
     )
     if phase in ("foreign", "ambiguous"):
-        assert result.returncode != 0
+        assert result.returncode == 4  # jq -e found no eligible release.
         assert not output.exists()
     else:
         assert result.returncode == 0
@@ -182,25 +182,17 @@ def test_the_plan_pin_holds_in_a_checkout_with_crlf(tmp_path, monkeypatch):
         "test_stage_rerun_after_a_failed_attempt_says_how_to_recover",
     ],
 )
-@pytest.mark.parametrize(
-    "platform",
-    [
-        "win32",
-        pytest.param(
-            "darwin",
-            marks=pytest.mark.xfail(
-                strict=True, reason="bug #5486: Ubuntu promotion tests run on stock macOS"
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
 def test_non_linux_skips_the_ubuntu_promotion_script_tests(monkeypatch, name, platform):
     """The Ubuntu shell cases require tools absent from stock macOS and Windows."""
     import runpy
     import shutil
 
     monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setattr(shutil, "which", lambda _cmd: None)
+    if platform == "darwin":
+        monkeypatch.setattr(shutil, "which", lambda _cmd: None)
+    else:
+        monkeypatch.setattr(shutil, "which", lambda _cmd: r"C:\Program Files\jq\jq.exe")
     loaded = runpy.run_path(__file__)
     marks = [mark for mark in loaded[name].pytestmark if mark.name == "skipif"]
     assert len(marks) == 1 and marks[0].args == (True,)
@@ -314,7 +306,7 @@ def _prepare_stage_attempt(work: Path) -> None:
     (vectors / "model-registry.json").symlink_to(ROOT / "ragon-rs/vectors/model-registry.json")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu stage_candidate.sh bash script")
+@pytest.mark.skipif(sys.platform != "linux", reason="candidate staging uses Ubuntu shell tools")
 def test_stage_rerun_after_a_failed_attempt_says_how_to_recover(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

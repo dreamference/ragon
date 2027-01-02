@@ -19,5 +19,9 @@ cd "$repo"
 source runs/common.bash
 fixture=$(mktemp -d)
 RUN_EVIDENCE=$fixture
-run_pytest 1 tests/test_release_promotion.py::test_stage_rerun_after_a_failed_attempt_says_how_to_recover
+run_pytest 19 \
+    tests/test_release_promotion.py::test_non_linux_skips_the_ubuntu_promotion_script_tests \
+    tests/test_release_promotion.py::test_verify_private_draft \
+    tests/test_release_promotion.py::test_resume_requires_one_release_at_the_proven_commit \
+    tests/test_release_promotion.py::test_stage_rerun_after_a_failed_attempt_says_how_to_recover
 result=PASS
