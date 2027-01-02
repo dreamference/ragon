@@ -9,7 +9,7 @@ diff --git a/codex-rs/apply-patch/tests/suite/same_file.rs b/codex-rs/apply-patc
 new file mode 100644
 --- /dev/null
 +++ b/codex-rs/apply-patch/tests/suite/same_file.rs
-@@ -0,0 +1,1019 @@
+@@ -0,0 +1,1022 @@
 +//! Ragon (tracker #1999): no patch may lose a file because two of its names mean one file.
 +
 +use codex_apply_patch::AppliedPatchDelta;
