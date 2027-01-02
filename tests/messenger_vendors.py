@@ -28,8 +28,6 @@ from messenger_node import TelegramApi, TelegramHandler
 
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
-TELEGRAM = "api.telegram.org"
-DISCORD = "discord.com"
 WECHAT = "ilinkai.weixin.qq.com"
 KAKAO = "bot-api.kakao.com"
 WECOM = "openws.work.weixin.qq.com"
@@ -127,39 +125,6 @@ def walled_ragon(folder, ragon, internet, host, ports):
     program.write_text(f'#!/bin/sh\nexec {quoted} "$@"\n')
     program.chmod(0o700)
     return str(program)
-
-
-class SignInTelegram(TelegramApi):
-    """A Bot API that takes one token, `token`, and can be out of order (`down`)."""
-
-    def __init__(self):
-        super().__init__()
-        self.RequestHandlerClass = SignInTelegramHandler
-        self.token = TelegramApi.TOKEN
-        self.down = Event()
-        self.tokens = []  # the token of every call
-
-    def calls_with(self, token):
-        """How many calls came with `token`."""
-        return self.tokens.count(token)
-
-
-class SignInTelegramHandler(TelegramHandler):
-    """One call, with the token as it is now."""
-
-    def do_POST(self):  # noqa: N802
-        token, _, method = self.path.removeprefix("/bot").rpartition("/")
-        self.server.tokens.append(token)
-        known = token == self.server.token and not self.server.down.is_set()
-        if known:
-            self.path = f"/bot{TelegramApi.TOKEN}/{method}"
-            return super().do_POST()
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        if self.server.down.is_set():
-            return self.reply(503, {"ok": False, "error_code": 503, "description": "Unavailable"})
-        return self.reply(401, {"ok": False, "error_code": 401, "description": "Unauthorized"})
-
-    do_GET = do_POST  # noqa: N815
 
 
 class Phone(ThreadingHTTPServer):
@@ -429,67 +394,3 @@ class KakaoHandler(PhoneHandler):
     def do_POST(self):
         self.server.said(self.path.split("/")[2], self.body(), callback=True)
         return self.reply(200, {"status": "SUCCESS"})
-
-
-class DiscordApi(Phone):
-    """Discord's REST calls and its Gateway, for one bot."""
-
-    APPLICATION = "111222333444555666"
-    PHONE = "42"
-    CHANNEL = "4200"
-
-    def __init__(self):
-        super().__init__(DiscordHandler)
-        self.token = "good-discord-token-0123456789"
-        self.commands = None
-
-    def say(self, text):
-        author = {"id": self.PHONE, "username": "phone"}
-        message = {"id": str(1000 + self.next_number()), "type": 0, "channel_id": self.CHANNEL}
-        message |= {"author": author, "content": text, "attachments": []}
-        self.push({"op": 0, "s": self.number, "t": "MESSAGE_CREATE", "d": message})
-
-
-class DiscordHandler(PhoneHandler):
-    """One REST call, or one Gateway connection."""
-
-    def call(self):
-        server, body = self.server, self.body()
-        path = self.path.removeprefix("/api/v10")
-        if server.down.is_set():
-            return self.reply(503, {"message": "503: Service Unavailable"})
-        if self.headers.get("Upgrade"):
-            return self.gateway()
-        if self.headers.get("Authorization") != f"Bot {server.token}":
-            return self.reply(401, {"message": "401: Unauthorized", "code": 0})
-        answer = {}
-        if path == "/users/@me":
-            answer = {"id": "9", "username": "ragon-fixture"}
-        elif path == "/applications/@me":
-            answer = {"id": server.APPLICATION, "bot_public": False}
-        elif path == "/gateway/bot":
-            answer = {"url": f"ws://127.0.0.1:{server.server_port}"}
-        elif path.endswith("/commands"):
-            answer = server.commands = body
-        elif path == f"/channels/{server.CHANNEL}/messages":
-            server.got(server.PHONE, body.get("content") or json.dumps(body))
-            answer = {"id": str(5000 + server.next_number()), "channel_id": server.CHANNEL}
-        return self.reply(200, answer)
-
-    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = call  # noqa: N815
-
-    def gateway(self):
-        server, socket = self.server, self.upgrade()
-        socket.send({"op": 10, "d": {"heartbeat_interval": 40000}})
-        while frame := socket.receive():
-            if frame["op"] == 1:
-                socket.send({"op": 11})
-            elif frame["op"] in (2, 6):
-                if frame["d"]["token"] != server.token:
-                    return socket.send(struct.pack(">H", 4004), opcode=8)
-                ready = {"session_id": "s1"}
-                ready["resume_gateway_url"] = f"ws://127.0.0.1:{server.server_port}"
-                kind = "READY" if frame["op"] == 2 else "RESUMED"
-                socket.send({"op": 0, "s": server.next_number(), "t": kind, "d": ready})
-                server.opened(socket)
-        return None
