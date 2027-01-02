@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
@@ -50,7 +51,7 @@ function tuiAsk(file: string, workspaceRoot: string) {
       const [first] = decoder.push(c);
       if (first) { clearTimeout(timer); client.end(); resolve(first); }
     });
-    client.on("error", reject);
+    client.on("error", (error) => { clearTimeout(timer); reject(error); });
     client.write(encodeFrame({
       type: "request", requestId: "tui-1", sourceClientId: "codex-tui", version: 0,
       method: "ide-context", params: { workspaceRoot },
@@ -110,6 +111,49 @@ describe("the TUI's /ide link against a running extension (IE-8)", () => {
 
     // The window does not answer for a folder it has not open.
     expect((await tuiAsk(file, "/other")).error).toBe("no-handler-for-request");
+  });
+
+  it.fails("two_windows_keep_context_for_each_root (#5898)", async () => {
+    const file = endpoint();
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-roots-"));
+    dirs.push(scratch);
+    const open = (name: string) => {
+      const root = path.join(scratch, name);
+      fs.mkdirSync(root);
+      const canonical = fs.realpathSync.native(root);
+      const digest = createHash("sha256")
+        .update(process.platform === "win32" ? canonical.toLowerCase() : canonical)
+        .digest("hex").slice(0, 16);
+      const scoped = isPipePath(file) ? `${file}-${digest}` : `${file.slice(0, -5)}-${digest}.sock`;
+      const api = editor();
+      api.workspace.workspaceFolders = [{ uri: uri(root) }];
+      api.workspace.getWorkspaceFolder = () => ({ uri: uri(root) });
+      api.workspace.asRelativePath = (u) => path.relative(root, u.fsPath);
+      api.window.activeTextEditor.document.uri = uri(path.join(root, `${name}.ts`));
+      api.window.tabGroups.all[0].tabs = [{ label: `${name}.ts`, input: { uri: api.window.activeTextEditor.document.uri } }];
+      const owner: typeof subscriptions = [];
+      startContextSocket({ subscriptions: owner }, api, { socketPath: file });
+      subscriptions.push(...owner);
+      return { root, scoped, close: () => owner.forEach((s) => s.dispose()) };
+    };
+
+    const first = open("first");
+    await waitReady(file);
+    const second = open("second");
+    // Requests to the existing endpoint demonstrate the original singleton failure.
+    expect((await tuiAsk(file, first.root)).resultType).toBe("success");
+    expect((await tuiAsk(file, second.root)).error).toBe("no-handler-for-request");
+
+    await waitReady(second.scoped);
+    for (const [window, label] of [[first, "first.ts"], [second, "second.ts"]] as const) {
+      expect(await tuiAsk(window.scoped, window.root)).toMatchObject({
+        resultType: "success",
+        result: { ideContext: { openTabs: [{ label, path: label }] } },
+      });
+    }
+    expect((await tuiAsk(second.scoped, first.root)).error).toBe("no-handler-for-request");
+    first.close();
+    expect((await tuiAsk(second.scoped, second.root)).resultType).toBe("success");
   });
 
   it("stops answering once the extension context disposes the listener", async () => {
