@@ -1141,20 +1141,29 @@ mod tests {
         assert!(!recent.exists(), "an expired file of refusals stays");
     }
 
+    /// Runs the test `name` of this module in a process of its own.
+    fn alone(name: &str, variables: &[(&str, &std::ffi::OsStr)]) -> std::process::Output {
+        let name = format!("public_log::tests::{name}");
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--include-ignored", "--nocapture"])
+            .envs(variables.iter().copied())
+            .output()
+            .unwrap()
+    }
+
+    fn passed(child: &std::process::Output) -> bool {
+        child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed")
+    }
+
     /// Cuts the tenth count of a row at every byte of it, as a crash can, and reads the file again.
     /// The limit holds for a whole process, so this runs in one of its own.
     #[test]
     fn an_interrupted_count_leaves_the_old_or_the_new_number() {
         const ALONE: &str = "RAGON_TEST_INTERRUPTED_COUNT";
         if std::env::var_os(ALONE).is_none() {
-            let name = "public_log::tests::an_interrupted_count_leaves_the_old_or_the_new_number";
-            let child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", name, "--include-ignored", "--nocapture"])
-                .env(ALONE, "1")
-                .output()
-                .unwrap();
-            let said = String::from_utf8_lossy(&child.stdout) + String::from_utf8_lossy(&child.stderr);
-            assert!(child.status.success() && said.contains("1 passed"), "{said}");
+            let name = "an_interrupted_count_leaves_the_old_or_the_new_number";
+            let child = alone(name, &[(ALONE, "1".as_ref())]);
+            assert!(passed(&child), "{child:?}");
             return;
         }
         let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
@@ -1194,6 +1203,56 @@ mod tests {
                 cut += 1;
             }
         }
+    }
+
+    /// One process ends in its tenth count, just before the byte that puts ten in force. Another one
+    /// then reads nine and counts to ten.
+    #[test]
+    fn another_process_goes_on_from_the_count_before_an_interrupted_one() {
+        use std::os::unix::process::ExitStatusExt as _;
+        const FOLDER: &str = "RAGON_TEST_COUNT_FOLDER";
+        const INTERRUPTED: &str = "RAGON_TEST_COUNT_INTERRUPTED";
+        let refused = event(42 * 86400);
+        let row = |folder: &std::path::Path| {
+            fs::read_to_string(folder.join("access-42.failed.jsonl")).unwrap()
+        };
+        let places =
+            |one: u64, two: u64, now: u8| format!("\"count\":[{one:PLACE$},{two:PLACE$},{now}]}}\n");
+        let counts = |folder: &std::path::Path| -> Vec<u64> {
+            rows_of(folder, "access-42.failed.jsonl").iter().map(|row| row.count).collect()
+        };
+        let Some(folder) = std::env::var_os(FOLDER).map(PathBuf::from) else {
+            let home = private_home();
+            let name = "another_process_goes_on_from_the_count_before_an_interrupted_one";
+            let folder = (FOLDER, home.path().as_os_str());
+            let first = alone(name, &[folder, (INTERRUPTED, "1".as_ref())]);
+            assert_eq!(first.status.signal(), Some(libc::SIGXFSZ), "{first:?}");
+            let left = row(home.path());
+            assert!(left.ends_with(&places(9, 10, 0)), "{left}");
+            let second = alone(name, &[folder]);
+            assert!(passed(&second), "{second:?}");
+            assert_eq!(counts(home.path()).iter().sum::<u64>(), 10);
+            return;
+        };
+        if std::env::var_os(INTERRUPTED).is_none() {
+            assert_eq!(counts(&folder), [9]);
+            AccessFile::open(&folder, 42).unwrap().append(&refused).unwrap();
+            assert_eq!(counts(&folder).iter().sum::<u64>(), 10);
+            return;
+        }
+        let mut log = AccessFile::open(&folder, 42).unwrap();
+        (0..9).for_each(|_| log.append(&refused).unwrap());
+        let before_selector = (row(&folder).len() - "0]}\n".len()) as libc::rlim_t;
+        // Growing past the limit ends this process, without a memory image.
+        // SAFETY: a plain call; the signal may be ignored in whatever started the tests.
+        unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+        for (what, bytes) in [(libc::RLIMIT_CORE, 0), (libc::RLIMIT_FSIZE, before_selector)] {
+            let limit = libc::rlimit { rlim_cur: bytes, rlim_max: bytes };
+            // SAFETY: a plain call on a local structure; this process runs only this test.
+            assert_eq!(unsafe { libc::setrlimit(what, &limit) }, 0);
+        }
+        let _ = log.append(&refused);
+        panic!("the tenth count was not interrupted");
     }
 
     #[test]

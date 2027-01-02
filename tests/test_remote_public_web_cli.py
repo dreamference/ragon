@@ -110,6 +110,14 @@ UNREADABLE = [
         id="not-utf-8",
     ),
     pytest.param(b'{"time":\n', id="not-json"),
+    *(
+        pytest.param(
+            b'{"time": 1, "status": %s}\n' % number,
+            id=f"not-a-json-number{number.decode()}",
+            marks=pytest.mark.xfail(strict=True, reason="bug #5400: NaN and Infinity are read"),
+        )
+        for number in (b"NaN", b"Infinity", b"-Infinity")
+    ),
     pytest.param(
         b"x" * LONGEST_ROW,
         id="tail-longer-than-a-row",
@@ -132,7 +140,7 @@ def test_the_windows_reader_reports_a_damaged_file(monkeypatch, damage: bytes) -
     with path.open("ab") as log:
         log.write(damage)
     monkeypatch.setattr("dreamference.node.service_key.is_private_path", lambda _: True)
-    with pytest.raises(ValueError, match=r"decode|Expecting|longer"):
+    with pytest.raises(ValueError, match=r"decode|Expecting|longer|not JSON"):
         list(remote_public_web_admin.PublicWebAdmin._windows_events(path.parent, 0))
 
 
