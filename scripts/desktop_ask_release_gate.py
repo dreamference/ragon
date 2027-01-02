@@ -12,7 +12,8 @@ and writes one line, which the repository variable DESKTOP_ASK_RELEASE_RECEIPT t
     DESKTOP_ASK_RELEASE_RECEIPT PASS issue=6896 version=V head=SHA run=ID arch=amd64 sha256=HEX
 
 Two builds of one commit are not the same file, so a release does not send its own build of the
-package out: `take` fetches the rehearsal's, and the last `check` before publication compares the
+package out: `take` fetches the rehearsal's from its artifact `release-candidate`, which no other run
+has, and the last `check` before publication compares the
 outgoing file with the receipt. The commit is GITHUB_SHA, the one the run is of, wherever the branch is.
 
 Exit 0: proven. Exit 1: anything else, with the reason. Nothing lets a release pass without it.
@@ -37,6 +38,8 @@ RECEIPT_VARIABLE: Final = "DESKTOP_ASK_RELEASE_RECEIPT"
 ISSUE: Final = "6896"
 # The workflow whose run a receipt may name.
 REHEARSAL_WORKFLOW: Final = ".github/workflows/release.yml"
+# What only a rehearsal (`draft`) keeps with its run; every other Release run has the build's artifacts alone.
+REHEARSAL_ARTIFACT: Final = "release-candidate"
 # Where the proof finds the package under test (runs/6896.sh).
 PACKAGE_VARIABLE: Final = "RAGON_RELEASE_DEB"
 RECEIPT: Final = re.compile(
@@ -168,7 +171,7 @@ def take(receipt: Receipt, repo: str, artifacts: Path) -> None:
         subprocess.run(
             [
                 *("gh", "run", "download", receipt.run, "--repo", repo),
-                *("--pattern", "desktop-bundles-*", "--dir", scratch),
+                *("--name", REHEARSAL_ARTIFACT, "--dir", scratch),
             ],
             check=True,
         )
