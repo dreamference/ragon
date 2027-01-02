@@ -8,6 +8,6 @@ if [[ -z ${RUN_PYTHON:-} ]] || ! "$RUN_PYTHON" -c 'import pytest, requests, yaml
     prepare_run_python
 fi
 cd "$fixture/source"
-run_pytest 11 tests/test_install_sh.py \
+run_pytest 12 tests/test_install_sh.py \
     tests/test_release_install.py::test_admin_names_only_a_verified_public_release
 finish_run

@@ -1480,7 +1480,7 @@ else
 
     if [ -z "$TOKEN$VERSION${RAGON_RELEASE_API:-}" ] && [ "$REPO" = "$PUBLIC_REPO" ]; then
         public_release="$PUBLIC_ORIGIN/$REPO/releases"
-        status="$(curl -q -sS --max-time 60 -D "$WORK/latest.headers" -o /dev/null -w '%{http_code}' \
+        status="$(curl --no-location -sS --max-time 60 -D "$WORK/latest.headers" -o /dev/null -w '%{http_code}' \
             "$public_release/latest" 2>/dev/null)" || release_refused "could not read the public release"
         case "$status" in
             301|302|303|307|308) ;;
@@ -1577,7 +1577,7 @@ else
         case "$url" in "$API"/*) header=(${auth[@]+"${auth[@]}"}) ;; esac
         # Only a real 404 means the release lacks the asset; any other failure is the download's
         # (curl 92 is a dropped HTTP/2 stream), so it is named with curl's exit code and can be retried.
-        code="$(curl -q -fsSL ${header[@]+"${header[@]}"} -H "Accept: application/octet-stream" "$url" -o "$WORK/$1" -w '%{http_code}')" && return 0
+        code="$(curl -fsSL ${header[@]+"${header[@]}"} -H "Accept: application/octet-stream" "$url" -o "$WORK/$1" -w '%{http_code}')" && return 0
         rc=$?
         if [ "$code" = 404 ]; then FETCH_ERR=missing; else FETCH_ERR="download failed (curl $rc), retry"; fi
         return 1
