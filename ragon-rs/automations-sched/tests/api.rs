@@ -2967,12 +2967,14 @@ async fn a_run_now_is_refused_after_the_scheduler_has_stopped() {
 async fn a_run_now_is_refused_while_the_scheduler_cannot_take_its_lock() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().to_path_buf();
+    // Saved before: on Windows nothing new is saved while no scheduler is admitted.
+    let seed = Api::open(&home, ragon_automations_sched::host::machine_name(&home), Arc::default(), Arc::new(|| {}), Arc::new(|| false));
+    let made = ask(&seed, "POST", "/api/automations", paused("later"));
+    assert_eq!(made.status, 201, "{:?}", made.body);
     let lock = AutomationStore::new(&home).sidecars_root().join(".scheduler.lock");
     std::fs::create_dir_all(&lock).unwrap();
     let (prepared, api) = ragon_automations_sched::serve::prepare_on(std::env::consts::OS, home.clone(), home.clone(), Arc::new(|| false));
     let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
-    let made = ask(&api, "POST", "/api/automations", paused("later"));
-    assert_eq!(made.status, 201, "{:?}", made.body);
     let refused = ask(&api, "POST", "/api/automations/later/run", Value::Null);
     assert_eq!(refused.status, 503, "{:?}", refused.body);
     std::fs::remove_dir(&lock).unwrap();
