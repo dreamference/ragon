@@ -357,6 +357,8 @@ async fn an_ended_machine_pin_only_vouches_for_its_successor_at_the_door() {
     let file = pin::path(home.path(), "one");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, &old).unwrap();
+    // An existing door copy avoids the first-import path into the operating system's trust store.
+    let (door_copy, _) = pin::keep_door(home.path(), "localhost", "one", &old, &cluster.pem).unwrap();
 
     let ended = door(&cluster, &renewed, &cluster.pem, &old);
     assert!(ended.pinned(home.path()).await.unwrap().is_none());
@@ -368,6 +370,7 @@ async fn an_ended_machine_pin_only_vouches_for_its_successor_at_the_door() {
     let genuine = door(&cluster, &renewed, &cluster.pem, &renewed.pem);
     let held = genuine.pinned(home.path()).await.unwrap().flatten().expect("same machine was asked to confirm");
     let kept = genuine.keep(home.path(), &held).unwrap();
+    assert_eq!(kept, door_copy);
     assert_eq!(std::fs::read_to_string(kept).unwrap(), cluster.pem);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), renewed.pem);
     assert_eq!(genuine.attested_machine("one").await.unwrap(), renewed.pem);
