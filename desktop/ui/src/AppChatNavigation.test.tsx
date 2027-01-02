@@ -264,6 +264,33 @@ describe("go to chat 1-9 with a Mac's ABC layout (#5774)", () => {
     expect(server.opened()).toEqual([]);
   }, 20_000);
 
+  async function pressOptionM(target: Element) {
+    const event = new window.KeyboardEvent("keydown", {
+      key: "µ", code: "KeyM", altKey: true, bubbles: true, cancelable: true,
+    });
+    await act(async () => { target.dispatchEvent(event); });
+    return event;
+  }
+
+  it.fails("#7272 opens recent models with Option+M outside a field", async () => {
+    await start();
+    expect((await pressOptionM(document.body)).defaultPrevented).toBe(true);
+    expect(picker()).not.toBeNull();
+  }, 20_000);
+
+  it("#7272 leaves Option+M to the composer even when empty", async () => {
+    await start();
+    const composer = host.querySelector<HTMLTextAreaElement>(".composer-card textarea")!;
+    composer.focus();
+    expect((await pressOptionM(composer)).defaultPrevented).toBe(false);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(composer, "Type a symbol ");
+      composer.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect((await pressOptionM(composer)).defaultPrevented).toBe(false);
+    expect(picker()).toBeNull();
+  }, 20_000);
+
   it("#5774 opens the model picker from a field with a binding that names the symbol", async () => {
     const { server, composer } = await startTyping({ modelPicker: ["Alt+£"] });
     expect((await pressOption(3, composer)).defaultPrevented).toBe(true);

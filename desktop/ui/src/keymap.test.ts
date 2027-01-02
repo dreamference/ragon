@@ -128,6 +128,20 @@ describe("on a Mac", () => {
     }
   });
 
+  const optionShortcuts = [
+    ["recentModels", "µ", "KeyM", false],
+    ["focusMainChat", "¬", "KeyL", false],
+    ["viewAsk", "⁄", "Digit1", true],
+    ["viewWork", "€", "Digit2", true],
+  ] as const;
+
+  it.fails.each(optionShortcuts)("#7272 matches the Mac Option shortcut for %s", (id, symbol, code, shiftKey) => {
+    setMacKeys(true);
+    const action = keyAction(id);
+    const event = { ...key(symbol, { altKey: true, shiftKey }), code };
+    expect(action.keys.some((binding) => matchesChord(event, binding, action.context, true))).toBe(true);
+  });
+
   it("keeps Option-digit fallback specific to Mac ABC and honors explicit symbol bindings", () => {
     const event = { ...key("¡", { altKey: true }), code: "Digit1" };
     const chat = keyAction("goToChat1");
