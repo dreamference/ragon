@@ -56,9 +56,7 @@ def test_release_cannot_build():
     assert digest.hexdigest() == "a9fcdd6354c877fcd8d898bd85b951645f2a5aeac107f945e444826596e86960"
 
 
-@pytest.mark.skipif(
-    sys.platform != "linux", reason="the promotion job uses Ubuntu shell tools"
-)
+@pytest.mark.skipif(sys.platform != "linux", reason="the promotion job uses Ubuntu shell tools")
 @pytest.mark.parametrize(
     "mutate", ["none", "asset", "manifest", "both", "extra", "wrong-head", "public"]
 )
@@ -105,9 +103,7 @@ def test_verify_private_draft(tmp_path, mutate):
     assert result.returncode == (0 if mutate == "none" else 1)
 
 
-@pytest.mark.skipif(
-    sys.platform != "linux", reason="the promotion job uses Ubuntu shell tools"
-)
+@pytest.mark.skipif(sys.platform != "linux", reason="the promotion job uses Ubuntu shell tools")
 @pytest.mark.parametrize("phase", ["draft", "sealed", "published", "ambiguous", "foreign"])
 def test_resume_requires_one_release_at_the_proven_commit(tmp_path, phase):
     head = "b" * 40
