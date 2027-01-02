@@ -19,6 +19,8 @@ use std::time::Duration;
 const DAY: i64 = 86_400;
 const HOUR: i64 = 3_600;
 const PEM_LIMIT: u64 = 1 << 20;
+const UNAVAILABLE_WARNING: &str =
+    "Certificate inspection is unavailable; no expiry warning can be given.";
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
@@ -77,13 +79,19 @@ impl Pems {
             .next()
             .and_then(Result::ok)
             .ok_or("the key PEM is damaged")?;
-        if keys.next().is_some()
-            || self
-                .key
-                .windows(11)
-                .filter(|w| *w == b"-----BEGIN ")
+        // The iterator can skip unknown sections and overlook a nested BEGIN.
+        // Count key markers independently so a second or incomplete key is still refused.
+        let key_markers = |prefix: &[u8]| {
+            self.key
+                .split(|byte| matches!(byte, b'\r' | b'\n'))
+                .filter_map(|line| line.trim_ascii_end().strip_prefix(prefix))
+                .filter_map(|label| label.strip_suffix(b"-----"))
+                .filter(|label| *label == b"PRIVATE KEY" || label.ends_with(b" PRIVATE KEY"))
                 .count()
-                != 1
+        };
+        if keys.next().is_some()
+            || key_markers(b"-----BEGIN ") != 1
+            || key_markers(b"-----END ") != 1
         {
             return Err("the key PEM must contain one complete private key".into());
         }
@@ -207,6 +215,7 @@ enum Status {
     Current,
     Expiring,
     Expired,
+    Unavailable,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,7 +227,7 @@ struct Notice {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct State {
     #[serde(flatten)]
-    leaf: Leaf,
+    leaf: Option<Leaf>,
     status: Status,
     warning: Option<String>,
     last_warning: Option<Notice>,
@@ -239,10 +248,10 @@ struct Watch {
     cert: PathBuf,
     key: PathBuf,
     path: PathBuf,
-    seen: Result<Pems, String>,
+    seen: Option<Result<Pems, String>>,
     pending: Option<(CertifiedKey, Leaf)>,
     live: Arc<LivePair>,
-    leaf: Leaf,
+    leaf: Option<Leaf>,
     reload_error: Option<String>,
     published: Option<State>,
     state_write_failed: bool,
@@ -251,32 +260,43 @@ struct Watch {
 impl Watch {
     fn refresh(&mut self, now: i64) {
         let found = Pems::read(&self.cert, &self.key);
-        if found != self.seen {
-            let loaded = found.as_ref().map_err(Clone::clone).and_then(|pems| {
-                let pair = pems.certified_key()?;
-                let leaf = Leaf::read(&pair.cert[0])?;
-                Ok((pair, leaf))
-            });
-            self.seen = found;
-            self.pending = match loaded {
-                Ok(pair) => Some(pair),
+        if self.seen.as_ref() != Some(&found) {
+            self.seen = None;
+            self.pending = None;
+            match found
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(Pems::certified_key)
+            {
+                Ok(pair) => match Leaf::read(&pair.cert[0]) {
+                    Ok(leaf) => {
+                        self.seen = Some(found);
+                        self.pending = Some((pair, leaf));
+                    }
+                    // Inspection can fail even when the files are good. Try again next time.
+                    Err(error) => self.reject(error),
+                },
                 Err(error) => {
+                    self.seen = Some(found);
                     self.reject(error);
-                    None
                 }
-            };
+            }
         }
         if let Some((pair, leaf)) = self.pending.take() {
-            if leaf != self.leaf && now < leaf.starts_at {
+            if self.leaf.as_ref() != Some(&leaf) && now < leaf.starts_at {
                 self.reject("the replacement certificate is not yet valid".into());
                 self.pending = Some((pair, leaf));
-            } else if leaf != self.leaf && now >= leaf.expires_at {
+            } else if self.leaf.as_ref() != Some(&leaf) && now >= leaf.expires_at {
                 self.reject("the replacement certificate has expired".into());
             } else {
                 *self.live.0.write().unwrap() = Arc::new(pair);
-                self.leaf = leaf;
+                self.leaf = Some(leaf);
                 self.reload_error = None;
             }
+        }
+        if self.leaf.is_none() {
+            let pair = self.live.0.read().unwrap().clone();
+            self.leaf = Leaf::read(&pair.cert[0]).ok();
         }
         self.publish(now);
     }
@@ -289,35 +309,47 @@ impl Watch {
     }
 
     fn publish(&mut self, now: i64) {
-        let remaining = self.leaf.expires_at - now;
-        let (status, interval, warning) = if remaining <= 0 {
-            (
-                Status::Expired,
-                DAY,
-                Some(format!(
-                    "The name service certificate expired on {}. TLS clients reject it. Install a valid certificate and key.",
-                    self.leaf.expiry_utc
-                )),
-            )
-        } else if remaining <= 21 * DAY {
-            (
-                Status::Expiring,
-                if remaining <= 3 * DAY { HOUR } else { DAY },
-                Some(format!(
-                    "The name service certificate expires on {}. Install a renewed certificate and key.",
-                    self.leaf.expiry_utc
-                )),
-            )
-        } else {
-            (Status::Current, DAY, None)
+        let (status, interval, warning) = match &self.leaf {
+            Some(leaf) => {
+                let remaining = leaf.expires_at - now;
+                if remaining <= 0 {
+                    (
+                        Status::Expired,
+                        DAY,
+                        Some(format!(
+                            "The name service certificate expired on {}. TLS clients reject it. Install a valid certificate and key.",
+                            leaf.expiry_utc
+                        )),
+                    )
+                } else if remaining <= 21 * DAY {
+                    (
+                        Status::Expiring,
+                        if remaining <= 3 * DAY { HOUR } else { DAY },
+                        Some(format!(
+                            "The name service certificate expires on {}. Install a renewed certificate and key.",
+                            leaf.expiry_utc
+                        )),
+                    )
+                } else {
+                    (Status::Current, DAY, None)
+                }
+            }
+            None => (Status::Unavailable, DAY, Some(UNAVAILABLE_WARNING.into())),
         };
         let last = self
             .published
             .as_ref()
-            .filter(|s| s.leaf.fingerprint == self.leaf.fingerprint)
-            .and_then(|s| s.last_warning);
-        let due =
-            warning.is_some() && last.is_none_or(|n| n.status != status || now - n.at >= interval);
+            .zip(self.leaf.as_ref())
+            .filter(|(state, leaf)| {
+                state
+                    .leaf
+                    .as_ref()
+                    .is_some_and(|old| old.fingerprint == leaf.fingerprint)
+            })
+            .and_then(|(state, _)| state.last_warning);
+        let due = status != Status::Unavailable
+            && warning.is_some()
+            && last.is_none_or(|n| n.status != status || now < n.at || now - n.at >= interval);
         let next = State {
             leaf: self.leaf.clone(),
             status,
@@ -357,7 +389,9 @@ pub fn watched_server_config(
 ) -> Result<Arc<ServerConfig>, String> {
     let pems = Pems::read(&cert, &key)?;
     let pair = pems.certified_key()?;
-    let leaf = Leaf::read(&pair.cert[0])?;
+    let leaf = Leaf::read(&pair.cert[0])
+        .inspect_err(|error| eprintln!("TLS: {UNAVAILABLE_WARNING} {error}"))
+        .ok();
     let live = Arc::new(LivePair(RwLock::new(Arc::new(pair))));
     let mut config = server_with(live.clone())?;
     // Resumed sessions would not present the new serial to returning clients.
@@ -371,7 +405,7 @@ pub fn watched_server_config(
         cert,
         key,
         path,
-        seen: Ok(pems),
+        seen: Some(Ok(pems)),
         pending: None,
         live,
         leaf,
