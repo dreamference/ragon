@@ -1,0 +1,73 @@
+--- a/codex-rs/codex-mcp/src/connection_manager_tests.rs
++++ b/codex-rs/codex-mcp/src/connection_manager_tests.rs
+@@ -6623,13 +6623,20 @@ async fn view_only_changes_reuse_connection_and_preserve_the_old_step() {
+ /// `changes` adds the tool `second` during its first call, `exits` ends after a call, `slow` never
+ /// answers in its first start. `late` keeps back its second list, which is older than its third, until
+-/// the file `release` is there.
++/// the file `release` is there. The rest need a lock, which their first start does not give back when it
++/// is asked to end: `lingers` closes its output after a call and stays, `leaves` ends after a call but not
++/// its child, `stuck` never answers.
+ #[cfg(unix)]
+ const STDIO_SERVER: &str = r#"
+-import json, pathlib, sys, threading, time
++import fcntl, json, os, pathlib, signal, sys, threading, time
+ mode, home = sys.argv[1], pathlib.Path(sys.argv[2])
+ with open(home / mode, "a") as starts:
+     starts.write("x")
+ start = len((home / mode).read_text())
+-if mode == "slow" and start == 1:
++if mode in ("lingers", "leaves", "stuck"):
++    lock = open(home / f"{mode}.lock", "w")
++    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
++    if start == 1:
++        signal.signal(signal.SIGTERM, signal.SIG_IGN)
++if mode in ("slow", "stuck") and start == 1:
+     time.sleep(60)
+ tools, lists = ["first"], 0
+@@ -6667,4 +6674,10 @@ for line in sys.stdin:
+     if mode == "exits" and method == "tools/call":
+         sys.exit()
++    if mode in ("lingers", "leaves") and method == "tools/call" and start == 1:
++        if mode == "leaves" and os.fork():
++            os._exit(0)
++        for stream in range(3):
++            os.close(stream)
++        time.sleep(60)
+ "#;
+ 
+@@ -6870,2 +6883,35 @@ async fn a_stdio_server_that_timed_out_is_back_on_a_later_turn() {
+     assert_eq!(call_first(&later_turn, "slow").await.expect("call"), "start 2");
+ }
++
++// bug #5843: a server was started again while its predecessor still ran and held what both need.
++#[cfg(unix)]
++#[tokio::test]
++#[should_panic(expected = "bug #5843: a server started before its predecessor was gone")]
++async fn a_stdio_server_starts_again_when_its_predecessor_is_gone() {
++    let home = tempdir().expect("tempdir");
++    let modes = ["lingers", "leaves", "stuck"];
++    let runtime = stdio_runtime(home.path(), &modes).await;
++    let first_turn = runtime.current_binding().await.expect("first turn");
++    assert_eq!(offered(&first_turn), ["leaves/first", "lingers/first"]);
++    for mode in ["lingers", "leaves"] {
++        assert_eq!(call_first(&first_turn, mode).await.expect("first call"), "start 1");
++        wait_until_closed(&runtime, mode).await;
++    }
++
++    // Two steps at once: one start for both.
++    tokio::join!(runtime.current_binding(), runtime.current_binding());
++    for mode in modes {
++        let mut answer = None;
++        until("the server is back", async || {
++            let turn = runtime.current_binding().await.expect("later turn");
++            answer = call_first(&turn, mode).await.ok();
++            answer.is_some()
++        })
++        .await;
++        assert_eq!(
++            answer.as_deref(),
++            Some("start 2"),
++            "bug #5843: a server started before its predecessor was gone ({mode})"
++        );
++    }
++}
