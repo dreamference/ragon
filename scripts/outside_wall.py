@@ -17,6 +17,12 @@ say that nothing can get out. Not seen are: what a suite with administrator righ
 a service socket that the machine makes at a new place during the suite; what an allowed service, or
 one of the machine that the call names, asks in its turn.
 
+Ports of the machine's loopback are open to a suite only if the call names them: with `--allow-local`
+those alone, else `localhost:PORT`, a URL with a port, or `localhost PORT` in the command. For a
+command that says only `localhost`, the first port that it asks is open, and told as not declared.
+
+`report` and a plain `down` change nothing that they cannot read; `down --force` is the way out then.
+
 The lines at the end of `run` are for people, and a suite can print the same ones. A program takes the
 exit status, and `report` with the mark that it gave to `run`.
 
@@ -131,6 +137,12 @@ HOST_NAME: Final = re.compile(r"(?=.{1,253}$)[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63}
 DNS_PORT: Final = 53
 MOST_PORTS: Final = 65535
 MACHINE_NAMES: Final = frozenset({"localhost", "127.0.0.1", "::1"})
+# A whole word that names a port of the machine: a URL, or the name and the port alone.
+MACHINE_PORT: Final = re.compile(
+    r"(?:(?P<url>[A-Za-z][A-Za-z0-9+.-]*://)(?:[^/?#@\\\s]*@)?)?"
+    r"(?:localhost|127\.0\.0\.1|\[::1\]):(?P<port>[0-9]+)(?(url)(?:[/?#]\S*)?)"
+)
+UNDECLARED: Final = "local, not declared"
 POINTER: Final = 0xC0  # a length from here on points to an earlier name
 LONGEST_LABEL: Final = 63
 MOST_LABELS: Final = 127
@@ -169,6 +181,10 @@ HOME_DEPTH: Final = 4
 SEARCH_S: Final = 60.0
 MOST_BYTES: Final = 1 << 24
 PROXY: Final = "proxy"
+PROXY_NAME: Final = re.compile(
+    r"(https?|ftp|all|wss?|rsync|npm_config(_https)?|.*_https?)_proxy", re.IGNORECASE | re.DOTALL
+)
+ENDPOINT: Final = re.compile(r"://|[A-Za-z0-9_.\]-]:[0-9]{1,5}(?![0-9])")
 LOCKED, ALONE, SHARED = "FLOCK", "WRITE", "READ"  # the kernel's words in its lists of locks
 LISTED_PATH: Final = 7  # the field of /proc/net/unix that holds the path
 
@@ -276,7 +292,8 @@ class Record:
 
     def __init__(self, policy: Policy, ports: frozenset[int] | None = frozenset()) -> None:
         """Start with nothing asked; `ports` are the machine's services that the call names."""
-        self.ports = ports  # None: the call names the machine itself
+        self.ports = ports  # None: the call names the machine, but no port: the first one asked
+        self.first = 0
         self.dns: Place = (ipaddress.ip_address(policy.dns), DNS_PORT)
         self.nets = [ipaddress.ip_network(net) for net in policy.nets]
         self.allowed = set(policy.names)
@@ -285,6 +302,7 @@ class Record:
         self.local: set[str] = (
             set()
         )  # services of the machine that the call named and the suite used
+        self.undeclared: set[str] = set()  # the same, by a port that the call did not name
         self.open: set[tuple[str, int]] = set()  # questions whose answer may still name somebody
         self._chains: dict[Address, set[tuple[str, ...]]] = {}
         self._own = {"localhost", socket.gethostname().lower()}
@@ -611,6 +629,8 @@ class Recorder:
         names = packet.target == self.record.dns
         if names and packet.protocol == socket.IPPROTO_TCP:
             return RELAY  # each question in it is judged on its own
+        if machine and not names and packet.target[1] != DNS_PORT:
+            self.record.first = self.record.first or packet.target[1]
         if machine and not names and not _heard(packet):
             # Nobody is there, and the suite shall see that: only the resolver's port is told.
             stub = packet.target[1] == DNS_PORT and not self._may_go(packet, machine=True)
@@ -630,7 +650,10 @@ class Recorder:
             self.record.outside.add(str(address))
             return not self.record.refusing
         name = f"{address}:{port}" if address.version == IPV4 else f"[{address}]:{port}"
-        if self.record.ports is None or port in self.record.ports:
+        if self.record.ports is None and 0 < port == self.record.first:
+            self.record.undeclared.add(name)
+            return True
+        if port in (self.record.ports or ()):
             self.record.local.add(name)
             return True
         self.record.outside.add(name)  # a service of the machine may ask in its place as well
@@ -1061,9 +1084,16 @@ def _came_back(before: dict[str, tuple[int, int]]) -> list[str]:
 
 
 def _proxies() -> list[str]:
-    """Name the inherited settings that send requests to somebody who asks the outside for them."""
-    names = [name for name, value in os.environ.items() if value and PROXY in name.lower()]
-    return sorted(name for name in names if not name.lower().endswith("no_proxy"))
+    """Name the inherited settings that send requests to somebody who asks the outside for them.
+
+    The usual ones are known by name, any other by a value that holds an endpoint.
+    """
+    return sorted(
+        name
+        for name, value in os.environ.items()
+        if (value and PROXY_NAME.fullmatch(name))
+        or (PROXY in name.lower() and ENDPOINT.search(value))
+    )
 
 
 def _interrupted(_number: int, _frame: object) -> None:
@@ -1169,19 +1199,24 @@ def behind(
 class Folder:
     """A folder that only this user can write, held open: every name below is looked up in it."""
 
-    def __init__(self, path: Path | str, inside: "Folder | None" = None) -> None:
+    handle = -1  # of one that is missing: nothing is in it, and nothing can be made there
+
+    def __init__(self, path: Path | str | None, inside: "Folder | None" = None) -> None:
         """Open it, never through a link, and refuse one that somebody else could write into."""
+        if path is None:
+            return
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        self.handle: int = os.open(path, flags, dir_fd=inside.handle if inside else None)
+        self.handle = os.open(path, flags, dir_fd=inside.handle if inside else None)
         found = os.fstat(self.handle)
         if found.st_uid != os.geteuid() or found.st_mode & 0o22:
             raise WallError(f"{path} is not a folder that only this user can write")
 
-    def below(self, name: str) -> "Folder":
-        """Open a folder in it, made first if it is missing."""
-        with contextlib.suppress(FileExistsError):
-            os.mkdir(name, 0o700, dir_fd=self.handle)
-        return Folder(name, self)
+    def below(self, name: str, *, make: bool = False) -> "Folder":
+        """Open a folder in it. One that is missing is made only if the caller says so."""
+        if make:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(name, 0o700, dir_fd=self.handle)
+        return Folder(name, self) if make or self.has(name) else Folder(None)
 
     def has(self, name: str) -> bool:
         """Say whether something of this name is there."""
@@ -1189,12 +1224,13 @@ class Folder:
 
     def names(self) -> list[str]:
         """List what is in it."""
-        return os.listdir(self.handle)  # noqa: PTH208 - by the handle, not by a path
+        return os.listdir(self.handle) if self.handle >= 0 else []  # noqa: PTH208 - by the handle
 
     def remove(self, name: str) -> None:
         """Take a file away, if it is there."""
         with contextlib.suppress(FileNotFoundError):
-            os.unlink(name, dir_fd=self.handle)
+            if self.handle >= 0:
+                os.unlink(name, dir_fd=self.handle)
 
     def file(self, name: str, flags: int) -> int:
         """Open a file of this user's own that nobody else can write."""
@@ -1236,13 +1272,13 @@ class Folder:
                 raise ValueError("it has another form")
         except FileNotFoundError:
             return None
-        except (ValueError, KeyError, TypeError, AttributeError) as why:
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as why:
             raise WallError(f"{name} is damaged: {why}") from why
         return body
 
-    def lock(self, name: str, how: int, *, patience: float = 0) -> int:
+    def lock(self, name: str, how: int, *, patience: float = 0, make: bool = False) -> int:
         """Lock a file; the caller's process holds it until it ends or closes the handle."""
-        handle = self.file(name, os.O_RDWR | os.O_CREAT)
+        handle = self.file(name, os.O_RDWR | (os.O_CREAT if make else 0))
         end = time.monotonic() + patience
         while True:
             try:
@@ -1261,27 +1297,56 @@ GENERATION: Final = "generation.json"  # of the last wall: it stays when that is
 STOPPING: Final = "stopping"  # a forced `down` has begun
 WALL_LOCK: Final = "wall.lock"  # shared by the runs; `up` and `down` need it alone
 RECORD_LOCK: Final = "record.lock"  # held while a receipt and what it depends on change or are read
+FOLDERS: Final = ("runs", "receipts", "marks")
+RUN_FORM: Final = {"run": str}
+WALL_FORM: Final = {"wall": str}
 RECEIPT: Final = {
-    "suite": str, "run": str, "wall": str, "outside": list, "local": list, "proxies": list,
-    "mode": str, "status": int,
+    "suite": str, "run": str, "wall": str, "outside": list, "local": list, UNDECLARED: list,
+    "proxies": list, "mode": str, "status": int,
 }  # fmt: skip
 
 
 class State:
     """The folder that names a wall: policy, locks, running suites and receipts."""
 
-    def __init__(self, path: Path) -> None:
-        """Open the folder and those in it."""
-        self.path = path.absolute()
+    def __init__(self, path: Path, *, make: bool = False) -> None:
+        """Open the folder and those in it. Only with `make` is anything made that is missing."""
+        self.path, self.make = path.absolute(), make
         self.top = Folder(self.path)
-        self.runs, self.receipts, self.marks = map(self.top.below, ("runs", "receipts", "marks"))
+        self.runs, self.receipts, self.marks = (self.top.below(n, make=make) for n in FOLDERS)
 
     @classmethod
-    def found(cls, path: Path) -> "State":
+    def found(cls, path: Path, *, make: bool = False) -> "State":
         """Open the folder of a wall that was put up."""
         if not (path / WALL_LOCK).is_file():
             raise WallError("no wall is up in this state folder")
-        return cls(path)
+        return cls(path, make=make)
+
+    def missing(self) -> list[str]:
+        """Name what every wall that was put up has, and this folder has not."""
+        there = self.top.names()
+        return [name for name in (*FOLDERS, RECORD_LOCK, WALL_LOCK) if name not in there]
+
+    def unread(self) -> dict[str, str]:
+        """Read all that `down` acts on; give what cannot be trusted, each with the reason."""
+        bad: dict[str, str] = {}
+
+        def read(folder: Folder, name: str, form: Mapping[str, type]) -> dict[str, Any]:
+            try:
+                return folder.read(name, form) or {}
+            except (WallError, OSError) as why:
+                bad[name] = str(why)
+                return {}
+
+        for name in self.runs.names():
+            if name.endswith(".json"):
+                read(self.runs, name, RUN_FORM)
+                read(self.receipts, name, RECEIPT)
+        last = read(self.top, GENERATION, WALL_FORM)
+        policy = read(self.top, POLICY, _POLICY_FORM)
+        if policy and GENERATION not in bad and last.get("wall") != policy["token"]:
+            bad[POLICY] = f"{POLICY} is not that of the last wall"
+        return bad
 
     def load(self) -> Policy:
         """Give the policy of the wall that is up."""
@@ -1292,6 +1357,13 @@ class State:
             raise WallError("no wall is up in this state folder")
         return Policy(**body)
 
+    def forget_cut_runs(self) -> None:
+        """Take away what runs left that were cut off: such a run has no receipt."""
+        for name in self.runs.names():
+            if name.endswith(".json"):
+                self.receipts.remove(name)
+                self.runs.remove(name)
+
     def still(self, policy: Policy) -> None:
         """Refuse if the wall is not the one that was up when the suite began."""
         if self.load() != policy:
@@ -1301,7 +1373,7 @@ class State:
     def settled(self) -> Iterator[None]:
         """Hold the record still: what is looked at inside is not changed by another process."""
         try:
-            handle = self.top.lock(RECORD_LOCK, fcntl.LOCK_EX, patience=STOP_S)
+            handle = self.top.lock(RECORD_LOCK, fcntl.LOCK_EX, patience=STOP_S, make=self.make)
         except BlockingIOError as why:
             raise WallError("another process holds the record") from why
         try:
@@ -1316,13 +1388,15 @@ _POLICY_FORM: Final = {"dns": str, "nets": list, "names": list, "mode": str, "to
 def put_up(path: Path, policy: Policy) -> int:
     """Prove a whole wall with an empty suite, then name it as up."""
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    state = State(path)
+    state = State(path, make=True)
+    # Before the lock that names a wall: where that is, everything else is too.
+    os.close(state.top.file(RECORD_LOCK, os.O_RDWR | os.O_CREAT))
     try:
-        keep = state.top.lock(WALL_LOCK, fcntl.LOCK_EX)
+        keep = state.top.lock(WALL_LOCK, fcntl.LOCK_EX, make=True)
     except BlockingIOError as why:
         raise WallError("the wall is in use") from why
     if state.top.has(STOPPING):
-        raise WallError("the wall is being taken down, or a `down` was cut off: run `down` again")
+        raise WallError("the wall is being taken down, or that was cut off: `down --force` ends it")
     old = state.top.read(POLICY, _POLICY_FORM)
     if old is not None and {**old, "token": ""} != {**policy._asdict(), "token": ""}:
         raise WallError("another wall is up in this state folder; take it down first")
@@ -1347,7 +1421,7 @@ class Call(NamedTuple):
 def _begin(state: State, call: Call) -> None:
     """Make this the suite's last run: from here on no earlier receipt counts."""
     with state.settled():
-        last = state.marks.read(f"{call.suite}.json", {"run": str})
+        last = state.marks.read(f"{call.suite}.json", RUN_FORM)
         if last is not None and last["run"] == call.mark:
             raise WallError(f"suite {call.suite} had a run of the mark {call.mark} already")
         state.receipts.remove(f"{call.suite}.json")
@@ -1372,9 +1446,9 @@ def _commit(state: State, policy: Policy, receipt: dict[str, Any]) -> None:
 
 def run_suite(path: Path, call: Call) -> int:
     """Run one suite behind its own wall and write its receipt."""
-    state, name = State.found(path), f"{call.suite}.json"
+    state, name = State.found(path, make=True), f"{call.suite}.json"
     try:
-        state.runs.lock(f"{call.suite}.lock", fcntl.LOCK_EX)
+        state.runs.lock(f"{call.suite}.lock", fcntl.LOCK_EX, make=True)
     except BlockingIOError as why:
         raise WallError(f"suite {call.suite} is running already") from why
     _begin(state, call)
@@ -1389,11 +1463,12 @@ def run_suite(path: Path, call: Call) -> int:
     plan = Plan(state.path, policy.dns, call.command, environment, [])
     end = behind(policy, plan, keep, call.ports)
     names, proxies = end.record.names(), [re.sub(r"\W", "?", name) for name in proxies]
-    local = sorted(end.record.local)
+    local, undeclared = sorted(end.record.local), sorted(end.record.undeclared)
     lines = [
         f"suite: {call.suite}",
         *(f"outside request {'refused' if refusing else 'seen'}: {name}" for name in names),
         *(f"local service of the machine: {name}" for name in local),
+        *(f"{UNDECLARED}: {name}" for name in undeclared),
         *(f"inherited proxy setting {'removed' if refusing else 'kept'}: {p}" for p in proxies),
     ]
     # The empty line: the suite's last output may have had no end of line.
@@ -1404,7 +1479,7 @@ def run_suite(path: Path, call: Call) -> int:
     if end.left:
         sys.stderr.write(f"outside wall: {end.left} of suite {call.suite} outlived its command\n")
         return 1 if names and refusing else 2
-    seen = {"outside": names, "local": local, "proxies": proxies}
+    seen = {"outside": names, "local": local, UNDECLARED: undeclared, "proxies": proxies}
     head = {"suite": call.suite, "run": call.mark, "wall": policy.token}
     _commit(state, policy, {**head, **seen, "mode": policy.mode, "status": end.status})
     return 1 if names and refusing else end.status
@@ -1413,16 +1488,18 @@ def run_suite(path: Path, call: Call) -> int:
 def show(path: Path, suite: str, mark: str | None) -> int:
     """Print the receipt of the suite's last run, if that ran to its end behind the last wall."""
     state, name = State.found(path), f"{suite}.json"
+    if gone := state.missing():
+        raise WallError(f"suite {suite} has no complete receipt: {', '.join(gone)} missing")
     with state.settled():
         if state.runs.has(name):
             raise WallError(f"the last run of suite {suite} has not ended, or was cut off")
         body = state.receipts.read(name, RECEIPT)
-        last = state.marks.read(name, {"run": str})
-        wall = state.top.read(GENERATION, {"wall": str})
+        last = state.marks.read(name, RUN_FORM)
+        wall = state.top.read(GENERATION, WALL_FORM)
+    if body is not None and body["suite"] != suite:
+        raise WallError(f"the receipt of suite {suite} is that of another suite")
     if body is None or last is None or wall is None:
         raise WallError(f"suite {suite} has no complete receipt")
-    if body["suite"] != suite:
-        raise WallError(f"the receipt of suite {suite} is that of another suite")
     if body["run"] != last["run"] or mark not in {None, body["run"]}:
         raise WallError(f"the receipt of suite {suite} is that of another run")
     if body["wall"] != wall["wall"]:
@@ -1470,16 +1547,50 @@ def _stop(pid: int, suite: os.stat_result, wall: os.stat_result, number: signal.
         os.close(handle)
 
 
+def _begin_force(state: State) -> None:
+    """Say that the wall goes, tell what cannot be read, and take the policy away by its name."""
+
+    def tell(why: object) -> None:
+        sys.stderr.write(f"outside wall: could not be read: {why}\n")
+
+    for name in state.missing():
+        tell(f"{name} is missing")
+    # First the word, which a run looks for after it wrote its receipt, then the locks.
+    try:
+        os.close(state.top.file(STOPPING, os.O_WRONLY | os.O_CREAT))
+    except (WallError, OSError) as why:
+        tell(f"{STOPPING}: {why}")
+        state.top.remove(STOPPING)
+        os.close(state.top.file(STOPPING, os.O_WRONLY | os.O_CREAT))
+    for name in (RECORD_LOCK, WALL_LOCK):
+        os.close(state.top.file(name, os.O_RDWR | os.O_CREAT))
+    with state.settled():
+        unread = state.unread()
+        for reason in unread.values():
+            tell(reason)
+        state.top.remove(POLICY)
+        if GENERATION in unread:
+            state.top.remove(GENERATION)
+
+
+def _check_plain(reasons: list[str]) -> None:
+    if reasons:
+        told = "; ".join(reasons)
+        raise WallError(f"nothing was taken away, only `down --force` does it: {told}")
+
+
 def take_down(path: Path, *, force: bool) -> int:
-    """Take the wall away. Receipts of suites that ran to their end stay."""
-    if not os.path.lexists(path / WALL_LOCK) and not os.path.lexists(path / POLICY):
+    """Take the wall away. Receipts of suites that ran to their end stay.
+
+    Without `force` all that it acts on is read first, and what is not understood stays as it is.
+    """
+    if not any(os.path.lexists(path / name) for name in (WALL_LOCK, POLICY, STOPPING)):
         return 0  # none was ever up here
     state = State(path)
     if force:
-        # First the word, which a run looks for after it wrote its receipt, then the lock.
-        os.close(state.top.file(STOPPING, os.O_WRONLY | os.O_CREAT))
-        with state.settled():
-            state.top.remove(POLICY)
+        _begin_force(state)
+    else:
+        _check_plain([f"{name} is missing" for name in state.missing()])
     begun = time.monotonic()
     while True:
         try:
@@ -1494,12 +1605,13 @@ def take_down(path: Path, *, force: bool) -> int:
             _stop_runs(state, signal.SIGKILL if waited > STOP_S / 2 else signal.SIGTERM)
             time.sleep(0.05)
     with state.settled():
+        if not force:
+            begun = [f"{STOPPING} is there"] if state.top.has(STOPPING) else []
+            _check_plain([*begun, *state.unread().values()])
         state.top.remove(POLICY)
-        for name in state.runs.names():
-            if name.endswith(".json"):  # of a run that was cut off: it has no receipt
-                state.receipts.remove(name)
-                state.runs.remove(name)
-        state.top.remove(STOPPING)
+        state.forget_cut_runs()
+        if force:  # else it is the word of another process, which has begun meanwhile
+            state.top.remove(STOPPING)
     return 0
 
 
@@ -1524,6 +1636,22 @@ def _port(text: str) -> int:
     if not 0 < port <= MOST_PORTS or port == DNS_PORT:
         raise argparse.ArgumentTypeError("not a port of a service, or that of a name server")
     return port
+
+
+def _named_ports(command: list[str]) -> frozenset[int] | None:
+    """Give the machine's ports that a command names; None if it names the machine and no port."""
+    alone = False
+    named: list[str] = []
+    for word, after in zip(command, [*command[1:], ""], strict=True):
+        if word in MACHINE_NAMES:
+            alone = True
+            named += [after] if after.isascii() and after.isdigit() else []
+        elif place := MACHINE_PORT.fullmatch(word):
+            named.append(place["port"])
+    if alone and not named:
+        return None
+    ports = {int(port) for port in named if len(port) <= len(str(MOST_PORTS))}
+    return frozenset(port for port in ports if 0 < port <= MOST_PORTS)
 
 
 def _private_net(text: str) -> str:
@@ -1556,12 +1684,14 @@ def _parser() -> argparse.ArgumentParser:
         text = "a mark of your own for this run; `report` with it refuses any other run"
         action.add_argument("--run", type=_suite_id, metavar="MARK", help=text)
         if name == RUN:
-            text = "let the suite use this service on the machine's loopback; it is told"
+            text = "let the suite use this port of the machine's loopback, and no other; it is told"
             action.add_argument(
                 "--allow-local", type=_port, action="append", default=[], metavar="PORT", help=text
             )
     down = actions.add_parser("down", allow_abbrev=False, help="take the wall down")
-    down.add_argument("--force", action="store_true", help="end the suites that are running")
+    down.add_argument(
+        "--force", action="store_true", help="also end running suites, and a damaged state"
+    )
     return parser
 
 
@@ -1578,8 +1708,6 @@ def main(arguments: list[str]) -> int:
         return 2
     _heed_signals()
     state = options.state
-    # A command that has the machine's own name as a word of its own names the machine's services.
-    named = options.action == RUN and bool(MACHINE_NAMES.intersection(command))
     actions: dict[str, Callable[[], int]] = {
         "up": lambda: put_up(
             state,
@@ -1596,7 +1724,7 @@ def main(arguments: list[str]) -> int:
             Call(
                 options.suite,
                 options.run or uuid.uuid4().hex,
-                None if named else frozenset(options.allow_local),
+                frozenset(options.allow_local) or _named_ports(command),
                 command,
             ),
         ),
