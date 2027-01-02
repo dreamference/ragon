@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -951,6 +952,41 @@ def test_a_matrix_that_was_counted_by_hand_counts_only_as_it_was_read(cli, produ
     edit(product, "inputs.version == '0.9.12'", "inputs.version == '0.9.13'", name="windows.yml")
     place = inventory(cli, product, issue="unresolved-workflow")["where"]
     assert place == [{"workflow": "windows.yml", "job": "desktop"}]
+
+
+DESKTOP = {"workflow": "release-dry-run.yml", "job": "build/desktop", "file": "release-build.yml"}
+RUNNER = """desktop_runner:
+        description: "Runner for the Linux desktop build"
+        type: string
+        default: ubuntu-24.04"""
+
+
+def test_the_runs_follow_the_default_of_the_called_file(cli, product):
+    """The Linux desktop job starts a second time only beside a primary leg for arm64."""
+    edit(product, RUNNER + "-arm", RUNNER, name="release-build.yml")
+    place = inventory(cli, product, issue="unlisted-workflow")["where"][0]
+    assert DESKTOP.items() <= place.items()
+    assert (place["listed"], place["found"]) == ("2", "1")
+
+
+def test_the_runs_follow_the_default_back_up(cli, product, tmp_path):
+    """The way back, with a copy of the command whose list expects the one leg."""
+    command = tmp_path / "one-leg" / COMMAND.name
+    command.parent.mkdir()
+    shutil.copy(READER, command.parent)
+    before, mark, after = COMMAND.read_text(encoding="utf-8").partition('"build/desktop": (')
+    line, end, rest = after.partition(")")
+    halved = re.sub(r"\bx(\d+)\b", lambda number: f"x{int(number[1]) // 2}", line)
+    command.write_text(before + mark + halved + end + rest, encoding="utf-8")
+    args = ["inventory", "--root", product, "--manifest", ROOT / MANIFEST]
+    edit(product, RUNNER + "-arm", RUNNER, name="release-build.yml")
+    cli(command, *args)
+    edit(product, RUNNER, RUNNER + "-arm", name="release-build.yml")
+    refused = json.loads(cli(command, *args, status=REFUSAL).stdout)
+    assert refused["issues"] == ["unlisted-workflow"]
+    place = refused["where"][0]
+    assert DESKTOP.items() <= place.items()
+    assert (place["listed"], place["found"]) == ("1", "2")
 
 
 def test_an_effect_that_moves_to_another_run_keeps_the_sum(cli, product):
