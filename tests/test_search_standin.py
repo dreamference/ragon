@@ -2,11 +2,13 @@
 
 import json
 import os
+import re
 import selectors
 import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -14,9 +16,40 @@ from pathlib import Path
 
 import pytest
 import sidecar_conformance as sc
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "search_standin.py"
+
+
+# What the stock image sets for every program in it (`docker image inspect`, `Config.Env`).
+IMAGE_CERTIFICATES = {
+    "SSL_CERT_DIR": "/etc/ssl/certs",
+    "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
+}
+ADDRESS = re.compile(r"\b\d+\.\d+\.\d+\.\d+\b")
+NAME = re.compile(r"\b(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*\b", re.IGNORECASE)
+# The dotted names of a start that are no hosts: the service's modules and its files.
+NO_HOST = re.compile(r"searx\..*|.*\.(?:crt|d|pem|py|toml|yml)")
+
+
+def foreign_hosts(log):
+    """Every host a node's log names besides the loopback; an unknown dotted name counts as one."""
+    names = {name for name in NAME.findall(log) if not NO_HOST.fullmatch(name)}
+    return sorted(names | set(ADDRESS.findall(log)) - {sc.LOOPBACK})
+
+
+def test_the_log_check_names_every_outside_host():
+    start = (
+        "SearXNG 2026.12.25-9d6818d9a\nRunning hooks in /etc/ca-certificates/update.d...\n"
+        "[INFO] Listening at: http://[::]:8080\nasked https://127.0.0.1:18889/news\n"
+        "WARNING:searx.botdetection.config: missing config file: /etc/searxng/limiter.toml\n"
+    )
+    assert foreign_hosts(start) == []
+    outside = "fetching https://cdn.example.invalid/rules.json: no host rules.example, 192.0.2.7\n"
+    assert {"cdn.example.invalid", "rules.example", "192.0.2.7"} <= set(
+        foreign_hosts(start + outside)
+    )
 
 
 def read(base, path):
@@ -61,6 +94,51 @@ def test_each_recorded_search_is_answered_without_the_outside(tmp_path):
         changed = dict(images, name="unrecorded", body={"queries": ["unrecorded"], "count": 2})
         with pytest.raises(AssertionError, match="unrecorded"):
             sc.require_recorded_search("image", changed)
+
+
+def wait_for_port(port):
+    """The worker says that it started a moment before its port takes a connection."""
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            socket.create_connection((sc.LOOPBACK, port), timeout=1).close()
+            return
+        except ConnectionRefusedError:
+            assert time.monotonic() < deadline, "the node never listened"
+            time.sleep(0.05)
+
+
+@pytest.fixture
+def started(tmp_path, monkeypatch):
+    """Start a program through the stand-in's `node` command; its environment and its settings."""
+    from scripts import search_standin as recorded
+
+    def start():
+        settings, seen = tmp_path / "settings.yml", tmp_path / "environment.json"
+        program = "import json, os, sys; json.dump(dict(os.environ), open(sys.argv[1], 'w'))"
+        node = ["node", "--settings", str(settings), "--engine-port", "0", "--"]
+        child = [sys.executable, "-c", program, str(seen)]
+        monkeypatch.setattr(sys, "argv", [str(SCRIPT), *node, *child])
+        assert recorded.main() == 0
+        return json.loads(seen.read_text()), yaml.safe_load(settings.read_text())
+
+    return start
+
+
+@pytest.mark.parametrize("names", [(), ("SSL_CERT_FILE",), tuple(IMAGE_CERTIFICATES)])
+def test_the_certificate_files_of_the_image_do_not_reach_the_node(started, monkeypatch, names):
+    for name in IMAGE_CERTIFICATES:
+        monkeypatch.delenv(name, raising=False)
+    for name in names:
+        monkeypatch.setenv(name, IMAGE_CERTIFICATES[name])
+    monkeypatch.setenv("UNRELATED_SETTING", "kept")
+    environment, settings = started()
+    assert not set(IMAGE_CERTIFICATES) & set(environment), (
+        "they override outgoing.verify, so the node refuses its own engines"
+    )
+    assert environment["UNRELATED_SETTING"] == "kept"
+    assert environment["SEARXNG_SETTINGS_PATH"].endswith("settings.yml")
+    assert settings["outgoing"]["verify"].endswith("loopback.pem")
 
 
 def wait_for_worker(pipe):
@@ -114,6 +192,7 @@ def searxng(tmp_path):
         "--setenv",
         "PYTHONPATH",
         "/usr/local/searxng",
+        *(part for name, value in IMAGE_CERTIFICATES.items() for part in ("--setenv", name, value)),
         "/usr/local/searxng/.venv/bin/python",
         "/proof/scripts/search_standin.py",
         "node",
@@ -133,6 +212,7 @@ def searxng(tmp_path):
         try:
             assert node.stdout is not None
             wait_for_worker(node.stdout)
+            wait_for_port(port)
             yield f"http://{sc.LOOPBACK}:{port}"
         finally:
             node.terminate()
