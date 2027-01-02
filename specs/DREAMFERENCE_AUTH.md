@@ -1060,7 +1060,7 @@ session of one person. What a bridge says when it must wait for one is in
 | **UK-2** | **Security comes first.** A sign-in is sent only to the primary it was made at, and only after that primary has proven its authority (§11, `ragon-rs/src/auth/prove.rs`). Where that proof is missing, UK-1 gives way and UK-6 applies. |
 | **UK-3** | **Ending sign-ins is the owner's decision**, for one release at a time. The first lines of its release notes say it, and the bridges say `sign_in_after_update`. Without that decision a lost sign-in is a fault that holds the release. |
 | **UK-4** | **From 0.9.12** `auth.json` and `primary.json` are read as they are. The update does not rewrite, move or renew them. A later change of either format must read the formats of the two releases before. |
-| **UK-5** | **From 0.9.11.1** the older `auth.json` (`version: 2` with several entries, or one entry) is adopted once, as below. This replaces "nothing is migrated" in §11 for this one step. |
+| **UK-5** | **From 0.9.11.1** the older `auth.json` (`version: 2` with several entries, or one entry) is adopted once, as below; only step 8 repeats it. This replaces "nothing is migrated" in §11 for this one step. |
 | **UK-6** | **Refused** means: the file stays on disk unchanged, nothing of it is sent anywhere, the person signs in once, and the bridges say `sign_in_after_update`. A refused home that is as the old release made it turns the release check red; only a decision under UK-3 lets that release ship. |
 | **UK-7** | **The update tool never starts or stops a sign-in, a pairing or a key.** It restarts services only. The download is proven before the model server stops (#7292). |
 
@@ -1085,11 +1085,16 @@ the sign-in on each surface: `ragon web` calls it before it accepts a bridge, th
 editor uses the launcher), and the desktop app runs `ragon login status --json` before it reads the files itself.
 
 1. **Snapshot,** under the store's lock. Crash recovery (`recover`) runs first. Go on only when there is an
-   `auth.json` and no `primary.json`: once a record exists, a file that it does not bind is never adopted.
-   Write `<home>/sign-in-update.json` (`0600`, no secret): the release, the user id, the primary's id, and the
+   `auth.json` and no `primary.json`: once a record exists, a file that it does not bind is never adopted, except in step 8.
+   Write `<home>/sign-in-update.json` (`0600`, no secret): the release, the user id, the primary's id, the session's number (`sid` in the id token), and the
    SHA-256 of `auth.json` and of the pin, or "no pin". These
    facts are never changed later; only the result is added. Every 0.9.13 function that writes
    a pin makes this snapshot first, so a pin made after the update cannot pass for an older one.
+   An old program left open can still write a pin. So the pin counts only when its file is older than the arrival of
+   0.9.13 on this computer. If not, or if the arrival is not known, the snapshot keeps its hash for step 5 and says "does not count". The installer and
+   `ragon update` of 0.9.13 and later write the arrival into the install folder before they place a program, once, and
+   never move it. The `ragon update` of 0.9.11.1 cannot: there it is the file time of the launcher it placed, and the
+   next installer or update writes that time down before it replaces the file.
 2. **Which primary.** In a `version: 2` file only the `active` entry counts, and the `org` in its id token must
    equal the id under which the file holds it. An API key has no id token: only such a file names its
    primary. A single entry needs the `org`. No id, a malformed id or two that disagree: refused.
@@ -1109,12 +1114,17 @@ editor uses the launcher), and the desktop app runs `ragon login status --json` 
 6. **The archive,** `auth-other-primaries.json` (`0600`), holds the entries that were not active. Nothing reads or
    sends it. Every sign-out deletes it and `sign-in-update.json` under the same lock, also after a refusal.
 7. **No renewal.** Adoption never sends the refresh token: a spent one presented again ends the session.
+8. **An old terminal that renews late** can put a file with `version` back beside the record. If the snapshot says `adopted`,
+   and user, primary and session number of the active entry are those of the snapshot, and the primary is the record's,
+   the next start, and `ragon web` within 30 s, adopts again: steps 2 to 5 with the pin of the snapshot, compared with the
+   file as this run read it. The record's primary and the archive stay. Anything else, an API key too: the record wins, and
+   nothing of the file is used or sent. A sign-out or a new sign-in has removed the snapshot, so neither is undone.
 
 | Result | When | What follows |
 |---|---|---|
 | already bound | a valid record and its file | nothing is written |
 | adopted | step 5 is done | the normal sign-in |
-| refused | step 2, 3 or 4 failed; on a machine that is not the primary, also when the snapshot has no pin | final, UK-6. The next sign-in removes the snapshot |
+| refused | step 2, 3 or 4 failed; on a machine that is not the primary, also when the snapshot has no pin that counts | final, UK-6. The next sign-in removes the snapshot |
 | not reached now | the primary did not answer | nothing is lost; the surfaces say so. `ragon web` tries again every 30 s, a client at each start |
 | store error | a file is damaged or unreadable, or cannot be written | the surface names the file. Never shown as "signed out", never read as "no record" |
 
@@ -1126,7 +1136,10 @@ A constant in `primary-store` names the release of a UK-3 decision. It is empty 
 - **A sign-in made only in the web page.** 0.9.12 and 0.9.11.1 hold that hand-over in the memory of `ragon web`; only
   newer code keeps it on disk (§5.8, `ragon-rs/web/src/kept_sign_ins.rs`). By reading, it is lost at the restart,
   and that person's bridge waits until their browser opens the page again.
-- **A 0.9.11.1 terminal left open during the update.** It may renew the session and write the older format again.
+- **A 0.9.11.1 terminal left open during the update,** where step 8 does not help: 0.9.13 renewed first and the terminal
+  then presents the spent token, or its late file replaced a newer sign-in. The person may have to sign in once.
+- **A home that no update saw,** such as one copied from another computer or restored from a backup. Only file times speak
+  for its pin. If the copy made them new, the home is refused although its pin is old.
 
 **An empty password.** The update asks for nothing: sessions and keys stay. The next sign-in by password must choose a
 new one. The store's rule stays: only the node itself (loopback) may replace an empty password, because from
@@ -1147,20 +1160,22 @@ neither. If the person has signed in since, everything is kept as in UK-1. If no
 `runs/7303.sh <step>`. It runs for 0.9.12 and for 0.9.11.1 as the old release, each from a fresh install.
 Persons A and B each have an account, a Signal instance under its own system account and one other bridge
 (A Telegram, B Matrix). C has an empty password. D, the account #7303 names, was reset by an admin and has signed in
-since, in the web page only. E, for #7302, was reset and has not. C, D and E have one Telegram chat each. Each person
+since, in the web page only. E, for #7302, was reset and has not. C, D and E have one Telegram chat each.
+A also has a second Signal instance that holds only the older `device-cookie`, and B has one
+pairing each with Discord, WeChat, WeCom and KakaoTalk; stand-ins are enough for these five. Each person
 has an own Ragon home and an own `ragon web` on its own port, with its own `served-account.json` (SIGNAL §20).
 
 | Step | What it does | Passes when |
 |---|---|---|
-| **UC-1** | installs the old release, makes the accounts, signs in on terminal, desktop, editor and web (D: web only), pairs all bridges; sync, one automation and one remote session for A and for B. C signs in with a password, then the fixture sets the empty one in the accounts store, as 0.9.10.1 stored it. E is reset last | each bridge answered a sum, E's before the reset; E's old session is refused and its key still stands |
+| **UC-1** | installs the old release, makes the accounts, signs in on terminal, desktop, editor and web (D: web only), pairs all bridges, the `device-cookie` instance and B's four others too; sync, one automation and one remote session for A and for B. C signs in with a password, then the fixture sets the empty one in the accounts store, as 0.9.10.1 stored it. E is reset last | each bridge answered a sum, E's before the reset; E's old session is refused and its key still stands |
 | **UC-2** | notes for each credential file, session and key: its owner, its id and its hash, never its content | every row of the table above is there, with the right owner |
 | **UC-3** | updates with the normal command while the release API refuses the unsigned request with 403 (#7292); from here to UC-8 no step signs in, pairs or types a password | the update ends with success. By the order of events the download was verified before the model server was told to stop. In a second run with a damaged download it is never stopped |
-| **UC-4** | asks each bridge of A to D a different sum from its owner's test account | each right answer comes within 5 minutes of the end of the update, in that chat only, and the primary booked the request to that person's user id with the key from UC-2 |
+| **UC-4** | asks each bridge of A to D, the `device-cookie` instance and B's four others too, a different sum from its owner's test account | each right answer comes within 5 minutes of the end of the update, in that chat only, and the primary booked the request to that person's user id with the key, or the `device-cookie`, from UC-2 |
 | **UC-5** | sends a message to E's bridge | the sentence of `sign_in_ended` comes within one minute, because the old release stored no reason. No answer, and no such sentence in another chat |
 | **UC-6** | each surface of UC-1, one by one. Two more homes have no `ragon web`: one starts the desktop app first, the other the editor, with no terminal run before | each makes a real request and the primary books it to the same account as in UC-1, without a sign-in page |
 | **UC-7** | for A and for B: changes a synced file, waits for the automation, attaches the remote session again | all three work under that person's account, and the other's file and session are not visible |
-| **UC-8** | compares with UC-2, the files as the update left them before any service started | from 0.9.12 the files are the same. Each session and key has the same id and owner; a renewal stays in its session. E's session is still ended |
-| **UC-9** | 0.9.11.1 only, a listener in the primary's place that records what it is sent. First the control: the right authority, an ordinary home. Then one home for each case: another authority; a changed id; a pin made after the update; a folder that others can write; a damaged record; a stop at each write of step 5; a sign-out and a new sign-in during step 4 | in the control the home is adopted and the listener gets the token with the first real request, and no other address does. In every other case it gets no token before an adoption is complete. Refused and damaged homes are unchanged. After a stop the next start adopts. After the sign-out nobody is signed in and no archive is left; after the new sign-in only that one is there |
+| **UC-8** | compares with UC-2, the files as the update left them before any service started | from 0.9.12 the files are the same. Each session and key has the same id and owner; a renewal stays in its session. The `device-cookie` and B's four other pairings are unchanged. E's session is still ended |
+| **UC-9** | 0.9.11.1 only, a listener in the primary's place that records what it is sent. First the control: the right authority, a pin from before the update, an ordinary home. Then one home for each case: another authority; a changed id; a pin that a real 0.9.11.1 terminal, left open, makes after the update and before the first new start; a folder that others can write; a damaged record; a stop at each write of step 5; a sign-out and a new sign-in during step 4; after step 5, a late file of that terminal from the same session, and one from another session | in the control the home is adopted and the listener gets the token with the first real request, and no other address does. In every other case it gets no token before an adoption is complete. No refused home sends anything to any address. An adopted one sends only to its own primary. Refused and damaged homes are unchanged. After a stop the next start adopts. After the sign-out nobody is signed in and no archive is left; after the new sign-in only that one is there, and it works. The late file of the same session is adopted again and the next request works; the other is not used or sent, and the record is unchanged |
 | **UC-10** | after UC-8, on the updated node, with stand-ins: E signs in and pairs each of the seven bridge kinds, is reset, signs in again, signs out. The test clock moves one hour between two waits (SW-6) | SW-T1 and SW-T3: the "back" line, a right answer, then `sign_in_after_reset`, and `sign_in_ended` after the sign-out |
 
 - **Stand-ins** replace the messengers' servers and the model, on a hosted machine, for every candidate.
