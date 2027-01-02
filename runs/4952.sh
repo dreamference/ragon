@@ -91,7 +91,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ApprovalPolicies } from "./desktop/electron/src/approval-policies.ts";
+import { registerHooks } from "node:module";
+
+// The app's bundler resolves this TypeScript import without the extension.
+registerHooks({
+    resolve(specifier, context, nextResolve) {
+        return nextResolve(specifier === "./durable" ? "./durable.ts" : specifier, context);
+    },
+});
+const { ApprovalPolicies } = await import("./desktop/electron/src/approval-policies.ts");
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "saved-approvals-"));
 try {
