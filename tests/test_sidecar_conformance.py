@@ -895,13 +895,15 @@ def test_a_process_that_cannot_be_read_does_not_stop_the_scan_of_port_proxies():
     assert not unread
 
 
-def _run_night(tmp_path, questions, responses):
+def _run_night(tmp_path, questions, responses, *, offline=None):
     from pathlib import Path
 
     from test_real_services import plan, serve
 
     output = tmp_path / "real-services.json"
-    with serve(responses) as base:
+    product = {path: reply for path, reply in responses.items() if not path.startswith("/plain-")}
+    direct = {path: reply for path, reply in responses.items() if path.startswith("/plain-")}
+    with serve(product) as base, serve(direct) as plain:
         source = plan(tmp_path, base, *(name for name, _ in questions))
         config = json.loads(source.read_text())
         for question, (_, engines) in zip(config["questions"], questions, strict=True):
@@ -909,8 +911,12 @@ def _run_night(tmp_path, questions, responses):
                 question["engines"] = [
                     {
                         "engine": engine,
-                        "url": f"{base}/{question['question']}-{engine}?key=secret-fixture",
-                        "plain_url": f"{base}/plain-{engine}",
+                        "url": f"{base}/{question['question']}-{engine}?key=secret-fixture"
+                        if offline is None or engine != "alpha"
+                        else offline,
+                        "plain_url": offline
+                        if offline is not None and f"/plain-{engine}" not in direct
+                        else f"{plain}/plain-{engine}",
                     }
                     for engine in engines
                 ]
@@ -922,9 +928,10 @@ def _run_night(tmp_path, questions, responses):
             [sys.executable, str(root / runner), "--plan", str(source), "--output", str(output)],
             capture_output=True,
             timeout=15,
+            env={**os.environ, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"},
         )
     raw = output.read_text() if output.exists() else ""
-    assert "secret-" not in raw and base not in raw
+    assert "secret-" not in raw and base not in raw and plain not in raw
     assert b"secret-" not in completed.stderr + completed.stdout
     return completed.returncode, json.loads(raw) if raw else {}
 
@@ -1046,7 +1053,7 @@ def test_night_keeps_unconfirmed_and_wrong_answers_red(tmp_path, status, body, p
     ]
 
 
-def test_recorded_search_still_requires_an_answer(tmp_path, monkeypatch):
+def test_recorded_search_still_requires_an_answer(monkeypatch):
     from test_real_services import reply, serve
 
     case = next(
@@ -1059,3 +1066,48 @@ def test_recorded_search_still_requires_an_answer(tmp_path, monkeypatch):
         pytest.raises(AssertionError, match="recorded engines did not answer"),
     ):
         sc.recorded_search_request(base, "search", case, {})
+
+
+def test_night_records_the_healthy_alternative(tmp_path):
+    from test_real_services import reply
+
+    refused = reply(403, b'{"unresponsive_engines":[["alpha","captcha"]]}')
+    result, receipt = _run_night(
+        tmp_path,
+        [("shared", ["alpha", "beta"])],
+        {
+            "/shared-alpha?key=secret-fixture": refused,
+            "/plain-alpha": refused,
+            "/shared-beta?key=secret-fixture": reply(),
+        },
+    )
+    assert result == 0 and receipt["result"] == "right answer"
+    assert receipt["skipped"] == []
+    assert [(row["engine"], row["kind"]) for row in receipt["requests"]] == [
+        ("alpha", "outage"),
+        ("beta", "right answer"),
+    ]
+
+
+@pytest.mark.parametrize("plain_works", [False, True])
+def test_night_connection_refused_needs_a_failed_plain_probe(tmp_path, plain_works):
+    from test_real_services import reply
+
+    responses = {"/next-beta?key=secret-fixture": reply()}
+    if plain_works:
+        responses["/plain-alpha"] = reply()
+    with socket.socket() as bound:
+        bound.bind((sc.LOOPBACK, 0))
+        url = f"http://{sc.LOOPBACK}:{bound.getsockname()[1]}"
+        result, receipt = _run_night(
+            tmp_path,
+            [("closed", ["alpha"]), ("next", ["beta"])],
+            responses,
+            offline=url,
+        )
+    assert result == 1
+    assert receipt["result"] == ("wrong answer" if plain_works else "outage")
+    assert [row["cause"] for row in receipt["skipped"]] == (
+        [] if plain_works else ["connection refused"]
+    )
+    assert receipt["requests"][-1]["kind"] == "right answer"
