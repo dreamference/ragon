@@ -218,6 +218,8 @@ struct Before {
     history: Option<Vec<u8>>,
     #[serde(default)]
     migration: Option<MigrationBefore>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adopted_credential: Option<Vec<u8>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -233,11 +235,16 @@ impl Before {
         let auth = home.join("auth.json");
         // Some programs read the two files themselves: neither record ever stands beside the other's
         // credential. A cut-off restore is signed out for them.
-        if bytes_if_present(&auth)? != self.credential {
+        let current_auth = bytes_if_present(&auth)?;
+        let restore_auth =
+            self.adopted_credential.is_none() || current_auth == self.adopted_credential;
+        if restore_auth && current_auth != self.credential {
             remove(&auth)?;
         }
         restore(&home.join("primary.json"), self.record.as_deref())?;
-        restore(&auth, self.credential.as_deref())?;
+        if restore_auth {
+            restore(&auth, self.credential.as_deref())?;
+        }
         if let Some(migration) = &self.migration {
             restore(&home.join(UPDATE), migration.update.as_deref())?;
             restore(&home.join(ARCHIVE), migration.archive.as_deref())?;
@@ -327,9 +334,14 @@ fn accepted(link: &str, path: &Path) -> bool {
     };
     match link {
         // `DeviceFile::parse` in ragon-rs/sync/src/config.rs.
-        SYNC_PAIRING => toml::from_str::<toml::Table>(&text)
-            .is_ok_and(|table| ["device", "secret"].iter().all(|key| table.get(*key).is_some_and(toml::Value::is_str))),
-        SERVED_ACCOUNT => serde_json::from_str::<Value>(&text).is_ok_and(|served| served["user_id"].is_string()),
+        SYNC_PAIRING => toml::from_str::<toml::Table>(&text).is_ok_and(|table| {
+            ["device", "secret"]
+                .iter()
+                .all(|key| table.get(*key).is_some_and(toml::Value::is_str))
+        }),
+        SERVED_ACCOUNT => {
+            serde_json::from_str::<Value>(&text).is_ok_and(|served| served["user_id"].is_string())
+        }
         _ => !text.trim().is_empty(),
     }
 }
@@ -337,7 +349,8 @@ fn accepted(link: &str, path: &Path) -> bool {
 /// Whether a link is to move aside: never a file that is none over the one which waits there.
 fn movable(home: &Path, link: &str) -> io::Result<bool> {
     let place = home.join(link);
-    Ok(linked(&place)? && (accepted(link, &place) || !linked(&home.join(KEPT).join(link)).unwrap_or(false)))
+    Ok(linked(&place)?
+        && (accepted(link, &place) || !linked(&home.join(KEPT).join(link)).unwrap_or(false)))
 }
 
 fn move_link(from: &Path, to: &Path) -> io::Result<()> {
@@ -358,7 +371,9 @@ fn read_file<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T
 /// Read only the non-secret binding. Unattended runs may call this without opening auth.json.
 pub fn primary(home: &Path) -> io::Result<Option<Primary>> {
     let record = match unfinished(home)? {
-        Some(before) => before.record.and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+        Some(before) => before
+            .record
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok()),
         None => read_file(&home.join("primary.json"))?,
     };
     Ok(record.filter(Primary::valid))
@@ -376,7 +391,9 @@ fn read(home: &Path) -> io::Result<Option<(Primary, Value)>> {
         return Ok(None);
     };
     let entry: Option<Value> = match unfinished(home)? {
-        Some(before) => before.credential.and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+        Some(before) => before
+            .credential
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok()),
         None => read_file(&home.join("auth.json"))?,
     };
     Ok(entry
@@ -590,7 +607,7 @@ fn publish(
     entry: Option<&Value>,
     move_file: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    publish_with_update(home, binding, entry, MigrationWrite::Clear, move_file)
+    publish_with_update(home, binding, entry, MigrationWrite::Clear, move_file).map(drop)
 }
 
 enum MigrationWrite<'a> {
@@ -600,7 +617,9 @@ enum MigrationWrite<'a> {
         archive: &'a serde_json::Map<String, Value>,
         auth: &'a ObservedFile,
     },
-    Repeat { auth: &'a ObservedFile },
+    Repeat {
+        auth: &'a ObservedFile,
+    },
 }
 
 fn publish_with_update(
@@ -609,7 +628,11 @@ fn publish_with_update(
     entry: Option<&Value>,
     migration: MigrationWrite<'_>,
     move_file: impl Fn(&Path, &Path) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
+    let expected_auth = match migration {
+        MigrationWrite::Adopt { auth, .. } | MigrationWrite::Repeat { auth } => Some(auth),
+        MigrationWrite::Clear => None,
+    };
     let pending = home.join(PENDING);
     fs::create_dir_all(&pending)?;
     let dir = tempfile::Builder::new()
@@ -653,7 +676,11 @@ fn publish_with_update(
     let renewal = replaced.is_none() && credential_before.is_some();
     // For who reads the files themselves, the old credential goes first where a new record beside it would
     // sign in who was replaced, and where nothing takes its place.
-    let removed = if entry.is_some() { adopted && !renewal } else { !unowned };
+    let removed = if entry.is_some() {
+        adopted && !renewal
+    } else {
+        !unowned
+    };
     let mut links = Vec::new();
     let mut changed_history = false;
     if let Some(old) = replaced {
@@ -708,7 +735,9 @@ fn publish_with_update(
     if waiting {
         put(&kept, NEXT_OWNER, binding)?;
     }
+    let next_auth = staged.join("auth.json");
     let before = Before {
+        adopted_credential: expected_auth.map(|_| fs::read(&next_auth)).transpose()?,
         next: fs::read(staged.join("primary.json"))?,
         record: old_record,
         credential: old_auth,
@@ -723,7 +752,14 @@ fn publish_with_update(
     };
     private_file::write(&home.join(BEFORE), &serde_json::to_vec(&before)?)?;
     let install = (|| {
-        if removed {
+        if let Some(expected_auth) = expected_auth {
+            // Legacy renewals can ignore both locks. Keep the final observation beside the rename.
+            if &observe(home, Path::new("auth.json"))? != expected_auth {
+                remove(&home.join(BEFORE))?;
+                return Ok(false);
+            }
+            move_file(&next_auth, &auth)?;
+        } else if removed {
             remove(&auth)?;
         }
         for (link, _) in &links {
@@ -735,8 +771,8 @@ fn publish_with_update(
         if !matches!(migration, MigrationWrite::Repeat { .. }) {
             move_file(&staged.join("primary.json"), &record)?;
         }
-        if entry.is_some() {
-            move_file(&staged.join("auth.json"), &auth)?;
+        if expected_auth.is_none() && entry.is_some() {
+            move_file(&next_auth, &auth)?;
         }
         match migration {
             MigrationWrite::Clear => {
@@ -754,21 +790,26 @@ fn publish_with_update(
             MigrationWrite::Repeat { .. } => {}
         }
         // From here on the new sign-in is the stored one.
-        move_file(&home.join(BEFORE), &staged.join("before.json"))
+        move_file(&home.join(BEFORE), &staged.join("before.json"))?;
+        Ok(true)
     })();
-    if let Err(error) = install {
-        // The caller hears why the install failed. What cannot be put back now waits for the next writer.
-        let _ = before.put_back(home);
-        if move_back(home) {
-            let _ = remove_folder(&kept);
+    match install {
+        Ok(false) => return Ok(false),
+        Ok(true) => {}
+        Err(error) => {
+            // The caller hears why the install failed. What cannot be put back now waits for the next writer.
+            let _ = before.put_back(home);
+            if move_back(home) {
+                let _ = remove_folder(&kept);
+            }
+            return Err(error);
         }
-        return Err(error);
     }
     if !waiting {
         // The next writer removes them too: they are of another sign-in now.
         let _ = remove_folder(&kept);
     }
-    Ok(())
+    Ok(true)
 }
 
 const UPDATE: &str = "sign-in-update.json";
@@ -854,13 +895,19 @@ fn adoption_record(home: &Path) -> io::Result<Option<Primary>> {
             value.len() == len && value.bytes().all(|byte| byte.is_ascii_hexdigit())
         };
         let matching_kind = match record.kind {
-            Some(Kind::Key) => record.key_mark.as_deref().is_some_and(|mark| valid_hex(mark, 32)),
+            Some(Kind::Key) => record
+                .key_mark
+                .as_deref()
+                .is_some_and(|mark| valid_hex(mark, 32)),
             _ => record.key_mark.is_none(),
         };
         if !record.valid()
             || !primary_id_safe(&record.primary_id)
             || !matching_kind
-            || record.machine_sha256.as_deref().is_some_and(|hash| !valid_hex(hash, 64))
+            || record
+                .machine_sha256
+                .as_deref()
+                .is_some_and(|hash| !valid_hex(hash, 64))
         {
             return Err(store_error("primary.json", io::ErrorKind::InvalidData));
         }
@@ -1458,7 +1505,7 @@ pub fn adopt_sign_in_update(
         && primary.valid()
         && primary.primary_id == legacy.id
     {
-        if let Some(record) = binding {
+        let published = if let Some(record) = binding {
             if !primary.succeeds(&record) {
                 return Ok(Refused);
             }
@@ -1467,8 +1514,8 @@ pub fn adopt_sign_in_update(
                 &record,
                 Some(&legacy.entry),
                 MigrationWrite::Repeat { auth: &now.auth },
-                rename,
-            )?;
+                |source, target| fs::rename(source, target),
+            )?
         } else {
             primary = primary.with_entry(&legacy.entry)?;
             primary.generation = Some(uuid::Uuid::new_v4().to_string());
@@ -1485,10 +1532,10 @@ pub fn adopt_sign_in_update(
                     archive: &legacy.archive,
                     auth: &now.auth,
                 },
-                rename,
-            )?;
-        }
-        return Ok(Adopted);
+                |source, target| fs::rename(source, target),
+            )?
+        };
+        return Ok(if published { Adopted } else { Superseded });
     }
     let result = if end_by_decision { Ended } else { Refused };
     if !late {
@@ -1556,8 +1603,8 @@ impl Primary {
         else {
             return false;
         };
-        let same_authority = self.authority_sha256 == authority
-            || self.machine_sha256.as_ref() == Some(&authority);
+        let same_authority =
+            self.authority_sha256 == authority || self.machine_sha256.as_ref() == Some(&authority);
         let former = Self {
             authority_sha256: authority,
             ..self.clone()
@@ -1584,8 +1631,7 @@ fn session_pair(home: &Path) -> io::Result<Option<(Primary, Value)>> {
     let Some(ctx) = context(home).filter(|s| s != SIGNED_OUT) else {
         return Ok(None);
     };
-    Ok(read(home)?
-        .filter(|(binding, entry)| binding.is_of_context(entry, &ctx)))
+    Ok(read(home)?.filter(|(binding, entry)| binding.is_of_context(entry, &ctx)))
 }
 
 /// A long-lived account manager keeps the primary it started with.
@@ -1698,11 +1744,12 @@ pub const SYNC_DISABLED: &str = ".sync-pairing-disabled";
 pub fn save_sync_pairing(home: &Path, text: &str) -> io::Result<()> {
     // A standalone sync device has no sign-in lock. Only a locked writer may
     // lift a revocation that could have arrived while the device file was saved.
-    let guard = if home.join("sign-in.lock").try_exists()? || home.join(SYNC_DISABLED).try_exists()? {
-        Some(lock(home)?)
-    } else {
-        None
-    };
+    let guard =
+        if home.join("sign-in.lock").try_exists()? || home.join(SYNC_DISABLED).try_exists()? {
+            Some(lock(home)?)
+        } else {
+            None
+        };
     private_file::write(&home.join(SYNC_PAIRING), text.as_bytes())?;
     if guard.is_some() {
         remove(&home.join(SYNC_DISABLED))?;
@@ -1940,20 +1987,35 @@ mod tests {
         let mut before = None;
         for (id, agreed) in [("one", false), ("one", true), ("two", false)] {
             let bound = bind(home.path(), before.as_ref(), authority(id), agreed).unwrap();
-            assert_eq!(fs::read(home.path().join("auth.json")).unwrap(), entry, "{id}");
+            assert_eq!(
+                fs::read(home.path().join("auth.json")).unwrap(),
+                entry,
+                "{id}"
+            );
             assert_eq!(primary(home.path()).unwrap(), Some(bound.clone()));
             assert_eq!(read_bound(home.path(), &bound).unwrap(), None);
-            assert!(!bound.session_context(home.path()).unwrap().contains(id), "signed out");
+            assert!(
+                !bound.session_context(home.path()).unwrap().contains(id),
+                "signed out"
+            );
             before = Some(bound);
         }
         let signed_in = json!({"OPENAI_API_KEY":"another-key"});
-        let bound = replace(home.path(), before.as_ref(), authority("two"), &signed_in, false).unwrap();
+        let bound = replace(
+            home.path(),
+            before.as_ref(),
+            authority("two"),
+            &signed_in,
+            false,
+        )
+        .unwrap();
         assert_eq!(read_bound(home.path(), &bound).unwrap(), Some(signed_in));
     }
 
     fn account(primary: &str) -> Value {
         let claims = json!({"sub":"fixture","https://ragon.dev/auth":{"org":primary}}).to_string();
-        let claims = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, claims);
+        let claims =
+            base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, claims);
         json!({"tokens":{"id_token":format!("e30.{claims}.fixture"),"access_token":"fixture","refresh_token":"fixture"}})
     }
 
@@ -1963,13 +2025,26 @@ mod tests {
         fs::create_dir_all(home.path().join("chat")).unwrap();
         fs::write(home.path().join(BRIDGES), b"{}").unwrap();
         let first = replace(home.path(), None, authority("one"), &account("one"), false).unwrap();
-        assert!(!home.path().join(HISTORY).exists(), "a first sign-in replaces nothing");
-        let next = replace(home.path(), Some(&first), authority("two"), &account("two"), true).unwrap();
+        assert!(
+            !home.path().join(HISTORY).exists(),
+            "a first sign-in replaces nothing"
+        );
+        let next = replace(
+            home.path(),
+            Some(&first),
+            authority("two"),
+            &account("two"),
+            true,
+        )
+        .unwrap();
         assert_eq!(
             unlinked(home.path(), next.generation.as_deref().unwrap()).unwrap(),
             ["Remote sessions", "Messenger bridges"]
         );
-        assert!(home.path().join(BRIDGES).exists(), "the bridge reads there that it was set up elsewhere");
+        assert!(
+            home.path().join(BRIDGES).exists(),
+            "the bridge reads there that it was set up elsewhere"
+        );
     }
 
     #[test]
@@ -2132,7 +2207,10 @@ input()
         .unwrap();
         assert_eq!(moved.generation, first.generation);
         assert_eq!(session_read(home.path()).unwrap(), Some(entry.clone()));
-        assert_eq!(read_bound(home.path(), &first).unwrap(), Some(entry.clone()));
+        assert_eq!(
+            read_bound(home.path(), &first).unwrap(),
+            Some(entry.clone())
+        );
         renew_bound(home.path(), &first, &entry).unwrap();
         renew(home.path(), &entry).unwrap();
         // The same primary id under an authority that nobody vouched for is another one.
@@ -2151,14 +2229,7 @@ input()
         let entry = json!({"OPENAI_API_KEY":"fixture"});
         let first = replace(home.path(), None, authority("first"), &entry, false).unwrap();
         put(home.path(), "sync/device.toml", &"device").unwrap();
-        replace(
-            home.path(),
-            Some(&first),
-            cluster_of(&first),
-            &entry,
-            false,
-        )
-        .unwrap();
+        replace(home.path(), Some(&first), cluster_of(&first), &entry, false).unwrap();
         assert!(home.path().join("sync/device.toml").exists());
         assert!(!home.path().join(HISTORY).exists());
     }
@@ -2233,7 +2304,11 @@ input()
         if let Some(entry) = entry {
             after = after.with_entry(entry).unwrap();
         }
-        let last = if entry.is_some() { "auth.json" } else { "primary.json" };
+        let last = if entry.is_some() {
+            "auth.json"
+        } else {
+            "primary.json"
+        };
         let error = publish(home, &after, entry, |src, dst| {
             if dst.ends_with(last) {
                 fs::remove_dir(home.join("sync"))?;
@@ -2282,12 +2357,20 @@ input()
             assert!(home.path().join(KEPT).join(SYNC_PAIRING).exists());
             if signed_out {
                 assert!(sign_out(home.path(), &bound).unwrap());
-                assert!(!home.path().join(KEPT).exists(), "a sign-out leaves no pairing behind");
+                assert!(
+                    !home.path().join(KEPT).exists(),
+                    "a sign-out leaves no pairing behind"
+                );
                 fs::remove_file(home.path().join("sync")).unwrap();
             } else {
                 fs::remove_file(home.path().join("sync")).unwrap();
                 // Another program stored another sign-in.
-                put(home.path(), "primary.json", &authority("two").with_entry(&entry).unwrap()).unwrap();
+                put(
+                    home.path(),
+                    "primary.json",
+                    &authority("two").with_entry(&entry).unwrap(),
+                )
+                .unwrap();
             }
             let stored = primary(home.path()).unwrap();
             replace(home.path(), stored.as_ref(), authority("two"), &entry, true).unwrap();
@@ -2427,7 +2510,10 @@ input()
         )
         .unwrap();
 
-        assert!(fs::read(&auth).unwrap() == renewed, "the renewed file must win");
+        assert!(
+            fs::read(&auth).unwrap() == renewed,
+            "the renewed file must win"
+        );
         assert!(!home.join("primary.json").exists());
         assert!(!home.join(ARCHIVE).exists());
         assert!(!home.join(BEFORE).exists());
@@ -2443,7 +2529,7 @@ input()
         let archive = &legacy.archive;
         let record = authority("primary").with_entry(&legacy.entry).unwrap();
 
-        // Stop after the record, credential, archive, result, and commit-marker writes.
+        // Stop after the credential, record, archive, result, and commit-marker writes.
         // Before the commit marker moves, recovery restores all four original files.
         for stop_at in 1..=5 {
             let home = tempfile::tempdir().unwrap();
@@ -2524,7 +2610,8 @@ input()
     fn replacements() -> Vec<(Value, Primary, Option<Value>)> {
         let mut other = account("one");
         let claims = json!({"sub":"another","https://ragon.dev/auth":{"org":"one"}}).to_string();
-        other["tokens"]["id_token"] = json!(format!("e30.{}.fixture", URL_SAFE_NO_PAD.encode(claims)));
+        other["tokens"]["id_token"] =
+            json!(format!("e30.{}.fixture", URL_SAFE_NO_PAD.encode(claims)));
         let mut again = account("one");
         again["tokens"]["access_token"] = json!("fixture-again");
         let unvouched = Primary {
@@ -2533,7 +2620,11 @@ input()
         };
         let key = |name: &str| json!({"OPENAI_API_KEY":name});
         vec![
-            (key("fixture-one"), authority("two"), Some(key("fixture-two"))),
+            (
+                key("fixture-one"),
+                authority("two"),
+                Some(key("fixture-two")),
+            ),
             (account("one"), authority("two"), Some(account("two"))),
             (account("one"), authority("one"), Some(other)),
             (account("one"), unvouched, Some(account("one"))),
@@ -2558,15 +2649,25 @@ input()
                 if matches!(index, 2 | 3) && step == "auth.json" {
                     assert!(!directory.join("auth.json").exists(), "{index}");
                 }
-                assert_eq!(primary(directory).unwrap(), Some(old.clone()), "{index} {step}");
+                assert_eq!(
+                    primary(directory).unwrap(),
+                    Some(old.clone()),
+                    "{index} {step}"
+                );
                 assert_eq!(
                     read(directory).unwrap(),
                     Some((old.clone(), entry.clone())),
                     "{index} {step}"
                 );
                 // The files are the old ones again, and the next write brings the pairing back.
-                assert_eq!(read_file(&directory.join("primary.json")).unwrap(), Some(old.clone()));
-                assert_eq!(read_file(&directory.join("auth.json")).unwrap(), Some(entry.clone()));
+                assert_eq!(
+                    read_file(&directory.join("primary.json")).unwrap(),
+                    Some(old.clone())
+                );
+                assert_eq!(
+                    read_file(&directory.join("auth.json")).unwrap(),
+                    Some(entry.clone())
+                );
                 assert!(!directory.join(HISTORY).exists());
                 renew_bound(directory, &old, &entry).unwrap();
                 assert!(directory.join(SYNC_PAIRING).exists(), "{index} {step}");
@@ -2580,7 +2681,9 @@ input()
         for (index, (entry, next, new)) in replacements().into_iter().enumerate() {
             let home = tempfile::tempdir().unwrap();
             let old = replace(home.path(), None, authority("one"), &entry, false).unwrap();
-            let after = new.as_ref().map_or(next.clone(), |new| next.with_entry(new).unwrap());
+            let after = new
+                .as_ref()
+                .map_or(next.clone(), |new| next.with_entry(new).unwrap());
             let result = publish(home.path(), &after, new.as_ref(), |src, dst| {
                 if dst.ends_with("before.json") {
                     return Err(io::Error::other("the last step failed"));
@@ -2598,7 +2701,12 @@ input()
         use std::os::unix::fs::PermissionsExt as _;
         let home = tempfile::tempdir().unwrap();
         let old = replace(home.path(), None, authority("one"), &account("one"), false).unwrap();
-        cut_off(home.path(), authority("two"), Some(&account("two")), "auth.json");
+        cut_off(
+            home.path(),
+            authority("two"),
+            Some(&account("two")),
+            "auth.json",
+        );
         let folders = [home.path().to_owned(), home.path().join(PENDING)];
         let mode = |bits| {
             for folder in &folders {
@@ -2616,7 +2724,12 @@ input()
         let cut = || {
             let home = tempfile::tempdir().unwrap();
             let old = replace(home.path(), None, authority("one"), &account("one"), false).unwrap();
-            cut_off(home.path(), authority("two"), Some(&account("two")), "auth.json");
+            cut_off(
+                home.path(),
+                authority("two"),
+                Some(&account("two")),
+                "auth.json",
+            );
             (home, old)
         };
         let (home, old) = cut();
@@ -2652,16 +2765,28 @@ input()
         renew_bound(directory, &bound, &entry).unwrap();
         assert_eq!(waits(), Some(json!("device")), "after a write");
         bound = replace(directory, Some(&bound), authority("one"), &entry, false).unwrap();
-        assert_eq!(waits(), Some(json!("device")), "after the same account signed in again");
+        assert_eq!(
+            waits(),
+            Some(json!("device")),
+            "after the same account signed in again"
+        );
         fs::remove_dir(directory.join(SYNC_PAIRING)).unwrap();
         renew_bound(directory, &bound, &entry).unwrap();
-        assert_eq!(read_file(&directory.join(SYNC_PAIRING)).unwrap(), Some(json!("device")));
+        assert_eq!(
+            read_file(&directory.join(SYNC_PAIRING)).unwrap(),
+            Some(json!("device"))
+        );
         assert!(!directory.join(KEPT).exists());
     }
 
     #[test]
     fn a_pairing_waits_while_a_file_that_is_none_stands_in_its_place() {
-        for blocker in ["", "device = \"cut o", "device = \"d\"\n", "[device]\nsecret = \"s\"\n"] {
+        for blocker in [
+            "",
+            "device = \"cut o",
+            "device = \"d\"\n",
+            "[device]\nsecret = \"s\"\n",
+        ] {
             let home = tempfile::tempdir().unwrap();
             let directory = home.path();
             let entry = json!({"OPENAI_API_KEY":"fixture-one"});
@@ -2679,16 +2804,35 @@ input()
             };
             let waits = || fs::read_to_string(directory.join(KEPT).join(SYNC_PAIRING)).ok();
             fails();
-            assert_eq!(waits().as_deref(), Some(pairing), "{blocker:?}: after the rollback");
+            assert_eq!(
+                waits().as_deref(),
+                Some(pairing),
+                "{blocker:?}: after the rollback"
+            );
             renew_bound(directory, &bound, &entry).unwrap();
-            assert_eq!(waits().as_deref(), Some(pairing), "{blocker:?}: after a write");
+            assert_eq!(
+                waits().as_deref(),
+                Some(pairing),
+                "{blocker:?}: after a write"
+            );
             bound = replace(directory, Some(&bound), authority("one"), &entry, false).unwrap();
-            assert_eq!(waits().as_deref(), Some(pairing), "{blocker:?}: after the same account signed in again");
+            assert_eq!(
+                waits().as_deref(),
+                Some(pairing),
+                "{blocker:?}: after the same account signed in again"
+            );
             fails();
-            assert_eq!(waits().as_deref(), Some(pairing), "{blocker:?}: after another rollback");
+            assert_eq!(
+                waits().as_deref(),
+                Some(pairing),
+                "{blocker:?}: after another rollback"
+            );
             fs::remove_file(directory.join(SYNC_PAIRING)).unwrap();
             renew_bound(directory, &bound, &entry).unwrap();
-            assert_eq!(fs::read_to_string(directory.join(SYNC_PAIRING)).unwrap(), pairing);
+            assert_eq!(
+                fs::read_to_string(directory.join(SYNC_PAIRING)).unwrap(),
+                pairing
+            );
             assert!(!directory.join(KEPT).exists());
         }
     }
@@ -2696,8 +2840,16 @@ input()
     #[test]
     fn a_waiting_link_gives_way_only_to_one_that_its_reader_accepts() {
         for (link, blockers, newer) in [
-            (SYNC_PAIRING, ["", "device"], "device = \"new\"\nsecret = \"fixture\"\n"),
-            (SERVED_ACCOUNT, ["", "{\"username\":\"fixture\"}"], "{\"user_id\":\"fixture\"}"),
+            (
+                SYNC_PAIRING,
+                ["", "device"],
+                "device = \"new\"\nsecret = \"fixture\"\n",
+            ),
+            (
+                SERVED_ACCOUNT,
+                ["", "{\"username\":\"fixture\"}"],
+                "{\"user_id\":\"fixture\"}",
+            ),
             (DEVICE_COOKIE, ["", "\n"], "fixture\n"),
         ] {
             let home = tempfile::tempdir().unwrap();
@@ -2731,7 +2883,10 @@ input()
         let next = json!({"OPENAI_API_KEY":"fixture-two"});
         let saved = replace(directory, Some(&bound), authority("two"), &next, true).unwrap();
         assert_eq!(read(directory).unwrap(), Some((saved, next)));
-        assert!(!directory.join(KEPT).exists(), "the pairing was of the former sign-in");
+        assert!(
+            !directory.join(KEPT).exists(),
+            "the pairing was of the former sign-in"
+        );
     }
 
     #[cfg(unix)]
@@ -2752,6 +2907,9 @@ input()
         }
         written.unwrap();
         renew_bound(directory, &bound, &entry).unwrap();
-        assert_eq!(read_file(&directory.join(SYNC_PAIRING)).unwrap(), Some(json!("device")));
+        assert_eq!(
+            read_file(&directory.join(SYNC_PAIRING)).unwrap(),
+            Some(json!("device"))
+        );
     }
 }
