@@ -923,7 +923,8 @@ def test_remote_remove_purge_and_yes_flags_reach_the_command(monkeypatch, tmp_pa
 
     code, out = remove("--yes")
     assert (code, asked) == (0, [])
-    assert [a[-2] for a in ran if a[0] == "ssh"] == ["admin@spare-box"]
+    # The first call looks at the box before anything changes, the second removes its half.
+    assert [a[-2] for a in ran if a[0] == "ssh"] == ["admin@spare-box"] * 2
     assert "docker" not in programs()
     assert RemoteSettings.read() == record
     assert "are kept" in out
