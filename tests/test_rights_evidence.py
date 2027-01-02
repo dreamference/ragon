@@ -1183,16 +1183,22 @@ def test_control_has_only_the_rest_of_the_deadline(lab, kind, both):
 
 
 @KINDS
-@pytest.mark.parametrize("who", [(401, {}), (200, {"login": IDENTITY})])
-def test_expired_credential_points_at_the_credential(lab, kind, who):
-    """Also when its service names no code, and when it says so for this one address alone."""
+@pytest.mark.parametrize(
+    ("who", "cause", "hint"),
+    [
+        ((401, {}), "credential-not-proven", ": look at the credential, not at the grant"),
+        # The control has just shown that the credential works: nothing is known, nobody is sent.
+        ((200, {"login": IDENTITY}), "unavailable", ""),
+    ],
+)
+def test_expired_credential_points_at_the_credential(lab, kind, who, cause, hint):
+    """Also when its service names no code; but only when the control is refused as well."""
     plan, row, requests = refused(lab, kind, denial=(401, {"message": PRIVATE}), who=who)
     argv, env, receipt = plan
     process = subprocess.run(argv, env=env, capture_output=True, timeout=SLOW_DISK, check=False)
     assert process.returncode == 2
-    hint = "missing (credential-not-proven): look at the credential, not at the grant\n"
-    assert process.stdout.decode().startswith(f"{row} {hint}")
-    assert json.loads(receipt.read_bytes())["rows"][0]["cause"] == "credential-not-proven"
+    assert process.stdout.decode().splitlines()[0] == f"{row} missing ({cause}){hint}"
+    assert json.loads(receipt.read_bytes())["rows"][0]["cause"] == cause
     assert [call[:2] for call in lab[5]] == requests
 
 

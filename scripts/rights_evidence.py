@@ -202,7 +202,7 @@ def _word(found):
     if isinstance(found, Refusal):
         if found.gap:
             return MISSING, found.gap
-        return (RED, night.DENIED) if found.listed else (MISSING, NO_CREDENTIAL)
+        return (RED, night.DENIED) if found.listed else (MISSING, UNAVAILABLE)
     if isinstance(found, Signature):
         if found.key in found.trusted:
             return night.GREEN, "verified"
