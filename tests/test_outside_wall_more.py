@@ -174,9 +174,11 @@ def yard(tmp_path: Path, network: Path) -> Iterator[Yard]:
 @contextlib.contextmanager
 def _serving(serve: Callable[[], None]) -> Iterator[None]:
     def until_closed() -> None:
-        with contextlib.suppress(OSError):
+        try:
             while True:
                 serve()
+        except OSError:
+            return
 
     threading.Thread(target=until_closed, daemon=True).start()
     yield
@@ -203,7 +205,11 @@ def _machine_service(kind: int) -> Iterator[list[bytes]]:
         if kind == socket.SOCK_STREAM:
             server.listen()
         with _serving(serve):
-            yield heard
+            try:
+                yield heard
+            finally:
+                with contextlib.suppress(OSError):
+                    server.shutdown(socket.SHUT_RDWR)  # a waiting call would keep the port
 
 
 @contextlib.contextmanager
@@ -221,7 +227,10 @@ def _names_over_tcp(reply: Callable[[bytes], bytes | None]) -> Iterator[None]:
                     client.sendall(len(answer).to_bytes(2, "big") + answer)
 
     with socket.create_server((MACHINE, 53)) as server, _serving(serve):
-        yield
+        try:
+            yield
+        finally:
+            server.shutdown(socket.SHUT_RDWR)  # a waiting accept would keep the port
     for client in held:
         client.close()
 
@@ -834,9 +843,10 @@ def _machine() -> list[str]:
         ["ip", "route", "show", "table", "all"],
         ["ip", "-o", "link"],
         ["ip", "netns"],
-        ["cat", "/proc/self/mountinfo", "/etc/resolv.conf", "/etc/hosts"],
     )
     told = [subprocess.run(a, capture_output=True, text=True, check=True).stdout for a in asked]
+    files = [Path(p) for p in ("/proc/self/mountinfo", "/etc/resolv.conf", "/etc/hosts")]
+    told += [file.read_text() for file in files if file.exists()]
     # The fixture's own link-local address is ready only after a while.
     return [row for text in told for row in text.splitlines() if "fe80:" not in row]
 
