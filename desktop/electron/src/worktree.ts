@@ -849,14 +849,23 @@ async function saveAndCheck(sourceRoot: string, checkout: string, name: string |
  */
 async function deleteLocked(checkout: string, admin: string, sourceCommon: string, links: string[]): Promise<void> {
   if (!(await userFs.samePath(path.dirname(admin), path.join(sourceCommon, "worktrees")))) throw new GitError(`cannot verify the Git directory of ${checkout}: it is not removed`);
-  // Git for Windows leaves junctions.
-  const real = links.length ? await userFs.realPath(checkout) : checkout;
-  for (const link of links) {
-    if (!isWithin(real, await userFs.realPath(path.dirname(link))) || !(await userFs.lstatOrNull(link))?.isSymbolicLink()) {
+  // Git for Windows leaves junctions. They were listed by their real places: one that is elsewhere now, because a folder
+  // on the way was replaced, is not the checkout's. So each one is looked at again right before it goes.
+  const look = async (link: string) => {
+    const parent = await userFs.realPath(path.dirname(link)).catch(() => null);
+    if (parent !== path.dirname(link) || !isWithin(checkout, parent) || !(await userFs.lstatOrNull(link))?.isSymbolicLink()) {
       throw new GitError(`cannot verify that ${link} is a link in the worktree: it is not removed`);
     }
+  };
+  for (const link of links) await look(link);
+  for (const link of links) {
+    await look(link);
+    await userFs.removeLink(link).catch(async (error: NodeJS.ErrnoException) => {
+      // Windows says so of anything that is no folder: a link to a file, which Git deletes itself, or what has just come here.
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+      await look(link);
+    });
   }
-  for (const link of links) await userFs.removeLink(link);
   const retired = path.join(sourceCommon, `ragon-removed-${crypto.randomUUID()}`);
   // With an index that does not exist every file is an untracked one.
   await git(checkout, ["--work-tree=.", "clean", "-ffdxq"], undefined, 300_000, { GIT_INDEX_FILE: retired });

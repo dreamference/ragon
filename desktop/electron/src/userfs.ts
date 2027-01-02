@@ -184,9 +184,12 @@ export function removeFile(place: string): Promise<void> {
   return bounded("remove", place, () => calls.rm(place));
 }
 
-/** Removes a link itself (a junction too), never what it points to. */
+/**
+ * Removes a link itself (a junction too), never what it points to. On Windows only a link to a folder: removed as a folder is,
+ * so that a file which has taken its place, or a folder with something in it, is refused by the system.
+ */
 export function removeLink(place: string): Promise<void> {
-  return bounded("unlink", place, () => calls.unlink(place));
+  return bounded("unlink", place, () => (process.platform === "win32" ? calls.rmdir(place) : calls.unlink(place)));
 }
 
 /** Removes a folder that is empty. */
