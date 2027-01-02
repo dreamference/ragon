@@ -32,7 +32,9 @@ printf '\n[workspace]\n' >> "$tree/ragon-rs/delegate/Cargo.toml"
 
 result=PASS
 log=$temporary/out
-(cd "$tree/ragon-rs/delegate" && cargo test --no-fail-fast --target-dir "$work/target") > "$log" 2>&1 || result=FAIL
+# The two targets that hold these tests. `unreadable_processes` fails on the base this
+# was restacked on, with or without this change (tracker #6125).
+(cd "$tree/ragon-rs/delegate" && cargo test --no-fail-fast --lib --test other_rights --target-dir "$work/target") > "$log" 2>&1 || result=FAIL
 for test in a_strangers_program_neither_stops_a_run_nor_is_ended_on_macos \
     what_a_run_left_beside_a_strangers_program_is_ended_or_named_on_macos \
     a_program_with_other_rights_that_a_run_left_is_ended_or_named; do
