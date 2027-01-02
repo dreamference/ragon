@@ -213,3 +213,13 @@ def test_tag_lookup_accepts_alternative_manifest_types(registry, monkeypatch):  
     monkeypatch.setattr(Handler, "handle_manifest", moved)
     assert finish(start(), expected="red")["cause"] == "digest-mismatch"
     assert not puts
+
+
+def test_unwritable_receipt_refuses_before_registry_access(registry, tmp_path):  # noqa: F811
+    start, _, _, _, puts, *_ = registry
+    folder = tmp_path / "invalid-destination"
+    folder.mkdir()
+    (folder / (ROWS[0] + ".json")).mkdir()
+    proc = start(0, "--receipts", str(folder))
+    _, err = proc.communicate(timeout=5)
+    assert proc.returncode == 2 and err == b"receipt unavailable\n" and not puts

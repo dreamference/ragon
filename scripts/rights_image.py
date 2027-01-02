@@ -240,6 +240,14 @@ def main():
     except InventoryError as error:
         sys.stderr.write(f"{error}\n")
         return 2
+    path = args.receipts / (args.row + ".json")
+    try:
+        path.unlink(missing_ok=True)
+        if not path.parent.is_dir():
+            raise OSError
+    except OSError:
+        sys.stderr.write("receipt unavailable\n")
+        return 2
     attempts = []
     binding = {
         "inventory_digest": _sha(json.dumps(inventory, sort_keys=True).encode()),
@@ -275,8 +283,9 @@ def main():
         + "/settings",
     }
     try:
-        _save(args.receipts / (args.row + ".json"), record)
+        _save(path, record)
     except OSError:
+        sys.stderr.write("receipt unavailable\n")
         return 2
     return EXIT[outcome]
 
