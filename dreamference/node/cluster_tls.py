@@ -168,9 +168,9 @@ class ClusterTls:
     # numbers: whether the files are whole and signed is for OpenSSL, which loads them next.
     @classmethod
     def _serial(cls, pem: bytes) -> bytes:
-        """Returns the serial number of the first certificate in a file, as it is encoded."""
+        """Returns the serial number of a file's first certificate, encoded; empty without one."""
         signed = cls._elements(cls._body(pem, "CERTIFICATE"))[0][1]
-        return [value for tag, value in cls._elements(signed) if tag == DER_INTEGER][0]
+        return next((value for tag, value in cls._elements(signed) if tag == DER_INTEGER), b"")
 
     @classmethod
     def _listed(cls, pem: bytes) -> set[bytes]:
