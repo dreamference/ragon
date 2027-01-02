@@ -1347,6 +1347,7 @@
 /tests/test_accounts_enterprise_upgrade.py        @dreamference/nodes @dreamference/security
 /tests/test_admin_enterprise.py                   @dreamference/nodes @dreamference/security
 /tests/data/accounts-0.9.10-schema.sql           @dreamference/nodes @dreamference/security
+/tests/data/accounts-0.9.12-schema.sql           @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_home.py            @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_recheck.py        @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_suspended.py      @dreamference/nodes @dreamference/security

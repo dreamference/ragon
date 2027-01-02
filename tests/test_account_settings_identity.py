@@ -22,7 +22,7 @@ import pytest
 import test_model_gate_placement as gate_cluster
 from test_accounts_enterprise_links import Primary
 
-from dreamference.accounts import accounts_cutover, accounts_store
+from dreamference.accounts import accounts_cutover
 from dreamference.accounts import groups as groups_module
 from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_oauth import AccountsOauth
@@ -44,6 +44,7 @@ SECOND_PASS = "second-person-pass"
 OWN = {"sessions": 3, "tokensPerDay": 3000}
 NONE = {"sessions": None, "tokensPerDay": None}
 SECOND_ID = "b" * 32
+OLD_SCHEMA = (Path(__file__).parent / "data" / "accounts-0.9.12-schema.sql").read_text("utf-8")
 TODAY = time.strftime("%Y-%m-%d", time.gmtime())
 
 fixed_memory = gate_cluster.fixed_memory
@@ -297,7 +298,10 @@ def test_a_restore_makes_no_deleted_group_again(node: Node) -> None:
     answer = node.ok("node.user.restore", name=NAME)
 
     assert node.person(node.first) == {"group": None, "limits": OWN, "effectiveLimits": OWN}
-    assert GROUP not in answer["summary"]
+    assert answer["summary"] == (
+        f"{NAME} is restored. Their previous keys and sessions stay revoked. They are in no group,"
+        " with limits of their own (3 sessions at once, 3000 tokens per day)."
+    )
     assert node.ok("node.group.list")["fields"]["groups"] == []
 
 
@@ -325,7 +329,25 @@ def test_legacy_live_or_kept_namesakes_need_verified_attribution(node: Node, ear
 def old_program_opens(path: Path) -> None:
     """What every open of the store by release 0.9.12 runs first."""
     with contextlib.closing(sqlite3.connect(path, timeout=5)) as db:
-        db.executescript(accounts_store.SCHEMA)
+        db.executescript(OLD_SCHEMA)
+
+
+def old_service_answers(
+    db: sqlite3.Connection, session: int, user_id: str, groups: Path
+) -> str | None:
+    """The group in the sign-in answer of 0.9.12: its two statements, then the file by name."""
+    alive = db.execute(
+        "SELECT 1 FROM tokens t JOIN users u ON u.user_id = t.user_id WHERE t.rowid = ?"
+        " AND t.user_id = ? AND t.revoked IS NULL AND u.removed IS NULL",
+        (session, user_id),
+    ).fetchone()
+    assert alive is not None
+    (name,) = db.execute(
+        "SELECT username FROM users WHERE user_id = ? AND removed IS NULL", (user_id,)
+    ).fetchone()
+    data = json.loads(groups.read_bytes())
+    assert data["version"] == 1, "0.9.12 refuses any other version"
+    return next((key for key, group in data["groups"].items() if name in group["members"]), None)
 
 
 def old_program_restores(db: sqlite3.Connection, user_id: str) -> None:
@@ -353,6 +375,9 @@ def as_0_9_12(path: Path) -> None:
     with contextlib.closing(sqlite3.connect(path)) as db:
         for name in accounts_cutover.FENCED:
             db.execute(f"DROP TRIGGER {name}")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'people'").fetchone():
+            db.execute("DROP VIEW users")
+            db.execute("ALTER TABLE people RENAME TO users")
         db.commit()
 
 
@@ -401,6 +426,14 @@ def stop_at(patch: pytest.MonkeyPatch, cut: str, groups: Path) -> None:
     patch.setattr(owner, name, double)
 
 
+def open_that_stops(node: Node, cut: str) -> None:
+    """This release's first open of the store, which ends at that step."""
+    with pytest.MonkeyPatch.context() as patch:
+        stop_at(patch, cut, node.groups)
+        with pytest.raises(Stop), node.open():
+            pass
+
+
 @pytest.mark.parametrize("cut", ["copy", "pair", "fence", "convert", "sync", "lost"])
 def test_a_stop_in_the_first_open_loses_nothing_and_gives_nobody_a_setting(
     node: Node, cut: str
@@ -409,10 +442,7 @@ def test_a_stop_in_the_first_open_loses_nothing_and_gives_nobody_a_setting(
     node.old_file()
     as_0_9_12(node.path)
     old = node.groups.read_bytes()
-    with pytest.MonkeyPatch.context() as patch:
-        stop_at(patch, cut, node.groups)
-        with pytest.raises(Stop), node.open():
-            pass
+    open_that_stops(node, cut)
     if cut in ("copy", "pair", "fence"):
         assert node.groups.read_bytes() == old
         old_program_opens(node.path)  # not fenced yet: 0.9.12 goes on with its own files
@@ -478,6 +508,68 @@ def test_groups_migration_fences_old_writers_and_recovers_each_cut(node: Node, s
     with node.open() as store:
         (row,) = node.lifecycle(store).removed()
         assert row["userId"] == node.first
+
+
+@pytest.mark.parametrize("state", ["stopped", "put back"])
+def test_a_running_old_service_answers_nobody_from_the_shared_store(node: Node, state: str) -> None:
+    """A service of 0.9.12 runs on while the file by name is there: no request of it is served.
+
+    Stopped: this release's first open ended between the fence and the groups file. Put back:
+    someone copied the old file over the new one. The name went to another person before the update.
+    """
+    node.remove_first()
+    second = node.second_person()
+    with node.open() as store:
+        _, session = store.open_session(NAME, "ragon", "laptop")
+    node.old_file()
+    as_0_9_12(node.path)
+    old = node.groups.read_bytes()
+    with contextlib.closing(sqlite3.connect(node.path)) as running:
+        assert old_service_answers(running, session, second, node.groups) == GROUP
+        if state == "stopped":
+            open_that_stops(node, "convert")
+        else:
+            with node.open():
+                pass
+            node.groups.write_bytes(old)
+        assert node.groups.read_bytes() == old
+
+        with pytest.raises(sqlite3.DatabaseError):
+            old_service_answers(running, session, second, node.groups)
+        with pytest.raises(sqlite3.DatabaseError):  # its user list, which puts the names together
+            running.execute("SELECT * FROM users WHERE removed IS NULL").fetchall()
+    with pytest.raises(sqlite3.DatabaseError):  # and it does not come back after a restart
+        old_program_opens(node.path)
+
+    node.assert_has_nothing(second)
+    pair = node.path.with_name(accounts_cutover.PAIR_DIR)
+    old_program_opens(pair / "accounts.db")
+    with contextlib.closing(sqlite3.connect(pair / "accounts.db")) as apart:
+        assert old_service_answers(apart, session, second, pair / GROUPS_FILE) == GROUP
+
+
+@pytest.mark.parametrize("fleet", [10, None])
+def test_a_stricter_limit_of_the_old_release_waits_for_the_admin(
+    node: Node, fleet: int | None
+) -> None:
+    """Until an admin gives it back, the looser default counts, as the update page says."""
+    node.old_file()
+    document = json.loads(node.groups.read_bytes())
+    document["fleet"]["sessions"] = fleet
+    document["users"][NAME]["sessions"] = 1
+    node.groups.write_text(json.dumps(document), encoding="utf-8")
+    as_0_9_12(node.path)
+    with node.open():
+        pass
+
+    found = node.person(node.first)
+    assert (found["group"], found["limits"]) == (None, NONE)
+    assert found["effectiveLimits"]["sessions"] == fleet
+    assert json.loads(node.groups.read_bytes())["setAside"][NAME]["sessions"] == 1
+
+    node.ok("node.user.limits", name=NAME, userId=node.first, setAside="give")
+    found = node.person(node.first)
+    assert (found["group"], found["effectiveLimits"]["sessions"]) == (GROUP, 1)
 
 
 # -- admin edits and lists while the name changes hands --------------------------------------------
@@ -666,8 +758,11 @@ def test_restore_with_damaged_groups_file_keeps_the_account_restored(node: Node)
         kept = store.db.execute("SELECT user_id FROM bindings").fetchall()
         assert [row[0] for row in kept] == [node.first]
         assert node.lifecycle(store, clock=lambda: time.time() + 2 * KEEP_SECONDS).sweep() == []
-    assert "groups.json" in answer["summary"], answer["summary"]
-    assert GROUP not in answer["summary"]
+    assert answer["summary"] == (
+        f"{NAME} is restored. Their previous keys and sessions stay revoked. Their group and limits"
+        " are unknown now: groups.json: The groups file is damaged; repair it or put a good copy back."
+        " They were not changed."
+    )
     node.groups.write_bytes(good)
     assert node.person(node.first) == had
 
