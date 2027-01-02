@@ -5,6 +5,7 @@ The Python writer is `ModelGateTls.ensure` in a process of its own; the Rust one
 and the computer's own clock. Each says which leaf a TLS client is shown afterwards.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -238,6 +239,34 @@ def test_both_writers_in_turn_want_the_same_names(tmp_path: Path, rust_writer: P
             assert len(set(node.leaves().values())) == 1
 
 
+@pytest.mark.parametrize("first", ["python", "rust"])
+@pytest.mark.parametrize("node_id", [None, "99999999-2222-4333-8444-555555555555"])
+def test_both_writers_keep_the_overlay_name_of_a_restored_record(
+    tmp_path: Path, rust_writer: Path, node_id: str | None, first: str
+):
+    """A restore brought `remote.json`, but not this node's id; a phone knows the recorded name."""
+    overlay = "ragon-00000000-0000-4000-8000-000000000000.netbird.selfhosted"
+    home = tmp_path / first
+    with Node(home, rust_writer) as node:
+        order = [node.python, node.rust] if first == "python" else [node.rust, node.python]
+        settings = home / ".config" / "dreamference"
+        record = settings / "remote" / "remote.json"
+        record.parent.mkdir(parents=True)
+        if node_id:
+            (settings / "node-id").write_text(node_id, encoding="ascii")
+        whole = json.dumps({"dns_name": overlay, "node_peer": True, "overlay_name": overlay})
+        # A damaged record afterwards: both keep the name the certificate has.
+        for content in (whole, "{"):
+            record.write_text(content, encoding="ascii")
+            for writer in order * 3:
+                writer.go()
+                writer.answer()
+            names = node.current().extensions.get_extension_for_class(x509.SubjectAlternativeName)
+            covered = names.value.get_values_for_type(x509.DNSName)
+            issued = len(set(node.leaves().values()))
+            assert (overlay in covered, issued) == (True, 1), (first, content)
+
+
 def test_a_running_web_server_shows_what_the_python_writer_issued(
     tmp_path: Path, rust_writer: Path
 ):
@@ -246,7 +275,6 @@ def test_a_running_web_server_shows_what_the_python_writer_issued(
         make_due(node)
 
         def shown() -> str:
-            time.sleep(1.2)  # A handshake looks at the files again after a second.
             node.rust.go("listen")
             return node.rust.answer()[1]
 
