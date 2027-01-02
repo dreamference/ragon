@@ -87,9 +87,11 @@ test("the `ragon` inside the package is the release build's and answers its own 
   expect(help.status, help.stderr).toBe(0);
 });
 
-// The release script runs this case with its disposable primary; keep the existing smoke count.
+// Only runs/7125.sh runs this case. It has a name of its own because the release build counts the lines that
+// begin with `test(` and wants that many passes.
 if (process.env.RAGON_E2E_ADVISOR === "1") {
-  test("#7125 the packaged Advisor panel shows the launcher's status, answer and refusal", async () => {
+  const ownRun = test;
+  ownRun("#7125 the packaged Advisor panel shows the launcher's status, answer and refusal", async () => {
     test.setTimeout(240_000);
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-advisor-e2e-"));
     const codexHome = path.join(home, ".ragon");

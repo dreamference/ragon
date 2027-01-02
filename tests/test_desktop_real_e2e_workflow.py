@@ -84,6 +84,9 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
     assert int(counted) == sum(
         len(re.findall(r"^\s*test\(", spec.read_text(encoding="utf-8"), re.M)) for spec in specs
     )
+    # A case that is there only with a switch of its own does not count: this step would wait for it.
+    switched = re.compile(r"^if \(process\.env\.\w+ === [^\n]*\{\n(?:(?!\}).*\n)*?\s*test\(", re.M)
+    assert [s.name for s in specs if switched.search(s.read_text(encoding="utf-8"))] == []
     # The guard is a command, not the words of an echo: a grep that fails the step on a skip or a failure.
     assert re.search(
         r"^\s*if grep -Eq '\^ \+\[0-9\]\+ \(skipped\|failed\)' e2e-real\.log; then .*exit 1",
