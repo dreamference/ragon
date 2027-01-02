@@ -427,12 +427,12 @@ class SecondaryPairing:
                 "POST", PAIRING_REQUESTS_PATH, {"receipt": receipt, **identity}
             )
             if status != HTTPStatus.CREATED:
-                reason = {
+                reasons: dict[int, str] = {
                     HTTPStatus.NOT_FOUND: " Request pairing is off on the primary.",
                     HTTPStatus.CONFLICT: " An earlier request is still open for up to ten minutes.",
                     HTTPStatus.TOO_MANY_REQUESTS: " Five requests already wait on the primary.",
-                }.get(status, "")
-                sys.stdout.write(cls.refused + reason + "\n")
+                }
+                sys.stdout.write(cls.refused + reasons.get(status, "") + "\n")
                 return 1
             code = answer.get("code")
             request_id = answer.get("id")
