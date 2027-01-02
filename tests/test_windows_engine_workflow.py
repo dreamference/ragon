@@ -118,7 +118,7 @@ def test_the_packager_runs_on_the_staged_files_alone_and_starts_the_exe():
     text = script()
     assert "./scripts/package_windows_engine.ps1 -BuildDir $in" in text
     assert "-RuntimeDirs @()" in text
-    assert "-VerifyArgs '--help' -VerifyExit 2" in text
+    assert "-VerifyArgs '--help' -VerifyExit 0" in text
     checkout = step("actions/checkout@")["with"]["sparse-checkout"]
     assert "scripts/package_windows_engine.ps1" in checkout
     assert ".github/release-engine-windows.json" in checkout

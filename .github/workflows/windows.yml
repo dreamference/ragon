@@ -1329,7 +1329,7 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP 'ragon-engine'
           if (Test-Path $work) { Remove-Item -Recurse -Force $work }
           & ./scripts/package_windows_engine.ps1 -BuildDir $in -Version $env:RAGON_VERSION `
-            -Commit $pin.engine_commit -OutDir $work -RuntimeDirs @() -VerifyArgs '--help' -VerifyExit 2 `
+            -Commit $pin.engine_commit -OutDir $work -RuntimeDirs @() -VerifyArgs '--help' -VerifyExit 0 `
             -WithoutAdvisor:$without -PinnedVersion $pin.version
           $name = "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip"
           $zipPath = Join-Path $work $name

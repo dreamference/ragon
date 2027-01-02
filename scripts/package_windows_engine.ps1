@@ -25,7 +25,7 @@ How the DLLs are found:
 Verification: with -VerifyArgs both staged programs are run from the staging directory with
 PATH reduced to System32 and HIP_PATH/ROCM_PATH removed, so a missing DLL fails here and not on
 a node: a loader failure (a DLL or an entry point not found) fails the run, and the exit
-code must be -VerifyExit (0 by default; ragon-serve's usage exit is 2). The Advisor's program
+code must be -VerifyExit (0 by default; ragon-serve --help gives 0, before engine 0.9.13 it gave 2). The Advisor's program
 refuses with exit code 1 while its preview is switched off, which it is here.
 
 A build without the Advisor's program is refused: a node could then set no Advisor up. Only
@@ -38,7 +38,7 @@ the same zip and the same SHA-256.
 
 .EXAMPLE
 pwsh scripts/package_windows_engine.ps1 -BuildDir C:\build\bin -Version 0.9.4 `
-  -Commit 91b5573 -OutDir C:\out -VerifyArgs '--help' -VerifyExit 2
+  -Commit 91b5573 -OutDir C:\out -VerifyArgs '--help' -VerifyExit 0
 #>
 param(
     [Parameter(Mandatory = $true)][string]$BuildDir,
