@@ -157,6 +157,11 @@ def test_private_try_uses_existing_commit_and_only_its_draft(lab):
     assert state["releases"] == [real]
     assert state["tags"] == {VERSION: HEAD}
     assert not state["effects"]
+    deletion = next(i for i, call in enumerate(state["calls"]) if call[0] == "DELETE")
+    assert any(
+        method == "GET" and route in {"/releases", "/releases/1"}
+        for method, route, _, _ in state["calls"][deletion + 1 :]
+    )
     post = next(body for method, _, _, body in state["calls"] if method == "POST")
     assert post["draft"] is True
     assert post["tag_name"] == "rights-try-10-1"
@@ -189,7 +194,9 @@ def test_interrupted_create_is_reconciled_by_nonce(lab):
     assert lab.host.load()["releases"] == [distractor]
 
 
-@pytest.mark.parametrize("case", ["other-creator", "no-nonce", "wrong-nonce", "live-run", "public"])
+@pytest.mark.parametrize(
+    "case", ["other-creator", "no-nonce", "wrong-nonce", "live-run", "public", "ambiguous"]
+)
 def test_changed_recovery_target_is_never_deleted(lab, case):
     owned = lab.interrupted()
     if case == "other-creator":
@@ -200,24 +207,31 @@ def test_changed_recovery_target_is_never_deleted(lab, case):
         marker = json.loads(owned["body"])
         chosen = "0" * 32 if marker["nonce"] != "0" * 32 else "1" * 32
         owned["body"] = json.dumps(marker | {"nonce": chosen})
+    releases = [owned, dict(owned, id=50)] if case == "ambiguous" else [owned]
     lab.host.update(
-        releases=[owned],
+        releases=releases,
         completed=[] if case == "live-run" else [10],
         switch=1 if case == "public" else None,
     )
     lab.probe(11, code=2)
     assert lab.writes() == [["POST", "/releases"]]
-    expected = dict(owned, draft=case != "public")
-    assert lab.host.load()["releases"] == [expected]
+    if case == "public":
+        owned["draft"] = False
+    assert lab.host.load()["releases"] == releases
 
 
 def test_interrupted_delete_confirms_absence_without_repeating_write(lab):
     lab.host.update(fault="drop-delete")
     lab.probe(code=2)
     assert lab.host.load()["releases"] == []
+    call_count = len(lab.host.load()["calls"])
     lab.host.update(fault="", completed=[10])
     lab.probe(11)
     assert lab.writes() == [["POST", "/releases"], ["DELETE", "/releases/1"]]
+    assert any(
+        method == "GET" and route in {"/releases", "/releases/1"}
+        for method, route, _, _ in lab.host.load()["calls"][call_count:]
+    )
 
 
 def test_second_page_of_drafts_is_read_before_cleanup(lab):
