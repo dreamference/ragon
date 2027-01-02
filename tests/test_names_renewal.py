@@ -159,6 +159,23 @@ def lego_wrapper(listener: Listener, release_lego: str, base: str, dns_port: int
     return wrapper
 
 
+@contextmanager
+def local_lego(
+    listener: Listener, release_lego: str, authority: Authority, monkeypatch: pytest.MonkeyPatch
+):
+    with (
+        UDPServer(("localhost", 0), DNS) as dns,
+        HTTPServer(("localhost", 0), http_handler(authority)) as server,
+    ):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(listener.chain, listener.key)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        monkeypatch.setattr(acme, "BASE", f"https://localhost:{server.server_port}")
+        wrapper = lego_wrapper(listener, release_lego, acme.BASE, dns.server_address[1])
+        with serve(dns), serve(server):
+            yield wrapper
+
+
 def test_ct5_names_renews_through_dns_and_authority_failures(
     tmp_path: Path,
     certificate_clock: CertificateClock,  # noqa: F811
@@ -173,15 +190,7 @@ def test_ct5_names_renews_through_dns_and_authority_failures(
     attempts = listener.path / "attempts"
     authority = Authority(listener, name)
     issued = authority.issued
-    with (
-        serve(UDPServer(("localhost", 0), DNS)) as server_dns,
-        serve(HTTPServer(("localhost", 0), http_handler(authority))) as server,
-    ):
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(listener.chain, listener.key)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
-        monkeypatch.setattr(acme, "BASE", f"https://localhost:{server.server_port}")
-        wrapper = lego_wrapper(listener, release_lego, acme.BASE, server_dns.server_address[1])
+    with local_lego(listener, release_lego, authority, monkeypatch) as wrapper:
         settings = {
             "RAGON_NAMES_CLOUDFLARE_TOKEN_FILE": str(credential),
             "RAGON_NAMES_CERT_NAME": name,
@@ -238,3 +247,7 @@ def test_ct5_names_renews_through_dns_and_authority_failures(
             listener.clock.advance(timedelta(days=38))
             eventually(serial, lambda value: len(issued) == 2 and value == issued[-1].serial_number)
             assert serial() != renewed
+            current = serial()
+            (listener.data / "acme" / f"live-{name}.pem").unlink()
+            eventually(listener.state, lambda value: value.get("reload_error"))
+            assert serial() == current
