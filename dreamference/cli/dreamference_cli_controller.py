@@ -289,9 +289,8 @@ def _read_only_database(path: pathlib.PurePath) -> str:
     SQLite refuses an address with a server name, which `as_uri` gives a Windows network path.
     """
     name = path.as_posix()
-    return (
-        f"file://{'' if name.startswith('/') else '/'}{urllib.parse.quote(name, safe='/:')}?mode=ro"
-    )
+    quoted = urllib.parse.quote(os.fsencode(name), safe="/:")
+    return f"file://{'' if name.startswith('/') else '/'}{quoted}?mode=ro"
 
 
 def _start_node_monitor() -> None:
