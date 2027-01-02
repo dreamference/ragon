@@ -1,5 +1,63 @@
 # Runtime contracts and property-based tests
 
+The move is gradual (tracker #7362). A property is a test that states one invariant in one sentence and lets a
+library (Hypothesis, fast-check, proptest) try many inputs against it. The libraries are development
+dependencies only: nothing here ships in a release.
+
+## When a property is required
+
+- A repair of a bug in a function on the ranked list of #7362 adds a property that would have caught it, beside
+  the regression test every repair carries.
+- From 0.9.14: every new parser, state machine and normaliser carries one.
+- Otherwise it is welcome wherever the inputs are too many to list: parse and render round trips, "the same
+  answer for every spelling", "nothing else changes", "fail closed unless the answer is well formed".
+
+## Where they are
+
+| Language | File | Settings |
+| --- | --- | --- |
+| Python | `tests/test_properties*.py` | `tests/property_settings.py`: decorate each test with `PROPERTY` |
+| TypeScript | `desktop/electron/src/properties.test.ts` | its `run` constant |
+| Rust | `ragon-web-rs/tests/properties_*.rs` | its `config()` |
+
+proptest goes only into a crate with its own lockfile that the Codex export does not build. A crate of
+`ragon-rs/` would put the library into `codex-patches/Cargo.lock`; those crates wait until the owner asks for it.
+Versions are pinned (`setup.py`'s `dev` extra, the lockfiles): the same seed gives the same inputs only with the
+same version.
+
+## The release run: same examples every time
+
+A fixed seed and a bounded count: Hypothesis 100 examples with `derandomize`, fast-check 100 runs with seed 7362,
+proptest 256 cases with seed 7362. No property may take more than a few seconds; one that does gets fewer
+examples or cheaper inputs.
+
+## The wide search
+
+`RAGON_PROPERTY_SEARCH=wide` asks for new inputs on every run: Hypothesis 5000 examples, fast-check 5000 runs,
+proptest 100,000 cases. It belongs to the nightly suite, not to the release suite.
+
+## A nightly failure becomes a fixed case
+
+1. Keep the failing input the run prints (Hypothesis: the falsifying example; fast-check: seed, path and
+   counterexample; proptest: the minimal failing input).
+2. Search the tracker, then file the fault with that input. Security faults follow the rules for security bugs.
+3. Add the input to the test as a fixed case: `@example(...)` in Python, `examples` in fast-check's settings, a
+   named `#[test]` in Rust. It then runs in every release run, whatever the seed.
+4. Until the repair, mark it as [a failing test for an open bug](testing.md#a-failing-test-for-an-open-bug). If
+   the rest of the property still holds, split it: the passing property leaves the faulty inputs out by a named
+   filter, and a second, expected-to-fail one states the full invariant. The repair removes both the filter and
+   the mark.
+
+## Contracts: plain first
+
+- State a precondition or postcondition as an ordinary check: `debug_assert!` in Rust, `assert` in Python, a
+  narrow assertion function in TypeScript. No contract library without the owner's decision.
+- A check at a boundary (a file, the network, a command line, another process) is not an assertion. It is
+  ordinary code that stays in release builds (Python's `-O` removes `assert`) and tells the user in a plain
+  message what was wrong and what to do.
+- A failed internal assertion is a bug report, never the message a user is meant to act on.
+- A contract never replaces a user-facing error, and never changes what a security check decides: fail closed.
+
 ## The ranked list
 
 The twenty functions and boundaries that gain most, by the bugs filed against them in the 30 days before
