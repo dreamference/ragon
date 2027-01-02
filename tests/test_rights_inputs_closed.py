@@ -13,6 +13,7 @@ from test_rights_inputs import (  # noqa: F401 - fixtures of the command's first
     WORKFLOWS,
     check,
     cli,
+    entered,
     fixture_repo,
     guard,
     inventory,
@@ -35,7 +36,8 @@ jobs:
   inner:
 {CALL.replace("RELEASE_SIGNING_KEY", "signing")}"""
 HEAD = "a" * 40
-VERIFIED = {"alpha-sign": {"signature_verified": True}}
+ENTRY, INSIDE = entered("alpha")
+VERIFIED = {"alpha-sign": {"signature_verified": True}, **ENTRY}
 
 
 def edit(root, old, new, name="release.yml"):
@@ -58,10 +60,13 @@ def test_a_right_behind_two_calls_keeps_its_own_row(cli, fixture_repo):  # noqa:
     inventory(cli, root)
     second = "  second:\n" + CALL.replace("RELEASE_SIGNING_KEY", "signing")
     (root / WORKFLOWS / "middle.yml").write_text(MIDDLE + second, encoding="utf-8")
-    rows[0]["job"] = "alpha/inner"
+    for row in rows:
+        if row["job"] == "alpha":
+            row["job"] = "alpha/inner"
     write_manifest(root / MANIFEST, rows)
     inventory(cli, root, issue="undeclared-right")
-    rows.append(dict(rows[0], id="alpha-second-sign", job="alpha/second"))
+    inner = [row for row in rows if row["job"] == "alpha/inner"]
+    rows += [dict(row, id="second-" + row["id"], job="alpha/second") for row in inner]
     write_manifest(root / MANIFEST, rows)
     inventory(cli, root)
 
@@ -154,7 +159,7 @@ def test_an_answer_of_another_commit_run_or_attempt_is_refused(check, field, var
         assert rows == {}
     env = {SECRET: CANARY, variable: "2"}
     rows = check("alpha", VERIFIED, change={field: "2"}, env=env)
-    assert rows == {"alpha-sign": result("green", "verified")}
+    assert rows == {"alpha-sign": result("green", "verified"), **INSIDE}
 
 
 @pytest.mark.parametrize("depth", ["document", "answers", "answer"])
@@ -179,8 +184,8 @@ def test_a_duplicate_key_in_the_evidence_is_refused(check, monkeypatch, depth): 
     "answer", [True, "green", {"outcome": "green"}, {"signature_verified": 1}, {}]
 )
 def test_an_answer_that_is_no_observation_is_missing(check, answer):  # noqa: F811
-    rows = check("alpha", {"alpha-sign": answer}, status=1, env={SECRET: CANARY})
-    assert rows == {"alpha-sign": result("missing", "unreadable-answer")}
+    rows = check("alpha", {"alpha-sign": answer, **ENTRY}, status=1, env={SECRET: CANARY})
+    assert rows == {"alpha-sign": result("missing", "unreadable-answer"), **INSIDE}
 
 
 def test_an_untried_right_stops_where_its_row_says_stop(check, fixture_repo):  # noqa: F811

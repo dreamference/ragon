@@ -7,10 +7,13 @@ and print one JSON object made of row ids and fixed words: never a value, never 
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import re
 import sys
+from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple, NoReturn
 
@@ -26,16 +29,26 @@ PAGES = "github-pages"
 SUMS = "SHA256SUMS"
 REPOSITORY = "repository"
 RELEASES = "releases"
+READ = "read"
 WRITE = "write"
-READ_ALL = "read-all"
 CONTENTS = "contents"
 USES = "uses"
 STEPS = "steps"
 PERMISSIONS = "permissions"
 ON = "on"
+ANY = {"every": "scope"}
 MERGE = "<<"
+MATRIX = "matrix"
+INPUTS = "inputs"
+IF = "if"
+RUN = "run"
+PART = "."
+COMPOSITE = "composite"
+READ_CONTENTS = "read-contents"
 EMPTY = (False, "")
 EITHER = "||"
+ENTER = "enter-environment"
+ENTER_PAGES = "enter-pages-environment"
 SETTING = "select-setting"
 CHECK = "check"
 RUNNABLE = "workflow_call"
@@ -69,22 +82,202 @@ APPLE = (
 # Workflows outside the list, each held to what it may use today. One more secret, environment or
 # write permission there, or any of them in a file named nowhere, is refused until it is placed.
 OUTSIDE = {
-    "adapter-sign.yml": {
-        "env release",
-        "env adapter-scratch",
-        "secret RELEASE_SIGNING_KEY",
-        "secret HF_ADAPTER_TOKEN",
-        "secret HF_ADAPTER_SCRATCH_TOKEN",
-        "write contents",
-        "write pull-requests",
-        "write id-token",
-        "write attestations",
-    },
     "cla.yml": {"write actions", "write contents", "write pull-requests", "write statuses"},
-    "forge-mac.yml": {"env release", *("secret " + name for name in APPLE)},
-    "release-dry-run.yml": {"write issues", "write id-token", "write attestations"},
     "release-rights.yml": {"env release", "write packages"},
     "windows-qa.yml": {"write issues"},
+}
+# The three that handle release files or keys on their own way, job by job: every permission, secret,
+# token, action and call with its number, and the programs that run beside a credential (``run``).
+# The list and the files must agree in both directions, so no room for one more stays behind.
+COUNTED = {
+    "adapter-sign.yml": {
+        "sign": (
+            "write contents, write pull-requests, write id-token, write attestations, env "
+            "release, token, secret HF_ADAPTER_TOKEN x3, secret RELEASE_SIGNING_KEY, use "
+            "actions/checkout, use actions/setup-python, run x6, use "
+            "actions/attest-build-provenance, call git push, call gh pr create"
+        ),
+        "scratch": (
+            "read contents, write id-token, write attestations, env adapter-scratch, secret "
+            "HF_ADAPTER_SCRATCH_TOKEN x4, use actions/checkout, use actions/setup-python, run "
+            "x5, use actions/attest-build-provenance"
+        ),
+    },
+    "forge-mac.yml": {
+        "build": (
+            "read contents, use actions/checkout, use actions/setup-node, use "
+            "actions/upload-artifact"
+        ),
+        "conformance": "read contents, use actions/checkout, use actions/download-artifact",
+        "sign": (
+            "read contents, env release, secret APPLE_DEVELOPER_ID_P12 x2, secret "
+            "APPLE_DEVELOPER_ID_P12_PASSWORD x2, secret APPLE_TEAM_ID x3, secret "
+            "APPLE_API_KEY_ID x2, secret APPLE_API_ISSUER_ID x2, secret APPLE_API_KEY_P8 x2, "
+            "use actions/checkout, use actions/download-artifact, run x5, use "
+            "actions/upload-artifact"
+        ),
+    },
+    "release-dry-run.yml": {
+        "gate": "read contents, read actions, use actions/checkout",
+        "build/test": "read contents, read actions, use actions/checkout, use actions/setup-python",
+        "build/release-note-row": (
+            "read contents, read actions, use actions/checkout, use actions/upload-artifact"
+        ),
+        "build/python-dist": (
+            "read contents, read actions, use actions/checkout, use actions/setup-python, use "
+            "actions/download-artifact, use actions/upload-artifact"
+        ),
+        "build/python-node-wheel": (
+            "read contents, read actions, use actions/checkout, use actions/setup-python, use "
+            "actions/download-artifact"
+        ),
+        "build/desktop": (
+            "read contents, read actions, use actions/checkout, use "
+            "actions/download-artifact, use actions/setup-node, use actions/setup-python x5, "
+            "use actions/upload-artifact"
+        ),
+        "build/messengers-e2e": (
+            "read contents, use actions/checkout, use actions/setup-python, use "
+            "dtolnay/rust-toolchain, use actions/cache"
+        ),
+        "build/ragon": (
+            "read contents, read actions, use actions/checkout, use actions/setup-python, use "
+            "actions/cache x2, use actions/setup-node, call curl x5, use "
+            "actions/upload-artifact x2"
+        ),
+        "build/ragon-crates": (
+            "read contents, read actions, use actions/checkout, use actions/setup-python, use "
+            "actions/cache x2, use actions/setup-node"
+        ),
+        "build/web-account-e2e": (
+            "read contents, use actions/checkout, use actions/download-artifact, use "
+            "actions/setup-python, use actions/setup-node"
+        ),
+        "build/ide-extension/vsix": (
+            "read contents, read actions, use actions/checkout, use actions/setup-node, call "
+            "curl, use actions/upload-artifact"
+        ),
+        "build/windows/engine-runner-required": "read contents",
+        "build/windows/tools": "read contents, use actions/checkout, use dtolnay/rust-toolchain",
+        "build/windows/ragon": (
+            "read contents, token, run x19, use actions/checkout, use actions/setup-python, "
+            "use dtolnay/rust-toolchain, use ./codex/.github/actions/setup-msvc-env, use "
+            "actions/setup-node, use actions/upload-artifact"
+        ),
+        "build/windows/checks": (
+            "read contents, use actions/checkout, use actions/setup-python, use "
+            "actions/download-artifact, call curl x3"
+        ),
+        "build/windows/engine": (
+            "read contents, use actions/checkout, use actions/setup-python, use "
+            "actions/upload-artifact"
+        ),
+        "build/windows/sidecars/forge": (
+            "read contents, use actions/checkout, use actions/setup-node, use "
+            "actions/upload-artifact"
+        ),
+        "build/windows/sidecars/voice": (
+            "read contents, use actions/checkout, use actions/upload-artifact"
+        ),
+        "build/windows/sidecars/programs": (
+            "read contents, use actions/checkout, use actions/upload-artifact"
+        ),
+        "build/windows/sidecars/archive": (
+            "read contents, use actions/checkout, use actions/setup-python, use "
+            "actions/download-artifact, use actions/upload-artifact"
+        ),
+        "build/windows/desktop": (
+            "read contents, use actions/checkout, use actions/download-artifact, use "
+            "actions/setup-node, use actions/setup-python, use actions/upload-artifact"
+        ),
+        "build/windows/supervisor-drills": (
+            "read contents, use actions/checkout, use dtolnay/rust-toolchain"
+        ),
+        "build/windows/fit-check": "read contents, use actions/checkout",
+        "build/ragon-clients/build": (
+            "read contents, use actions/checkout, use actions/setup-python, use "
+            "actions/cache, use actions/setup-node, call curl x10, use "
+            "actions/upload-artifact"
+        ),
+        "build/ragon-clients/homebrew": (
+            "read contents, use actions/checkout, use actions/setup-python, use "
+            "actions/download-artifact"
+        ),
+        "build/mac-engine/pin": "read contents, use actions/checkout",
+        "build/mac-engine/build": (
+            "read contents, use actions/checkout x2, use actions/upload-artifact"
+        ),
+        "build/mac-engine/sign": (
+            "read contents, use actions/checkout, use actions/download-artifact, use "
+            "actions/upload-artifact"
+        ),
+        "build/mac-engine/start": (
+            "read contents, use actions/checkout, use actions/download-artifact"
+        ),
+        "build/mac-engine/image-daemon": (
+            "read contents, use actions/checkout, use actions/setup-python, use "
+            "actions/download-artifact"
+        ),
+        "build/desk-bundles/windows-runtime": "read contents, use actions/upload-artifact",
+        "build/desk-bundles/bundle": (
+            "read contents, use actions/checkout, use actions/setup-python, use "
+            "actions/setup-node, use actions/download-artifact, use actions/upload-artifact"
+        ),
+        "build/desktop-mac": (
+            "read contents, read actions, token, use actions/checkout, run x19, use "
+            "actions/download-artifact, call gh api x2, call gh run download, use "
+            "actions/setup-node, use actions/setup-python, use actions/upload-artifact"
+        ),
+        "build/desktop-stop-revert-mac": (
+            "read contents, read actions, use actions/checkout, use actions/setup-node, use "
+            "actions/download-artifact"
+        ),
+        "build/desktop-stop-revert-windows": (
+            "read contents, read actions, use actions/checkout, use actions/setup-node, use "
+            "actions/download-artifact"
+        ),
+        "build/desktop-remote-awake": "read contents, use actions/checkout, use actions/setup-node",
+        "build/required-jobs": "read contents, read actions, token, run x2, use actions/checkout",
+        "e2e-remote": (
+            "read contents, read actions, use actions/checkout, use actions/setup-python, use "
+            "actions/download-artifact"
+        ),
+        "codex-tests": "read contents, use actions/checkout, use actions/setup-python",
+        "rust-lint/select/select": "read contents, token, run",
+        "rust-lint/lint": (
+            "read contents, use actions/checkout, use dtolnay/rust-toolchain, use actions/cache"
+        ),
+        "rust-lint/lint-watchdog": "read contents, use actions/checkout, use dtolnay/rust-toolchain",
+        "search-service-conformance/select/select": "read contents, token, run",
+        "search-service-conformance/conformance": (
+            "read contents, use actions/checkout, use actions/setup-python"
+        ),
+        "desk-macos/select/select": "read contents, token, run",
+        "desk-macos/desk": "read contents, use actions/checkout",
+        "launcher-macos/select/select": "read contents, token, run",
+        "launcher-macos/launcher": (
+            "read contents, use actions/checkout, use actions/setup-python, use actions/cache"
+        ),
+        "suites/live-sidecars/select/select": "read contents, token, run",
+        "suites/live-sidecars/conformance": (
+            "read contents, use actions/checkout, use actions/setup-python"
+        ),
+        "suites/suites": (
+            "read contents, read actions, token x2, use actions/checkout, run x13, use "
+            "actions/download-artifact x2, call curl"
+        ),
+        "suites/not-armed": "read contents, read actions",
+        "suites/required-suites": "read contents, read actions",
+        "report": (
+            "read actions, write issues, token, run, call gh issue list, call gh issue close, "
+            "call gh api, call gh issue edit, call gh issue comment, call gh issue create"
+        ),
+        "attest": (
+            "read actions, read contents, write id-token, write attestations, use "
+            "actions/download-artifact, run, use actions/attest-build-provenance, use "
+            "actions/upload-artifact"
+        ),
+    },
 }
 # What each secret is for. A secret named nowhere here is a use nobody placed.
 SECRETS = {
@@ -133,7 +326,6 @@ ACTIONS = {
         ("deploy-pages", PAGES, TOKEN),
     ),
     "dtolnay/rust-toolchain": (),
-    "./codex/.github/actions/setup-msvc-env": (),
     **dict.fromkeys(CACHING, ()),
 }
 READ_RELEASES = "read-releases"  # becomes a draft read where the job may see drafts
@@ -184,6 +376,8 @@ COMMANDS = (
     ),
 )
 DISPATCH = re.compile(r"\bgh\s+workflow\s+run\s+([\w.-]+\.ya?ml)\b")
+# Calls of another service, counted in the workflows outside the list.
+CALL = re.compile(r"\bgh\s+[a-z]+(?:\s+[a-z]+)?|\bgit\s+push\b|\bcurl\b")
 # A command that changes something and is none of the above.
 PUSH = re.compile(r"\bgit\b.*\spush\b")
 UNPLACED = re.compile(
@@ -195,23 +389,35 @@ CHANGING_CALL = re.compile(
     r"\bgh\s+api\b.*(?:\s(?:--method|-X)[\s=]*(?!GET\b)\S|\s(?:-f|-F|--field|--raw-field|--input)\b)"
 )
 READING_CALL = re.compile(r"\s(?:--method|-X)[\s=]*GET\b")
-# A write permission that no right of its job explains is a use nobody placed.
-SCOPES = {
-    "contents": {
-        "read-draft-release",
-        "create-draft",
-        "attach-draft-asset",
-        "edit-draft-notes",
-        "create-version-tag",
-        "publish-release",
-        "replace-release-assets",
-    },
-    "packages": {"put-existing-hash-tag", "put-version-tag"},
-    "actions": {"dispatch-workflow"},
-    "id-token": {"mint-provenance-identity", "mint-pages-identity"},
-    "attestations": {"store-provenance"},
-    "pages": {"deploy-pages"},
+# What each operation needs of the job's token. One that is not named here needs no permission: a
+# public read, an entry, or another credential.
+NEEDS = {
+    "read-contents": ("contents", READ),
+    "read-draft-release": ("contents", WRITE),
+    "create-draft": ("contents", WRITE),
+    "attach-draft-asset": ("contents", WRITE),
+    "edit-draft-notes": ("contents", WRITE),
+    "create-version-tag": ("contents", WRITE),
+    "publish-release": ("contents", WRITE),
+    "replace-release-assets": ("contents", WRITE),
+    "put-existing-hash-tag": ("packages", WRITE),
+    "put-version-tag": ("packages", WRITE),
+    "read-runs": ("actions", READ),
+    "dispatch-workflow": ("actions", WRITE),
+    "mint-provenance-identity": ("id-token", WRITE),
+    "mint-pages-identity": ("id-token", WRITE),
+    "store-provenance": ("attestations", WRITE),
+    "read-pages": ("pages", READ),
+    "deploy-pages": ("pages", WRITE),
 }
+# A read permission that no step uses is a right all the same: every action of the job holds the
+# token. It gets its row at the job. An unused write, or any other unused read, is refused.
+HELD = {
+    "contents": ("read-contents", REPOSITORY),
+    "actions": ("read-runs", "runs"),
+    "pages": ("read-pages", PAGES),
+}
+LEVELS = {"none": 0, READ: 1, WRITE: 2}
 # A setting whose right value a file cannot name: its shape is judged here, and the job's own
 # parser has to answer as well. Any other choice is compared with the effective value.
 CHOICES = {
@@ -239,14 +445,60 @@ VARIABLE = re.compile(r"\bvars\.([\w-]+)(?:\s*\|\|\s*'([^']*)'\s*$)?", re.I)
 WHOLE = re.compile(r"\b(?:secrets|vars|github)\b(?!\s*\.\s*[\w-])|\b(?:secrets|vars)\s+\.", re.I)
 JOB_TOKEN = re.compile(r"\bgithub\.token\b|\bsecrets\.GITHUB_TOKEN\b", re.I)
 MAPPED = re.compile(r"\$\{\{\s*secrets\.([\w-]+)\s*\}\}", re.I)
-INPUT = re.compile(r"\$\{\{\s*inputs\.([\w-]+)\s*\}\}")
-CONDITIONAL = re.compile(r"\$\{\{\s*inputs\.([\w-]+)\s*&&\s*'([\w-]+)'\s*\|\|\s*''\s*\}\}")
+REFERENCE = re.compile(r"\$\{\{\s*(inputs|matrix)\.([\w.-]+)\s*\}\}")
+CONDITIONAL = re.compile(
+    r"\$\{\{\s*(inputs|matrix)\.([\w.-]+)\s*&&\s*'([\w-]+)'\s*\|\|\s*'([\w-]*)'\s*\}\}"
+)
 SWITCH = re.compile(r"(!?)inputs\.([\w-]+)")
 LOCAL = re.compile(r"\./\.github/workflows/([\w.-]+\.ya?ml)")
+LOCAL_ACTION = re.compile(r"\.(?:/(?!\.\.?(?:/|$))[\w.-]+)+")
+# What may be left of an expression in a local action: the names that are read as such anyway.
+READABLE = re.compile(r"github\.token|(?:secrets|vars)\.[\w-]+", re.I)
+# The one action that lies in the codex submodule, which a release checkout leaves empty. This is
+# its text at the commit below. It counts only while the repository pins that commit and the
+# submodule is not there; where the file is there, the file is read.
+CODEX = Path("codex/.github")
+CODEX_PIN = Path("dreamference/runner/codex_branded_builder.py")
+CODEX_READ_AT = b'CODEX_LOCKFILE_COMMIT: Final[str] = "064c6b8c737f5b41d171fdda80bd9ef10ad06eb3"'
+RECORDED = {
+    "./codex/.github/actions/setup-msvc-env": b"""
+name: setup-msvc-env
+inputs:
+  target:
+    required: true
+  host-arch:
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Expose MSVC SDK environment
+      shell: pwsh
+      env:
+        HOST_ARCH: ${{ inputs.host-arch }}
+        TARGET: ${{ inputs.target }}
+      run: '& "$env:GITHUB_ACTION_PATH/setup-msvc-env.ps1" -Target "$env:TARGET" -HostArch "$env:HOST_ARCH"'
+"""
+}
 
 
 class RefusalError(Exception):
-    """One fixed word for the output, and nothing of the input."""
+    """One fixed word for the output, and the place in the workflow files where that is known."""
+
+    def __init__(self, issue, **where):
+        """Keep the place apart from the word."""
+        super().__init__(issue)
+        self.where = where
+
+
+@contextmanager
+def _at(**where):
+    """Name the place of a refusal; the innermost place wins."""
+    try:
+        yield
+    except RefusalError as refusal:
+        refusal.where = {**where, **refusal.where}
+        raise
 
 
 class Use(NamedTuple):
@@ -262,15 +514,18 @@ class Use(NamedTuple):
 
 
 class Job(NamedTuple):
-    """One job as it runs for its caller."""
+    """One variant of a job as it runs for its caller."""
 
     workflow: str
     path: str
+    file: str
+    key: str
     body: dict
     shared: dict
     secrets: dict | None
     environment: str
-    writes: frozenset
+    grants: dict | None
+    bare: bool  # outside an environment that another variant of the same job is in
 
 
 def _loader(yaml):
@@ -295,6 +550,7 @@ def read_workflows(root):
         raise RefusalError("no-workflow-parser") from None
     loader = _loader(yaml)
     found = {}
+    path = None
     try:
         for path in sorted((root / WORKFLOWS).iterdir()):
             if path.suffix not in {".yml", ".yaml"}:
@@ -315,8 +571,12 @@ def read_workflows(root):
         RecursionError,
         yaml.YAMLError,
     ):
-        raise RefusalError("unreadable-workflow") from None
-    return found
+        where = {"workflow": path.name} if path else {}
+        raise RefusalError("unreadable-workflow", **where) from None
+    return found, Actions(root, loader)
+
+
+OUTER = {"environment": NONE, "grants": {}, "bare": False}
 
 
 def _strings(value):
@@ -341,18 +601,86 @@ def _expressions(body):
         yield text.strip()
 
 
+def _fill(value, kind, lookup):
+    """Put in what is known of ``matrix.X`` or ``inputs.X``; the rest stays an expression."""
+    if isinstance(value, dict):
+        return {key: _fill(item, kind, lookup) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_fill(item, kind, lookup) for item in value]
+    if not isinstance(value, str):
+        return value
+
+    def known(match):
+        found = lookup(match[2]) if match[1] == kind else None
+        if isinstance(found, bool):
+            return str(found).lower()
+        return match[0] if found is None else str(found)
+
+    whole = REFERENCE.fullmatch(value)
+    if whole and whole[1] == kind and isinstance(lookup(whole[2]), bool):
+        return lookup(whole[2])
+    return REFERENCE.sub(known, value)
+
+
+def _fixed(value):
+    """Return a value of a matrix, or None where only the run knows it."""
+    if value is None:
+        return ""
+    plain = isinstance(value, (bool, int, float, str))
+    return value if plain and not EXPRESSION.search(str(value)) else None
+
+
+def _variants(strategy):
+    """Yield a lookup of ``matrix.X`` for each variant of a job."""
+    matrix = (strategy or {}).get("matrix") or {}
+    if isinstance(matrix, str):
+        matrix = {"include": matrix}
+    axes = {key: value for key, value in matrix.items() if key not in {"include", "exclude"}}
+    open_ended = any(isinstance(value, str) for value in matrix.values())
+    lists = [[None] if isinstance(v, str) else [_fixed(item) for item in v] for v in axes.values()]
+    found = [dict(zip(axes, values, strict=True)) for values in itertools.product(*lists)]
+    left_out, added = (
+        [] if isinstance(part := matrix.get(name) or [], str) else part
+        for name in ("exclude", "include")
+    )
+    # A value that only the run knows leaves nothing out.
+    found = [
+        variant
+        for variant in found
+        if not any(all(variant.get(k) == v for k, v in entry.items()) for entry in left_out)
+    ]
+    originals = [dict(variant) for variant in found] if axes else []
+    found = found if axes else []
+    for entry in added:
+        values = {key: _fixed(value) for key, value in entry.items()}
+        hits = [
+            variant
+            for variant, own in zip(found, originals, strict=False)
+            if all(own[key] in (None, value) for key, value in values.items() if key in own)
+        ]
+        for variant in hits:
+            variant.update({key: value for key, value in values.items() if key not in axes})
+        if not hits or any(None in own.values() for own in originals):
+            found.append(values)
+    for variant in found or [{}]:
+        # A part of a value (``matrix.X.Y``) is not followed, so it stays unknown.
+        yield lambda name, known=variant: known.get(
+            name, None if open_ended or PART in name else ""
+        )
+
+
 def _input(name, call, parent):
     """Return what an input can be: a literal, or None where only the run knows it."""
     if call is None:
         return None
     given, declared = call
     value = given[name] if name in given else (declared.get(name) or {}).get("default", False)
+    value = _fill(value, "inputs", parent)
     if isinstance(value, bool):
         return value
-    if isinstance(value, str) and (match := INPUT.fullmatch(value)):
-        return parent(match[1])
+    # ``'false'`` is a word or a switch, by the input's type: both stay possible.
     if isinstance(value, str) and not EXPRESSION.search(value):
-        return value
+        return None if value.lower() in {"true", "false"} else value
     return None
 
 
@@ -370,31 +698,42 @@ def _never_runs(condition, lookup):
     return False
 
 
-def _environment(value, lookup):
-    """Return the job's environment; a condition that only the run knows counts as met."""
+def _environments(value, lookup, variant):
+    """Return the environments a variant can be in: both, where only the run knows which."""
     name = value.get("name") if isinstance(value, dict) else value
     if name is None or name == "":
-        return NONE
+        return (NONE,)
     if not isinstance(name, str):
         raise RefusalError("unresolved-workflow")
+    name = _fill(_fill(name, "matrix", variant), "inputs", lookup)
     if match := CONDITIONAL.fullmatch(name):
-        return NONE if lookup(match[1]) in EMPTY else match[2]
-    if EXPRESSION.search(name):
+        met = (variant if match[1] == MATRIX else lookup)(match[2])
+        sides = match[3], match[4] or NONE
+        return sides if met is None else (sides[met in EMPTY],)
+    if not isinstance(name, str) or EXPRESSION.search(name):
         raise RefusalError("unresolved-workflow")
-    return name
+    return (name or NONE,)
 
 
 def _permissions(job, document, ceiling):
-    """Return the write permissions that the whole chain of callers leaves to a job."""
-    own = job.get("permissions", document.get("permissions"))
+    """Return what the whole chain of callers leaves to a job; None where nobody declares it.
+
+    An entry has no ceiling (``ANY``). A default that is not written down can be anything, so it
+    supports nothing, also as the ceiling of a called job.
+    """
+    own = job.get(PERMISSIONS, document.get(PERMISSIONS))
     if own is None:
-        return ceiling if ceiling is not None else frozenset()
-    if isinstance(own, str):
-        if own == READ_ALL:
-            return frozenset()
+        return None if ceiling is ANY else ceiling
+    if not isinstance(own, dict) or not set(own.values()) <= LEVELS.keys():
         raise RefusalError("unresolved-workflow")
-    writes = frozenset(scope for scope, level in own.items() if level == WRITE)
-    return writes if ceiling is None else writes & ceiling
+    if ceiling is None:
+        return None
+    if ceiling is not ANY:
+        own = {
+            scope: min(level, ceiling.get(scope, "none"), key=LEVELS.get)
+            for scope, level in own.items()
+        }
+    return {scope: level for scope, level in own.items() if LEVELS[level]}
 
 
 def _passed_secrets(call, secrets):
@@ -424,44 +763,111 @@ class Walk:
         self.entry = entry
 
     def jobs(self):
-        """Yield each effective job of the entry."""
-        yield from self._expand(self.entry, (), (self.entry,), None, None, None)
+        """Yield each variant of each effective job of the entry."""
+        yield from self._expand(self.entry, (), (self.entry,), None, ANY, lambda _: None)
 
     def _expand(self, name, prefix, chain, secrets, ceiling, lookup):
         document = self.workflows[name][0]
-        lookup = lookup or (lambda _: None)
         for key, body in document["jobs"].items():
             if _never_runs(body.get("if"), lookup):
                 continue
             # A called workflow's only job is its caller; of several, each keeps its own name.
             path = (*prefix, key) if not prefix or len(document["jobs"]) > 1 else prefix
-            writes = _permissions(body, document, ceiling)
-            if USES not in body:
-                environment = _environment(body.get("environment"), lookup)
-                shared = {"env": document.get("env") or {}, "defaults": document.get("defaults")}
-                yield Job(self.entry, "/".join(path), body, shared, secrets, environment, writes)
-                continue
-            match = LOCAL.fullmatch(body["uses"])
-            if not match or match[1] in chain or match[1] not in self.workflows:
-                raise RefusalError("unresolved-workflow")
-            triggers = self.workflows[match[1]][2]
-            declared = (triggers.get(RUNNABLE) or {}) if isinstance(triggers, dict) else {}
-            call = (body.get("with") or {}, declared.get("inputs") or {})
-            # What the call itself reads belongs to the calling job.
-            settings = {
-                k: v for k, v in body.items() if k not in {"secrets", "uses", "permissions"}
-            }
-            called = {"with": settings, "steps": []}
-            yield Job(self.entry, "/".join(path), called, {}, secrets, NONE, frozenset())
-            granted = None if PERMISSIONS not in {*body, *document} and ceiling is None else writes
-            yield from self._expand(
-                match[1],
-                path,
-                (*chain, match[1]),
-                _passed_secrets(body, secrets),
-                granted,
-                lambda item, call=call, up=lookup: _input(item, call, up),
+            place = {"workflow": self.entry, "path": "/".join(path), "file": name, "key": key}
+            with _at(workflow=name, job=key):
+                grants = _permissions(body, document, ceiling)
+                variants = list(_variants(body.get("strategy")))
+                if USES not in body:
+                    yield from self._alternatives(place, body, document, secrets, grants, lookup)
+                    continue
+                called, declared = self._called(body, chain)
+                passed = _passed_secrets(body, secrets)
+            for variant in variants:
+                # What the call itself reads belongs to the calling job.
+                own = {k: v for k, v in body.items() if k not in {"secrets", USES, PERMISSIONS}}
+                own = {"with": _fill(own, "matrix", variant), STEPS: []}
+                yield Job(**place, body=own, shared={}, secrets=secrets, **OUTER)
+                call = (own["with"].get("with") or {}, declared)
+                yield from self._expand(
+                    called,
+                    path,
+                    (*chain, called),
+                    passed,
+                    grants,
+                    lambda item, call=call, up=lookup: _input(item, call, up),
+                )
+
+    def _alternatives(self, place, body, document, secrets, grants, lookup):
+        shared = {"env": document.get("env") or {}, "defaults": document.get("defaults")}
+        sides = [
+            (variant, environment)
+            for variant in _variants(body.get("strategy"))
+            for environment in _environments(body.get("environment"), lookup, variant)
+        ]
+        entered = any(environment != NONE for _, environment in sides)
+        for variant, environment in sides:
+            yield Job(
+                **place,
+                body=_fill(body, "matrix", variant),
+                shared=shared,
+                secrets=secrets,
+                environment=environment,
+                grants=grants,
+                bare=entered and environment == NONE,
             )
+
+    def _called(self, body, chain):
+        match = LOCAL.fullmatch(body[USES])
+        if not match or match[1] in chain or match[1] not in self.workflows:
+            raise RefusalError("unresolved-workflow")
+        triggers = self.workflows[match[1]][2]
+        declared = (triggers.get(RUNNABLE) or {}) if isinstance(triggers, dict) else {}
+        return match[1], declared.get("inputs") or {}
+
+
+class Actions:
+    """Read the steps of the repository's own actions."""
+
+    def __init__(self, root, loader):
+        """Read below ``root`` only."""
+        self.root = root
+        self.loader = loader
+
+    def _raw(self, name):
+        folder = self.root / name
+        for file in ("action.yml", "action.yaml"):
+            if os.path.lexists(folder / file):
+                return manifest.read_bytes(folder / file)
+        pinned = not (self.root / CODEX).exists() and name in RECORDED
+        if pinned and CODEX_READ_AT in manifest.read_bytes(self.root / CODEX_PIN).splitlines():
+            return RECORDED[name]
+        raise ValueError
+
+    def steps(self, name, given):
+        """Return an action's steps with its inputs put in; any doubt refuses."""
+        import yaml
+
+        try:
+            if not LOCAL_ACTION.fullmatch(name):
+                raise ValueError
+            document = yaml.load(self._raw(name), self.loader)
+            declared = document.get("inputs") or {}
+            steps = document["runs"][STEPS]
+            if document["runs"]["using"] != COMPOSITE or not isinstance(steps, list):
+                raise ValueError
+            values = {key: (item or {}).get("default", "") for key, item in declared.items()}
+            values.update({key: "" if value is None else value for key, value in given.items()})
+            steps = [_fill(step, "inputs", lambda key: values.get(key, "")) for step in steps]
+            for step in steps:
+                # A condition counts as met, so it may stay open. Nothing else may.
+                rest = {key: value for key, value in step.items() if key != IF}
+                if not all(READABLE.fullmatch(text) for text in _expressions(rest)):
+                    raise ValueError
+                if not {USES, RUN} & step.keys():
+                    raise ValueError
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError, yaml.YAMLError):
+            raise RefusalError("unread-action") from None
+        return steps
 
 
 def _step_name(step):
@@ -474,24 +880,26 @@ def _step_name(step):
 
 def _commands(step):
     """Join continued lines and drop comments."""
-    text = re.sub(r"[\\`]\n\s*", " ", step.get("run") or "")
+    text = re.sub(r"[\\`]\n\s*", " ", step.get(RUN) or "")
     return [line for line in text.splitlines() if not line.lstrip().startswith("#")]
 
 
 class Rights:
     """Collect the rights of one effective job."""
 
-    def __init__(self, job):
+    def __init__(self, job, actions):
         """Read the job's own level first, then its steps in order."""
         self.job = job
+        self.actions = actions
         self.uses = {}
         self.defaults = {}
         self.secret_names = set()
         own = {key: value for key, value in job.body.items() if key != STEPS}
         level = [{"if": own.pop("if", None), **own}, job.shared]
         self.token_everywhere = False
-        for part in level:
-            self.token_everywhere |= self._context(part, JOB_LEVEL)
+        with _at(step=JOB_LEVEL):
+            for part in level:
+                self.token_everywhere |= self._context(part, JOB_LEVEL)
         placed = [self._step(step) for step in job.body.get("steps") or []]
         if self.token_everywhere and not any(placed):
             raise RefusalError("unclassified-use")
@@ -501,15 +909,13 @@ class Rights:
         """Keep the first step that uses a right."""
         job = self.job
         use = Use(job.workflow, job.path, step, operation, target, credential, job.environment)
-        self.uses.setdefault(use[:2] + use[3:], use)
-
-    def has(self, operations):
-        """Say whether the job already holds one of these rights."""
-        return any(use.operation in operations for use in self.uses.values())
+        self.uses.setdefault(_right(use), use)
 
     def _secret(self, name, step):
         """Resolve a name; a called job without an environment gets only what it was handed."""
         secrets = self.job.secrets
+        if secrets is None and self.job.bare:
+            return  # the environment's own secrets are empty outside it
         source = name if secrets is None else secrets.get(name)
         if source is None:
             if self.job.environment == NONE:
@@ -536,16 +942,20 @@ class Rights:
                 self.add(step, SETTING, name.upper(), name.upper())
         return token
 
-    def _step(self, step):
-        name = _step_name(step)
+    def _step(self, step, name=None, chain=()):
+        """Place one step; the steps of a local action go by the name of the step that uses it."""
+        name = name or _step_name(step)
+        with _at(step=name):
+            return self._place(step, name, chain)
+
+    def _place(self, step, name, chain):
         token = self._context(step, name)
         lines = _commands(step)
         before = self.secret_names and NOTARY_KEY in self.secret_names
         if before and any(NOTARIZE.search(line) for line in lines):
             self.add(name, "submit-notarization", "apple-notary", NOTARY_KEY)
         if step.get("uses"):
-            self._action(step, name, token)
-            return True
+            return self._action(step, name, token, chain)
         # A checkout can leave the job's token behind for git, so a push needs no token of its own.
         if any(PUSH.search(line) for line in lines):
             raise RefusalError("unclassified-use")
@@ -559,11 +969,19 @@ class Rights:
             raise RefusalError("unclassified-use")
         return placed
 
-    def _action(self, step, name, token):
+    def _action(self, step, name, token, chain):
         action = step["uses"].partition("@")[0]
         given = step.get("with") or {}
+        if action.startswith("."):
+            if action in chain:
+                raise RefusalError("unread-action")
+            steps = self.actions.steps(step["uses"], given)
+            placed = [self._step(inner, name, (*chain, action)) for inner in steps]
+            if token and not any(placed):
+                raise RefusalError("unclassified-use")
+            return any(placed)
         if action not in ACTIONS:
-            raise RefusalError("unclassified-use")
+            raise RefusalError("unread-action" if chain else "unclassified-use")
         for operation, target, credential in ACTIONS[action]:
             self.add(name, operation, target, credential)
         if action == CHECKOUT:
@@ -574,6 +992,7 @@ class Rights:
             self.add(name, "use-build-cache", "build-cache", RUNTIME)
         elif token:
             raise RefusalError("unclassified-use")
+        return True
 
     def _token(self, name, lines, foreign):
         """Place every command that uses the job's token; an unknown change is refused."""
@@ -584,7 +1003,7 @@ class Rights:
                 raise RefusalError("unclassified-use")
             found += [(("dispatch-workflow", target),) for target in DISPATCH.findall(line)]
             found += [rights for pattern, rights in COMMANDS if re.search(pattern, line)]
-        drafts = CONTENTS in self.job.writes
+        drafts = (self.job.grants or {}).get(CONTENTS) == WRITE
         releases = "read-draft-release" if drafts else "read-published-releases"
         for operation, target in (right for rights in found for right in rights):
             known = releases if operation == READ_RELEASES else operation
@@ -592,56 +1011,143 @@ class Rights:
         return bool(found)
 
     def _level(self):
-        """Judge what belongs to the job as a whole: its permissions and its environment."""
-        for scope in self.job.writes:
-            if scope not in SCOPES or not self.has(SCOPES[scope]):
-                raise RefusalError("unclassified-use")
-        # A secret of the environment shows by itself that the job got in; without one the
-        # entry is a right of its own.
-        if self.job.environment != NONE and not self.secret_names:
-            pages = self.job.environment == PAGES
-            operation = "enter-pages-environment" if pages else "enter-environment"
+        """Judge what belongs to the job as a whole: its environment and its permissions."""
+        if self.job.environment != NONE:
+            # A secret of the environment is another right than getting in, with another grant.
+            operation = ENTER_PAGES if self.job.environment == PAGES else ENTER
             self.add(JOB_LEVEL, operation, self.job.environment, TOKEN)
+        explained = self._needed()
+        for scope, level in (self.job.grants or {}).items():
+            unused = scope not in explained
+            if (level == WRITE and explained.get(scope, 0) < LEVELS[WRITE]) or (
+                unused and scope not in HELD
+            ):
+                raise RefusalError("unclassified-use", step=JOB_LEVEL)
+            if unused:
+                self.add(JOB_LEVEL, *HELD[scope], TOKEN)
+
+    def _needed(self):
+        """Return the level that the rights need of each scope, once the job has it."""
+        grants = self.job.grants
+        needed = {}
+        for use in self.uses.values():
+            if use.credential not in {TOKEN, ID_TOKEN} or use.operation in {ENTER, ENTER_PAGES}:
+                continue
+            if grants is None:
+                raise RefusalError("undeclared-permission", step=use.step)
+            if use.operation == READ_CONTENTS and use.target != REPOSITORY:
+                continue  # another repository: only a public one, which needs no permission
+            scope, level = NEEDS.get(use.operation, (None, "none"))
+            if LEVELS[grants.get(scope, "none")] < LEVELS[level]:
+                raise RefusalError("permission-not-granted", step=use.step)
+            needed[scope] = max(needed.get(scope, 0), LEVELS[level])
+        return needed
 
 
-def _secrets_of(job):
-    """Return the source names of every secret that one job reads."""
-    parts = (job.body, job.shared, *(job.body.get(STEPS) or []))
-    texts = [text for part in parts for text in _expressions(part)]
-    names = {found.upper() for text in texts for found in SECRET.findall(text)} - {TOKEN}
-    if job.secrets is None or job.environment != NONE:
-        return names
-    return {job.secrets.get(found) for found in names} - {None}
+def _right(use):
+    """Return what makes a right: the same one at a later step is not another."""
+    return use[:2] + use[3:]
 
 
-def _outside(workflows, name):
-    """Hold a workflow outside the list to the secrets, environments and writes it has today."""
-    used = set()
+def _steps(steps, actions, chain=()):
+    """Yield the steps of a job, and those of its local actions in their place."""
+    for step in steps or []:
+        yield step
+        name = step.get(USES) or ""
+        if not name.startswith("."):
+            continue
+        with _at(step=_step_name(step)):
+            if name in chain:
+                raise RefusalError("unread-action")
+            yield from _steps(actions.steps(name, step.get("with") or {}), actions, (*chain, name))
+
+
+def _credentials(job, part):
+    """Yield each naming of the job's token or a secret in one part of a job."""
+    handed = job.secrets is not None and job.environment == NONE
+    for text in _expressions(part):
+        yield from ("token" for _ in JOB_TOKEN.findall(text))
+        for name in map(str.upper, SECRET.findall(text)):
+            source = job.secrets.get(name) if handed else name
+            if source and name != TOKEN:
+                yield "secret " + source
+
+
+def _spent(job, actions):
+    """Count everything that one variant of a job outside the list uses, in fixed words."""
+    own = {key: value for key, value in job.body.items() if key != STEPS}
+    steps = list(_steps(job.body.get(STEPS), actions))
+    grants = {"undeclared": WRITE} if job.grants is None else job.grants
+    named = [use for part in (own, job.shared, *steps) for use in _credentials(job, part)]
+    spent = Counter([*(f"{level} {scope}" for scope, level in grants.items()), *named])
+    if job.environment != NONE:
+        spent["env " + job.environment] += 1
+    spent.update("use " + step[USES].partition("@")[0] for step in steps if step.get(USES))
+    if named or WRITE in grants.values():
+        # A program that runs beside a credential can use it without saying so.
+        spent["run"] = sum(RUN in step for step in steps)
+    calls = [call for step in steps for line in _commands(step) for call in CALL.findall(line)]
+    spent.update("call " + " ".join(call.split()) for call in calls)
+    return +spent
+
+
+def _counted(text):
+    """Read one line of ``COUNTED``."""
+    parts = (part.partition(" x") for part in text.split(", "))
+    return Counter({use: int(number or 1) for use, _, number in parts})
+
+
+def _outside(workflows, name, actions):
+    """Hold a workflow outside the list to what it uses today."""
+    jobs = {}
     for job in Walk(workflows, name).jobs():
-        used |= {"secret " + found for found in _secrets_of(job)}
-        used |= {"write " + scope for scope in job.writes}
-        used |= {"env " + job.environment} - {"env " + NONE}
-    if not used <= OUTSIDE.get(name, set()):
-        raise RefusalError("unlisted-workflow")
+        with _at(workflow=job.file, job=job.key):
+            # The variants of a job are alternatives, so each use counts once.
+            jobs[job.path] = jobs.get(job.path, Counter()) | _spent(job, actions)
+    if name in COUNTED:
+        allowed = {path: _counted(uses) for path, uses in COUNTED[name].items()}
+        for path in sorted(jobs.keys() | allowed.keys()):
+            now, before = jobs.get(path, Counter()), allowed.get(path, Counter())
+            if now != before:
+                use = min((now - before) or (before - now))
+                raise RefusalError("unlisted-workflow", workflow=name, job=path, use=use)
+        return
+    for path, uses in jobs.items():
+        kinds = {use for use in uses if use.partition(" ")[0] in {"env", "secret", WRITE}}
+        if not kinds <= OUTSIDE.get(name, set()):
+            raise RefusalError("unlisted-workflow", workflow=name, job=path)
+
+
+class Found(NamedTuple):
+    """What the workflow files use."""
+
+    uses: list
+    defaults: dict
+    inner: set  # the places whose called job has its caller's name
+    files: set
 
 
 def effective_rights(root):
     """Return every right of the release workflows, and each job's setting defaults."""
-    workflows = read_workflows(root)
-    found, defaults = [], {}
-    for name, (_, triggers, _) in workflows.items():
-        if triggers == {RUNNABLE}:
-            continue
+    workflows, actions = read_workflows(root)
+    found, owners, defaults, inner = {}, {}, {}, set()
+    started = [name for name, (_, triggers, _) in workflows.items() if triggers != {RUNNABLE}]
+    for name in started:
         if name not in RELEASE:
-            _outside(workflows, name)
-            continue
-        for job in Walk(workflows, name).jobs():
-            rights = Rights(job)
-            found += rights.uses.values()
-            defaults[name, job.path] = {**defaults.get((name, job.path), {}), **rights.defaults}
-    if len(set(found)) != len(found):
-        raise RefusalError("ambiguous-job")
-    return found, defaults
+            _outside(workflows, name, actions)
+    for job in (job for name in started if name in RELEASE for job in Walk(workflows, name).jobs()):
+        owner = job.file, job.key
+        with _at(workflow=job.file, job=job.key):
+            rights = Rights(job, actions)
+            # Variants of one job share a right. Two jobs of one name could not.
+            if any(owners.setdefault(right, owner) != owner for right in rights.uses):
+                raise RefusalError("ambiguous-job")
+        found = {**rights.uses, **found}
+        place = job.workflow, job.path
+        defaults[place] = {**defaults.get(place, {}), **rights.defaults}
+        if job.file != job.workflow and job.key == job.path:
+            inner.add(place)
+    return Found(list(found.values()), defaults, inner, set(workflows))
 
 
 def compare(found, rows):
@@ -660,7 +1166,7 @@ def compare(found, rows):
             issues.add("undeclared-right")
         elif stale > undeclared:
             issues.add("stale-right")
-    return issues
+    return issues, sorted(used - listed)
 
 
 def policy(rows):
@@ -678,13 +1184,26 @@ def policy(rows):
 
 
 def inventory(root, raw):
-    """Return the list's rows, each job's setting defaults and every fault of the list."""
+    """Return the list's rows, what the files use, every fault, and where a row is missing."""
     try:
         rows = manifest.entries(raw)
+        found = effective_rights(root)
+        if manifest.IMAGE["workflow"] in found.files:
+            manifest.both_images(rows)
     except manifest.InventoryError:
         raise RefusalError("invalid-inventory") from None
-    found, defaults = effective_rights(root)
-    return rows, defaults, sorted(compare(found, rows) | policy(rows))
+    issues, missing = compare(found.uses, rows)
+    where = [
+        {
+            **{field: getattr(use, field) for field in ("workflow", "job", "step")},
+            "add": {
+                field: getattr(use, field)
+                for field in ("operation", "target", "credential", "environment")
+            },
+        }
+        for use in missing
+    ]
+    return rows, found, sorted(issues | policy(rows)), where
 
 
 def _unique(pairs):
@@ -726,7 +1245,9 @@ def _bind(args, document, digest):
     for issue, field, expected, actual in bound:
         if document[field] != expected or context.get(actual) != expected:
             raise RefusalError(issue)
-    if document["workflow"] != args.workflow:
+    # The runner names the workflow that was started, so a called one shows its caller here.
+    runs_as = f"{args.repository}/{WORKFLOWS}/{args.workflow}@{args.ref}"
+    if document["workflow"] != args.workflow or context.get("GITHUB_WORKFLOW_REF") != runs_as:
         raise RefusalError("wrong-workflow")
     if document["manifest_sha256"] != digest:
         raise RefusalError("manifest-changed")
@@ -793,17 +1314,24 @@ def check(args, raw):
     """Judge one job's answers, and say whether every row of it may pass."""
     document, answers = _read_evidence(args.evidence)
     _bind(args, document, hashlib.sha256(raw).hexdigest())
-    rows, defaults, issues = inventory(args.root, raw)
+    rows, found, issues, where = inventory(args.root, raw)
     if issues:
-        return {}, issues, 2
+        return {"rows": {}, "issues": issues, "where": where}, 2
     place = (args.workflow, args.job)
     mine = {key: row for key, row in rows.items() if (row["workflow"], row["job"]) == place}
     if not mine:
         raise RefusalError("unknown-job")
-    judged = {key: _judge(row, defaults.get(place, {}), answers) for key, row in mine.items()}
+    # Inside a called workflow the runner names the inner job. Where that is the caller's name too,
+    # nothing tells the two apart, so neither is believed.
+    if place in found.inner:
+        raise RefusalError("wrong-job")
+    if not answers.keys() <= mine.keys():
+        raise RefusalError("unknown-answer")
+    judged = {key: _judge(row, found.defaults.get(place, {}), answers) for key, row in mine.items()}
     passing = {("green", "verified"), ("green", "effective-match")}
     passing.add(("not-tried", "lesser-evidence-passed"))
-    return judged, [], int(any(tuple(row.values()) not in passing for row in judged.values()))
+    failed = any(tuple(row.values()) not in passing for row in judged.values())
+    return {"rows": judged, "issues": []}, int(failed)
 
 
 class _Once(argparse.Action):
@@ -849,10 +1377,16 @@ def _run():
     except manifest.InventoryError:
         raise RefusalError("invalid-inventory") from None
     if args.command == CHECK:
-        rows, issues, status = check(args, raw)
-        return {"rows": rows, "issues": issues}, status
-    issues = inventory(args.root, raw)[2]
-    return {"issues": issues}, 2 if issues else 0
+        return check(args, raw)
+    issues, where = inventory(args.root, raw)[2:]
+    return {"issues": issues, "where": where}, 2 if issues else 0
+
+
+def _shown(place):
+    """Show a place only in the words that a row of the list could hold."""
+    if isinstance(place, dict):
+        return {key: _shown(value) for key, value in place.items()}
+    return place if manifest.TEXT.fullmatch(place) else "(not shown)"
 
 
 def main():
@@ -860,9 +1394,12 @@ def main():
     try:
         answer, status = _run()
     except RefusalError as refusal:
-        answer, status = {"rows": {}, "issues": [str(refusal)]}, 2
+        answer, status = {"rows": {}, "issues": [str(refusal)], "where": [refusal.where]}, 2
     except Exception:  # noqa: BLE001 - never show a private diagnostic
         answer, status = {"rows": {}, "issues": ["invalid-input"]}, 2
+    places = [_shown(place) for place in answer.pop("where", []) if place]
+    if places:
+        answer["where"] = places
     sys.stdout.write(json.dumps(answer, sort_keys=True) + "\n")
     return status
 

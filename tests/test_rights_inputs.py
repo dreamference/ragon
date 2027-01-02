@@ -188,6 +188,25 @@ def fixture_repo(tmp_path):
             not_tried="accept",
         ),
     ]
+    # Getting into the environment is a right of its own; these rows stay the last ones.
+    rows += [
+        right(
+            f"{job}-enter",
+            job,
+            "(job)",
+            "enter-environment",
+            "release",
+            "GITHUB_TOKEN",
+            environment="release",
+            grantor="environment-admin",
+            grant_page="environment-settings",
+            choice="deployment branches admit the release refs",
+            probe="environment-entry",
+            evidence="entered-environment",
+            human=True,
+        )
+        for job in ("alpha", "beta")
+    ]
     write_manifest(root / MANIFEST, rows)
     return root, rows
 
@@ -373,13 +392,34 @@ def result(outcome, cause):
     return {"outcome": outcome, "cause": cause}
 
 
+def entered(job):
+    """The answer and the outcome of a job that got into its environment."""
+    return {f"{job}-enter": {"entered_environment": True}}, {
+        f"{job}-enter": result("green", "verified")
+    }
+
+
 def test_one_jobs_green_signature_does_not_cover_another(check):
-    answers = {"alpha-sign": {"signature_verified": True}}
+    answer, outcome = entered("alpha")
+    answers = {"alpha-sign": {"signature_verified": True}, **answer}
     assert check("alpha", answers, env={SECRET: CANARY}) == {
         "alpha-sign": result("green", "verified"),
+        **outcome,
     }
-    assert check("beta", answers, status=1, env={SECRET: CANARY}) == {
+    env = {SECRET: CANARY}
+    assert check("beta", answers, status=REFUSAL, issue="unknown-answer", env=env) == {}
+    answer, outcome = entered("beta")
+    assert check("beta", answer, status=1, env=env) == {
         "beta-sign": result("missing", "no-answer"),
+        **outcome,
+    }
+
+
+def test_a_signature_does_not_cover_the_entry(check):
+    answers = {"alpha-sign": {"signature_verified": True}}
+    assert check("alpha", answers, status=1, env={SECRET: CANARY}) == {
+        "alpha-sign": result("green", "verified"),
+        "alpha-enter": result("missing", "no-answer"),
     }
 
 
@@ -393,8 +433,10 @@ def test_one_jobs_green_signature_does_not_cover_another(check):
 )
 def test_secret_input_has_distinct_redacted_failures(check, value, cause):
     env = {} if value is ABSENT else {SECRET: value}
-    rows = check("alpha", {"alpha-sign": {"signature_verified": True}}, status=1, env=env)
-    assert rows == {"alpha-sign": result("missing", cause)}
+    answer, outcome = entered("alpha")
+    answers = {"alpha-sign": {"signature_verified": True}, **answer}
+    rows = check("alpha", answers, status=1, env=env)
+    assert rows == {"alpha-sign": result("missing", cause), **outcome}
 
 
 def test_a_secret_bound_to_the_wrong_job_is_refused(check):

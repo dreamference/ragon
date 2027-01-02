@@ -39,6 +39,25 @@ not_tried = "stop"
 human = true
 
 [[right]]
+id = "release-reject-promoted-prerelease-read-contents"
+target = "repository"
+workflow = "release.yml"
+job = "reject-promoted-prerelease"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-promote-verify-setting-release-0912-proven-sums"
 target = "RELEASE_0912_PROVEN_SUMS"
 workflow = "release.yml"
@@ -381,6 +400,25 @@ not_tried = "accept"
 human = true
 
 [[right]]
+id = "release-promote-publish-enter-environment"
+target = "release"
+workflow = "release.yml"
+job = "promote/publish"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night,candidate,promotion"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
 id = "release-validate-read-contents"
 target = "repository"
 workflow = "release.yml"
@@ -609,6 +647,25 @@ not_tried = "accept"
 human = false
 
 [[right]]
+id = "release-build-test-read-runs"
+target = "runs"
+workflow = "release.yml"
+job = "build/test"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-build-release-note-row-setting-ragon-release-notes-runner"
 target = "RAGON_RELEASE_NOTES_RUNNER"
 workflow = "release.yml"
@@ -666,6 +723,25 @@ not_tried = "stop"
 human = false
 
 [[right]]
+id = "release-build-release-note-row-read-runs"
+target = "runs"
+workflow = "release.yml"
+job = "build/release-note-row"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-build-python-dist-read-contents"
 target = "repository"
 workflow = "release.yml"
@@ -704,6 +780,25 @@ not_tried = "stop"
 human = false
 
 [[right]]
+id = "release-build-python-dist-read-runs"
+target = "runs"
+workflow = "release.yml"
+job = "build/python-dist"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-build-python-node-wheel-read-contents"
 target = "repository"
 workflow = "release.yml"
@@ -738,6 +833,25 @@ when = "night,candidate"
 probe = "artifact-upload"
 on_absence = "stop"
 evidence = "stored-artifact"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-build-python-node-wheel-read-runs"
+target = "runs"
+workflow = "release.yml"
+job = "build/python-node-wheel"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
 not_tried = "stop"
 human = false
 
@@ -796,6 +910,25 @@ probe = "cache-restore"
 on_absence = "stop"
 evidence = "restored-cache-entry"
 not_tried = "accept"
+human = false
+
+[[right]]
+id = "release-build-desktop-read-runs"
+target = "runs"
+workflow = "release.yml"
+job = "build/desktop"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
 human = false
 
 [[right]]
@@ -913,6 +1046,25 @@ not_tried = "stop"
 human = false
 
 [[right]]
+id = "release-build-ragon-read-runs"
+target = "runs"
+workflow = "release.yml"
+job = "build/ragon"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-build-ragon-crates-read-contents"
 target = "repository"
 workflow = "release.yml"
@@ -948,6 +1100,25 @@ probe = "cache-restore"
 on_absence = "stop"
 evidence = "restored-cache-entry"
 not_tried = "accept"
+human = false
+
+[[right]]
+id = "release-build-ragon-crates-read-runs"
+target = "runs"
+workflow = "release.yml"
+job = "build/ragon-crates"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
 human = false
 
 [[right]]
@@ -1027,6 +1198,25 @@ not_tried = "stop"
 human = false
 
 [[right]]
+id = "release-build-ide-extension-vsix-read-runs"
+target = "runs"
+workflow = "release.yml"
+job = "build/ide-extension/vsix"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-build-windows-engine-runner-required-setting-windows-x64-runner"
 target = "WINDOWS_X64_RUNNER"
 workflow = "release.yml"
@@ -1044,6 +1234,25 @@ on_absence = "stop"
 evidence = "effective-setting"
 not_tried = "stop"
 human = true
+
+[[right]]
+id = "release-build-windows-engine-runner-required-read-contents"
+target = "repository"
+workflow = "release.yml"
+job = "build/windows/engine-runner-required"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
 
 [[right]]
 id = "release-build-windows-tools-setting-windows-x64-runner"
@@ -1196,6 +1405,25 @@ on_absence = "stop"
 evidence = "readable-release-list"
 not_tried = "stop"
 human = false
+
+[[right]]
+id = "release-build-windows-ragon-enter-environment"
+target = "release"
+workflow = "release.yml"
+job = "build/windows/ragon"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night,candidate"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
 
 [[right]]
 id = "release-build-windows-checks-read-contents"
@@ -1521,6 +1749,25 @@ not_tried = "stop"
 human = true
 
 [[right]]
+id = "release-build-windows-desktop-enter-environment"
+target = "release"
+workflow = "release.yml"
+job = "build/windows/desktop"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night,candidate"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
 id = "release-build-windows-supervisor-drills-read-contents"
 target = "repository"
 workflow = "release.yml"
@@ -1766,6 +2013,25 @@ on_absence = "stop"
 evidence = "stored-artifact"
 not_tried = "stop"
 human = false
+
+[[right]]
+id = "release-build-ragon-clients-build-enter-environment"
+target = "release"
+workflow = "release.yml"
+job = "build/ragon-clients/build"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night,candidate"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
 
 [[right]]
 id = "release-build-ragon-clients-homebrew-read-contents"
@@ -2091,6 +2357,25 @@ not_tried = "accept"
 human = true
 
 [[right]]
+id = "release-build-mac-engine-sign-enter-environment"
+target = "release"
+workflow = "release.yml"
+job = "build/mac-engine/sign"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night,candidate"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
 id = "release-build-mac-engine-start-setting-macos-runner"
 target = "MACOS_RUNNER"
 workflow = "release.yml"
@@ -2201,6 +2486,25 @@ when = "night,candidate"
 probe = "artifact-upload"
 on_absence = "stop"
 evidence = "stored-artifact"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-build-desk-bundles-windows-runtime-read-contents"
+target = "repository"
+workflow = "release.yml"
+job = "build/desk-bundles/windows-runtime"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
 not_tried = "stop"
 human = false
 
@@ -2433,6 +2737,25 @@ not_tried = "accept"
 human = true
 
 [[right]]
+id = "release-build-desktop-mac-enter-environment"
+target = "release"
+workflow = "release.yml"
+job = "build/desktop-mac"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night,candidate"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
 id = "release-build-desktop-stop-revert-mac-read-contents"
 target = "repository"
 workflow = "release.yml"
@@ -2471,6 +2794,25 @@ not_tried = "stop"
 human = false
 
 [[right]]
+id = "release-build-desktop-stop-revert-mac-read-runs"
+target = "runs"
+workflow = "release.yml"
+job = "build/desktop-stop-revert-mac"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-build-desktop-stop-revert-windows-read-contents"
 target = "repository"
 workflow = "release.yml"
@@ -2505,6 +2847,25 @@ when = "night,candidate"
 probe = "artifact-upload"
 on_absence = "stop"
 evidence = "stored-artifact"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-build-desktop-stop-revert-windows-read-runs"
+target = "runs"
+workflow = "release.yml"
+job = "build/desktop-stop-revert-windows"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
 not_tried = "stop"
 human = false
 
@@ -2718,6 +3079,82 @@ not_tried = "stop"
 human = true
 
 [[right]]
+id = "release-suites-not-armed-read-contents"
+target = "repository"
+workflow = "release.yml"
+job = "suites/not-armed"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-suites-not-armed-read-runs"
+target = "runs"
+workflow = "release.yml"
+job = "suites/not-armed"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-suites-required-suites-read-contents"
+target = "repository"
+workflow = "release.yml"
+job = "suites/required-suites"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-suites-required-suites-read-runs"
+target = "runs"
+workflow = "release.yml"
+job = "suites/required-suites"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-release-read-contents"
 target = "repository"
 workflow = "release.yml"
@@ -2927,6 +3364,25 @@ not_tried = "accept"
 human = true
 
 [[right]]
+id = "release-release-enter-environment"
+target = "release"
+workflow = "release.yml"
+job = "release"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night,candidate,promotion"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
 id = "release-open-vsx-open-vsx-read-contents"
 target = "repository"
 workflow = "release.yml"
@@ -3041,6 +3497,25 @@ not_tried = "accept"
 human = true
 
 [[right]]
+id = "release-open-vsx-open-vsx-enter-environment"
+target = "release"
+workflow = "release.yml"
+job = "open-vsx/open-vsx"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night,candidate"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
 id = "release-previous-package-release-read-published-releases"
 target = "releases"
 workflow = "release.yml"
@@ -3056,6 +3531,25 @@ when = "night,candidate"
 probe = "release-list"
 on_absence = "stop"
 evidence = "readable-release-list"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-previous-package-release-read-contents"
+target = "repository"
+workflow = "release.yml"
+job = "previous-package-release"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
 not_tried = "stop"
 human = false
 
@@ -3250,6 +3744,44 @@ not_tried = "stop"
 human = false
 
 [[right]]
+id = "release-winget-read-contents"
+target = "repository"
+workflow = "release.yml"
+job = "winget"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-winget-enter-environment"
+target = "release"
+workflow = "release.yml"
+job = "winget"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night,candidate"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
 id = "release-jetbrains-marketplace-marketplace-token-publish-jetbrains-plugin"
 target = "jetbrains-marketplace"
 workflow = "release.yml"
@@ -3266,6 +3798,44 @@ probe = "plugin-read"
 on_absence = "stop"
 evidence = "plugin-association"
 not_tried = "accept"
+human = true
+
+[[right]]
+id = "release-jetbrains-marketplace-marketplace-token-read-contents"
+target = "repository"
+workflow = "release.yml"
+job = "jetbrains-marketplace/marketplace-token"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-jetbrains-marketplace-marketplace-token-enter-environment"
+target = "release"
+workflow = "release.yml"
+job = "jetbrains-marketplace/marketplace-token"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night,candidate"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
 human = true
 
 [[right]]
@@ -3459,6 +4029,25 @@ not_tried = "accept"
 human = true
 
 [[right]]
+id = "release-jetbrains-marketplace-publish-enter-environment"
+target = "release"
+workflow = "release.yml"
+job = "jetbrains-marketplace/publish"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night,candidate"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
 id = "release-candidate-identity-read-contents"
 target = "repository"
 workflow = "release-candidate.yml"
@@ -3474,6 +4063,25 @@ when = "night,candidate"
 probe = "repository-read"
 on_absence = "stop"
 evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-candidate-identity-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "identity"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
 not_tried = "stop"
 human = false
 
@@ -3513,6 +4121,25 @@ probe = "cache-restore"
 on_absence = "stop"
 evidence = "restored-cache-entry"
 not_tried = "accept"
+human = false
+
+[[right]]
+id = "release-candidate-build-test-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "build/test"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
 human = false
 
 [[right]]
@@ -3573,6 +4200,25 @@ not_tried = "stop"
 human = false
 
 [[right]]
+id = "release-candidate-build-release-note-row-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "build/release-note-row"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-candidate-build-python-dist-read-contents"
 target = "repository"
 workflow = "release-candidate.yml"
@@ -3611,6 +4257,25 @@ not_tried = "stop"
 human = false
 
 [[right]]
+id = "release-candidate-build-python-dist-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "build/python-dist"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-candidate-build-python-node-wheel-read-contents"
 target = "repository"
 workflow = "release-candidate.yml"
@@ -3645,6 +4310,25 @@ when = "night,candidate"
 probe = "artifact-upload"
 on_absence = "stop"
 evidence = "stored-artifact"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-candidate-build-python-node-wheel-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "build/python-node-wheel"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
 not_tried = "stop"
 human = false
 
@@ -3703,6 +4387,25 @@ probe = "cache-restore"
 on_absence = "stop"
 evidence = "restored-cache-entry"
 not_tried = "accept"
+human = false
+
+[[right]]
+id = "release-candidate-build-desktop-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "build/desktop"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
 human = false
 
 [[right]]
@@ -3820,6 +4523,25 @@ not_tried = "stop"
 human = false
 
 [[right]]
+id = "release-candidate-build-ragon-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "build/ragon"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-candidate-build-ragon-crates-read-contents"
 target = "repository"
 workflow = "release-candidate.yml"
@@ -3855,6 +4577,25 @@ probe = "cache-restore"
 on_absence = "stop"
 evidence = "restored-cache-entry"
 not_tried = "accept"
+human = false
+
+[[right]]
+id = "release-candidate-build-ragon-crates-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "build/ragon-crates"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
 human = false
 
 [[right]]
@@ -3934,6 +4675,25 @@ not_tried = "stop"
 human = false
 
 [[right]]
+id = "release-candidate-build-ide-extension-vsix-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "build/ide-extension/vsix"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-candidate-build-windows-engine-runner-required-setting-windows-x64-runner"
 target = "WINDOWS_X64_RUNNER"
 workflow = "release-candidate.yml"
@@ -3951,6 +4711,25 @@ on_absence = "stop"
 evidence = "effective-setting"
 not_tried = "stop"
 human = true
+
+[[right]]
+id = "release-candidate-build-windows-engine-runner-required-read-contents"
+target = "repository"
+workflow = "release-candidate.yml"
+job = "build/windows/engine-runner-required"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
 
 [[right]]
 id = "release-candidate-build-windows-tools-setting-windows-x64-runner"
@@ -4770,6 +5549,25 @@ not_tried = "stop"
 human = false
 
 [[right]]
+id = "release-candidate-build-desk-bundles-windows-runtime-read-contents"
+target = "repository"
+workflow = "release-candidate.yml"
+job = "build/desk-bundles/windows-runtime"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-candidate-build-desk-bundles-bundle-read-contents"
 target = "repository"
 workflow = "release-candidate.yml"
@@ -4903,6 +5701,25 @@ not_tried = "stop"
 human = false
 
 [[right]]
+id = "release-candidate-build-desktop-stop-revert-mac-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "build/desktop-stop-revert-mac"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-candidate-build-desktop-stop-revert-windows-read-contents"
 target = "repository"
 workflow = "release-candidate.yml"
@@ -4937,6 +5754,25 @@ when = "night,candidate"
 probe = "artifact-upload"
 on_absence = "stop"
 evidence = "stored-artifact"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-candidate-build-desktop-stop-revert-windows-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "build/desktop-stop-revert-windows"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
 not_tried = "stop"
 human = false
 
@@ -5150,6 +5986,82 @@ not_tried = "stop"
 human = true
 
 [[right]]
+id = "release-candidate-suites-not-armed-read-contents"
+target = "repository"
+workflow = "release-candidate.yml"
+job = "suites/not-armed"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-candidate-suites-not-armed-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "suites/not-armed"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-candidate-suites-required-suites-read-contents"
+target = "repository"
+workflow = "release-candidate.yml"
+job = "suites/required-suites"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-candidate-suites-required-suites-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "suites/required-suites"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "release-candidate-stage-read-contents"
 target = "repository"
 workflow = "release-candidate.yml"
@@ -5241,6 +6153,25 @@ when = "night,candidate"
 probe = "draft-attach"
 on_absence = "stop"
 evidence = "attached-asset"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-candidate-stage-read-runs"
+target = "runs"
+workflow = "release-candidate.yml"
+job = "stage"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night,candidate"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
 not_tried = "stop"
 human = false
 
@@ -5549,6 +6480,25 @@ not_tried = "accept"
 human = true
 
 [[right]]
+id = "direct-promote-publish-enter-environment"
+target = "release"
+workflow = "release-promote.yml"
+job = "publish"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night,candidate,promotion"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
 id = "release-on-green-decide-read-contents"
 target = "repository"
 workflow = "release-on-green.yml"
@@ -5758,6 +6708,82 @@ not_tried = "stop"
 human = true
 
 [[right]]
+id = "release-check-suites-not-armed-read-contents"
+target = "repository"
+workflow = "release-check-suites.yml"
+job = "not-armed"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-check-suites-not-armed-read-runs"
+target = "runs"
+workflow = "release-check-suites.yml"
+job = "not-armed"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-check-suites-required-suites-read-contents"
+target = "repository"
+workflow = "release-check-suites.yml"
+job = "required-suites"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "release-check-suites-required-suites-read-runs"
+target = "runs"
+workflow = "release-check-suites.yml"
+job = "required-suites"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "resign-sources-build-read-contents"
 target = "repository"
 workflow = "resign-sources.yml"
@@ -5929,6 +6955,25 @@ not_tried = "accept"
 human = false
 
 [[right]]
+id = "resign-sources-resign-enter-environment"
+target = "release"
+workflow = "resign-sources.yml"
+job = "resign"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
 id = "docs-dispatch-release-dispatch-workflow"
 target = "docs.yml"
 workflow = "docs.yml"
@@ -5945,6 +6990,25 @@ probe = "dispatch-read"
 on_absence = "stop"
 evidence = "dispatchable-workflow"
 not_tried = "accept"
+human = false
+
+[[right]]
+id = "docs-dispatch-release-read-contents"
+target = "repository"
+workflow = "docs.yml"
+job = "dispatch-release"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
 human = false
 
 [[right]]
@@ -6024,25 +7088,6 @@ not_tried = "stop"
 human = false
 
 [[right]]
-id = "docs-deploy-enter-pages-environment"
-target = "github-pages"
-workflow = "docs.yml"
-job = "deploy"
-step = "(job)"
-operation = "enter-pages-environment"
-credential = "GITHUB_TOKEN"
-environment = "github-pages"
-grantor = "environment-admin"
-grant_page = "environment-settings"
-choice = "deployment branches admit the docs ref"
-when = "night,candidate"
-probe = "environment-policy"
-on_absence = "stop"
-evidence = "matching-environment-policy"
-not_tried = "accept"
-human = true
-
-[[right]]
 id = "docs-deploy-mint-pages-identity"
 target = "github-pages"
 workflow = "docs.yml"
@@ -6077,6 +7122,44 @@ when = "night,candidate"
 probe = "pages-deployment"
 on_absence = "stop"
 evidence = "checked-pages-deployment"
+not_tried = "accept"
+human = true
+
+[[right]]
+id = "docs-deploy-read-contents"
+target = "repository"
+workflow = "docs.yml"
+job = "deploy"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "github-pages"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night,candidate"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "docs-deploy-enter-pages-environment"
+target = "github-pages"
+workflow = "docs.yml"
+job = "deploy"
+step = "(job)"
+operation = "enter-pages-environment"
+credential = "GITHUB_TOKEN"
+environment = "github-pages"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the docs ref"
+when = "night,candidate"
+probe = "environment-policy"
+on_absence = "stop"
+evidence = "matching-environment-policy"
 not_tried = "accept"
 human = true
 
@@ -6153,6 +7236,25 @@ when = "night"
 probe = "artifact-upload"
 on_absence = "stop"
 evidence = "stored-artifact"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "ide-extension-vsix-read-runs"
+target = "runs"
+workflow = "ide-extension.yml"
+job = "vsix"
+step = "(job)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
 not_tried = "stop"
 human = false
 
@@ -6271,6 +7373,25 @@ not_tried = "accept"
 human = true
 
 [[right]]
+id = "ide-extension-open-vsx-enter-environment"
+target = "release"
+workflow = "ide-extension.yml"
+job = "open-vsx"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
 id = "jetbrains-plugin-marketplace-token-publish-jetbrains-plugin"
 target = "jetbrains-marketplace"
 workflow = "jetbrains-plugin.yml"
@@ -6287,6 +7408,44 @@ probe = "plugin-read"
 on_absence = "stop"
 evidence = "plugin-association"
 not_tried = "accept"
+human = true
+
+[[right]]
+id = "jetbrains-plugin-marketplace-token-read-contents"
+target = "repository"
+workflow = "jetbrains-plugin.yml"
+job = "marketplace-token"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "jetbrains-plugin-marketplace-token-enter-environment"
+target = "release"
+workflow = "jetbrains-plugin.yml"
+job = "marketplace-token"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
 human = true
 
 [[right]]
@@ -6518,6 +7677,25 @@ not_tried = "accept"
 human = true
 
 [[right]]
+id = "jetbrains-plugin-publish-enter-environment"
+target = "release"
+workflow = "jetbrains-plugin.yml"
+job = "publish"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
 id = "build-clients-build-setting-macos-runner"
 target = "MACOS_RUNNER"
 workflow = "build-clients.yml"
@@ -6716,6 +7894,101 @@ step = "actions/upload-artifact"
 operation = "use-run-artifacts"
 credential = "ACTIONS_RUNTIME_TOKEN"
 environment = "release"
+grantor = "repository-admin"
+grant_page = "actions-settings"
+choice = "pinned artifact actions allowed"
+when = "night"
+probe = "artifact-upload"
+on_absence = "stop"
+evidence = "stored-artifact"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "build-clients-build-enter-environment"
+target = "release"
+workflow = "build-clients.yml"
+job = "build"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
+id = "build-clients-build-setting-macos-runner-unsigned"
+target = "MACOS_RUNNER"
+workflow = "build-clients.yml"
+job = "build"
+step = "(job)"
+operation = "select-setting"
+credential = "MACOS_RUNNER"
+environment = "none"
+grantor = "repository-admin"
+grant_page = "actions-variables"
+choice = "intended-runner-or-fallback"
+when = "night"
+probe = "setting"
+on_absence = "stop"
+evidence = "effective-setting"
+not_tried = "stop"
+human = true
+
+[[right]]
+id = "build-clients-build-read-contents-unsigned"
+target = "repository"
+workflow = "build-clients.yml"
+job = "build"
+step = "actions/checkout"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "build-clients-build-use-build-cache-unsigned"
+target = "build-cache"
+workflow = "build-clients.yml"
+job = "build"
+step = "actions/cache"
+operation = "use-build-cache"
+credential = "ACTIONS_RUNTIME_TOKEN"
+environment = "none"
+grantor = "repository-admin"
+grant_page = "actions-settings"
+choice = "pinned cache action allowed"
+when = "night"
+probe = "cache-restore"
+on_absence = "stop"
+evidence = "restored-cache-entry"
+not_tried = "accept"
+human = false
+
+[[right]]
+id = "build-clients-build-use-run-artifacts-unsigned"
+target = "run-artifacts"
+workflow = "build-clients.yml"
+job = "build"
+step = "actions/upload-artifact"
+operation = "use-run-artifacts"
+credential = "ACTIONS_RUNTIME_TOKEN"
+environment = "none"
 grantor = "repository-admin"
 grant_page = "actions-settings"
 choice = "pinned artifact actions allowed"
@@ -6955,6 +8228,82 @@ not_tried = "accept"
 human = true
 
 [[right]]
+id = "mac-preview-build-enter-environment"
+target = "release"
+workflow = "mac-preview.yml"
+job = "build"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
+id = "mac-preview-build-read-contents-unsigned"
+target = "repository"
+workflow = "mac-preview.yml"
+job = "build"
+step = "actions/checkout"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "mac-preview-build-use-run-artifacts-unsigned"
+target = "run-artifacts"
+workflow = "mac-preview.yml"
+job = "build"
+step = "Client binaries (this run)"
+operation = "use-run-artifacts"
+credential = "ACTIONS_RUNTIME_TOKEN"
+environment = "none"
+grantor = "repository-admin"
+grant_page = "actions-settings"
+choice = "pinned artifact actions allowed"
+when = "night"
+probe = "artifact-upload"
+on_absence = "stop"
+evidence = "stored-artifact"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "mac-preview-build-read-runs-unsigned"
+target = "runs"
+workflow = "mac-preview.yml"
+job = "build"
+step = "Client binaries (another run)"
+operation = "read-runs"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "actions: read"
+when = "night"
+probe = "run-read"
+on_absence = "stop"
+evidence = "readable-run"
+not_tried = "stop"
+human = false
+
+[[right]]
 id = "windows-engine-runner-required-setting-windows-x64-runner"
 target = "WINDOWS_X64_RUNNER"
 workflow = "windows.yml"
@@ -6972,6 +8321,25 @@ on_absence = "stop"
 evidence = "effective-setting"
 not_tried = "stop"
 human = true
+
+[[right]]
+id = "windows-engine-runner-required-read-contents"
+target = "repository"
+workflow = "windows.yml"
+job = "engine-runner-required"
+step = "(job)"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
 
 [[right]]
 id = "windows-tools-setting-windows-x64-runner"
@@ -7115,6 +8483,101 @@ step = "Update from the published release to this build"
 operation = "read-published-releases"
 credential = "GITHUB_TOKEN"
 environment = "release"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night"
+probe = "release-list"
+on_absence = "stop"
+evidence = "readable-release-list"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "windows-ragon-enter-environment"
+target = "release"
+workflow = "windows.yml"
+job = "ragon"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
+id = "windows-ragon-setting-windows-x64-runner-unsigned"
+target = "WINDOWS_X64_RUNNER"
+workflow = "windows.yml"
+job = "ragon"
+step = "(job)"
+operation = "select-setting"
+credential = "WINDOWS_X64_RUNNER"
+environment = "none"
+grantor = "repository-admin"
+grant_page = "actions-variables"
+choice = "intended-runner-or-fallback"
+when = "night"
+probe = "setting"
+on_absence = "stop"
+evidence = "effective-setting"
+not_tried = "stop"
+human = true
+
+[[right]]
+id = "windows-ragon-read-contents-unsigned"
+target = "repository"
+workflow = "windows.yml"
+job = "ragon"
+step = "actions/checkout"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "windows-ragon-use-run-artifacts-unsigned"
+target = "run-artifacts"
+workflow = "windows.yml"
+job = "ragon"
+step = "actions/upload-artifact"
+operation = "use-run-artifacts"
+credential = "ACTIONS_RUNTIME_TOKEN"
+environment = "none"
+grantor = "repository-admin"
+grant_page = "actions-settings"
+choice = "pinned artifact actions allowed"
+when = "night"
+probe = "artifact-upload"
+on_absence = "stop"
+evidence = "stored-artifact"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "windows-ragon-read-published-releases-unsigned"
+target = "releases"
+workflow = "windows.yml"
+job = "ragon"
+step = "Update from the published release to this build"
+operation = "read-published-releases"
+credential = "GITHUB_TOKEN"
+environment = "none"
 grantor = "workflow-maintainer"
 grant_page = "workflow-permissions"
 choice = "contents: read"
@@ -7447,6 +8910,63 @@ on_absence = "stop"
 evidence = "imported-certificate"
 not_tried = "stop"
 human = true
+
+[[right]]
+id = "windows-desktop-enter-environment"
+target = "release"
+workflow = "windows.yml"
+job = "desktop"
+step = "(job)"
+operation = "enter-environment"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "environment-admin"
+grant_page = "environment-settings"
+choice = "deployment branches admit the release refs"
+when = "night"
+probe = "environment-entry"
+on_absence = "stop"
+evidence = "entered-environment"
+not_tried = "stop"
+human = true
+
+[[right]]
+id = "windows-desktop-read-contents-unsigned"
+target = "repository"
+workflow = "windows.yml"
+job = "desktop"
+step = "actions/checkout"
+operation = "read-contents"
+credential = "GITHUB_TOKEN"
+environment = "none"
+grantor = "workflow-maintainer"
+grant_page = "workflow-permissions"
+choice = "contents: read"
+when = "night"
+probe = "repository-read"
+on_absence = "stop"
+evidence = "readable-repository"
+not_tried = "stop"
+human = false
+
+[[right]]
+id = "windows-desktop-use-run-artifacts-unsigned"
+target = "run-artifacts"
+workflow = "windows.yml"
+job = "desktop"
+step = "actions/download-artifact"
+operation = "use-run-artifacts"
+credential = "ACTIONS_RUNTIME_TOKEN"
+environment = "none"
+grantor = "repository-admin"
+grant_page = "actions-settings"
+choice = "pinned artifact actions allowed"
+when = "night"
+probe = "artifact-upload"
+on_absence = "stop"
+evidence = "stored-artifact"
+not_tried = "stop"
+human = false
 
 [[right]]
 id = "windows-supervisor-drills-read-contents"

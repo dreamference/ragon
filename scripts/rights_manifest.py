@@ -155,8 +155,9 @@ def _check_image(row):
         return
     if row["target"] != PACKAGES[key]:
         raise InventoryError("wrong package target")
+    # How a right is shown is judged for every row alike, by its operation.
     for field, expected in IMAGE.items():
-        if row[field] != expected:
+        if field not in {"probe", "evidence", "not_tried"} and row[field] != expected:
             raise InventoryError("invalid " + field)
 
 
@@ -175,8 +176,18 @@ def grant_page(row):
     return f"https://github.com/orgs/dreamference/packages/container/{package}/settings"
 
 
+def both_images(rows):
+    """Refuse a list that lacks one of the two rows that the night tries."""
+    if not rows.keys() >= PACKAGES.keys():
+        raise InventoryError("incomplete package inventory")
+
+
 def entries(raw, *checks):
-    """Return every row of the list's bytes by id; ``checks`` judge each row in file order."""
+    """Return every row of the list's bytes by id, for each command that reads the list.
+
+    The image rows are judged here, so no reader can take a list that another one refuses for
+    them. ``checks`` judge each row as well, in file order.
+    """
     data = _document(raw)
     if data.keys() != {"version", "right"} or not isinstance(data["right"], list):
         raise InventoryError("invalid inventory fields")
@@ -187,7 +198,7 @@ def entries(raw, *checks):
         _check_row(row)
         if row["id"] in rows:
             raise InventoryError("duplicate right id")
-        for check in checks:
+        for check in (_check_image, *checks):
             check(row)
         right = tuple(row[field] for field in RIGHT)
         if right in seen:
@@ -199,9 +210,8 @@ def entries(raw, *checks):
 
 def load(path=DEFAULT):
     """Check the whole list and return its two image rows, the ones that the night tries."""
-    rows = entries(read_bytes(path), _check_image, _check_proof)
-    if not rows.keys() >= PACKAGES.keys():
-        raise InventoryError("incomplete package inventory")
+    rows = entries(read_bytes(path), _check_proof)
+    both_images(rows)
     return {key: rows[key] for key in PACKAGES}
 
 
