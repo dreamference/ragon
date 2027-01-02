@@ -110,9 +110,9 @@ mod tests {
 
     #[test]
     fn the_folder_a_command_starts_in_gets_its_long_name() {
-        let here = Path::new(r"C:\Users\RUNNER~1\work");
+        let here = Path::new(r"C:\RUNNER~1\work");
         let (_, folder) = with_long_names(args(&["ragon", "sandbox", "--", "powershell.exe"]), Some(here), &long);
-        assert_eq!(folder, Some(PathBuf::from(r"C:\Users\runneradmin\work")));
+        assert_eq!(folder, Some(PathBuf::from(r"C:\runneradmin\work")));
     }
 
     #[test]
