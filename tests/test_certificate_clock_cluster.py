@@ -25,6 +25,7 @@ from dreamference.node import cluster_door, node_certificate
 from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
 from dreamference.node.cluster_certificate_timer import SERVICE_UNIT, TIMER_UNIT
 from dreamference.node.cluster_door import ClusterDoor
+from dreamference.node.cluster_name import ClusterName
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_monitor_service import NodeMonitorService
@@ -165,6 +166,8 @@ def house(cluster, nodes, primary, pairing_key, monkeypatch, capsys) -> House:
 
     monkeypatch.setattr(Node, "environment", environment)
     monkeypatch.setattr(time, "time", lambda: float(cluster.clock.epoch))
+    # The names of the machine that runs the tests would be a reason of their own to sign again.
+    monkeypatch.setattr(ClusterName, "names", lambda: [ClusterName.host()])
     monkeypatch.setattr(cluster_door, "CONTACT_S", CONTACT_S, raising=False)
     monkeypatch.setattr(cluster_door, "RETRY_S", CONTACT_S)
     monkeypatch.setattr(node_certificate, "RETRY_AFTER_PAIRING_S", ())

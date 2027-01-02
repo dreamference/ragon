@@ -9,6 +9,7 @@ from certificate_clock import certificate_clock as certificate_clock
 from cryptography import x509
 
 from dreamference.cli.dreamference_cli_controller import main
+from dreamference.node.node_certificate import NodeCertificate
 from tests.test_certificate_authority_life import DAY
 from tests.test_certificate_authority_life import cluster as cluster
 from tests.test_certificate_clock_cluster import House
@@ -18,6 +19,7 @@ from tests.test_cluster_certificates import NODE
 from tests.test_cluster_certificates import nodes as nodes
 from tests.test_cluster_certificates import pairing_key as pairing_key
 from tests.test_cluster_certificates import primary as primary
+from tests.test_cluster_door import until
 
 ENDS = "the authority ends soon and is not issued again"
 
@@ -58,7 +60,9 @@ def test_the_warning_ends_with_its_reason(marked):
     assert ENDS not in _asked(marked)
 
 
-def test_a_certificate_that_ends_with_its_authority_is_not_signed_again_on_every_run(marked):
+def test_a_certificate_that_ends_with_its_authority_is_not_signed_again_on_every_run(
+    marked, monkeypatch
+):
     """Within the last 60 days no new one would last longer."""
     marked.clock.advance(460 * DAY)
     assert marked.daily_run().code == 0
@@ -67,6 +71,9 @@ def test_a_certificate_that_ends_with_its_authority_is_not_signed_again_on_every
     for _ in range(3):
         marked.clock.advance(DAY)
         assert marked.daily_run().code == 0
+    assert marked.files() == held
+    looked, contact = [], NodeCertificate.first_contact
+    monkeypatch.setattr(NodeCertificate, "first_contact", lambda: looked.append(contact()))
     with marked.door():
-        pass
+        assert until(lambda: looked), "after the door's own look"
     assert marked.files() == held
