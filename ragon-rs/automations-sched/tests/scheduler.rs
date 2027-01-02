@@ -3106,6 +3106,8 @@ fn a_due_queue_entry_with_unknown_record_metadata_waits() {
     std::fs::remove_file(record).unwrap();
     rig.tick(due + 90_000);
     assert_eq!(rig.machine.started, [id]);
+}
+
 fn delete_watch(api: &Api) -> u16 {
     api.handle("DELETE", "/api/automations/watch", &Default::default(), b"", T0 + MIN)
         .unwrap()
