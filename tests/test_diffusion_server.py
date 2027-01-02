@@ -1,6 +1,9 @@
 """Tests for the diffusion model sidecar: registry entry, manager, and serving script."""
 
+import os
+import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -152,6 +155,20 @@ def test_service_module_imports_without_torch():
         del sys.modules["torch"]
         del sys.modules["transformers"]
         sys.modules.update(saved)
+
+
+def test_the_serving_script_starts_without_the_package(tmp_path):
+    # A container made before an update mounts this one file and nothing else of the package, and
+    # Docker starts it again with the new text: the script must run alone.
+    script = shutil.copy(DiffusionServerManager.service_script_path(), tmp_path)
+    done = subprocess.run(
+        [sys.executable, "-I", "-S", script],
+        capture_output=True,
+        text=True,
+        env={name: value for name, value in os.environ.items() if name.upper() == "SYSTEMROOT"},
+        timeout=60,
+    )
+    assert done.stderr.strip() == "DREAMFERENCE_DIFFUSION_MODEL_ID is not set"
 
 
 def test_max_tokens_are_clamped_to_the_service_cap():
