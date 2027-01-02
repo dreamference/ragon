@@ -86,6 +86,12 @@ except ImportError:
     gate_listener = importlib.import_module("model_gate_listener")
 GateTls = gate_tls.ModelGateTls
 GateListener = gate_listener.ModelGateListener
+# The host timer and the Docker gate see the same Linux boot ID. The receipt
+# lives in the gate's read-only state mount, beside the staged certificate.
+BOOT_ID_PATH: Final = Path("/proc/sys/kernel/random/boot_id")
+CERTIFICATE_BOOT_FILE: Final = "certificates-boot"
+
+
 # The primary's door in front of the gate, and the port on this machine only, copied the same way.
 try:
     gate_door = importlib.import_module("dreamference.vllm_server.model_gate_door")
@@ -502,11 +508,8 @@ class ModelGateService:
         self.nodes: Any = None  # the way to the cluster's nodes (`model_gate_nodes.py`)
         self.adapters = GateAdapters(state_dir, upstream)
         self.init_benchmark_status()
-        self.tls_context = GateTls.server_context(tls_dir) if tls_dir else None
-        self.ca_pem: bytes | None = None
-        if self.tls_context is not None and tls_dir:
-            with contextlib.suppress(OSError):
-                self.ca_pem = (Path(tls_dir) / gate_tls.CA_CERT).read_bytes()
+        self.tls_dir = tls_dir
+        self._load_tls()
         # Plain-HTTP requests served while TLS is on, per UTC day, and who sent them today.
         self.plain_counts: dict[str, int] = {}
         self.plain_peers: set[str] = set()
@@ -4761,6 +4764,22 @@ class ModelGateService:
             return state
         return {**state, "tls": True, "plain_http": dict(self.plain_counts)}
 
+    def _load_tls(self) -> None:
+        self.tls_context = GateTls.server_context(self.tls_dir) if self.tls_dir else None
+        self.ca_pem: bytes | None = None
+        if self.tls_context is not None and self.tls_dir:
+            with contextlib.suppress(OSError):
+                self.ca_pem = (Path(self.tls_dir) / gate_tls.CA_CERT).read_bytes()
+
+    async def _wait_for_certificate_check(self) -> None:
+        marker = Path(self.state_dir) / CERTIFICATE_BOOT_FILE
+        if not marker.is_file():
+            return
+        boot_id = BOOT_ID_PATH.read_bytes()
+        while marker.read_bytes() != boot_id:
+            await asyncio.sleep(0.25)
+        self._load_tls()
+
     async def start(self) -> int:
         """Starts serving: HTTPS beside plain HTTP with a TLS context, plain HTTP without one.
 
@@ -4772,6 +4791,7 @@ class ModelGateService:
         Raises:
             PortTakenError: Another program holds one of them; none is kept.
         """
+        await self._wait_for_certificate_check()
         with port_claim.PortClaim.named(self.listen[1]):
             if self.tls_context is not None:
                 listener = await GateListener.open(
