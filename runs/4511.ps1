@@ -6,9 +6,14 @@
 Invoke-IssueRun '4511' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
     $checkout = Copy-RunSource @('ide/vscode', 'desktop', 'ragon-rs/web/policy.json',
         'ragon-rs/web/vectors', 'contracts', 'dreamference')
+    # Vitest's Unix socket fixtures need room below the 103-byte path limit.
+    $socketTemp = (New-Item -ItemType Directory -Path (Join-Path $work "t$([guid]::NewGuid().ToString('N').Substring(0, 8))")).FullName
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
     Set-Location (Join-Path $checkout 'ide/vscode')
     try {
         Install-Js 'npm.log'
+        $env:TEMP = $env:TMP = $socketTemp
         $report = Join-Path $evidence 'files.json'
         Invoke-Logged 'files.log' npx.cmd @('vitest', 'run', 'src/ipc.test.ts', 'src/ide-link.test.ts',
             'src/context.test.ts', 'src/extension.test.ts', '--maxWorkers=2', '--reporter=default',
@@ -29,5 +34,10 @@ Invoke-IssueRun '4511' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
             }
             Write-Output "Passed: $name"
         }
-    } finally { Set-Location $work }
+    } finally {
+        Set-Location $work
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
+        Remove-Item -LiteralPath $socketTemp -Recurse -Force
+    }
 }
