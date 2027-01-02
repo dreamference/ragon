@@ -103,9 +103,10 @@ def first(primary, authority, nodes, tmp_path, monkeypatch):  # noqa: F811
     machine.settings('kept = "a setting"\n')
     accounts = machine.backups.accounts_path
     accounts.parent.mkdir(parents=True, exist_ok=True)
+    # A table of its own: this release owns the name `people` in an accounts store.
     with sqlite3.connect(accounts) as store:
-        store.execute("create table people (name text)")
-        store.execute("insert into people values ('alice')")
+        store.execute("create table kept_rows (name text)")
+        store.execute("insert into kept_rows values ('alice')")
     store.close()
     for name, text in ((SESSION, "one session\n"), (RESULT, "one result\n")):
         path = machine.home / ".ragon" / name
@@ -318,7 +319,7 @@ def test_a_paired_node_accepts_the_primary_restored_on_another_machine(first, se
     assert "Not restored" not in done["summary"] and "have not got" not in done["summary"]
 
     with sqlite3.connect(second.backups.accounts_path) as store:
-        assert store.execute("select name from people").fetchall() == [("alice",)]
+        assert store.execute("select name from kept_rows").fetchall() == [("alice",)]
     store.close()
     assert 'kept = "a setting"' in second.backups.settings_path.read_text()
     assert (second.home / ".ragon" / SESSION).read_text() == "one session\n"
