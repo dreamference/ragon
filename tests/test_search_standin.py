@@ -57,6 +57,14 @@ def read(base, path):
         return json.load(response)
 
 
+@pytest.mark.parametrize("module", ["test_search_standin.py", "test_real_services.py"])
+def test_these_tests_need_no_localhost_name(module):
+    """A network namespace may have no such name: bind and ask the address."""
+    name = "local" + "host"
+    source = (ROOT / "tests" / module).read_text()
+    assert not re.findall(rf"[\"/]{name}\b", source)
+
+
 def test_each_recorded_search_is_answered_without_the_outside(tmp_path):
     settings = tmp_path / "settings.yml"
     completed = subprocess.run(
