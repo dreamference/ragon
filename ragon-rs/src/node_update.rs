@@ -2967,6 +2967,35 @@ esac
     }
 
     #[test]
+    fn unreadable_release_does_not_recover_a_pending_swap() {
+        let install = running_node("unreadable-release");
+        let journal = install.root.join(SWAP_RECORD);
+        let swap_record = "0123456789abcdef0123456789abcdef\nfalse\n";
+        // An interrupted swap whose journal is already marked committed can be completed without
+        // asking a service, making recovery itself observable in this stand-in.
+        let record = install.root.join(RECORD);
+        let original = std::fs::read_to_string(&record).unwrap();
+        let committed = format!("{original}completed-swap=0123456789abcdef0123456789abcdef\n");
+        std::fs::write(&record, &committed).unwrap();
+        std::fs::write(&journal, swap_record).unwrap();
+        let engine = engine_asset("v0.9.11");
+        let assets = std::collections::HashMap::from([(engine.as_str(), "https://example.invalid/a")]);
+        let asked = std::cell::Cell::new(false);
+        let download = |_: String| {
+            asked.set(true);
+            async { bail!("release download refused") }
+        };
+        let binaries = vec![("ragon.exe".to_string(), b"new".to_vec())];
+        let error = futures::executor::block_on(update(
+            &install, "v0.9.11", &assets, &download, ENGINE_LISTED.as_bytes(), &binaries,
+        )).unwrap_err();
+        assert!(asked.get() && format!("{error:#}").contains("release download refused"), "{error:#}");
+        assert_eq!(std::fs::read_to_string(&journal).unwrap(), swap_record);
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), committed);
+        unchanged(&install);
+    }
+
+    #[test]
     fn a_release_without_sidecars_still_updates_a_node_without_them() {
         // It goes on to the engine zip (which fails its checksum here, before anything is staged).
         let install = running_node("legacy");
