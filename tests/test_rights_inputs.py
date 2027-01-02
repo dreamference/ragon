@@ -1015,6 +1015,19 @@ def test_a_word_handed_in_for_a_switch_settles_nothing(cli, product):
     refused_runs(cli, product, "release-build.yml", "desktop")
 
 
+@pytest.mark.parametrize("more", ["surplus: a", "Build_Clients: true"], ids=["unknown", "twice"])
+def test_an_input_without_one_meaning_refuses_at_its_call(cli, product, more):
+    one = "      build_clients: true\n"
+    edit(product, one, f"{one}      {more}\n", name="release-dry-run.yml")
+    refused_runs(cli, product, "release-dry-run.yml", "build")
+
+
+def test_a_run_left_out_by_no_object_refuses(cli, product):
+    matrix = "\n  build:\n    strategy: {matrix: {copy: [a, b], exclude: [a]}}\n"
+    edit(product, "\n  build:\n", matrix, name="forge-mac.yml")
+    refused_runs(cli, product, "forge-mac.yml", "build")
+
+
 ONE, TWO = """'[{"copy":"a"}]'""", """'[{"copy":"a"},{"copy":"b"}]'"""
 
 
@@ -1101,8 +1114,9 @@ WINDOWS_CALL = """windows.yml
             "  workflow_call:\n    inputs:\n",
             "  workflow_call:\n    inputs:\n      more: {type: string}\n",
         ),
+        ("windows.yml", "inputs.version == '0.9.12'", "inputs.version ==  '0.9.12'"),
     ],
-    ids=["call", "version", "other-input", "script", "output", "new-input"],
+    ids=["call", "version", "other-input", "script", "output", "new-input", "blank"],
 )
 def test_the_windows_apps_count_only_by_the_call_that_was_read(cli, product, name, old, new):
     """What an earlier job says settles nothing, so each part that was read is held."""
