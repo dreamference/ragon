@@ -58,13 +58,17 @@ async function expect(locator, what, checked) {
   await openPersonalization(page);
   const memories = page.locator('input[aria-label="Memories"]');
   const generate = page.getByLabel(/add to the memories/);
-  out.initial = { memories: await memories.isChecked(), generate: await generate.isChecked() };
+  const use = page.getByLabel("New chats use what is remembered");
+  out.initial = { memories: await memories.isChecked(), generate: await generate.isChecked(), use: await use.isChecked() };
   // Nested key: memories.generate_memories. The page re-reads the config after the write.
   await generate.click();
   await expect(generate, "memories.generate_memories", false);
+  await use.click();
+  await expect(use, "memories.use_memories", false);
   // Reload the whole page: what it shows now comes from the server's config, not from page state.
   await page.reload();
   await openPersonalization(page);
+  out.afterReloadUse = await use.isChecked();
   out.afterReloadGenerate = await page.getByLabel(/add to the memories/).isChecked();
   // Top-level feature flag: features.memories. Turning it off disables the dependent switches.
   await page.locator('input[aria-label="Memories"]').click();
@@ -72,7 +76,7 @@ async function expect(locator, what, checked) {
   await page.reload();
   await openPersonalization(page);
   out.afterReloadMemories = await page.locator('input[aria-label="Memories"]').isChecked();
-  out.dependentsDisabled = await page.getByLabel(/add to the memories/).isDisabled();
+  out.dependentsDisabled = await generate.isDisabled() && await use.isDisabled();
   console.log(JSON.stringify(out));
   await browser.close();
 })().catch((e) => { console.error(String(e && e.stack || e)); process.exit(1); });

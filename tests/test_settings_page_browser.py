@@ -69,7 +69,7 @@ FRESH = pytest.param(
     marks=pytest.mark.xfail(
         strict=True,
         raises=KnownSessionOverrideError,
-        reason="launcher session flags override the Settings write on a config without the keys",
+        reason="bug #6552: session flags override writes to initially absent memory keys",
     ),
 )
 
@@ -216,16 +216,14 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(
         _stop(model)
         accounts.shutdown()
     # The page started from the defaults (both on) and, after a full reload, shows what it wrote.
-    assert seen["initial"] == {"memories": True, "generate": True}
+    assert seen["initial"] == {"memories": True, "generate": True, "use": True}
+    assert seen["afterReloadUse"] is False
     assert seen["afterReloadGenerate"] is False
     assert seen["afterReloadMemories"] is False
     assert seen["dependentsDisabled"] is True
     # The values landed under the exact keys, in the disposable CODEX_HOME's config.toml.
     assert config["features"]["memories"] is False
     assert config["memories"]["generate_memories"] is False
-    # Nothing else moved, judged against what was seeded: a key the file held keeps its value, a key it
-    # did not hold is not invented, and no stray key appeared.
-    expected_use = True if "use_memories" in seed else None
-    assert config["memories"].get("use_memories") == expected_use, config["memories"]
+    assert config["memories"]["use_memories"] is False
     stray = [k for k in config["memories"] if k not in {"generate_memories", "use_memories"}]
     assert not stray, f"unexpected keys written under [memories]: {stray}"
