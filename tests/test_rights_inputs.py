@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -21,6 +22,7 @@ REF = "refs/heads/stable"
 CANARY = "fixture-value-never-print"
 MODE = "RELEASE_WORKFLOW_CHECK"
 SECRET = "RELEASE_SIGNING_KEY"
+RUNS_AS = "GITHUB_WORKFLOW_REF"
 ABSENT = object()
 REFUSAL = 2
 
@@ -244,6 +246,7 @@ def inventory(cli, root, *, issue=None, manifest=None):
         args += ["--manifest", manifest]
     payload = cli(COMMAND, *args, status=REFUSAL if issue else 0)
     assert payload["issues"] == ([issue] if issue else [])
+    return payload
 
 
 def test_each_active_job_has_its_own_effective_inputs(cli, fixture_repo):
@@ -351,8 +354,15 @@ def check(cli, fixture_repo, tmp_path):
             "evidence": evidence,
         }
         argv = [part for key, value in args.items() for part in ("--" + key, value)]
-        context = {"GITHUB_REPOSITORY": REPOSITORY, "GITHUB_REF": REF, "GITHUB_JOB": job}
-        payload = cli(COMMAND, "check", *argv, status=status, env={**context, **(env or {})})
+        context = {
+            "GITHUB_REPOSITORY": REPOSITORY,
+            "GITHUB_REF": REF,
+            "GITHUB_JOB": job,
+            RUNS_AS: f"{REPOSITORY}/.github/workflows/release.yml@{REF}",
+            **(env or {}),
+        }
+        context = {name: value for name, value in context.items() if value is not ABSENT}
+        payload = cli(COMMAND, "check", *argv, status=status, env=context)
         assert payload["issues"] == ([issue] if issue else [])
         return payload["rows"]
 
@@ -455,3 +465,356 @@ def test_a_manifest_change_invalidates_prior_read_evidence(check, fixture_repo):
     change = {"manifest_sha256": hashlib.sha256(source).hexdigest()}
     rows = check("dispatch", answers, status=REFUSAL, issue="manifest-changed", change=change)
     assert rows == {}
+
+
+def edit(root, old, new, name="release.yml"):
+    path = root / WORKFLOWS / name
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def token_right(key, job, step, operation, target, **overrides):
+    """A read of the job's own token, as its row in the list."""
+    probe, evidence = {
+        "read-contents": ("repository-read", "readable-repository"),
+        "read-runs": ("run-read", "readable-run"),
+    }[operation]
+    shown = {"probe": probe, "evidence": evidence, **overrides}
+    return right(key, job, step, operation, target, "GITHUB_TOKEN", **shown)
+
+
+def artifact_right(key, job, step, **overrides):
+    shown = {"probe": "artifact-upload", "evidence": "stored-artifact", **overrides}
+    runtime = "ACTIONS_RUNTIME_TOKEN"
+    return right(key, job, step, "use-run-artifacts", "run-artifacts", runtime, **shown)
+
+
+def test_entry_to_an_environment_is_a_right_beside_its_secret(cli, fixture_repo):
+    root, rows = fixture_repo
+    write_manifest(root / MANIFEST, [r for r in rows if r["operation"] != "enter-environment"])
+    inventory(cli, root, issue="undeclared-right")
+
+
+GRANT = "    permissions:\n      actions: write\n"
+CALLED_DISPATCH = """
+on: workflow_call
+jobs:
+  inner:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch docs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run docs.yml --ref main
+"""
+
+
+@pytest.mark.parametrize(
+    ("grant", "issue"),
+    [
+        ("    permissions:\n      actions: read\n", "permission-not-granted"),
+        ("    permissions: {}\n", "permission-not-granted"),
+        ("", "undeclared-permission"),
+    ],
+    ids=["read", "nothing", "default"],
+)
+def test_a_right_needs_the_permission_of_its_job(cli, fixture_repo, grant, issue):
+    root, _ = fixture_repo
+    edit(root, GRANT, grant)
+    place = {"workflow": "release.yml", "job": "dispatch", "step": "Dispatch docs"}
+    assert inventory(cli, root, issue=issue)["where"] == [place]
+
+
+def test_a_called_job_gets_no_more_than_its_callers_default(cli, fixture_repo):
+    root, _ = fixture_repo
+    (root / WORKFLOWS / "called.yml").write_text(CALLED_DISPATCH, encoding="utf-8")
+    text = (root / WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    call = "  dispatch:\n    uses: ./.github/workflows/called.yml\n"
+    path = root / WORKFLOWS / "release.yml"
+    path.write_text(text.partition("  dispatch:")[0] + call, encoding="utf-8")
+    inventory(cli, root, issue="undeclared-permission")
+    path.write_text(path.read_text(encoding="utf-8") + GRANT, encoding="utf-8")
+    inventory(cli, root)
+
+
+def test_a_granted_read_that_no_step_uses_is_listed(cli, fixture_repo):
+    root, rows = fixture_repo
+    edit(root, GRANT, GRANT + "      contents: read\n")
+    inventory(cli, root, issue="undeclared-right")
+    row = token_right("dispatch-read", "dispatch", "(job)", "read-contents", "repository")
+    write_manifest(root / MANIFEST, [*rows, row])
+    inventory(cli, root)
+
+
+CALL = """    uses: ./.github/workflows/signed.yml
+    secrets:
+      signing: ${{ secrets.RELEASE_SIGNING_KEY }}
+"""
+CHECKOUT = "      - uses: actions/checkout@v4\n"
+
+
+def variants(root, *, caller, environment):
+    """Let the called job sign only where its caller's variant says so, and check out always."""
+    edit(root, "  alpha:\n" + CALL, "  alpha:\n" + CALL + caller)
+    edit(root, "  beta:\n" + CALL, "  beta:\n" + CALL + "    with: {armed: true}\n")
+    edit(root, "on: workflow_dispatch\n", "on: workflow_dispatch\npermissions: {contents: read}\n")
+    inputs = "  workflow_call:\n    inputs:\n      armed: {type: boolean}\n"
+    edit(root, "  workflow_call:\n", inputs, name="signed.yml")
+    edit(root, "environment: release", "environment: " + environment, name="signed.yml")
+    edit(root, "    steps:\n", "    steps:\n" + CHECKOUT, name="signed.yml")
+
+
+def variant_rows(rows, *bare):
+    """The rows of both calls: everything in the environment, and ``bare`` also outside it."""
+    extra = [
+        token_right(f"{job}-read", job, "actions/checkout", "read-contents", "repository")
+        for job in ("alpha", "beta")
+    ]
+    extra = [dict(row, environment="release") for row in extra]
+    extra += [
+        token_right(f"{job}-held", job, "(job)", "read-contents", "repository")
+        for job in ("settings",)
+    ]
+    both = [*rows, *extra]
+    copies = [r for r in both if r["job"] == "alpha" and r["operation"] in bare]
+    return [*both, *(dict(r, id=r["id"] + "-bare", environment="none") for r in copies)]
+
+
+ARMED = "${{ inputs.armed && 'release' || '' }}"
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "    strategy: {matrix: {armed: [true, false]}}\n    with: {armed: '${{ matrix.armed }}'}\n",
+        "    strategy: {matrix: {include: [{armed: true}, {armed: false}]}}\n"
+        "    with: {armed: '${{ matrix.armed }}'}\n",
+        "    with: {armed: '${{ github.ref_name == github.sha }}'}\n",
+    ],
+    ids=["axis", "include", "known-to-the-run"],
+)
+def test_each_variant_of_a_job_has_its_own_rows(cli, fixture_repo, caller):
+    root, rows = fixture_repo
+    variants(root, caller=caller, environment=ARMED)
+    write_manifest(root / MANIFEST, variant_rows(rows))
+    places = inventory(cli, root, issue="undeclared-right")["where"]
+    assert {(place["job"], place["add"]["environment"]) for place in places} == {("alpha", "none")}
+    write_manifest(root / MANIFEST, variant_rows(rows, "read-contents", "sign-checksums"))
+    inventory(cli, root)
+
+
+def test_a_variant_that_is_excluded_has_no_rows(cli, fixture_repo):
+    root, rows = fixture_repo
+    caller = (
+        "    strategy: {matrix: {armed: [true, false], exclude: [{armed: false}]}}\n"
+        "    with: {armed: '${{ matrix.armed }}'}\n"
+    )
+    variants(root, caller=caller, environment=ARMED)
+    write_manifest(root / MANIFEST, variant_rows(rows))
+    inventory(cli, root)
+
+
+@pytest.mark.parametrize(
+    ("matrix", "name"),
+    [
+        ("'${{ fromJSON(inputs.all) }}'", "matrix.place"),
+        ("{place: ['${{ inputs.any }}']}", "matrix.place"),
+        ("{place: [{name: release}]}", "matrix.place.name"),
+    ],
+    ids=["whole", "value", "part"],
+)
+def test_an_environment_that_cannot_be_worked_out_is_refused_by_name(
+    cli, fixture_repo, matrix, name
+):
+    root, _ = fixture_repo
+    place = f"    strategy: {{matrix: {matrix}}}\n    environment: ${{{{ {name} }}}}\n"
+    edit(root, "    environment: release\n", place, name="signed.yml")
+    payload = inventory(cli, root, issue="unresolved-workflow")
+    assert payload["where"] == [{"workflow": "signed.yml", "job": "sign"}]
+
+
+MSVC = "./codex/.github/actions/setup-msvc-env"
+UPLOAD = "{uses: actions/upload-artifact@v4, with: {name: x, path: y}}"
+
+
+def add_action(root, name, steps, using="composite"):
+    folder = root / name
+    folder.mkdir(parents=True)
+    text = f"name: Fixture\ninputs: {{word: {{default: ''}}}}\nruns: {{using: {using}, steps: {steps}}}\n"
+    (folder / "action.yml").write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", [MSVC, "./.github/actions/pack"])
+def test_the_steps_of_a_local_action_belong_to_its_job(cli, fixture_repo, name):
+    root, rows = fixture_repo
+    edit(root, "    steps:\n", f"    steps:\n      - uses: {name}\n")
+    add_action(root, name, f"[{UPLOAD}]")
+    inventory(cli, root, issue="undeclared-right")
+    write_manifest(root / MANIFEST, [*rows, artifact_right("settings-upload", "settings", name)])
+    inventory(cli, root)
+
+
+@pytest.mark.parametrize(
+    ("steps", "using"),
+    [
+        (None, None),
+        ("[{uses: someone/unknown@v1}]", "composite"),
+        ("[{run: '${{ inputs.word || github.actor }}', shell: bash}]", "composite"),
+        ("[{uses: ./.github/actions/pack}]", "composite"),
+        ("[]", "node20"),
+    ],
+    ids=["absent", "unknown-action", "expression", "itself", "program"],
+)
+@pytest.mark.parametrize("name", [MSVC, "./.github/actions/pack"])
+def test_a_local_action_that_cannot_be_read_is_refused_by_name(
+    cli, fixture_repo, name, steps, using
+):
+    root, _ = fixture_repo
+    edit(root, "    steps:\n", f"    steps:\n      - name: Pack\n        uses: {name}\n")
+    if steps is not None:
+        add_action(root, name, steps.replace("./.github/actions/pack", name), using)
+    place = {"workflow": "release.yml", "job": "settings", "step": "Pack"}
+    assert inventory(cli, root, issue="unread-action")["where"] == [place]
+
+
+@pytest.fixture
+def product(tmp_path):
+    """A copy of the repository's own workflow files and list, to change one thing in."""
+    root = tmp_path / "product"
+    shutil.copytree(ROOT / WORKFLOWS, root / WORKFLOWS)
+    pin = Path("dreamference/runner/codex_branded_builder.py")
+    (root / pin).parent.mkdir(parents=True)
+    shutil.copy(ROOT / pin, root / pin)
+    return root
+
+
+def test_the_recorded_action_counts_only_at_its_commit(cli, product):
+    """The submodule is empty here, as in a release checkout."""
+    inventory(cli, product)
+    pin = product / "dreamference/runner/codex_branded_builder.py"
+    text = pin.read_text(encoding="utf-8")
+    start = text.index('"', text.index("CODEX_LOCKFILE_COMMIT: Final")) + 1
+    pin.write_text(text[:start] + "0" * 40 + text[start + 40 :], encoding="utf-8")
+    place = inventory(cli, product, issue="unread-action")["where"][0]
+    assert (place["workflow"], place["job"]) == ("windows.yml", "ragon")
+
+
+@pytest.mark.parametrize("image", ["image-write-gb10", "image-write-hip"])
+def test_both_commands_want_both_image_rows(cli, product, image):
+    rows = tomllib.loads((product / MANIFEST).read_text(encoding="utf-8"))["right"]
+    write_manifest(product / MANIFEST, [row for row in rows if row["id"] != image])
+    cli(READER, product / MANIFEST, status=REFUSAL)
+    inventory(cli, product, issue="invalid-inventory")
+
+
+STEPS = "    steps:\n"
+MORE_UPLOAD = f"{STEPS}      - {UPLOAD}\n"
+MORE_TOKEN = (
+    f"{STEPS}      - env: {{GH_TOKEN: '${{{{ github.token }}}}'}}\n        run: ./publish.sh\n"
+)
+MORE_KEY = (
+    f"{STEPS}      - env: {{K: '${{{{ secrets.RELEASE_SIGNING_KEY }}}}'}}\n        run: ':'\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "job", "more"),
+    [
+        ("adapter-sign.yml", "sign", MORE_UPLOAD),
+        ("adapter-sign.yml", "scratch", MORE_KEY),
+        ("adapter-sign.yml", "sign", MORE_TOKEN),
+        ("forge-mac.yml", "build", MORE_UPLOAD),
+        ("forge-mac.yml", "conformance", MORE_TOKEN),
+        ("release-dry-run.yml", "gate", MORE_UPLOAD),
+        ("release-dry-run.yml", "attest", MORE_UPLOAD),
+        ("release-dry-run.yml", "report", f"{STEPS}      - run: gh release create v1\n"),
+    ],
+)
+def test_one_more_use_in_a_job_outside_the_list_is_refused(cli, product, name, job, more):
+    inventory(cli, product)
+    path = product / WORKFLOWS / name
+    before, start, rest = path.read_text(encoding="utf-8").partition(f"\n  {job}:\n")
+    assert start and STEPS in rest
+    path.write_text(before + start + rest.replace(STEPS, more, 1), encoding="utf-8")
+    places = inventory(cli, product, issue="unlisted-workflow")["where"]
+    assert [(place["workflow"], place["job"]) for place in places] == [(name, job)]
+
+
+@pytest.mark.parametrize(
+    "asking",
+    [ABSENT, "", "docs.yml", "signed.yml", "other-repository", "other-ref"],
+)
+def test_a_run_of_another_workflow_is_refused(check, asking):
+    place = f"{REPOSITORY}/.github/workflows/release.yml@{REF}"
+    runs_as = {
+        "docs.yml": place.replace("release.yml", "docs.yml"),
+        "signed.yml": place.replace("release.yml", "signed.yml"),
+        "other-repository": place.replace(REPOSITORY, "example/fork"),
+        "other-ref": place + "-2",
+    }.get(asking, asking)
+    answers = {"docs-dispatch": {"dispatchable": True}}
+    env = {RUNS_AS: runs_as}
+    rows = check("dispatch", answers, status=REFUSAL, issue="wrong-workflow", env=env)
+    assert rows == {}
+
+
+def test_a_called_job_is_refused_also_under_its_callers_name(check, fixture_repo):
+    root, _ = fixture_repo
+    edit(root, "  sign:\n", "  alpha:\n", name="signed.yml")
+    answers = {"alpha-sign": {"signature_verified": True}}
+    rows = check("alpha", answers, status=REFUSAL, issue="wrong-job", env={SECRET: CANARY})
+    assert rows == {}
+
+
+def test_an_answer_read_for_another_workflow_is_refused(check):
+    """The run itself is the right one here, so only the evidence can tell."""
+    rows = check(
+        "dispatch",
+        {"docs-dispatch": {"dispatchable": True}},
+        status=REFUSAL,
+        issue="wrong-workflow",
+        change={"workflow": "docs.yml"},
+    )
+    assert rows == {}
+
+
+def test_an_answer_that_is_not_of_this_job_is_refused(check):
+    good = {"docs-dispatch": {"dispatchable": True}}
+    for extra in ("alpha-sign", "no-such-row"):
+        answers = {**good, extra: {"signature_verified": True}}
+        rows = check("dispatch", answers, status=REFUSAL, issue="unknown-answer")
+        assert rows == {}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("id", "image-write-gb11"), ("grantor", "workflow-maintainer"), ("when", "night")],
+)
+def test_both_commands_refuse_the_same_image_row(cli, tmp_path, field, value):
+    manifest = tmp_path / "rights.toml"
+    rows = tomllib.loads((ROOT / MANIFEST).read_text(encoding="utf-8"))["right"]
+    next(row for row in rows if row["id"] == "image-write-gb10")[field] = value
+    write_manifest(manifest, rows)
+    cli(READER, manifest, status=REFUSAL)
+    inventory(cli, ROOT, manifest=manifest, issue="invalid-inventory")
+
+
+def test_a_right_without_a_row_says_where_and_what_to_add(cli, fixture_repo):
+    root, rows = fixture_repo
+    write_manifest(root / MANIFEST, [row for row in rows if row["id"] != "docs-dispatch"])
+    assert inventory(cli, root, issue="undeclared-right")["where"] == [
+        {
+            "workflow": "release.yml",
+            "job": "dispatch",
+            "step": "Dispatch docs",
+            "add": {
+                "operation": "dispatch-workflow",
+                "target": "docs.yml",
+                "credential": "GITHUB_TOKEN",
+                "environment": "none",
+            },
+        }
+    ]
