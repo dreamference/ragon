@@ -249,6 +249,43 @@ def test_installation_refuses_before_changing_existing_copies(tmp_path, damage):
     assert "OUTSIDE_COPIES_DIR" not in runner.env
 
 
+def test_installation_refuses_foreign_destination_folder(tmp_path):
+    action = read_yaml(ACTION)
+    runner = Runner(tmp_path)
+    seed(runner, files("alpha", "bravo"))
+    runner.inputs["names"] = "alpha bravo"
+    runner.target.mkdir()
+    (runner.target / "foreign.txt").write_text("keep")
+    before = snapshot(runner.target)
+    assert runner.steps(action["runs"]["steps"]) != 0
+    assert re.search(r"own copy[^\n]*\balpha\b[^\n]*did not make", runner.log), runner.log
+    assert re.search(r"own copy[^\n]*\bbravo\b[^\n]*did not make", runner.log), runner.log
+    assert snapshot(runner.target) == before
+    assert not list(runner.target.parent.glob(".own-copies-*"))
+    assert "OUTSIDE_COPIES_DIR" not in runner.env
+    assert not runner.outputs
+
+
+def test_installation_refuses_pull_request_run_on_main_branch(tmp_path):
+    action = read_yaml(ACTION)
+    runner = Runner(tmp_path)
+    seed(runner, files("alpha"))
+    assert runner.steps(action["runs"]["steps"]) == 0, runner.log
+    before = snapshot(runner.target)
+    runner.env.pop("OUTSIDE_COPIES_DIR")
+    runner.outputs.clear()
+    runner.log = ""
+    path = runner.host / "runs.json"
+    runs = json.loads(path.read_text())
+    runs[0]["event"] = "pull_request"
+    path.write_text(json.dumps(runs))
+    assert runner.steps(action["runs"]["steps"]) != 0
+    assert re.search(r"own copy[^\n]*\balpha\b[^\n]*no green run", runner.log), runner.log
+    assert snapshot(runner.target) == before
+    assert "OUTSIDE_COPIES_DIR" not in runner.env
+    assert not runner.outputs
+
+
 def test_installation_recovers_after_interrupted_download_and_is_idempotent(tmp_path):
     action = read_yaml(ACTION)
     runner = Runner(tmp_path)
@@ -379,3 +416,29 @@ def test_refresh_checks_before_upload_and_keeps_previous_generation(tmp_path, mo
             PRIVATE_BYTES not in item[0] and b"fixture-private-token" not in item[0]
             for item in public_files.values()
         )
+
+
+def test_refresh_refuses_when_private_upload_fails(tmp_path):
+    workflow = read_yaml(WORKFLOW)
+    runner = Runner(tmp_path)
+    entries = [
+        *files("alpha", "bravo"),
+        ("editor", "file", PRIVATE_BYTES, sha(PRIVATE_BYTES), False),
+    ]
+    seed(runner, entries)
+    before = snapshot(runner.host / "artifact")
+    for name, _, data, _, _ in entries:
+        (runner.host / name).write_bytes(data)
+    runner.env["FAKE_FAIL_PRIVATE_UPLOAD"] = "1"
+    (job,) = (
+        job
+        for job in workflow["jobs"].values()
+        if any(step.get("uses", "").startswith("actions/upload-artifact@") for step in job["steps"])
+    )
+    assert runner.steps(job["steps"]) != 0
+    assert (runner.host / "private-upload.part").is_file()
+    assert not (runner.host / "uploaded").exists()
+    assert snapshot(runner.host / "artifact") == before
+    assert re.search(r"own copy[^\n]*\beditor\b", runner.log), runner.log
+    assert PRIVATE_BYTES.decode() not in runner.log
+    assert "fixture-private-token" not in runner.log

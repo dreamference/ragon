@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """File-backed code host for outside-copy action tests."""
-import json
+
 import os
 import shutil
 import sys
@@ -27,6 +27,9 @@ elif args[:2] == ["run", "download"] and args[2] == "101":
     shutil.copytree(host / "artifact", destination, dirs_exist_ok=True)
 elif args[:3] == ["release", "upload", "outside-copies"] and option("--repo") == "example/vault":
     assert os.environ.get("GH_TOKEN") == "fixture-private-token"
+    if os.environ.get("FAKE_FAIL_PRIVATE_UPLOAD"):
+        (host / "private-upload.part").write_bytes(Path(args[3]).read_bytes()[:32])
+        sys.exit("release asset upload failed")
     shutil.copyfile(args[3], host / "private-upload")
 else:
     sys.exit("unexpected code-host command")
