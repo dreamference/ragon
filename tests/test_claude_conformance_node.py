@@ -113,7 +113,9 @@ def test_a_node_that_does_what_the_table_says_passes(gate, tmp_path, monkeypatch
     monkeypatch.setattr(ModelGateClaudeImages, "resolve", classmethod(resolve))
     before = sorted(path.name for path in gate.state.rglob("*"))
     path = tmp_path / "dgx-spark.json"
-    code, said = command(gate.port, "--out", str(path), "--platform", "dgx-spark", "--counts", "100")
+    code, said = command(
+        gate.port, "--out", str(path), "--platform", "dgx-spark", "--counts", "100"
+    )
     assert code == 0, said
     report = json.loads(path.read_text())
     observed = ("HTTP", "header", "x-api-key")
