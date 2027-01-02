@@ -160,10 +160,19 @@ fn mac_node_shares_web(daemons: &Path) -> Option<bool> {
     // The daemon's HOME is the folder that holds its state folder (`macos_launchd::NODE_HOME`).
     let home = node.state.parent()?;
     let settings = home.join(".config/dreamference");
-    let file = std::fs::symlink_metadata(settings.join("node-advertise.json"));
-    let unset = file.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    if !unset && !advertised_web(home) {
-        return Some(false);
+    match std::fs::read_to_string(settings.join("node-advertise.json")) {
+        Ok(text) => {
+            let Ok(Value::Object(values)) = serde_json::from_str::<Value>(&text) else { return Some(false) };
+            // A first picture-input write carries no advertisement choice.
+            let pictures_only = values.len() == 1 && values.get("picture_input").is_some_and(Value::is_boolean);
+            let shares = values.get("advertise") == Some(&Value::Bool(true))
+                && values.get("web") != Some(&Value::Bool(false));
+            if !pictures_only && !shares {
+                return Some(false);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Some(false),
     }
     std::fs::read_to_string(settings.join("node-id")).is_ok_and(|id| !id.trim().is_empty()).then_some(true)
 }
