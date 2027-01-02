@@ -530,7 +530,7 @@ model_gate.GATE_DIR = Path(sys.argv[2])
 
 def interrupted(cls, folder, wanted, now):
     # The real renewal reached the issuer inside generation.lock.
-    print("locked", flush=True)
+    print("locked", file=sys.stderr, flush=True)
     time.sleep(20)
 
 ModelGateTls._ensure_locked = classmethod(interrupted)
@@ -539,12 +539,15 @@ raise SystemExit(CertificateRun.renew())
     import select
 
     with subprocess.Popen(
-        [sys.executable, "-c", code, str(folder), str(gate)], stdout=subprocess.PIPE, text=True
+        [sys.executable, "-c", code, str(folder), str(gate)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
     ) as run:
         try:
-            assert run.stdout is not None
-            assert select.select([run.stdout], [], [], 5)[0]
-            assert run.stdout.readline().strip() == "locked"
+            assert run.stderr is not None
+            assert select.select([run.stderr], [], [], 5)[0]
+            assert run.stderr.readline().strip() == "locked"
             run.kill()
             assert run.wait(timeout=5) < 0
         finally:
