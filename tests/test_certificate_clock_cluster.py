@@ -21,16 +21,17 @@ import pytest
 from certificate_clock import certificate_clock as certificate_clock
 
 from dreamference.cli.dreamference_cli_controller import main
-from dreamference.node import cluster_door, node_certificate
+from dreamference.node import cluster_authority, cluster_door, node_certificate
 from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
 from dreamference.node.cluster_certificate_timer import SERVICE_UNIT, TIMER_UNIT
 from dreamference.node.cluster_door import ClusterDoor
 from dreamference.node.cluster_name import ClusterName
-from dreamference.node.cluster_tls import ClusterTls
+from dreamference.node.cluster_tls import ClusterTls, ClusterTlsError
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_monitor_service import NodeMonitorService
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.removed_nodes import RemovedNodes
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
 from tests.test_certificate_authority_life import DAY, LIFE, Cluster
 from tests.test_certificate_authority_life import cluster as cluster
 from tests.test_cluster_certificates import NODE, OTHER, Node
@@ -64,6 +65,7 @@ class House:
     def __init__(self, cluster: Cluster, nodes: dict, systemctl: list, capsys):
         self.cluster, self.nodes, self.systemctl, self.capsys = cluster, nodes, systemctl, capsys
         self.clock = cluster.clock
+        self.address: tuple[str, int] = ("", 0)  # of the door that is open
 
     def pair(self, node_id: str) -> None:
         session = Session(answer(out=f"{node_id}\nbox-{node_id[:4]}\n"))
@@ -97,26 +99,31 @@ class House:
         listener = socket.create_server(("127.0.0.1", 0))
         first = socket.create_connection(listener.getsockname(), timeout=60)
         listener.setblocking(False)
+        self.address = listener.getsockname()
         loop = Loop()
         try:
             asyncio.run_coroutine_threadsafe(
                 ClusterDoor(1).serve([listener], publish=False), loop.loop
             )
-            # Python reads with the time of this machine, so `openssl` judges it afterwards.
-            reader = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            reader.check_hostname, reader.verify_mode = False, ssl.CERT_NONE
-            try:
-                with reader.wrap_socket(first, server_hostname="ragon.local") as link:
-                    shown = ssl.DER_cert_to_PEM_cert(link.getpeercert(binary_form=True))
-            except ssl.SSLError as error:
-                shown = f"no certificate: {error}"
-            yield shown
+            yield self.shown(first)
         finally:
             loop.stop()
             listener.close()
             # In a process of its own they end with it; here they would work in the next test's home.
             for thread in set(threading.enumerate()) - others:
                 thread.join(timeout=60)
+
+    def shown(self, link: socket.socket | None = None, name: str = "ragon.local") -> str:
+        """What the open door, or the port at `link`, shows to a client that asks for `name`."""
+        # Python reads with the time of this machine, so `openssl` judges it afterwards.
+        reader = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        reader.check_hostname, reader.verify_mode = False, ssl.CERT_NONE
+        raw = link or socket.create_connection(self.address, timeout=60)
+        try:
+            with reader.wrap_socket(raw, server_hostname=name) as read:
+                return ssl.DER_cert_to_PEM_cert(read.getpeercert(binary_form=True))
+        except ssl.SSLError as error:
+            return f"no certificate: {error}"
 
     @staticmethod
     def trust() -> str:
@@ -179,8 +186,13 @@ def _ended(house: House, *node_ids: str) -> None:
         assert "certificate has expired" in house.refusal(node_id)
 
 
-def test_a_node_off_for_900_days_is_linked_again_by_the_daily_run(house):
+def test_a_node_off_for_900_days_is_linked_again_by_the_daily_run(house, monkeypatch):
+    def unexpected_contact(*_):
+        pytest.fail("the timer alone should reach the node")
+
+    monkeypatch.setattr(ClusterDoor, "contact_nodes", unexpected_contact, raising=False)
     house.pair(NODE)
+    old_leaf, _ = house.kept(NODE)
     house.nodes["offline"].add(NODE)
     for _ in range(9):
         house.clock.advance(OFF / 9)
@@ -189,6 +201,7 @@ def test_a_node_off_for_900_days_is_linked_again_by_the_daily_run(house):
     house.nodes["offline"].clear()
     assert house.daily_run().code == 0
     assert house.refusal(NODE) == ""
+    assert house.kept(NODE)[0] != old_leaf
 
 
 def test_a_node_off_for_900_days_is_linked_again_by_its_first_contact(house):
@@ -252,6 +265,65 @@ def test_a_helper_that_hangs_does_not_keep_the_door_shut(house, monkeypatch):
         assert "BEGIN CERTIFICATE" in shown
 
 
+def test_only_the_clusters_names_wait_for_the_first_look(house, monkeypatch):
+    """The door has other pages, with a certificate of their own, and they need no helper."""
+    house.pair(NODE)
+    ModelGateTls.ensure(names=["spark-1.local", "localhost"])
+    house.clock.advance(OFF)
+    ensure, entered, release = ClusterAuthority.ensure, threading.Event(), threading.Event()
+    answers: list[str] = []
+
+    def slow():
+        entered.set()
+        release.wait(30)
+        return ensure()
+
+    def other_page():
+        try:
+            assert entered.wait(30)
+            link = socket.create_connection(house.address, timeout=5)
+            answers.append(house.shown(link, "localhost"))
+        finally:
+            release.set()
+
+    monkeypatch.setattr(ClusterAuthority, "ensure", slow)
+    page = threading.Thread(target=other_page)
+    page.start()
+    with house.door() as shown:
+        page.join()
+        assert house.cluster.refusal(house.trust(), shown) == "", "the first client waited"
+        assert [answer[:10] for answer in answers] == ["-----BEGIN"]
+        assert answers != [shown]
+
+
+def test_the_first_look_has_the_time_that_the_helper_may_take():
+    """It is asked for the trust and for the certificate."""
+    assert cluster_door.FIRST_LOOK_S >= 2 * cluster_authority.TIMEOUT_S
+
+
+def test_a_working_door_answers_while_the_helper_is_blocked(house, monkeypatch):
+    house.pair(NODE)
+    entered, release = threading.Event(), threading.Event()
+    ensure = ClusterAuthority.ensure
+
+    def blocked():
+        entered.set()
+        if not release.wait(5):
+            raise ClusterAuthorityError("fixture helper timed out")
+        return ensure()
+
+    monkeypatch.setattr(cluster_door, "FIRST_LOOK_S", 15, raising=False)
+    monkeypatch.setattr(ClusterAuthority, "ensure", blocked)
+    began = time.monotonic()
+    with house.door() as shown:
+        try:
+            assert time.monotonic() - began < 4
+            assert entered.wait(1)
+            assert house.cluster.refusal(house.trust(), shown) == ""
+        finally:
+            release.set()
+
+
 def test_a_start_without_a_helper_opens_the_door_and_asks_no_node(house, monkeypatch):
     house.pair(NODE)
     asked = []
@@ -260,12 +332,15 @@ def test_a_start_without_a_helper_opens_the_door_and_asks_no_node(house, monkeyp
     def fails(*_):
         raise ClusterAuthorityError("no root helper")
 
+    ensure = ClusterAuthority.ensure
     monkeypatch.setattr(ClusterAuthority, "ensure", fails)
-    house.clock.advance(timedelta(days=100))
+    house.clock.advance(timedelta(days=800))
     with house.door() as shown:
         assert house.cluster.refusal(house.trust(), shown) == ""
         time.sleep(3 * CONTACT_S)
-    assert asked == []
+        assert asked == []
+        monkeypatch.setattr(ClusterAuthority, "ensure", ensure)
+        assert until(lambda: any(record["node"] == NODE for record in asked))
 
 
 def test_first_contact_asks_only_a_node_that_is_owed_something(house, monkeypatch):
@@ -288,3 +363,45 @@ def test_first_contact_asks_only_a_node_that_is_owed_something(house, monkeypatc
     with house.door():
         assert until(lambda: house.refusal(NODE) == "")
     assert set(asked) == {NODE}, "a removed node gets nothing"
+
+
+def test_nodes_that_hang_do_not_hold_the_one_that_answers(house, monkeypatch):
+    """Sixteen that hang, and the one that answers is the last: each has a limit of its own."""
+    house.pair(NODE)
+    house.clock.advance(OFF)
+    [record] = NodePairing.paired()
+    hanging = [
+        {**record, "node": f"{number:032x}", "name": f"hangs-{number}"} for number in range(16)
+    ]
+    for row in hanging:
+        NodePairing._save(row)
+    rows = [*hanging, record]
+    monkeypatch.setattr(NodePairing, "paired", lambda: rows)
+    reach: Callable = NodePairing.run
+    now, most, lock = 0, 0, threading.Lock()
+
+    def run(asked, *arguments, **named):
+        nonlocal now, most
+        if asked["node"] == NODE:
+            return reach(asked, *arguments, **named)
+        with lock:
+            now += 1
+            most = max(most, now)
+        time.sleep(1)  # its limit
+        with lock:
+            now -= 1
+        raise ClusterTlsError("it did not answer in time")
+
+    monkeypatch.setattr(NodePairing, "run", run)
+    NodeCertificate.ensure_primary()
+    began = time.monotonic()
+    ended: list[float] = []
+    first = threading.Thread(target=NodeCertificate.first_contact)
+    first.start()
+    if until(lambda: house.refusal(NODE) == ""):
+        ended.append(time.monotonic() - began)
+    first.join()
+    assert ended and ended[0] < 8, "16 after each other take 16"
+    assert 1 < most <= 8, "a fixed number at the same time"
+    problems = {row["node"]: row["problem"] for row in NodeCertificate.nodes()}
+    assert all("in time" in problems[row["node"]] for row in hanging) and not problems[NODE]

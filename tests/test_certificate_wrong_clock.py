@@ -3,6 +3,7 @@
 The machines and their clock are those of `test_certificate_clock_cluster`.
 """
 
+import json
 from datetime import timedelta
 
 import pytest
@@ -142,6 +143,26 @@ def test_a_primary_without_a_working_pair_says_that_it_is_the_clock(house, monke
     _works(house)
 
 
+@pytest.mark.parametrize("start_first", [False, True])
+def test_two_renewals_during_a_jump_keep_a_working_pair(house, start_first):
+    house.pair(NODE)
+    before = house.files()
+    for _ in range(2):
+        previous = house.files()
+        house.clock.advance(JUMP)
+        _works(house)
+        assert all(house.files()[path] != value for path, value in previous.items())
+    house.clock.advance(DAY - 2 * JUMP)
+    if not start_first:
+        _holds(house)
+    with house.door() as shown:
+        assert house.cluster.refusal(house.trust(), shown) == ""
+        assert until(lambda: house.refusal(NODE) == "")
+        assert house.files() == before
+    house.clock.advance(DAY)
+    _works(house)
+
+
 def test_a_damaged_record_of_the_last_look_is_none(house):
     house.pair(NODE)
     _works(house)
@@ -149,3 +170,6 @@ def test_a_damaged_record_of_the_last_look_is_none(house):
     for text in ("", "[]", '{"look": "x"}', '{"look": null, "held": {}}', '{"look": 1e300}'):
         record.write_text(text)
         _works(house)
+        saved = json.loads(record.read_text())
+        assert saved["look"] == house.clock.epoch
+        assert saved["held"] is None

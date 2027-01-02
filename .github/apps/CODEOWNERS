@@ -4020,6 +4020,8 @@
 /tests/test_certificate_two_at_once.py             @dreamference/quality
 /tests/test_certificate_interrupted.py            @dreamference/quality
 /tests/test_certificate_wrong_clock.py            @dreamference/quality
+/tests/test_certificate_kept_pairs.py             @dreamference/quality
+/tests/test_certificate_delivery.py               @dreamference/quality
 /tests/test_certificate_restore.py                @dreamference/quality
 /tests/test_certificate_old_versions.py           @dreamference/quality
 /tests/test_certificate_airgapped.py              @dreamference/quality

@@ -9,6 +9,8 @@ from certificate_clock import certificate_clock as certificate_clock
 from cryptography import x509
 
 from dreamference.cli.dreamference_cli_controller import main
+from dreamference.node.cluster_authority import ClusterAuthority
+from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
 from dreamference.node.node_certificate import NodeCertificate
 from tests.test_certificate_authority_life import DAY
 from tests.test_certificate_authority_life import cluster as cluster
@@ -53,7 +55,8 @@ def test_the_helpers_warning_reaches_the_timers_log_once_a_day_and_admin_always(
 
 
 def test_the_warning_ends_with_its_reason(marked):
-    marked.daily_run()
+    assert ENDS in marked.daily_run().err
+    assert ENDS in _asked(marked)
     (marked.cluster.made.ca / "ca.copied").unlink()
     marked.clock.advance(DAY)
     assert marked.daily_run().err == ""
@@ -77,3 +80,20 @@ def test_a_certificate_that_ends_with_its_authority_is_not_signed_again_on_every
     with marked.door():
         assert until(lambda: looked), "after the door's own look"
     assert marked.files() == held
+
+
+def test_a_warning_belongs_to_the_operation_that_got_it(marked, monkeypatch):
+    """Another one, without a warning, ends between this one's answer and its note."""
+    marked.daily_run()
+    marked.clock.advance(DAY)
+    ask = ClusterAuthority.ensure
+
+    def then_another():
+        said = ask()
+        (marked.cluster.made.ca / "ca.copied").unlink()
+        ask()
+        return said
+
+    monkeypatch.setattr(ClusterAuthority, "ensure", then_another)
+    NodeCertificate.ensure_primary()
+    assert ENDS in ClusterCertificateTimer.warning()

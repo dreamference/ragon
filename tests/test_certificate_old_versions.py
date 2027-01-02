@@ -22,7 +22,7 @@ from tests.test_certificate_authority_life import cluster as cluster
 from tests.test_certificate_clock_cluster import House
 from tests.test_certificate_clock_cluster import authority as authority
 from tests.test_certificate_clock_cluster import house as house
-from tests.test_cluster_certificates import NODE, OTHER, REAL_ASK
+from tests.test_cluster_certificates import NODE, OTHER
 from tests.test_cluster_certificates import nodes as nodes
 from tests.test_cluster_certificates import pairing_key as pairing_key
 from tests.test_cluster_certificates import primary as primary
@@ -53,7 +53,7 @@ def _module(name: str, **instead: type) -> ModuleType:
 def _last_program() -> Iterator[None]:
     """Every caller here uses the two classes of the last release."""
     asks = _module("cluster_authority").ClusterAuthority
-    asks.helper, asks._ask = ClusterAuthority.helper, REAL_ASK
+    asks.helper = ClusterAuthority.helper
     certificates = _module("node_certificate", ClusterAuthority=asks, RETRY_AFTER_PAIRING_S=())
     swapped = {ClusterAuthority: asks, NodeCertificate: certificates.NodeCertificate}
     ours = [
