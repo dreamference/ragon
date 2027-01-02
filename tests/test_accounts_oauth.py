@@ -1453,12 +1453,19 @@ def test_session_list_includes_bindings_revocable_only_by_the_owner(oauth, store
     assert not oauth.bindings.list(uid)
 
 
-SESSION_REASON_PATH = "/oauth/session-reason"
 SESSION_REASON_ABSENT = (404, {"Cache-Control": "no-store"}, {})
 REMOTE_EMPTY_DESCRIPTION = (
     "An empty password works only on the node itself. Choose a new one there, "
     "or ask an administrator for a one-time password."
 )
+
+
+def ask_session_reason(oauth, credential, **extra):
+    return post_json(
+        oauth,
+        "/oauth/token",
+        {"grant_type": "session_reason", "refresh_token": credential, **extra},
+    )
 
 
 @pytest.mark.parametrize("reason", ["reset", "signed_out", "removed", "replaced"])
@@ -1473,9 +1480,7 @@ def test_session_end_reason_belongs_to_the_refresh_holder(oauth, store, lines, r
     )
     assert offer_status == 200
     offer = offered["refresh_token"]
-    assert (
-        post_json(oauth, SESSION_REASON_PATH, {"refresh_token": refresh}) == SESSION_REASON_ABSENT
-    )
+    assert ask_session_reason(oauth, refresh) == SESSION_REASON_ABSENT
     assert store.refresh_token_valid(refresh)
     if reason == "reset":
         store.reset_password("test-member")
@@ -1488,15 +1493,11 @@ def test_session_end_reason_belongs_to_the_refresh_holder(oauth, store, lines, r
 
     changes, audit = store.db.total_changes, len(lines)
     for credential in (refresh, offer, refresh):
-        status, headers, body = post_json(oauth, SESSION_REASON_PATH, {"refresh_token": credential})
+        status, headers, body = ask_session_reason(oauth, credential)
         assert (status, headers, body) == (200, {"Cache-Control": "no-store"}, {"reason": reason})
     for credential in (stranger, secrets.token_urlsafe(32)):
         assert (
-            post_json(
-                oauth,
-                SESSION_REASON_PATH,
-                {"refresh_token": credential, "user_id": account["user_id"]},
-            )
+            ask_session_reason(oauth, credential, user_id=account["user_id"])
             == SESSION_REASON_ABSENT
         )
     assert (store.db.total_changes, len(lines)) == (changes, audit)
@@ -1515,12 +1516,8 @@ def test_session_end_reason_does_not_accept_a_spent_refresh(oauth, store):
         assert status == 200
         refresh = answer["refresh_token"]
     store.reset_password("test-member")
-    assert (
-        post_json(oauth, SESSION_REASON_PATH, {"refresh_token": initial}) == SESSION_REASON_ABSENT
-    )
-    assert post_json(oauth, SESSION_REASON_PATH, {"refresh_token": refresh})[2] == {
-        "reason": "reset"
-    }
+    assert ask_session_reason(oauth, initial) == SESSION_REASON_ABSENT
+    assert ask_session_reason(oauth, refresh)[2] == {"reason": "reset"}
 
 
 @pytest.mark.parametrize("remember", [False, True], ids=["sign-in", "remember"])
