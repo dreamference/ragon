@@ -548,7 +548,8 @@ async fn an_existing_subscription_can_receive_a_push_after_delivery_failure() {
 }
 
 #[test]
-#[ignore = "bug #7146 P05: refused or failed deliveries emit no diagnostic"]
+// P05: refused or failed deliveries emit no diagnostic.
+#[ignore = "bug #7146"]
 fn refused_pushes_report_content_free_diagnostics() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "an_existing_subscription_can_receive_a_push_after_delivery_failure", "--nocapture"])
