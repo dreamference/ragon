@@ -587,7 +587,6 @@ fn a_second_sender_neither_sends_nor_overwrites_the_record() {
     assert_eq!(fixture.pump(NOW), Pumped::Held(Held::KeyRefused));
     let settings = Settings {
         primary_watchdog: true,
-        ..Settings::default()
     };
     assert_eq!(
         second.pump(settings, Role::Primary, NOW),
