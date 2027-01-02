@@ -904,7 +904,7 @@ The plan is `backlog/plan-auth-1.md`. Its rows form five lanes that run in paral
 
 ## 18. Tests
 
-- **Store.** Username rules and case-insensitive uniqueness. The empty password does not sign in: the account is flagged must-change and answered `password_change_required`. The first account that is not a service account becomes admin. A reset prints a one-time password and revokes the person's refresh tokens. Removing a user revokes everything. The last admin cannot be demoted or removed.
+- **Store.** Username rules and case-insensitive uniqueness. The store returns a transient `must_change` value when it verifies an allowed empty password, and OAuth asks for a replacement with `password_change_required`. The first account that is not a service account becomes admin. A reset prints a one-time password and revokes the person's refresh tokens. Removing a user revokes everything. The last admin cannot be demoted or removed.
 - **OAuth routes.**
   - The password, refresh and authorization-code grants, with the JSON refresh body Codex sends (§4) and the form body of the standard.
   - Revoke with Codex's body.
