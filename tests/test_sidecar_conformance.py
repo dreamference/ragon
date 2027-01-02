@@ -1111,3 +1111,40 @@ def test_night_connection_refused_needs_a_failed_plain_probe(tmp_path, plain_wor
         [] if plain_works else ["connection refused"]
     )
     assert receipt["requests"][-1]["kind"] == "right answer"
+
+
+@pytest.mark.parametrize(
+    ("error", "cause"),
+    [
+        (socket.gaierror(socket.EAI_NONAME, "secret-answer"), "no name"),
+        (TimeoutError("secret-answer"), "timeout"),
+    ],
+)
+@pytest.mark.parametrize("plain_works", [False, True])
+def test_night_connection_name_and_timeout_are_corroborated(tmp_path, error, cause, plain_works):
+    from test_real_services import plan
+
+    source = plan(tmp_path, "http://service.invalid", "lookup")
+    config = json.loads(source.read_text())
+    product = config["questions"][0]["url"]
+    direct = "http://engine.invalid/plain"
+    config["questions"][0]["engines"] = [{"engine": "alpha", "url": product, "plain_url": direct}]
+    source.write_text(json.dumps(config))
+    calls = []
+
+    def send(url, *_args):
+        calls.append(url)
+        if url == direct and plain_works:
+            return 200, "", b'{"value":7}'
+        raise error
+
+    output = tmp_path / "receipt.json"
+    assert sc.run_night_search(source, output, send=send) == (
+        "wrong answer" if plain_works else "outage"
+    )
+    receipt = output.read_text()
+    assert "secret-" not in receipt
+    assert [row["cause"] for row in json.loads(receipt)["skipped"]] == (
+        [] if plain_works else [cause]
+    )
+    assert calls == [product, direct]
