@@ -13,11 +13,13 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -31,6 +33,7 @@ from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_reboot_record import NodeRebootRecord
 from dreamference.node.node_settings import NodeSettings
+from dreamference.release_signature import TRANSITION, WINDOWS_OS, ReleaseSignature
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
 ReleaseChecker = Callable[[str], dict[str, Any]]
@@ -53,6 +56,10 @@ NODE_LIST_NAME: Final[str] = "node.list"
 NODE_SERVICES_LIST: Final[str] = "node.services"
 DEFAULT_RELEASE_REPO: Final[str] = "dreamference/ragon"
 GITHUB_RELEASES_API: Final[str] = "https://api.github.com/repos"
+GITHUB_RELEASES_WEB: Final[str] = "https://github.com"
+STABLE_RELEASE_TAG = re.compile(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2,3}")
+RELEASE_METADATA_LIMIT: Final[int] = 64 * 1024
+RELEASE_REDIRECTS: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
 ADMIN_STATE_REL: Final[str] = ".local/share/dreamference/admin"
 UPDATE_STATUS_FILE: Final[str] = "update-status.json"
 UPDATE_ROLL_FILE: Final[str] = "update-roll.json"
@@ -156,6 +163,86 @@ LINUX: Final[str] = "linux"
 MICROSECONDS: Final[int] = 1_000_000
 
 
+class _NoReleaseRedirect(urllib.request.HTTPRedirectHandler):
+    """Expose the response from /releases/latest without visiting its Location."""
+
+    def redirect_request(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
+
+def _release_metadata(url: str, *, optional: bool = False) -> bytes | None:
+    try:
+        with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_S) as response:
+            data = response.read(RELEASE_METADATA_LIMIT + 1)
+    except urllib.error.HTTPError as error:
+        with error:
+            if optional and error.code == HTTPStatus.NOT_FOUND:
+                return None
+        raise
+    if len(data) > RELEASE_METADATA_LIMIT:
+        raise ValueError("the release metadata is too large")
+    return data
+
+
+def _stage_release_metadata(
+    bundle: Path, download: str, names: tuple[str, ...], *, optional: bool = False
+) -> None:
+    for name in names:
+        data = _release_metadata(download + name, optional=optional)
+        if data is not None:
+            (bundle / name).write_bytes(data)
+
+
+def _verify_public_release(sums: bytes, signature: bytes, download: str, names: set[str]) -> None:
+    with tempfile.TemporaryDirectory(prefix="ragon-release-check-") as work:
+        bundle = Path(work)
+        (bundle / SUMS_ASSET).write_bytes(sums)
+        (bundle / SIG_ASSET).write_bytes(signature)
+        use_digest = os.name == WINDOWS_OS
+        transition = (TRANSITION, f"{TRANSITION}.sig")
+        if names.intersection(transition):
+            _stage_release_metadata(bundle, download, transition)
+        if use_digest:
+            _stage_release_metadata(
+                bundle, download, ("SHA256SUMS.digest", "SHA256SUMS.digest.sig"), optional=True
+            )
+        ReleaseSignature.verified_manifest(bundle, use_digest=use_digest)
+
+
+def _fetch_public_release(repo: str) -> dict[str, Any]:
+    root = f"{GITHUB_RELEASES_WEB}/{repo}/releases"
+    tag_prefix = f"{root}/tag/"
+    location = ""
+    opener = urllib.request.build_opener(_NoReleaseRedirect())
+    try:
+        with opener.open(f"{root}/latest", timeout=HTTP_TIMEOUT_S):
+            pass
+    except urllib.error.HTTPError as redirect:
+        with redirect:
+            locations = redirect.headers.get_all("Location") or []
+            if redirect.code in RELEASE_REDIRECTS and len(locations) == 1:
+                location = locations[0]
+    tag = location.removeprefix(tag_prefix)
+    if tag == location or not STABLE_RELEASE_TAG.fullmatch(tag):
+        raise ValueError("the public release page did not return the expected redirect")
+    download = f"{root}/download/{tag}/"
+    sums = _release_metadata(download + SUMS_ASSET)
+    signature = _release_metadata(download + SIG_ASSET)
+    if not sums or not signature:
+        raise ValueError("the release has no signed sums")
+    names = set(re.findall(rb"^[a-fA-F0-9]{64} [ *]([a-zA-Z0-9][a-zA-Z0-9._+-]*)$", sums, re.M))
+    files = {name.decode("ascii") for name in names}
+    _verify_public_release(sums, signature, download, files)
+    wheels = {name for name in files if name.startswith("dreamference-") and name.endswith(".whl")}
+    prefix = f"dreamference-{tag[1:]}-"
+    if len(wheels) != 1 or not next(iter(wheels)).startswith(prefix):
+        raise ValueError(f"the signed sums do not name release {tag}")
+    return {
+        "tag_name": tag,
+        "assets": [{"name": name} for name in sorted(files | {SUMS_ASSET, SIG_ASSET})],
+    }
+
+
 class AdminUpdatePowerActions:
     """Structured local handlers for `update.*`, `node.reboot`, `node.shutdown` and `services.restart`."""
 
@@ -250,14 +337,38 @@ class AdminUpdatePowerActions:
     def _fetch_latest_release(cls, repo: str) -> dict[str, Any]:
         if cls.RELEASE_CHECK is not None:
             return cls.RELEASE_CHECK(repo)
-        url = f"{GITHUB_RELEASES_API}/{repo}/releases/latest"
+        override = os.environ.get("RAGON_RELEASE_API")
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        if not (override or token) and repo == DEFAULT_RELEASE_REPO:
+            try:
+                return _fetch_public_release(repo)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                reason = (
+                    str(error)
+                    if type(error) is ValueError
+                    else "the release metadata could not be read"
+                )
+                raise ValueError(
+                    f"Release check refused because {reason}, so check the connection or set GH_TOKEN and retry."
+                ) from None
+        api = f"{override.rstrip('/')}/repos" if override else GITHUB_RELEASES_API
+        url = f"{api}/{repo}/releases/latest"
         headers = {
             "Accept": "application/vnd.github+json",
             "User-Agent": "dreamference-ragon-admin",
         }
+        authenticated = bool(token and not override)
+        if authenticated:
+            headers["Authorization"] = f"Bearer {token}"
         req = urllib.request.Request(url, headers=headers, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+            # API redirects must never forward an explicit token to another host.
+            fetch = (
+                urllib.request.build_opener(_NoReleaseRedirect()).open
+                if authenticated
+                else urllib.request.urlopen
+            )
+            with fetch(req, timeout=HTTP_TIMEOUT_S) as resp:
                 parsed = json.loads(resp.read().decode("utf-8", errors="replace"))
         except urllib.error.HTTPError as exc:
             raise ValueError(f"Release check failed (HTTP {exc.code}).") from None

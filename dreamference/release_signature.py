@@ -37,18 +37,7 @@ class ReleaseSignature:
             ValueError: A signature or digest is missing or invalid.
             OSError: An asset or the signature verifier could not be opened.
         """
-        manifest = (bundle / MANIFEST).read_bytes()
-        with tempfile.TemporaryDirectory(prefix="ragon-release-verify-") as work:
-            signers = Path(work) / "allowed_signers"
-            signers.write_text(cls._signer_lines(RELEASE_KEYS), encoding="utf-8")
-            transition = bundle / TRANSITION
-            endorsement = bundle / f"{TRANSITION}.sig"
-            if transition.exists() or endorsement.exists():
-                keys = transition.read_bytes()
-                cls._verify(keys, endorsement, signers, "ragon-release-key")
-                with signers.open("a", encoding="utf-8") as handle:
-                    handle.write(cls._signer_lines(keys.decode().splitlines()))
-            cls._verify(manifest, bundle / f"{MANIFEST}.sig", signers, PRINCIPAL)
+        manifest = cls.verified_manifest(bundle)
 
         checksums = {MANIFEST: hashlib.sha256(manifest).hexdigest()}
         for name in NODE_ASSETS:
@@ -68,6 +57,42 @@ class ReleaseSignature:
                 raise ValueError(f"{name} does not match signed {MANIFEST}")
             checksums[name] = digest
         return checksums
+
+    @classmethod
+    def verified_manifest(cls, bundle: Path, *, use_digest: bool = False) -> bytes:
+        """Read the manifest after checking its signature and any release key endorsement.
+
+        Args:
+            bundle: Directory containing the release sums and signatures.
+            use_digest: Allow the signed short digest for Windows OpenSSH.
+
+        Returns:
+            bytes: The authenticated manifest.
+        """
+        manifest = (bundle / MANIFEST).read_bytes()
+        with tempfile.TemporaryDirectory(prefix="ragon-release-verify-") as work:
+            signers = Path(work) / "allowed_signers"
+            signers.write_text(cls._signer_lines(RELEASE_KEYS), encoding="utf-8")
+            transition = bundle / TRANSITION
+            endorsement = bundle / f"{TRANSITION}.sig"
+            if transition.exists() or endorsement.exists():
+                keys = transition.read_bytes()
+                cls._verify(keys, endorsement, signers, "ragon-release-key")
+                with signers.open("a", encoding="utf-8") as handle:
+                    handle.write(cls._signer_lines(keys.decode().splitlines()))
+            signature = bundle / f"{MANIFEST}.sig"
+            digest = bundle / f"{MANIFEST}.digest"
+            digest_sig = bundle / f"{MANIFEST}.digest.sig"
+            if use_digest and (digest.exists() or digest_sig.exists()):
+                data = digest.read_bytes()
+                expected = f"{hashlib.sha256(manifest).hexdigest()}  {MANIFEST}\n".encode()
+                if data != expected or not signature.is_file():
+                    raise ValueError(f"{MANIFEST} does not match its signed digest")
+                cls._verify(data, digest_sig, signers, "ragon-release-digest")
+                return manifest
+            cls._verify(manifest, signature, signers, PRINCIPAL)
+
+        return manifest
 
     @staticmethod
     def _signer_lines(keys: list[str] | tuple[str, ...]) -> str:
