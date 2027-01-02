@@ -1209,9 +1209,31 @@ describe("managed worktrees", () => {
     expect(fs.existsSync(admin)).toBe(false);
   }, 45_000);
 
+  /** Elsewhere than on Windows, lets only the check that lists junctions see Windows, for the links named `linked`; returns the undo. */
+  function listsJunctions(): () => void {
+    const platformNow = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const realReaddir = userFs.readdir;
+    const reads = vi.spyOn(userFs, "readdir").mockImplementation(async (folder) => {
+      const entries = await realReaddir(folder);
+      const link = entries.find((entry) => entry.name === "linked");
+      if (link && process.platform !== "win32") {
+        link.isSymbolicLink = () => {
+          Object.defineProperty(process, "platform", { ...platformNow, value: "win32" });
+          setImmediate(() => Object.defineProperty(process, "platform", platformNow));
+          return true;
+        };
+      }
+      return entries;
+    });
+    return () => {
+      reads.mockRestore();
+      Object.defineProperty(process, "platform", platformNow);
+    };
+  }
+
   /**
    * Junctions named `linked` in the checkout and in its Git folder, and the place that the second one has as seen from
-   * the moved checkout. Elsewhere than on Windows a link stands in, and only the check that lists junctions sees Windows.
+   * the moved checkout. Elsewhere than on Windows a link stands in.
    */
   async function removeWithJunctions(other: boolean) {
     const { source, root } = repo();
@@ -1229,20 +1251,7 @@ describe("managed worktrees", () => {
       fs.symlinkSync(outside, mapped, "junction");
     }
 
-    const platformNow = Object.getOwnPropertyDescriptor(process, "platform")!;
-    const realReaddir = userFs.readdir;
-    const reads = vi.spyOn(userFs, "readdir").mockImplementation(async (folder) => {
-      const entries = await realReaddir(folder);
-      const link = entries.find((entry) => entry.name === "linked");
-      if (link && process.platform !== "win32") {
-        link.isSymbolicLink = () => {
-          Object.defineProperty(process, "platform", { ...platformNow, value: "win32" });
-          setImmediate(() => Object.defineProperty(process, "platform", platformNow));
-          return true;
-        };
-      }
-      return entries;
-    });
+    const listingDone = listsJunctions();
     const unlinked: string[] = [];
     const realRemoveLink = userFs.removeLink;
     const links = vi.spyOn(userFs, "removeLink").mockImplementation(async (place) => {
@@ -1252,9 +1261,8 @@ describe("managed worktrees", () => {
     try {
       expect(await worktree.remove(source, checkout, root, "linked-thread", agentHome)).toMatch(/^[0-9a-f]{40}$/);
     } finally {
-      reads.mockRestore();
+      listingDone();
       links.mockRestore();
-      Object.defineProperty(process, "platform", platformNow);
     }
     expect(unlinked).toEqual(["build"]);
     expect({ admin: fs.existsSync(admin), checkout: fs.existsSync(checkout) }).toEqual({ admin: false, checkout: false });
@@ -1265,6 +1273,119 @@ describe("managed worktrees", () => {
 
   it("removes a worktree with a junction in its Git folder (bug #5949)", () => removeWithJunctions(false), 45_000);
   it("unlinks no junction outside the worktree that is removed (bug #5949)", () => removeWithJunctions(true), 45_000);
+
+  /**
+   * `build/linked` is a junction of the checkout when it is checked. Then `build` becomes a junction to a folder outside with
+   * an entry of that name (`outer`), or the junction itself becomes a file: at once (`early`), or after the last look at it.
+   */
+  async function removeWithASwap(outer: "link" | "file" | null, early: boolean) {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const [outside, target] = ["outside", "target"].map((name) => path.join(path.dirname(source), name));
+    for (const folder of [outside, target, path.join(checkout, "build")]) fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(target, "work.py"), "print(1)\n");
+    fs.symlinkSync(target, path.join(checkout, "build", "linked"), "junction");
+    const theirs = path.join(outside, "linked");
+    if (outer === "link") fs.symlinkSync(target, theirs, "junction");
+    else if (outer === "file") fs.writeFileSync(theirs, "not ours\n");
+
+    let deleting = false;
+    let swaps = 0;
+    const swap = (link: string) => {
+      if (!deleting || path.basename(link) !== "linked" || swaps++) return;
+      const build = path.dirname(link);
+      fs.renameSync(outer ? build : link, path.join(path.dirname(build), "before"));
+      if (outer) fs.symlinkSync(outside, build, "junction");
+      else fs.writeFileSync(link, "new work\n");
+    };
+    const listingDone = listsJunctions();
+    const [realLink, realLstat, realRemoveLink] = [userFs.link, userFs.lstatOrNull, userFs.removeLink];
+    // The note that the deletion begins comes after every check of the work, and before the check of the junctions.
+    const notes = vi.spyOn(userFs, "link").mockImplementation(async (from, to) => {
+      await realLink(from, to);
+      deleting ||= path.basename(to) === "ragon-removing";
+    });
+    const looks = vi.spyOn(userFs, "lstatOrNull").mockImplementation(async (place) => {
+      const stat = await realLstat(place);
+      if (early) swap(place);
+      return stat;
+    });
+    const links = vi.spyOn(userFs, "removeLink").mockImplementation(async (place) => {
+      if (!early) swap(place);
+      await realRemoveLink(place);
+    });
+    let refusal = "";
+    try {
+      await worktree.remove(source, checkout, root, "linked-thread", agentHome).catch((error: Error) => { refusal = error.message; });
+    } finally {
+      listingDone();
+      notes.mockRestore();
+      looks.mockRestore();
+      links.mockRestore();
+    }
+    expect(swaps).toBeGreaterThan(0);
+    if (outer === "link") expect(fs.lstatSync(theirs, { throwIfNoEntry: false })?.isSymbolicLink()).toBe(true);
+    else {
+      const kept = outer ? theirs : path.join(checkout, "build", "linked");
+      expect(fs.existsSync(kept) && fs.readFileSync(kept, "utf8")).toBe(outer ? "not ours\n" : "new work\n");
+    }
+    expect(fs.readFileSync(path.join(target, "work.py"), "utf8")).toBe("print(1)\n");
+    expect(refusal).toMatch(/cannot verify that .*linked is a link in the worktree: it is not removed/);
+    // The whole checkout is back in its place, a worktree as before.
+    expect(fs.lstatSync(outer ? path.join(checkout, "before", "linked") : path.join(checkout, "before")).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(path.join(checkout, "src", "main.py"))).toBe(true);
+    expect(run(checkout, "rev-parse", "--is-inside-work-tree")).toBe("true");
+  }
+
+  it("removes no link outside when the moved checkout is replaced before its junctions are looked at (bug #5949)", async () => {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const [outside, target] = ["outside", "target"].map((name) => path.join(path.dirname(source), name));
+    for (const folder of [target, path.join(outside, "build"), path.join(checkout, "build")]) fs.mkdirSync(folder, { recursive: true });
+    for (const place of [outside, checkout]) fs.symlinkSync(target, path.join(place, "build", "linked"), "junction");
+    let kept = "";
+    const listingDone = listsJunctions();
+    const realLink = userFs.link;
+    const notes = vi.spyOn(userFs, "link").mockImplementation(async (from, to) => {
+      await realLink(from, to);
+      if (path.basename(to) !== "ragon-removing" || kept) return;
+      const bucket = path.dirname(checkout);
+      const holding = path.join(bucket, fs.readdirSync(bucket).find((name) => name.startsWith(".ragon-remove-"))!);
+      kept = path.join(holding, "before");
+      fs.renameSync(path.join(holding, path.basename(checkout)), kept);
+      fs.symlinkSync(outside, path.join(holding, path.basename(checkout)), "junction");
+    });
+    let refusal = "";
+    try {
+      await worktree.remove(source, checkout, root, "linked-thread", agentHome).catch((error: Error) => { refusal = error.message; });
+    } finally {
+      listingDone();
+      notes.mockRestore();
+    }
+    expect(kept).not.toBe("");
+    expect(fs.lstatSync(path.join(outside, "build", "linked"), { throwIfNoEntry: false })?.isSymbolicLink()).toBe(true);
+    expect(refusal).toMatch(/cannot verify that .*linked is a link in the worktree: it is not removed/);
+    expect(fs.existsSync(path.join(kept, "src", "main.py"))).toBe(true);
+  }, 45_000);
+  it.each(["link", "file"] as const)("removes no %s outside when a junction's folder is replaced after the check (bug #5949)", (outer) => removeWithASwap(outer, true), 45_000);
+  it("removes no file that took a junction's place after the check (bug #5949)", () => removeWithASwap(null, true), 45_000);
+  // Elsewhere than on Windows no link is ever listed for this removal.
+  it.runIf(process.platform === "win32").each(["file", null] as const)("removes no file that comes after the last look at a junction (bug 5949 on Windows, %s outside)", (outer) => removeWithASwap(outer, false), 45_000);
+
+  it.runIf(process.platform === "win32")("removes a worktree with links to files and to folders in it (bug 5949 on Windows)", async (context) => {
+    skipWithoutLinks(context);
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const outside = path.join(path.dirname(source), "outside");
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, "work.py"), "print(1)\n");
+    fs.symlinkSync(path.join(outside, "work.py"), path.join(checkout, "file-link"), "file");
+    fs.symlinkSync(outside, path.join(checkout, "folder-link"), "dir");
+    fs.symlinkSync(path.join(outside, "gone"), path.join(checkout, "dangling"), "junction");
+    await worktree.remove(source, checkout, root, "linked-thread", agentHome);
+    expect(fs.existsSync(checkout)).toBe(false);
+    expect(fs.readFileSync(path.join(outside, "work.py"), "utf8")).toBe("print(1)\n");
+  }, 45_000);
 
   describe("with another git repository inside (#4773)", () => {
     /** A worktree of `app`, with the submodule `lib` checked out by `git submodule update --init` when `submodule` says which of its commits `app` names. */
