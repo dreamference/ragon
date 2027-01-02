@@ -59,7 +59,9 @@ DELETING, UNANSWERED = "deleting", "unanswered"
 # removal, both confirmed.
 VERIFIED, DENIED = "verified", night.DENIED
 RECOVERED, ABSENT, SETTLED = "recovered", "absent", "settled"
-FINISHED = {VERIFIED, DENIED, RECOVERED, ABSENT, SETTLED}
+# The try of a pass that was spent on the draft of an older one.
+CLEANUP = "cleanup"
+FINISHED = {VERIFIED, DENIED, RECOVERED, ABSENT, SETTLED, CLEANUP}
 WITHOUT_DRAFT = {RESERVED, SENDING, DENIED}
 WITH_DRAFT = {CREATED, DELETING, UNANSWERED, VERIFIED}
 RECORD = {
@@ -474,10 +476,10 @@ class Trial:
         require(status == HTTPStatus.CREATED, UNKNOWN, "unfinished")
         require(owned(answer, record), UNKNOWN, "changed")
         self.reservation.update(record, phase=CREATED, draft_id=answer["id"])
-        self.remove(record)
+        self.remove(record, record)
         self.reservation.update(record, phase=VERIFIED)
 
-    def recover(self, record):
+    def recover(self, record, own):
         """Clean what an ended run left. This pass never makes a draft of its own."""
         if record["phase"] == RESERVED:
             # Nothing was sent, so nothing can be there; the next pass has its own try.
@@ -496,7 +498,8 @@ class Trial:
             require(owned(found[0], record), UNKNOWN, "changed")
             if record["draft_id"] is None:
                 self.reservation.update(record, phase=CREATED, draft_id=found[0]["id"])
-            self.remove(record)
+            self.remove(record, own)
+            self.reservation.update(record, phase=RECOVERED)
             return
         # A renamed draft still carries the nonce.
         require(
@@ -513,8 +516,15 @@ class Trial:
             # Nobody saw a removal of ours leave, so somebody else may have removed it.
             self.reservation.update(record, phase=ABSENT)
             raise Stop(UNKNOWN, ABSENT)
+        self.spend(record, own)
+        self.reservation.update(record, phase=RECOVERED)
 
-    def remove(self, record):
+    def spend(self, record, own):
+        """Note that the try of this pass is used up by an older one and proves no right."""
+        if own["name"] != record["name"]:
+            self.reservation.update(own, phase=CLEANUP)
+
+    def remove(self, record, own):
         """Remove the recorded draft after a last reading, then confirm that it is gone."""
         found = related(self.api.releases(), record)
         require(all(row["id"] == record["draft_id"] for row in found), UNKNOWN, "ambiguous")
@@ -523,6 +533,8 @@ class Trial:
         route = f"/releases/{record['draft_id']}"
         last = self.api.get(route, absent=True)
         require(last and owned(last, record), UNKNOWN, "changed")
+        # Before the removal leaves: this pass has its write, however it ends.
+        self.spend(record, own)
         self.reservation.update(record, phase=DELETING)
         status, _ = self.write(DELETE, route)
         if status != HTTPStatus.NO_CONTENT:
@@ -563,6 +575,7 @@ def attempt(args):
     """Answer a finished try from its record, clean an earlier one, or try the right once."""
     reservation = reservation_of(args)
     require(matches(LOGIN, args.creator) and matches(SHA, args.target), UNKNOWN, "invalid-input")
+    require(os.environ.get(SIDE_EFFECTS) == NONE, UNKNOWN, "not-tried")
     run, count = int(args.run_id), int(args.attempt)
     own = {
         "version": VERSION,
@@ -586,14 +599,9 @@ def attempt(args):
                 code = CONFLICT if record["phase"] == DENIED else UNKNOWN
                 require(record["phase"] == VERIFIED, code, record["phase"])
                 return {"outcome": night.GREEN, "cause": VERIFIED}
-        require(os.environ.get(SIDE_EFFECTS) == NONE, UNKNOWN, "not-tried")
         trial = Trial(Api(args.repo), reservation)
         if unfinished:
-            trial.recover(unfinished)
-            # This pass had its removal and proves no right: asked again, it says so.
-            if unfinished["name"] != own["name"]:
-                reservation.update(own, phase=RECOVERED)
-            reservation.update(unfinished, phase=RECOVERED)
+            trial.recover(unfinished, own)
         else:
             trial.create(own)
     return {"outcome": night.GREEN, "cause": VERIFIED}
