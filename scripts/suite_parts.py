@@ -22,8 +22,12 @@ one. A file of rows that is torn proves nothing, and nothing before it in the sa
 
 Which run of a part counts is decided before any row is read: the newest attempt in which the host's list of
 jobs shows its job really started and, for a part on the machine, whose selection (pending.json) names it. A
-selection that is not there may have named every part. Only the row of that attempt counts; without it the part
-is missing, whatever an older attempt says.
+selection counts only when it says this run, commit, list and attempt, and holds known names, each once; any
+other, or none, may have named every part. Only the row of that attempt counts; without it the part is missing,
+whatever an older attempt says.
+
+The host's lists count only whole: as many entries as the host says, and no entry twice. An attempt that a job's
+own output or an artifact's name says, and the host's list of jobs does not show, stops the join.
 
 JSON goes to stdout. Exit 2: wrong arguments; exit 1: no proof, or something that cannot be read, with
 the reason on stderr and nothing on stdout.
@@ -597,22 +601,38 @@ def same_files(row: Row, now: Sums | None, attempt: int | None = None) -> bool:
     return None not in now.values() or row["attempt"] == attempt
 
 
-def chosen_in(folder: Path, attempt: int) -> list[str] | None:
+def chosen_in(
+    folder: Path, attempt: int, key: tuple[str, str, str], parts: list[str]
+) -> list[str] | None:
     """What an attempt of the machine set out to run; None when that is not known."""
     try:
         value = read_json(folder / f"suite-parts-{attempt}" / "pending.json")
     except Refused:
         return None
-    known = isinstance(value, list) and all(isinstance(part, str) for part in value)
-    return value if known else None
+    if (
+        not isinstance(value, dict)
+        or (value.get("run"), value.get("commit"), value.get("manifest_digest")) != key
+        or not is_attempt(value.get("attempt"))
+        or value["attempt"] != attempt
+    ):
+        return None
+    chosen = value.get("parts")
+    known = isinstance(chosen, list) and all(part in parts for part in chosen)
+    return chosen if known and not repeated(chosen) else None
 
 
-def run_that_counts(part: str, attempts: Iterable[int], folder: Path) -> int | None:
+def run_that_counts(
+    part: str,
+    attempts: Iterable[int],
+    folder: Path,
+    key: tuple[str, str, str],
+    parts: list[str],
+) -> int | None:
     """The newest of the attempts in which its job started that started this part, or may have."""
     for attempt in sorted(attempts, reverse=True):
         if part.startswith("job:"):
             return attempt
-        chosen = chosen_in(folder, attempt)
+        chosen = chosen_in(folder, attempt, key, parts)
         if chosen is None or part in chosen:
             return attempt
     return None
@@ -629,7 +649,8 @@ def select(args: argparse.Namespace) -> list[str]:
     if unknown := [name for name in wanted if name not in parts]:
         raise Misused(f"not a part of this release check: {' '.join(unknown)}")
     uploads = read_uploads(args.rows, args.uploads)
-    newest = newest_rows(uploads, (args.run, args.commit, digest), args.attempt)
+    key = (args.run, args.commit, digest)
+    newest = newest_rows(uploads, key, args.attempt)
     now = read_archives(args.archives)
     if set(newest) - set(parts):
         print("the earlier rows name unknown parts: every part runs again", file=sys.stderr)
@@ -642,7 +663,7 @@ def select(args: argparse.Namespace) -> list[str]:
             part: row
             for part, row in newest.items()
             if part.startswith("job:")
-            or row["attempt"] == run_that_counts(part, earlier, args.uploads)
+            or row["attempt"] == run_that_counts(part, earlier, args.uploads, key, parts)
         }
     return [
         part
@@ -669,6 +690,10 @@ def whole_list(listing: Path, what: str) -> list[dict[str, Any]]:
         ) from err
     if not whole or not readable:
         raise Refused(f"the list of this run's {what} is cut")
+    entries = [json.dumps(item, sort_keys=True) for item in found]
+    ids = [json.dumps(item["id"]) for item in found if "id" in item]
+    if repeated(entries) or repeated(ids):
+        raise Refused(f"the list of this run's {what} holds an entry twice")
     return found
 
 
@@ -690,10 +715,15 @@ def starts_of_jobs(
         if len(before) != 1 or not all(0 < job["run_attempt"] <= current for job in jobs):
             raise Refused(f"the list of this run's jobs does not fit attempt {current}")
         for owner, name in names.items():
-            seen = set()
+            seen, listed = set(), set()
             for job in jobs:
                 if not f"{job['name']} / ".startswith(f"{before[0]}{name} / "):
                     continue
+                if (job["name"], job["run_attempt"]) in listed:
+                    raise Refused(
+                        f"the list of this run's jobs holds {job['name']} twice in attempt {job['run_attempt']}"
+                    )
+                listed.add((job["name"], job["run_attempt"]))
                 same = (job["name"], job["started_at"], job["completed_at"], job["runner_id"])
                 if job["conclusion"] == "skipped" or same in seen:
                     continue
@@ -704,6 +734,35 @@ def starts_of_jobs(
     except (KeyError, TypeError) as err:
         raise Refused(f"the list of this run's jobs cannot be read: {type(err).__name__}") from err
     return starts
+
+
+def attempts_not_shown(
+    starts: dict[str, dict[int, bool]],
+    attempts: dict[str, int],
+    uploads: list[Upload],
+    machine: str,
+) -> list[str]:
+    """Where a job's own output or an artifact's name says an attempt that the host's list does not show.
+
+    A job without any start in the list is not named here: its parts are missing anyway.
+    """
+    wrong = []
+    for owner, attempt in attempts.items():
+        shown = {
+            n for part, begun in starts.items() if part.partition("[")[0] == owner for n in begun
+        }
+        if shown and max(shown) != attempt:
+            name = owner.removeprefix("job:") or machine
+            wrong.append(f"{name} ran in attempt {attempt}, the host shows attempt {max(shown)}")
+    brought = {(upload.owner, upload.attempt) for upload in uploads if upload.owner is not None}
+    for owner, attempt in sorted(brought):
+        begun = starts.get(owner)
+        if begun and attempt not in begun:
+            name = owner.removeprefix("job:") or machine
+            wrong.append(
+                f"{name} has an artifact of attempt {attempt}, the host shows attempt {max(begun)}"
+            )
+    return wrong
 
 
 def shown_name(part: str) -> str:
@@ -810,6 +869,7 @@ def join(args: argparse.Namespace) -> list[Row]:
         )
         names = {part: shown_name(part) for part in parts if part.startswith("job:")}
         starts = starts_of_jobs(args.jobs, names | {"": machine}, args.attempt)
+        wrong += attempts_not_shown(starts, attempts, uploads, machine)
         if "" in attempts:
             now = sums_at_the_join(args, key, attempts[""])
     else:
@@ -822,7 +882,7 @@ def join(args: argparse.Namespace) -> list[Row]:
         job = part.startswith("job:")
         last = attempts.get(part.partition("[")[0] if job else "")
         begun = starts.get(part if job else "", {})
-        counts = run_that_counts(part, begun, args.uploads) if args.uploads else None
+        counts = run_that_counts(part, begun, args.uploads, key, parts) if args.uploads else None
         if args.uploads and counts is None:
             wrong.append(f"{part}: missing, the host shows no start of it")
         elif counts and (row is None or row["attempt"] != counts or not begun[counts]):
@@ -962,9 +1022,19 @@ def answer(args: argparse.Namespace) -> str:
         )
         return json.dumps({**key, "attempt": args.attempt, **more})
     if args.command == "select":
-        return json.dumps(select(args))
+        chosen = select(args)
+        if not args.uploads:
+            return json.dumps(chosen)
+        _, digest = read_manifest(args.manifest)
+        key = {"run": args.run, "commit": args.commit, "manifest_digest": digest}
+        return json.dumps({**key, "attempt": args.attempt, "parts": chosen})
     if args.command == "outputs":
-        found = outputs(read_json(args.pending), load_runner(ROOT))
+        pending = read_json(args.pending)
+        if isinstance(pending, dict):
+            pending = pending.get("parts")
+        if not isinstance(pending, list) or not all(isinstance(part, str) for part in pending):
+            raise Refused(f"{args.pending.name} is no selection")
+        found = outputs(pending, load_runner(ROOT))
         return "\n".join(f"{name}={value}" for name, value in found.items())
     if args.command == "join":
         beside = (args.listing, args.jobs, args.candidate, args.app)
