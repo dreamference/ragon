@@ -9,4 +9,5 @@ log="$RUN_EVIDENCE/launcher.log"
 cargo test --release -p ragon-launcher --lib does_not_skip_ 2>&1 | tee "$log"
 grep -Fxq 'test tests::literal_help_does_not_skip_cloud_preparation ... ok' "$log"
 grep -Fxq 'test tests::literal_version_does_not_skip_executor_preparation ... ok' "$log"
+grep -Fxq 'test exec_server::tests::literal_help_does_not_skip_the_remote_refusal ... ok' "$log"
 finish_run

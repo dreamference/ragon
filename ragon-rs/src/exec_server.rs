@@ -326,6 +326,12 @@ mod tests {
     }
 
     #[test]
+    fn literal_help_does_not_skip_the_remote_refusal() {
+        let args = ["--remote", "https://registry.example", "--", "--help"];
+        assert!(refusal(&args, Level::On, Ok(vec!["203.0.113.9"])).is_some());
+    }
+
+    #[test]
     fn listening_and_help_run_at_on() {
         for args in [&[][..], &["--listen", "ws://127.0.0.1:0"], &["--listen", "stdio"], &["--remote", "https://registry.example", "--help"]] {
             assert_eq!(refusal(args, Level::On, Ok(vec!["203.0.113.9"])), None, "{args:?}");
