@@ -1120,6 +1120,41 @@ mod tests {
         assert_eq!(codes.recv_timeout(limit), Ok(1), "nobody there");
     }
 
+    async fn list_with_unreadable_copy(name: Option<&str>, contents: &[u8]) {
+        let home = crate::auth::local::ragon_home().unwrap();
+        let (base, seen) = stand_in("200 OK", NO_HOSTS);
+        let info = json!({"node_id": PRIMARY, "primary_id": PRIMARY, "accounts": true, "follows": null});
+        let front = TlsGate::with_info(&base, Some(info.to_string()));
+        signed_in(&home, PRIMARY, &front.ca_pem);
+        let pin = crate::auth::pin::path(&home, PRIMARY);
+        let file = match name {
+            Some(name) => pin.with_file_name(name),
+            None => pin,
+        };
+        std::fs::write(&file, contents).unwrap();
+
+        let to = front.gate.replace("https://", "wss://");
+        let words = args(&["list", "--address", &format!("{to}/")]);
+        assert_eq!(run_cli(&words).await, 0);
+        assert!(seen.recv_timeout(Duration::from_secs(5)).unwrap().contains(&format!("token-of-{PRIMARY}")));
+        assert_eq!(std::fs::read(&file).unwrap(), contents);
+    }
+
+    #[test]
+    async fn an_oversized_held_pin_does_not_stop_the_command() {
+        list_with_unreadable_copy(None, &vec![b'A'; (64 << 10) + 1]).await;
+    }
+
+    #[test]
+    async fn a_non_text_door_copy_does_not_stop_the_command() {
+        list_with_unreadable_copy(Some("door-ca.pem"), &[0xff]).await;
+    }
+
+    #[test]
+    async fn a_non_text_machine_copy_does_not_stop_the_command() {
+        list_with_unreadable_copy(Some("machine-ca.pem"), &[0xff]).await;
+    }
+
     /// Each pin holds the CA that signs the gate, so only the rule about the file refuses it.
     #[test]
     async fn a_pin_that_is_too_large_or_not_one_certificate_is_refused_by_name() {
