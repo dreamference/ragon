@@ -619,7 +619,7 @@ pub async fn peer_as_socket_addr(mut request: Request) -> Request {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::node_tls::tests::{Served, flatten, leaf_of, serial};
+    use crate::node_tls::tests::{Served, WINDOWS_FORM, copy_folder, ends, flatten, leaf_of, serial};
 
     #[tokio::test]
     async fn lan_listener_uses_replaced_leaf_on_later_handshake() {
@@ -926,6 +926,177 @@ mod tests {
         crate::node_tls::tests::WINDOWS_FORM.set(false);
     }
 
+    /// Makes the current generation of `from` the current one of `dir`, as a restore or a writer does.
+    #[cfg(unix)]
+    fn take_generation(from: &Path, dir: &Path) {
+        let generation = crate::node_tls::current_snapshot(from).unwrap();
+        let name = generation.file_name().unwrap().to_str().unwrap();
+        copy_folder(&generation, &dir.join("generations").join(name));
+        let next = dir.join("next");
+        if WINDOWS_FORM.get() {
+            std::fs::write(&next, format!("{name}\n")).unwrap();
+        } else {
+            std::os::unix::fs::symlink(Path::new("generations").join(name), &next).unwrap();
+        }
+        std::fs::rename(next, dir.join("current")).unwrap();
+    }
+
+    /// What `ragon web` says about the node's authority while the named test of this module runs. The
+    /// test gets a process of its own, for that is where its words can be read.
+    fn said_by(test: &str) -> Vec<String> {
+        let name = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&name, "--exact", "--nocapture", "--test-threads=1"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&run.stdout).contains("running 1 test"), "{name} did not run");
+        String::from_utf8_lossy(&run.stderr).lines()
+            .filter(|line| line.starts_with("ragon web: ") && line.contains("authority"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// CR-6: the folder of a running server gets the whole set of another node with the same names.
+    /// Every client was given this node's authority, so only a restart takes the other one.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_set_of_another_authority_waits_for_a_restart() {
+        let served = Served::start().await;
+        let (dir, ca) = (served.folder.path(), served.ca());
+        let old = leaf_of(&served.connect().await.unwrap());
+        let stranger = tempfile::tempdir().unwrap();
+        let names = crate::node_tls::certified_names(dir);
+        crate::node_tls::ensure_at(stranger.path(), "pc", &|| names.clone(), &served.time.clock()).unwrap();
+        take_generation(stranger.path(), dir);
+        let foreign = CertificateDer::from_pem_file(dir.join(SERVER_CERT)).unwrap();
+        assert_ne!(served.ca(), ca);
+        for look in 0..4 {
+            let shown = served.connect_trusting(&ca).await.map(|stream| leaf_of(&stream));
+            assert_eq!(shown.expect("a client of this node is locked out"), old, "look {look}");
+            tokio::time::sleep(CERTIFICATE_LOOK + Duration::from_millis(100)).await;
+        }
+        let started = NodeCertificate::open(dir, &served.time.clock()).unwrap().unwrap();
+        assert_eq!(started.current().cert[0], foreign, "a restart takes what is there");
+    }
+
+    /// CR-6: the next generation's authority cannot be read, so nobody can tell whose it is.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_set_whose_authority_cannot_be_read_waits() {
+        let served = Served::start().await;
+        let (dir, ca) = (served.folder.path(), served.ca());
+        let old = leaf_of(&served.connect().await.unwrap());
+        let elsewhere = tempfile::tempdir().unwrap();
+        copy_folder(dir, elsewhere.path());
+        let mut names = crate::node_tls::certified_names(dir);
+        names.push("second.local".to_owned());
+        crate::node_tls::ensure_at(elsewhere.path(), "pc", &|| names.clone(), &served.time.clock()).unwrap();
+        let renewed = crate::node_tls::current_snapshot(elsewhere.path()).unwrap();
+        let authority = std::fs::read(renewed.join(crate::node_tls::CA_CERT)).unwrap();
+        std::fs::write(renewed.join(crate::node_tls::CA_CERT), "not a certificate").unwrap();
+        take_generation(elsewhere.path(), dir);
+        for look in 0..4 {
+            let shown = served.connect_trusting(&ca).await.map(|stream| leaf_of(&stream));
+            assert_eq!(shown.unwrap(), old, "look {look}");
+            tokio::time::sleep(CERTIFICATE_LOOK + Duration::from_millis(100)).await;
+        }
+        std::fs::write(dir.join("current").join(crate::node_tls::CA_CERT), authority).unwrap();
+        let new = CertificateDer::from_pem_file(dir.join(SERVER_CERT)).unwrap();
+        assert_ne!(new, old);
+        assert_eq!(leaf_of(&served.connect_trusting(&ca).await.unwrap()), new, "the authority can be read again");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_set_that_has_to_wait_is_reported_once() {
+        let (foreign, unreadable) = std::thread::scope(|scope| {
+            let foreign = scope.spawn(|| said_by("a_set_of_another_authority_waits_for_a_restart"));
+            let unreadable = scope.spawn(|| said_by("a_set_whose_authority_cannot_be_read_waits"));
+            (foreign.join().unwrap(), unreadable.join().unwrap())
+        });
+        assert_eq!((foreign.len(), unreadable.len()), (1, 1), "{foreign:?} {unreadable:?}");
+        assert!(foreign[0].contains("restart"), "{foreign:?}");
+    }
+
+    /// CR-2, CR-6: a new leaf, and then the authority issued again with its key, need no restart.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_renewed_authority_with_the_same_key_needs_no_restart() {
+        let served = Served::start().await;
+        let key = || std::fs::read(served.folder.path().join(crate::node_tls::CA_KEY)).unwrap();
+        let (first_ca, first_key) = (served.ca(), key());
+        let first = leaf_of(&served.connect().await.unwrap());
+        served.time.set(ends(&first_ca) - time::Duration::days(870));
+        let second = served.renewed(&first).await;
+        assert_eq!(served.ca(), first_ca);
+        // The second leaf is still good when the authority is issued again.
+        served.time.advance(time::Duration::days(15));
+        served.renewed(&second).await;
+        assert_ne!(served.ca(), first_ca);
+        assert_eq!(key(), first_key);
+    }
+
+    /// The other forms of the folder: the one Windows has, and the files without generations.
+    #[cfg(unix)]
+    #[test]
+    fn every_form_of_the_folder_keeps_the_authority_of_the_start() {
+        let names = ["first.local".to_owned(), "second.local".to_owned()];
+        for form in ["links", "windows", "flat"] {
+            WINDOWS_FORM.set(form == "windows");
+            let (fixture, stranger, next) =
+                (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let dir = fixture.path();
+            crate::node_tls::ensure(dir, "first", &names[..1]).unwrap();
+            crate::node_tls::ensure(stranger.path(), "first", &names[..1]).unwrap();
+            copy_folder(dir, next.path());
+            crate::node_tls::ensure(next.path(), "first", &names).unwrap();
+            let replace = |from: &Path| {
+                if form == "flat" {
+                    flatten(from);
+                    copy_folder(from, dir);
+                } else {
+                    take_generation(from, dir);
+                }
+            };
+            if form == "flat" {
+                flatten(dir);
+            }
+            let leaf = |store: &Path| CertificateDer::from_pem_file(store.join(SERVER_CERT)).unwrap();
+            let (old, foreign, new) = (leaf(dir), leaf(stranger.path()), leaf(next.path()));
+            let running = NodeCertificate::open(dir, &Clock::machine()).unwrap().unwrap();
+            replace(stranger.path());
+            assert_eq!(running.current().cert[0], old, "{form}: another authority");
+            let started = NodeCertificate::open(dir, &Clock::machine()).unwrap().unwrap();
+            assert_eq!(started.current().cert[0], foreign, "{form}: a restart");
+            replace(next.path());
+            assert_eq!(running.current().cert[0], new, "{form}: the same authority");
+            assert_eq!(started.current().cert[0], foreign, "{form}: started with the other one");
+        }
+        WINDOWS_FORM.set(false);
+    }
+
+    /// A server that had to start without a readable authority holds on to the one of its leaf.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_without_a_readable_authority_keeps_the_one_of_its_leaf() {
+        let names = ["first.local".to_owned(), "second.local".to_owned()];
+        let (fixture, stranger, next) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dir = fixture.path();
+        crate::node_tls::ensure(dir, "first", &names[..1]).unwrap();
+        crate::node_tls::ensure(stranger.path(), "first", &names[..1]).unwrap();
+        copy_folder(dir, next.path());
+        crate::node_tls::ensure(next.path(), "first", &names).unwrap();
+        std::fs::write(dir.join("current").join(crate::node_tls::CA_CERT), "not a certificate").unwrap();
+        let running = NodeCertificate::open(dir, &Clock::machine()).unwrap().unwrap();
+        let old = running.current().cert[0].clone();
+        take_generation(stranger.path(), dir);
+        assert_eq!(running.current().cert[0], old, "another authority");
+        take_generation(next.path(), dir);
+        let new = CertificateDer::from_pem_file(dir.join(SERVER_CERT)).unwrap();
+        assert_ne!(new, old);
+        assert_eq!(running.current().cert[0], new, "the same authority");
+    }
+
     /// Certificate and key come from the generation that is current at the look, in both forms of the
     /// folder; links of somebody else's making that appear in place of the files lead nowhere.
     #[cfg(unix)]
@@ -938,7 +1109,11 @@ mod tests {
             crate::node_tls::ensure(store.path(), "first", &["first.local".to_owned()]).unwrap();
             store
         };
-        let (first, second, foreign) = (issued(), issued(), issued());
+        let (first, second, foreign) = (issued(), tempfile::tempdir().unwrap(), issued());
+        // The next certificate of the same authority.
+        copy_folder(first.path(), second.path());
+        let names = ["first.local".to_owned(), "second.local".to_owned()];
+        assert!(crate::node_tls::ensure(second.path(), "first", &names).unwrap());
         let leaf = |store: &Path| CertificateDer::from_pem_file(store.join(SERVER_CERT)).unwrap();
         for windows in [false, true] {
             crate::node_tls::tests::WINDOWS_FORM.set(windows);

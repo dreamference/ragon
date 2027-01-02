@@ -1123,7 +1123,7 @@ pub(crate) mod tests {
         parsed(der).validity().not_before.to_datetime()
     }
 
-    fn ends(der: &CertificateDer) -> OffsetDateTime {
+    pub(crate) fn ends(der: &CertificateDer) -> OffsetDateTime {
         parsed(der).validity().not_after.to_datetime()
     }
 
@@ -1175,8 +1175,13 @@ pub(crate) mod tests {
 
         /// A new connection of a client that trusts the node's authority and lives at the same time.
         pub(crate) async fn connect(&self) -> std::io::Result<TlsStream<TcpStream>> {
+            self.connect_trusting(&self.ca()).await
+        }
+
+        /// [`Self::connect`] of a client that was given `ca` before the folder changed.
+        pub(crate) async fn connect_trusting(&self, ca: &CertificateDer<'static>) -> std::io::Result<TlsStream<TcpStream>> {
             let stream = TcpStream::connect(self.address).await?;
-            tokio_rustls::TlsConnector::from(client(&self.ca(), &self.time)).connect("localhost".try_into().unwrap(), stream).await
+            tokio_rustls::TlsConnector::from(client(ca, &self.time)).connect("localhost".try_into().unwrap(), stream).await
         }
 
         /// The certificate new connections get once it is not `old` any more; nothing is started here.
