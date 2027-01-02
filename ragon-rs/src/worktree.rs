@@ -525,7 +525,7 @@ fn create(codex_home: &Path, dir: &Path) -> Result<(Session, PathBuf, bool), Str
         pending_apply: None,
     };
     if let Err(err) = session.write() {
-        remove_unregistered(&session);
+        let _ = remove_unregistered(&session, None);
         return Err(format!("the session record could not be written ({err})"));
     }
     let dirty = git_text(&source, &["status", "--porcelain"]).is_some_and(|status| !status.is_empty());
@@ -582,7 +582,7 @@ fn clean_up(codex_home: &Path, dir: &Path) -> (usize, Vec<String>) {
         }
         match held_by.or_else(|| left_staged(&session)).or_else(|| left_with_commits(&session)) {
             // Also of another repository: without its record the session is not named again.
-            None => match remove_locked(&session) {
+            None => match remove_locked(&session, index.as_ref()) {
                 Ok(stays) => held.extend(stays.map(|stays| format!("Removed worktree session {}. {stays}", session.id))),
                 Err(error) => held.push(format!("Worktree session {} is kept: {error}", session.id)),
             },
@@ -742,20 +742,64 @@ impl IndexLock {
         pid.is_some_and(|pid| !process_alive(pid))
     }
 
-    /// Lets `change` work on a copy of the index, which becomes the index when it answers true: git
-    /// would want the lock for itself.
-    fn replace(&self, change: impl FnOnce(&Path) -> bool) -> bool {
-        let new = self.index.with_file_name(&self.token);
-        let copied = match std::fs::copy(&self.index, &new) {
+    /// Brings the index, HEAD and then, with `change`, the files and the branch to `base`. git would want
+    /// the lock for itself, so `change` gets a copy of the index. In this order because the files are what
+    /// the index and HEAD are checked against: while either cannot be replaced nothing has changed, and
+    /// when `change` fails the next try finds nothing staged that the files lack.
+    fn replace(&self, checkout: &Path, base: &str, change: impl FnOnce(&Path) -> bool) -> Result<(), String> {
+        let (own, next) = (self.index.with_file_name(&self.token), self.index.with_file_name(format!("{}-next", self.token)));
+        let replaced = self.replace_with(checkout, base, change, &own, &next);
+        let _ = std::fs::remove_file(own);
+        let _ = std::fs::remove_file(next);
+        replaced
+    }
+
+    fn replace_with(&self, checkout: &Path, base: &str, change: impl FnOnce(&Path) -> bool, own: &Path, next: &Path) -> Result<(), String> {
+        let failed = |err: std::io::Error| format!("{} could not be replaced ({err})", self.index.display());
+        let done = |args: &[&str], index: Option<&Path>| git(checkout, args, index).is_some_and(|output| output.status.success());
+        let had_index = match std::fs::copy(&self.index, own) {
             Ok(_) => true,
-            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(err) => return Err(failed(err)),
         };
-        let changed = copied && change(&new);
+        if !done(&["read-tree", base], Some(next)) {
+            return Err(format!("git could not read {}", short(base)));
+        }
         #[cfg(test)]
         tests::reached("install");
-        let replaced = changed && std::fs::rename(&new, &self.index).is_ok();
-        let _ = std::fs::remove_file(&new);
-        replaced
+        std::fs::rename(next, &self.index).map_err(failed)?;
+        // HEAD itself, not the branch it names: that can be one of the user's.
+        if !done(&["update-ref", "--no-deref", "HEAD", base], None) {
+            let back = if had_index { std::fs::rename(own, &self.index) } else { std::fs::remove_file(&self.index) };
+            return Err(match back {
+                Ok(()) => "git could not move HEAD".to_string(),
+                Err(err) => format!("git could not move HEAD, and the index before it could not be put back ({err})"),
+            });
+        }
+        if !change(own) {
+            return Err("git could not check it out".to_string());
+        }
+        // The same entries, with what git knows of the files now: without it the next git command looks again.
+        let _ = std::fs::rename(own, &self.index);
+        Ok(())
+    }
+
+    /// Takes the folder that holds the index, HEAD and this lock out of git's list in one step, before any
+    /// file is deleted. File by file, as git deletes it, the lock can go before the index, and another
+    /// process can then stage what goes with it. Answers the folder's new place. None: it is not this
+    /// checkout's own, or the user locked the worktree, and it is left to git.
+    fn retire(&self, session: &Session) -> Result<Option<PathBuf>, String> {
+        let Some(admin) = self.index.parent().map(canonical) else { return Ok(None) };
+        let Some(common) = admin.parent().filter(|list| list.ends_with("worktrees")).and_then(Path::parent) else { return Ok(None) };
+        let named = |file: &str| std::fs::read_to_string(admin.join(file)).ok().map(|text| canonical(&admin.join(text.trim_end_matches(['\r', '\n']))));
+        let ours = named("gitdir") == Some(canonical(&session.checkout.join(".git"))) && named("commondir").as_deref() == Some(common);
+        if !ours || !matches!(admin.join("locked").try_exists(), Ok(false)) {
+            return Ok(None);
+        }
+        let retired = common.join(format!("ragon-removed-{}", self.token));
+        std::fs::rename(&admin, &retired)
+            .map(|()| Some(retired))
+            .map_err(|err| format!("{} could not be taken away ({err}).", admin.display()))
     }
 }
 
@@ -866,35 +910,49 @@ fn lock_apply(home: &Path) -> Result<std::fs::File, String> {
     Ok(lock)
 }
 
-/// Withdraws the session record and removes its checkout while holding the Apply lock.
-fn remove_locked(session: &Session) -> Result<Option<String>, String> {
+/// Withdraws the session record and removes its checkout while holding the Apply lock, and `index`, the
+/// lock on the checkout's index. After an error the session is as it was.
+fn remove_locked(session: &Session, index: Option<&IndexLock>) -> Result<Option<String>, String> {
     // A waiter must see that the session is gone, even if it already opened the lock file.
     match std::fs::remove_file(session.home.join(RECORD)) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("Could not remove the session record: {error}.")),
     }
-    Ok(remove_unregistered(session))
+    remove_unregistered(session, index).map_err(|error| match session.write() {
+        Ok(()) => error,
+        Err(err) => format!("{error} Its record could not be written again either ({err}): the worktree is {}.", session.checkout.display()),
+    })
 }
 
 /// Removes a checkout whose session record was never published or has already been withdrawn.
 /// Leaves other contents of the session folder in place. Git worktree prune would affect
 /// every missing worktree in the repository, so remove only this checkout.
-fn remove_unregistered(session: &Session) -> Option<String> {
+/// An error, which only `index` can bring, comes before anything is removed.
+fn remove_unregistered(session: &Session, index: Option<&IndexLock>) -> Result<Option<String>, String> {
     #[cfg(test)]
     tests::reached("destroy");
-    unpin_receipts(session);
     let checkout = session.checkout.to_string_lossy();
     // Asked while the checkout is there: it is what tells where a moved repository is.
     let repository = repository_of(session);
+    let retired = index.map(|index| index.retire(session)).transpose()?.flatten();
     #[cfg(test)]
     tests::reached("deleting");
+    unpin_receipts(session);
     let remove_entry = || git(&repository, &["worktree", "remove", "--force", &checkout], None);
-    let _ = remove_entry();
+    if retired.is_none() {
+        let _ = remove_entry();
+    }
     // What git left, of a locked worktree for one.
     let _ = std::fs::remove_dir_all(&session.checkout);
-    // The entry of a checkout git refused to remove, one with a broken `.git` for one. It holds the branch.
-    let _ = remove_entry();
+    if let Some(retired) = &retired {
+        let _ = std::fs::remove_dir_all(retired);
+        // As git does after the last worktree; one that holds another stays.
+        let _ = std::fs::remove_dir(retired.with_file_name("worktrees"));
+    } else {
+        // The entry of a checkout git refused to remove, one with a broken `.git` for one. It holds the branch.
+        let _ = remove_entry();
+    }
     let _ = git(&repository, &["branch", "-D", &session.branch], None);
     let names = || std::fs::read_dir(&session.home).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
     for name in names().filter(|name| user_pid(name).is_some() || (name.starts_with(&format!(".{RECORD}.")) && name.ends_with(".tmp"))) {
@@ -902,7 +960,7 @@ fn remove_unregistered(session: &Session) -> Option<String> {
     }
     // Last, with the record gone: an Apply that waits for it then finds no session.
     let _ = std::fs::remove_file(session.home.join(APPLY_LOCK));
-    match std::fs::remove_dir(&session.home) {
+    Ok(match std::fs::remove_dir(&session.home) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
             let mut left: Vec<String> = names().collect();
             left.sort();
@@ -910,7 +968,7 @@ fn remove_unregistered(session: &Session) -> Option<String> {
             Some(format!("The folder {} stays: {what}. Move what you need out of it, then delete it.", session.home.display()))
         }
         _ => None,
-    }
+    })
 }
 
 /// `-c tui.status_line=[…]` ahead of the user's own arguments, for a TUI session whose user has
@@ -1475,16 +1533,17 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
         // Not `reset --hard`: that would move whatever branch is checked out. The session's own
         // branch, whose commits are kept above, is the one that goes back to the base.
         let mut cleaned = false;
-        let reset = index.as_ref().is_some_and(|index| {
-            index.replace(|own| {
+        let reset = index.as_ref().ok_or_else(|| "its folder is gone".to_string()).and_then(|index| {
+            index.replace(&session.checkout, &session.base, |own| {
                 let done = |args: &[&str]| git(&session.checkout, args, Some(own)).is_some_and(|output| output.status.success());
                 let reset = done(&["checkout", "-q", "-f", "-B", &session.branch, &session.base]);
-                cleaned = done(&["clean", "-fdq"]);
+                cleaned = reset && done(&["clean", "-fdq"]);
                 reset
             })
         });
-        if !(reset && cleaned) {
-            return (vec![format!("Could not reset {} to {}.", session.checkout.display(), short(&session.base))], 1);
+        if let Some(why) = reset.err().or_else(|| (!cleaned).then(|| "git could not delete its untracked files".to_string())) {
+            lines.insert(0, format!("Could not reset {} to {}: {why}.", session.checkout.display(), short(&session.base)));
+            return (lines, 1);
         }
         let back = format!("Discarded: {} is back at {}.", session.checkout.display(), short(&session.base));
         match held_by(session) {
@@ -1496,7 +1555,7 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
             }
         }
     } else {
-        let stays = match remove_locked(session) {
+        let stays = match remove_locked(session, index.as_ref()) {
             Ok(stays) => stays,
             Err(error) => {
                 lines.insert(0, format!("Not discarded: {error}"));
@@ -1836,7 +1895,7 @@ mod tests {
         let (home, repo) = (fixture.home(), fixture.repo());
         let (session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
         std::fs::remove_file(session.checkout.join(".git")).unwrap_or_else(|err| panic!("{err}"));
-        assert_eq!(remove_locked(&session), Ok(None));
+        assert_eq!(remove_locked(&session, None), Ok(None));
         let listed = git_text(&repo, &["worktree", "list", "--porcelain"]).unwrap_or_else(|| panic!("no list"));
         assert!(!listed.contains(&session.branch), "{listed}");
         assert!(git_text(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", session.branch)]).is_none());
