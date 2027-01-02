@@ -12,6 +12,7 @@ copy_source install.ps1 tests/windows/install-node.tests.ps1
 tests=(
     an_update_after_an_uncommitted_fresh_install_settles_the_model_journal
     a_model_journal_that_may_still_be_needed_stops_the_update
+    an_update_waits_for_another_before_it_settles_the_model_journal
     an_interrupted_add_keeps_its_models_when_the_incoming_update_fails
     an_applied_journal_settled_before_an_unusable_archive_loses_no_model
 )
