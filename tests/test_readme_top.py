@@ -28,11 +28,28 @@ def test_the_badges_name_the_newest_release() -> None:
     assert (ROOT / "scripts" / "readme_badges.py").is_file()
     import readme_badges
 
+    expected_links = {
+        "badge-release.svg": "https://github.com/dreamference/ragon/releases/latest",
+        "badge-licence.svg": "LICENSE",
+        "badge-platforms.svg": "https://ragon.dreamference.ai/docs/get-started/system-requirements/",
+    }
+    assert (ROOT / "LICENSE").is_file()
     for name, svg in readme_badges.badges(readme_badges.newest_release()).items():
-        assert f"images/readme/{name}" in README
+        assert f'<a href="{expected_links[name]}"><img src="images/readme/{name}"' in README
         assert (ROOT / "images" / "readme" / name).read_text(encoding="utf-8") == svg, (
             f"{name} is stale: run python3 scripts/readme_badges.py"
         )
+
+
+def test_the_hero_has_a_star_link_and_light_and_dark_logos() -> None:
+    """The star request links to the repository and both themes have a local logo."""
+    assert "[Star this repository](https://github.com/dreamference/ragon)" in README
+    assert re.search(
+        r'<picture>\s*<source media="\(prefers-color-scheme: dark\)" '
+        r'srcset="images/ragon-logo-dark-outlined\.svg">\s*'
+        r'<img src="images/ragon-logo-light-outlined\.svg"',
+        README,
+    )
 
 
 def test_the_install_commands_are_the_documented_ones_and_come_first() -> None:

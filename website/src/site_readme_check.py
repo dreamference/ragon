@@ -72,7 +72,8 @@ README_TAIL_HEADINGS: Final[tuple[str, ...]] = (
 ALLOWLIST: Final[dict[str, str]] = {
     "top": "sticky site navigation bar, dropdown menus, language switcher and theme toggle",
     "hero-demo": "interactive workspace demo player; linked from the hero Live demo button",
-    "hero-badges": "live star count and release tag use GitHub Shields badges in Markdown",
+    "hero-badges": "README uses its own release, licence and platform badges",
+    "readme-install": "README gives both one-line installers above the shared fit check",
     "demo-window": "interactive live-window widgets inside features and surfaces",
     "picker-controls": "interactive copy buttons, terminal tab bar and section radio pickers",
     "grid-tables": "docs-map, platform-tile and company-tier grids render as Markdown tables",
@@ -83,6 +84,13 @@ ALLOWLIST: Final[dict[str, str]] = {
 
 NUMBER_TOKEN: Final[re.Pattern[str]] = re.compile(r"\$?\d+(?:\.\d+)?(?:[Kk]\b|\+)?")
 HTML_COMMENT: Final[re.Pattern[str]] = re.compile(r"<!--.*?-->", re.DOTALL)
+README_INSTALL: Final[re.Pattern[str]] = re.compile(
+    r"^<!-- readme-install:begin -->\n## Install\n(?:(?!^## ).)*?^<!-- readme-install:end -->\n",
+    re.MULTILINE | re.DOTALL,
+)
+README_BADGES: Final[frozenset[str]] = frozenset(
+    {"badge-release.svg", "badge-licence.svg", "badge-platforms.svg"}
+)
 MD_HEADING: Final[re.Pattern[str]] = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
 MD_TABLE_SEP: Final[re.Pattern[str]] = re.compile(r"^\|[\s:-]+(?:\|[\s:-]+)*\|\s*$")
 SUMMARY_BLOCK: Final[re.Pattern[str]] = re.compile(
@@ -405,6 +413,8 @@ def _extract_readme_buttons(
             label = normalize_space(html.unescape(match.group(3) or ""))
             src = match.group(4) or ""
             target = resolve_href(match.group(5) or "", site_url)
+        if section_id == "hero" and src.removeprefix("images/readme/") in README_BADGES:
+            continue
         buttons.append((label, target))
         _verify_button_svg(repo_root, section_id, src, label, svg_problems)
     return buttons
@@ -546,7 +556,7 @@ def _split_preamble(preamble_lines: list[str]) -> list[tuple[str, list[str]]]:
 
 def _segment_readme(readme_text: str) -> tuple[list[tuple[str, str, list[str]]], list[str]]:
     """Split ``README.md`` into ``(kind, title, lines)`` blocks and trailing tail headings."""
-    cleaned = HTML_COMMENT.sub("", readme_text)
+    cleaned = HTML_COMMENT.sub("", README_INSTALL.sub("", readme_text, count=1))
     preamble: list[str] = []
     raw_blocks: list[tuple[str, str, list[str]]] = []
     current_kind = ""

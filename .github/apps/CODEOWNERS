@@ -263,6 +263,9 @@
 /website/                                       @dreamference/docs
 /images/                                        @dreamference/docs
 /README.md                                      @dreamference/docs
+/runs/5573.sh                                   @dreamference/docs
+/scripts/readme_badges.py                       @dreamference/docs
+/scripts/share_card.py                          @dreamference/docs
 /runs/7096.sh @dreamference/docs
 /CHANGELOG.md                                   @dreamference/release
 /scratch/discord-phase0/                          @dreamference/messengers
