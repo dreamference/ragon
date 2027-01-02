@@ -1,4 +1,10 @@
-"""The Rust style counter of docs/dev/rust-style.md (#7361)."""
+"""The Rust style counter, and the ratchet over its counts (docs/dev/rust-style.md, #7361).
+
+The ratchet: no file's count of explicit lifetime parameters, `Rc<RefCell` or hand-written error
+`impl From` may rise above `tests/rust_style_baseline.json`, and a file missing from it (a new
+file) has none outside a `// hot-path:` comment. Lowering the baseline after a cleanup:
+    python3 scripts/rust_style_score.py --write-baseline tests/rust_style_baseline.json
+"""
 
 import importlib.util
 import json
@@ -6,6 +12,7 @@ from pathlib import Path
 from typing import Final
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
+BASELINE_PATH: Final[Path] = REPO_ROOT / "tests" / "rust_style_baseline.json"
 
 _SPEC = importlib.util.spec_from_file_location(
     "rust_style_score", REPO_ROOT / "scripts" / "rust_style_score.py"
@@ -128,3 +135,17 @@ def test_the_same_tree_gives_the_same_bytes(tmp_path, capsys):
         "one/src/a.rs": {"lifetime_params": 5},
         "one/src/b.rs": {"rc_refcell": 2},
     }
+
+
+def test_no_rust_style_count_rises_above_the_baseline():
+    recorded = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
+    risen = [
+        f"{path}: {measure} {recorded.get(path, {}).get(measure, 0)} -> {count}"
+        for path, counts in style.baseline(style.score(REPO_ROOT)).items()
+        for measure, count in counts.items()
+        if count > recorded.get(path, {}).get(measure, 0)
+    ]
+    assert not risen, (
+        "Rust style counts rose (docs/dev/rust-style.md; a new file starts at zero):\n"
+        + "\n".join(risen)
+    )

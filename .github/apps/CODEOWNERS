@@ -4297,3 +4297,4 @@
 /scripts/rust_style_score.py @dreamference/quality
 /tests/test_rust_style.py @dreamference/quality
 /docs/dev/rust-style.md @dreamference/quality
+/tests/rust_style_baseline.json @dreamference/quality

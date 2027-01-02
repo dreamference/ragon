@@ -1,0 +1,872 @@
+{
+ "contracts/ragon-rs-automations/v1/src/definition.rs": {
+  "error_from_impls": 1,
+  "lifetime_params": 1
+ },
+ "ragon-code-rs/src/changed.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-code-rs/src/file_limit.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-code-rs/src/index/plan.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-code-rs/src/manifest.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-code-rs/src/output.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-code-rs/src/router.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-code-rs/src/scip_store.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-code-rs/src/submodules.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-code-rs/tests/router.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-code-rs/tests/stored_input.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-docs-rs/src/extract/office.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-docs-rs/src/extract/pdf.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-docs-rs/src/extract/sheets.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-docs-rs/src/extract/sheets_xls.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-docs-rs/src/index.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-docs-rs/src/main.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-docs-rs/src/pdf_search.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-docs-rs/tests/index.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/advise/src/hook.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/advise/src/packet.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/advise/src/related.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/advise/src/resolve.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/advise/src/terminal.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/airgapped/tests/fuzz.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/airgapped/tests/support/quiet_folder.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/apps/src/mcp.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/automations-runner/src/run.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/automations-runner/tests/runner.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/automations-sched/src/api.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/automations-sched/src/vpn.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/automations/src/definition.rs": {
+  "error_from_impls": 1,
+  "lifetime_params": 2
+ },
+ "ragon-rs/browser/src/act_tools.rs": {
+  "lifetime_params": 6
+ },
+ "ragon-rs/browser/src/config.rs": {
+  "lifetime_params": 4
+ },
+ "ragon-rs/browser/src/ext_bridge.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/browser/src/ext_tools.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/browser/src/mcp.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/browser/src/origins.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/browser/src/read_tools.rs": {
+  "lifetime_params": 8
+ },
+ "ragon-rs/browser/src/reverse.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/browser/src/scope.rs": {
+  "error_from_impls": 1
+ },
+ "ragon-rs/browser/src/snapshot.rs": {
+  "lifetime_params": 5
+ },
+ "ragon-rs/chat/src/agent.rs": {
+  "error_from_impls": 1
+ },
+ "ragon-rs/chat/src/bindings.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/chat/src/groups.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/chat/src/hooks.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/chat/src/kakao.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/chat/src/lines.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/chat/src/matrix.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/chat/src/offer.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/chat/src/relay.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/chat/src/wechat_ilink.rs": {
+  "error_from_impls": 1,
+  "lifetime_params": 1
+ },
+ "ragon-rs/chat/src/wecom.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/chat/tests/discord.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/chat/tests/kakao.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/chat/tests/telegram.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/delegate/src/copy.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/delegate/src/folder.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/delegate/src/links.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/delegate/src/paths.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/delegate/src/takeover.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/delegate/tests/commands.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/desk/src/add.rs": {
+  "error_from_impls": 1,
+  "lifetime_params": 1
+ },
+ "ragon-rs/desk/src/bundle.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/desk/src/office_install/tests.rs": {
+  "rc_refcell": 1
+ },
+ "ragon-rs/desk/src/setup.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/desk/src/undo/git_store.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/desk/src/undo/mod.rs": {
+  "error_from_impls": 2
+ },
+ "ragon-rs/digest/examples/replay.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/digest/src/command.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/digest/src/model.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/digest/tests/model.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/image-search/src/onnx.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/log/src/telemetry/producer.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/log/tests/telemetry_vectors.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/masking/tests/fuzz.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/monitor/src/checks.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/names/src/client.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/names/tests/client_recovery.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/names/tests/gaps_client_answers_and_store_rollback.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/names/tests/pw4.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/node-locator/src/lib.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/node-locator/tests/fuzz.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/node-monitor/src/backup.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/node-monitor/src/fake.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/node-monitor/src/fleet.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/node-monitor/src/fleet_alerts.rs": {
+  "lifetime_params": 7
+ },
+ "ragon-rs/node-monitor/src/fleet_config.rs": {
+  "lifetime_params": 4
+ },
+ "ragon-rs/node-monitor/src/health_pull.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/node-monitor/src/host.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/node-monitor/src/power.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/node-monitor/src/repair.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/node-monitor/src/repair_run.rs": {
+  "lifetime_params": 4
+ },
+ "ragon-rs/node-monitor/src/server.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/node-monitor/src/store.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/node-monitor/src/tests/repair_tests.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/node-package/src/pack.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/profile/src/compare.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/profile/src/window.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/queue/src/lib.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/remote-node/src/box_deploy.rs": {
+  "error_from_impls": 1,
+  "lifetime_params": 1
+ },
+ "ragon-rs/remote-node/src/box_deploy_tests.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/remote-node/src/control_plane.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/remote-node/src/inventory_tests.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/remote-node/src/link_report.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/remote-node/src/management.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/remote-node/src/node_http.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/remote-node/src/pairing_request.rs": {
+  "error_from_impls": 1,
+  "lifetime_params": 4
+ },
+ "ragon-rs/remote-node/src/pairing_wire.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/remote-node/src/public_cert.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/remote-node/src/setup.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/remote-node/src/setup_run.rs": {
+  "lifetime_params": 4
+ },
+ "ragon-rs/remote-node/src/setup_tests.rs": {
+  "rc_refcell": 2
+ },
+ "ragon-rs/remote-node/src/status.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/remote-node/tests/native_server.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/same-file/src/lib.rs": {
+  "lifetime_params": 15
+ },
+ "ragon-rs/sandbox-network/src/windows.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/search-service/src/engines/code/mod.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/search-service/src/engines/media/keyed_images.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/search-service/src/engines/media/rss_news.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/search-service/src/engines/science/mod.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/search-service/src/engines/science/xml.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/signal/src/agent.rs": {
+  "error_from_impls": 1
+ },
+ "ragon-rs/signal/src/bridge.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/signal/src/cli.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/signal/src/envelope.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/signal/src/groups.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/signal/src/serve.rs": {
+  "error_from_impls": 1,
+  "lifetime_params": 2
+ },
+ "ragon-rs/signal/src/setup.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/skills/tests/fuzz.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/adapter.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/advise.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/src/airgapped.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/src/app.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/approval_review.rs": {
+  "lifetime_params": 4
+ },
+ "ragon-rs/src/auth/commands.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/auth/mod.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/auth/pin.rs": {
+  "lifetime_params": 4
+ },
+ "ragon-rs/src/browser_first_run.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/browser_turns.rs": {
+  "lifetime_params": 5
+ },
+ "ragon-rs/src/codex_log_rows.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/src/compat_hooks.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/src/compat_mcp.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/compat_permissions.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/compat_plugins.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/content_debug.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/digest.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/images.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/src/lib.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/src/loop_guard.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/mac_engine.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/mac_node_update.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/src/node.rs": {
+  "lifetime_params": 6
+ },
+ "ragon-rs/src/node_link.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/node_pair_ends.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/node_pairing.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/src/node_records.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/node_silence.rs": {
+  "lifetime_params": 5
+ },
+ "ragon-rs/src/node_update.rs": {
+  "lifetime_params": 4
+ },
+ "ragon-rs/src/node_update/native_proof.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/relay_forward.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/release_signature.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/src/remote_enrol.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/remote_node_peer.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/remote_remove.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/turn_trace.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/src/turn_trace_hooks.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/src/uninstall_units.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/uninstall_venv.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/update.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/update_rollback.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/src/worktree.rs": {
+  "rc_refcell": 1
+ },
+ "ragon-rs/supervisor/src/advisor_answers.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/src/advisor_stage.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/src/beside.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/supervisor/src/beside_state.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/supervisor/src/canary.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/src/cli.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/supervisor/src/core.rs": {
+  "rc_refcell": 3
+ },
+ "ragon-rs/supervisor/src/job_cli.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/src/job_exec.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/src/jobs.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/src/json.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/src/macos_power.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/src/named_pipe.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/supervisor/src/network_setup_windows.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/src/sidecar.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/src/sidecar_run.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/src/start_guard.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/supervisor/src/state_folder.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/tests/advisor_stage_windows.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/tests/drills.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/supervisor/tests/host_setup_mac.rs": {
+  "rc_refcell": 1
+ },
+ "ragon-rs/supervisor/tests/host_setup_windows.rs": {
+  "lifetime_params": 1,
+  "rc_refcell": 1
+ },
+ "ragon-rs/supervisor/tests/job_drills.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/tests/job_plumbing.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/tests/network_setup.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/supervisor/tests/owned_things.rs": {
+  "rc_refcell": 3
+ },
+ "ragon-rs/sync/src/cli.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/telemetry-export/src/wire.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/tests/advise_airgapped.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/tests/airgapped_sandbox_network.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/tests/support/own_main.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/update-rollback/src/adopt.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/update-rollback/src/boot.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/update-rollback/src/cli.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/update-rollback/src/command_line.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/update-rollback/src/containers/launch.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/update-rollback/src/engine.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/update-rollback/src/entries.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/update-rollback/src/firewall.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/update-rollback/src/launchd.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/update-rollback/src/machine.rs": {
+  "lifetime_params": 4
+ },
+ "ragon-rs/update-rollback/src/manager.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/update-rollback/src/release.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/update-rollback/src/rescue.rs": {
+  "lifetime_params": 4
+ },
+ "ragon-rs/update-rollback/src/schema.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/update-rollback/src/services.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/update-rollback/src/units.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/update-rollback/tests/mac_rollback.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/update-rollback/tests/not_root/mod.rs": {
+  "lifetime_params": 4
+ },
+ "ragon-rs/update-rollback/tests/service_guard.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/update-rollback/tests/state_folder.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/update-rollback/tests/units.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/update-rollback/tests/windows/mod.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/update-rollback/tests/windows_rollback.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/views/src/store.rs": {
+  "error_from_impls": 1,
+  "lifetime_params": 3
+ },
+ "ragon-rs/watchdog/src/alert.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/watchdog/src/alert_tests.rs": {
+  "rc_refcell": 4
+ },
+ "ragon-rs/watchdog/src/console.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/watchdog/src/linux.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/watchdog/src/repair_tests.rs": {
+  "rc_refcell": 1
+ },
+ "ragon-rs/watchdog/src/rollback.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/watchdog/src/status_tests.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/watchdog/src/tests.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/watchdog/src/windows/scm/tests.rs": {
+  "rc_refcell": 1
+ },
+ "ragon-rs/watchdog/tests/rollback.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/web/src/access_i18n.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/admin/ask.rs": {
+  "lifetime_params": 25
+ },
+ "ragon-rs/web/src/admin/ask/check.rs": {
+  "lifetime_params": 13
+ },
+ "ragon-rs/web/src/admin/ask/typed.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/web/src/admin/ask_actions.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/web/src/admin/ask_pages.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/web/src/admin/audit.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/admin/messages.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/web/src/admin/mod.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/admin/operations.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/admin/registry.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/web/src/admin/rest.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/admin/surfaces.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/admin/wire_json.rs": {
+  "lifetime_params": 4
+ },
+ "ragon-rs/web/src/approvals.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/apps_connect.rs": {
+  "lifetime_params": 5
+ },
+ "ragon-rs/web/src/ask.rs": {
+  "lifetime_params": 4
+ },
+ "ragon-rs/web/src/auth.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/web/src/automations.rs": {
+  "lifetime_params": 3
+ },
+ "ragon-rs/web/src/chat_repos.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/cli.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/devices.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/web/src/forge.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/ide_bridge.rs": {
+  "lifetime_params": 5
+ },
+ "ragon-rs/web/src/page_process.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/page_process/node.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/page_process/tests.rs": {
+  "rc_refcell": 2
+ },
+ "ragon-rs/web/src/policy.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/web/src/public.rs": {
+  "lifetime_params": 4
+ },
+ "ragon-rs/web/src/public_front.rs": {
+  "lifetime_params": 6
+ },
+ "ragon-rs/web/src/public_limits.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/public_log.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/public_signin.rs": {
+  "lifetime_params": 9
+ },
+ "ragon-rs/web/src/public_wiring.rs": {
+  "error_from_impls": 1
+ },
+ "ragon-rs/web/src/server.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/web/src/sync_live.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/web/src/sync_store.rs": {
+  "error_from_impls": 1
+ },
+ "ragon-rs/web/src/telegram_app.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/tls.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/src/views.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/tests/public.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/tests/public_cert.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-rs/web/tests/public_policy.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-rs/web/tests/public_signin.rs": {
+  "lifetime_params": 6
+ },
+ "ragon-rs/web/tests/public_signin_ws.rs": {
+  "lifetime_params": 5
+ },
+ "ragon-rs/web/tests/public_wiring.rs": {
+  "lifetime_params": 10
+ },
+ "ragon-web-rs/src/backend.rs": {
+  "lifetime_params": 5
+ },
+ "ragon-web-rs/src/node_locator.rs": {
+  "lifetime_params": 2
+ },
+ "ragon-web-rs/src/share_links.rs": {
+  "lifetime_params": 1
+ },
+ "ragon-web-rs/tests/fuzz_node_locator.rs": {
+  "lifetime_params": 1
+ }
+}
