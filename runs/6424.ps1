@@ -55,8 +55,11 @@ if not v8:
     Push-Location -LiteralPath $checkout
     try {
         $python = if ($env:RUN_PYTHON) { $env:RUN_PYTHON } else { 'python3' }
+        $oldPythonIoEncoding = $env:PYTHONIOENCODING
+        $env:PYTHONIOENCODING = 'utf-8'
         Invoke-Logged 'prepare.log' $python @($prepare, $checkout, $fixture)
     } finally {
+        $env:PYTHONIOENCODING = $oldPythonIoEncoding
         Pop-Location
         $env:PYTHONPATH = $oldPythonPath
         $env:HOME = $oldHome
