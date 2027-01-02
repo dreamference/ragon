@@ -335,6 +335,13 @@ class DreamferenceCLIController:
             if not value.strip():
                 sys.exit(f"❌ {flag} was given an empty value; nothing was changed.")
             given[key] = value
+        if model := given.get("model"):
+            from dreamference.hardware import model_is_diffusion
+
+            if ModelMatrixRegistry.get_spec(model) is None or not ModelMatrixRegistry.is_offered(model):
+                sys.exit(f"❌ '{model}' is not a model Ragon offers.")
+            if model_is_diffusion(model):
+                sys.exit(f"❌ '{model}' is a diffusion model and cannot serve as the main model.")
         return given
 
     @classmethod
@@ -6420,15 +6427,17 @@ class DreamferenceCLIController:
             import sqlite3
 
             cls.display_header()
-            db = str(pathlib.Path(CodexInstaller.home_dir()) / "logs_2.sqlite")
-            if not pathlib.Path(db).exists():
+            db = pathlib.Path(CodexInstaller.home_dir()) / "logs_2.sqlite"
+            if not db.exists():
                 print(
                     f"❌ No ragon log database at {db}. Run a session with `RUST_LOG=codex_mcp=trace ragon` first."
                 )
                 sys.exit(1)
             try:
-                conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-                rows = list(conn.execute("SELECT * FROM logs ORDER BY rowid DESC LIMIT 8000"))
+                with contextlib.closing(
+                    sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+                ) as conn:
+                    rows = list(conn.execute("SELECT * FROM logs ORDER BY rowid DESC LIMIT 8000"))
             except sqlite3.Error as e:
                 print(f"❌ Could not read {db}: {e}")
                 sys.exit(1)
