@@ -4031,3 +4031,5 @@
 /runs/7224.sh @dreamference/nodes
 /runs/7216.sh @dreamference/nodes
 /runs/7272.sh @dreamference/desktop
+
+/tests/test_release_build_order.py @dreamference/release
