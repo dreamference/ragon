@@ -628,7 +628,10 @@ fn a_choice_in_a_held_repository_promises_no_re_index() {
 
     let (code, out) = f.run(&["submodules", "include", "vendored"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("vendored  included in indexing policy (included by you)"), "{out}");
+    assert!(
+        out.contains("vendored  included in indexing policy (included by you)"),
+        "{out}"
+    );
     assert!(out.contains("more than 1 files, never indexed"), "{out}");
     assert!(!out.contains("re-index:"), "{out}");
     assert!(!requests.exists(), "queued: {out}");
@@ -651,11 +654,17 @@ fn the_user_decides_and_the_choice_lives_outside_the_workspace() {
         ),
         "{out}"
     );
-    assert!(out.contains("vendored  excluded from indexing policy (third-party)"), "{out}");
+    assert!(
+        out.contains("vendored  excluded from indexing policy (third-party)"),
+        "{out}"
+    );
 
     let (code, out) = f.run(&["submodules", "include", "vendored"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("vendored  included in indexing policy (included by you)"), "{out}");
+    assert!(
+        out.contains("vendored  included in indexing policy (included by you)"),
+        "{out}"
+    );
     let file = f.home.join(".ragon/ragon-code.toml");
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("vendored = \"include\""), "{text}");
@@ -676,7 +685,10 @@ fn the_user_decides_and_the_choice_lives_outside_the_workspace() {
     assert!(requests.lines().all(|l| l == "index"), "{requests}");
 
     let (_, out) = f.run(&["submodules", "exclude", "ours"]);
-    assert!(out.contains("ours  excluded from indexing policy (excluded by you)"), "{out}");
+    assert!(
+        out.contains("ours  excluded from indexing policy (excluded by you)"),
+        "{out}"
+    );
     let (_, out) = f.run(&["submodules"]);
     assert!(
         out.contains("vendored  included in indexing policy (included by you)")
@@ -686,7 +698,10 @@ fn the_user_decides_and_the_choice_lives_outside_the_workspace() {
 
     // `auto` removes the override: the tests decide again.
     let (_, out) = f.run(&["submodules", "auto", "vendored"]);
-    assert!(out.contains("vendored  excluded from indexing policy (third-party)"), "{out}");
+    assert!(
+        out.contains("vendored  excluded from indexing policy (third-party)"),
+        "{out}"
+    );
     f.run(&["submodules", "auto", "ours"]);
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(
@@ -725,7 +740,10 @@ fn where_codex_home_cannot_be_written_the_choice_is_refused() {
         &[("CODEX_HOME", &locked.to_string_lossy())],
     );
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("vendored  excluded from indexing policy (third-party)"), "{out}");
+    assert!(
+        out.contains("vendored  excluded from indexing policy (third-party)"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -748,7 +766,10 @@ fn a_choice_recorded_inside_the_repository_changes_nothing() {
         ),
     );
     let (_, out) = f.run(&["submodules"]);
-    assert!(out.contains("vendored  excluded from indexing policy (third-party)"), "{out}");
+    assert!(
+        out.contains("vendored  excluded from indexing policy (third-party)"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -1771,8 +1792,20 @@ fn policy_does_not_claim_an_index_in_fresh_repo() {
     let (code, status) = f.run(&["status"]);
     assert_eq!(code, 0, "{status}");
     assert!(status.contains("universal: not built yet"), "{status}");
-    assert!(large.contains("repository: eligible for indexing"), "{large}");
-    assert!(changed.contains("vendored  included in indexing policy"), "{changed}");
-    assert!(listed.contains("vendored  included in indexing policy"), "{listed}");
-    assert!(status.contains("submodule vendored: included in indexing policy"), "{status}");
+    assert!(
+        large.contains("repository: eligible for indexing"),
+        "{large}"
+    );
+    assert!(
+        changed.contains("vendored  included in indexing policy"),
+        "{changed}"
+    );
+    assert!(
+        listed.contains("vendored  included in indexing policy"),
+        "{listed}"
+    );
+    assert!(
+        status.contains("submodule vendored: included in indexing policy"),
+        "{status}"
+    );
 }

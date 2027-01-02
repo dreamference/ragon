@@ -136,7 +136,8 @@ impl Manifest {
     pub fn load_checked(scip_dir: &Path) -> Result<Manifest> {
         let path = scip_dir.join("manifest.json");
         if let Some(text) = crate::paths::read_state_file(&path, crate::paths::STATE_READ_CAP) {
-            return serde_json::from_str(&text).context("manifest.json is invalid; re-index required");
+            return serde_json::from_str(&text)
+                .context("manifest.json is invalid; re-index required");
         }
         match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),

@@ -366,7 +366,11 @@ fn answer(
     if page.json {
         writeln!(out, "{}", serde_json::to_string_pretty(&answer)?)?;
     } else {
-        writeln!(out, "{}", output::render(&answer, &page_options, body.as_ref()))?;
+        writeln!(
+            out,
+            "{}",
+            output::render(&answer, &page_options, body.as_ref())
+        )?;
     }
     Ok(ExitCode::SUCCESS)
 }

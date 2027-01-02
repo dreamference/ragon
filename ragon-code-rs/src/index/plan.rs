@@ -2089,7 +2089,11 @@ mod tests {
         );
         assert!(
             script.contains(&sh_quote(
-                &dotnet.spec.scratch.join("src/net/App.csproj").to_string_lossy()
+                &dotnet
+                    .spec
+                    .scratch
+                    .join("src/net/App.csproj")
+                    .to_string_lossy()
             )),
             "{script}"
         );
@@ -2150,7 +2154,8 @@ mod tests {
             ("App.csproj", "<Project><ItemGroup><ProjectReference Include=\"vendor/lib/Lib.csproj\" /></ItemGroup></Project>"),
             ("jvm/pom.xml", "<project><parent><relativePath>../vendor/lib/pom.xml</relativePath></parent></project>"),
         ]);
-        let (_origin, library) = make_repo(&[("Lib.csproj", "<Project/>"), ("pom.xml", "<project/>")]);
+        let (_origin, library) =
+            make_repo(&[("Lib.csproj", "<Project/>"), ("pom.xml", "<project/>")]);
         git(
             &repo.root,
             &[
@@ -2164,7 +2169,11 @@ mod tests {
             ],
         );
         git(&repo.root, &["commit", "-qm", "library"]);
-        std::fs::write(repo.root.join("vendor/lib/untracked.txt"), "leave in checkout").unwrap();
+        std::fs::write(
+            repo.root.join("vendor/lib/untracked.txt"),
+            "leave in checkout",
+        )
+        .unwrap();
         let _scratch = own_scratch(&dir.path().join("scratch"));
         let tools = fake_tools(dir.path());
         let targets = detect(&repo);

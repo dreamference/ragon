@@ -553,12 +553,18 @@ fn damaged_index_manifest_is_reported_in_status_and_queries() {
 
     let (code, status) = f.run(&["status"]);
     assert_eq!(code, 0, "{status}");
-    assert!(status.contains("exact: unreadable: manifest.json"), "{status}");
+    assert!(
+        status.contains("exact: unreadable: manifest.json"),
+        "{status}"
+    );
     assert!(!status.contains("exact: no SCIP index yet"), "{status}");
 
     let (code, answer) = f.run(&["refs", "make_circle"]);
     assert_eq!(code, 0, "{answer}");
-    assert!(answer.contains("exact layer unavailable: manifest.json"), "{answer}");
+    assert!(
+        answer.contains("exact layer unavailable: manifest.json"),
+        "{answer}"
+    );
     assert!(answer.contains("heuristic shapes/cli.py:9"), "{answer}");
 }
 

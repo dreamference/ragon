@@ -59,13 +59,19 @@ impl HttpProbe {
                     Some(status) => {
                         status["running_requests"].as_u64() == Some(0)
                             && status["queued_requests"].as_u64() == Some(0)
-                            && status["idle_seconds"].as_u64().is_some_and(|age| Duration::from_secs(age) >= quiet)
+                            && status["idle_seconds"]
+                                .as_u64()
+                                .is_some_and(|age| Duration::from_secs(age) >= quiet)
                     }
                     // `ragon update` leaves an older gate running, and `--no-gate` has none. The
                     // gauges carry no idle age, so they cannot satisfy a quiet window.
                     None => quiet.is_zero() && self.local() && self.gauges_idle(),
                 };
-                if idle { ModelState::Idle } else { ModelState::Busy }
+                if idle {
+                    ModelState::Idle
+                } else {
+                    ModelState::Busy
+                }
             }
             Some(_) => ModelState::Loading,
             None if self.docker && !self.local() => ModelState::Busy,
@@ -82,7 +88,11 @@ impl HttpProbe {
     fn local(&self) -> bool {
         use std::net::IpAddr;
 
-        let Some(authority) = self.base_url.strip_prefix("http://").and_then(|url| url.split('/').next()) else {
+        let Some(authority) = self
+            .base_url
+            .strip_prefix("http://")
+            .and_then(|url| url.split('/').next())
+        else {
             return false;
         };
         let host = if let Some(ipv6) = authority.strip_prefix('[') {
@@ -91,7 +101,9 @@ impl HttpProbe {
             authority.split(':').next().unwrap_or("")
         };
         host.eq_ignore_ascii_case("localhost")
-            || host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
+            || host
+                .parse::<IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
     }
 }
 
@@ -101,7 +113,11 @@ fn idle(body: &str) -> bool {
         let mut values = body
             .lines()
             .filter(|line| names.iter().any(|name| line.starts_with(name)))
-            .map(|line| line.rsplit(' ').next().and_then(|value| value.parse::<f64>().ok()))
+            .map(|line| {
+                line.rsplit(' ')
+                    .next()
+                    .and_then(|value| value.parse::<f64>().ok())
+            })
             .peekable();
         values.peek().is_some() && values.all(|value| value == Some(0.0))
     })
@@ -242,12 +258,24 @@ mod tests {
     #[test]
     fn model_status_holds_unknown_load_and_accepts_zero_queue() {
         let cases = [
-            (r#"{"ragon_node_status":{"running_requests":0,"queued_requests":0,"idle_seconds":60}}"#, ModelState::Idle),
-            (r#"{"ragon_node_status":{"running_requests":0,"queued_requests":2,"idle_seconds":60}}"#, ModelState::Busy),
-            (r#"{"ragon_node_status":{"running_requests":0,"queued_requests":null,"idle_seconds":60}}"#, ModelState::Busy),
+            (
+                r#"{"ragon_node_status":{"running_requests":0,"queued_requests":0,"idle_seconds":60}}"#,
+                ModelState::Idle,
+            ),
+            (
+                r#"{"ragon_node_status":{"running_requests":0,"queued_requests":2,"idle_seconds":60}}"#,
+                ModelState::Busy,
+            ),
+            (
+                r#"{"ragon_node_status":{"running_requests":0,"queued_requests":null,"idle_seconds":60}}"#,
+                ModelState::Busy,
+            ),
         ];
         for (body, expected) in cases {
-            let probe = HttpProbe { base_url: serve(body, 200), docker: false };
+            let probe = HttpProbe {
+                base_url: serve(body, 200),
+                docker: false,
+            };
             assert_eq!(probe.state(), expected);
         }
     }
@@ -317,7 +345,10 @@ mod tests {
         }
         // The gauges give no idle age, so they never satisfy a quiet window.
         let (probe, _) = serve_node(list, cases[0].0);
-        assert_eq!(probe.state_after_quiet(Duration::from_secs(1)), ModelState::Busy);
+        assert_eq!(
+            probe.state_after_quiet(Duration::from_secs(1)),
+            ModelState::Busy
+        );
     }
 
     #[test]
@@ -347,9 +378,15 @@ mod tests {
             base_url: url,
             docker: false,
         };
-        let idle = probe(serve(r#"{"ragon_node_status":{"running_requests":0,"queued_requests":0,"idle_seconds":0}}"#, 200));
+        let idle = probe(serve(
+            r#"{"ragon_node_status":{"running_requests":0,"queued_requests":0,"idle_seconds":0}}"#,
+            200,
+        ));
         assert_eq!(idle.state(), ModelState::Idle);
-        let busy = probe(serve(r#"{"ragon_node_status":{"running_requests":2,"queued_requests":0,"idle_seconds":0}}"#, 200));
+        let busy = probe(serve(
+            r#"{"ragon_node_status":{"running_requests":2,"queued_requests":0,"idle_seconds":0}}"#,
+            200,
+        ));
         assert_eq!(busy.state(), ModelState::Busy);
         let loading = probe(serve("", 503));
         assert_eq!(loading.state(), ModelState::Loading);

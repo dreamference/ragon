@@ -10,8 +10,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use crate::manifest::{FileStamp, mtime_ns, sha256_file};
-use crate::paths::{Repo, git, git_worktree_files, git_z};
+use crate::manifest::{mtime_ns, sha256_file, FileStamp};
+use crate::paths::{git, git_worktree_files, git_z, Repo};
 
 /// How a changed set was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -493,14 +493,12 @@ mod tests {
     fn git_layer_changes_uses_git_diff_status_and_dirty_list() {
         let dir = tempfile::tempdir().unwrap();
         let run = |args: &[&str]| {
-            assert!(
-                std::process::Command::new("git")
-                    .current_dir(dir.path())
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            assert!(std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
         };
         run(&["init", "-q"]);
         run(&["config", "user.email", "test@example.local"]);
