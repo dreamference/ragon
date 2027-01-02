@@ -262,6 +262,8 @@ pub(crate) struct FakeState {
     pub events: Vec<Value>,
     pub closed: bool,
     pub refuse_click: Option<String>,
+    /// Conversations whose window is gone, as the extension sees them.
+    pub gone: std::collections::HashSet<String>,
     /// The conversations whose window was asked to close.
     pub closed_windows: Vec<String>,
 }
@@ -327,8 +329,21 @@ impl ExtTransport for Fake {
             return Err(LinkError::Closed("gone"));
         }
         s.log.push(command.clone());
-        if matches!(command, Command::CloseScope) {
-            s.closed_windows.push(thread.to_owned());
+        // What the extension refuses: no window, or a tab it does not have.
+        if matches!(command, Command::OpenScope { .. }) {
+            s.gone.remove(thread);
+        } else if s.gone.contains(thread) {
+            return Err(LinkError::Refused("no scope for thread".into()));
+        }
+        match command {
+            Command::CloseScope => {
+                s.closed_windows.push(thread.to_owned());
+                s.urls.clear();
+            }
+            Command::CloseTab { tab } if s.urls.remove(tab).is_none() => {
+                return Err(LinkError::Refused("tab is not in this thread's window".into()));
+            }
+            _ => {}
         }
         let route =
             |s: &FakeState, u: &str| s.redirect.get(u).cloned().unwrap_or_else(|| u.to_owned());
@@ -909,7 +924,8 @@ fn at_most_three_tabs() {
     rig.fake.clear_log();
     let r = rig.go("browser_open", json!({"url": SHOP, "new_tab": true}));
     assert!(is_error(&r));
-    assert!(rig.fake.log().is_empty());
+    // Only the tab list is asked for, in case one is gone; nothing opens.
+    assert!(matches!(rig.fake.log()[..], [Command::Tabs]), "{:?}", rig.fake.log());
 }
 
 #[test]
@@ -1267,4 +1283,127 @@ fn a_refused_query_navigation_adds_no_carry_over_source() {
     );
     assert!(!is_error(&r), "{r}");
     assert_eq!(prompts.len(), 1, "a question about the refused site: {prompts:?}");
+}
+
+#[test]
+fn the_tab_list_follows_the_extensions() {
+    let rig = Rig::new(shop());
+    rig.go("browser_open", json!({"url": SHOP}));
+    // the extension adopts a pop-up
+    {
+        let mut s = rig.fake.0.lock().unwrap();
+        s.urls_mut().insert(99, SHOP.into());
+        s.events.push(json!({"type": "event", "event": "popup_adopted", "thread": "thr-1", "tab": 99}));
+    }
+    let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+    assert!(l.contains("1: "), "the pop-up is not listed: {l}");
+    // the person closes it by hand
+    rig.fake.0.lock().unwrap().urls_mut().remove(&99);
+    let closed = rig.go("browser_tabs", json!({"action": "close", "index": 1}));
+    assert!(!is_error(&closed), "{closed}");
+    let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+    assert!(l.contains("0: ") && !l.contains("1: "), "{l}");
+}
+
+#[test]
+fn a_window_closed_behind_the_server_is_opened_again() {
+    let rig = Rig::new(shop());
+    let other = |tool: &str, args: Value| rig.call("thr-2", tool, args, |_| json!({"action": "decline"})).0;
+    rig.go("browser_open", json!({"url": SHOP}));
+    other("browser_open", json!({"url": SHOP}));
+    // the event for thr-2 arrives during a call of thr-1
+    {
+        let mut s = rig.fake.0.lock().unwrap();
+        s.gone.insert("thr-2".into());
+        s.events.push(json!({"type": "event", "event": "window_closed", "thread": "thr-2"}));
+    }
+    rig.go("browser_snapshot", json!({}));
+    let r = other("browser_open", json!({"url": SHOP}));
+    assert!(!is_error(&r), "{r}");
+    // the event went to another server, which shares the pairing
+    rig.fake.0.lock().unwrap().gone.insert("thr-2".into());
+    let r = other("browser_open", json!({"url": SHOP}));
+    assert!(!is_error(&r), "{r}");
+    rig.fake.0.lock().unwrap().gone.insert("thr-2".into());
+    let r = other("browser_close", json!({}));
+    assert!(!is_error(&r), "{r}");
+}
+
+#[test]
+fn a_closed_tab_or_window_does_not_keep_the_tab_limit() {
+    for whole_window in [false, true] {
+        let rig = Rig::new(shop());
+        rig.go("browser_open", json!({"url": SHOP}));
+        for _ in 0..2 {
+            let r = rig.go("browser_open", json!({"url": SHOP, "new_tab": true}));
+            assert!(!is_error(&r), "{r}");
+        }
+        // Closed by hand; the event, if any, went to another server.
+        {
+            let mut s = rig.fake.0.lock().unwrap();
+            if whole_window {
+                s.gone.insert("thr-1".into());
+                s.urls_mut().clear();
+            } else {
+                let id = *s.urls_mut().keys().next().unwrap();
+                s.urls_mut().remove(&id);
+            }
+        }
+        let r = rig.go("browser_open", json!({"url": SHOP, "new_tab": true}));
+        assert!(!is_error(&r), "window closed: {whole_window}: {r}");
+    }
+}
+
+#[test]
+fn a_window_closed_during_the_conversations_own_call_is_not_forgotten() {
+    let rig = Rig::new(shop());
+    let other = |tool: &str, args: Value| rig.call("thr-2", tool, args, |_| json!({"action": "decline"})).0;
+    rig.go("browser_open", json!({"url": SHOP}));
+    other("browser_open", json!({"url": SHOP}));
+    // thr-2 has a call in flight while thr-1 reads the event
+    let in_flight = rig.disp.hold("thr-2").ok().unwrap();
+    {
+        let mut s = rig.fake.0.lock().unwrap();
+        s.gone.insert("thr-2".into());
+        s.events.push(json!({"type": "event", "event": "window_closed", "thread": "thr-2"}));
+    }
+    rig.go("browser_snapshot", json!({}));
+    drop(in_flight);
+    let l = other("browser_tabs", json!({"action": "list"}));
+    assert!(!is_error(&l), "{l}");
+    assert!(text_of(&l).contains("no tabs are open"), "{l}");
+}
+
+#[test]
+fn closing_the_last_tab_survives_the_window_closing_before_the_reply() {
+    let rig = Rig::new(shop());
+    rig.go("browser_open", json!({"url": SHOP}));
+    // the extension reports the window gone ahead of its answer to the close
+    rig.fake.0.lock().unwrap().events.push(json!({"type": "event", "event": "window_closed", "thread": "thr-1"}));
+    // A panic is made a result here: in the rig's server thread it would leave the client waiting.
+    let close = json!({"action": "close", "index": 0});
+    let (r, _) = run_call(&rig.env, "thr-1", "browser_tabs", close, |_| json!({"action": "decline"}), |n, a, c| {
+        let call = std::panic::AssertUnwindSafe(|| rig.disp.dispatch(&rig.gate, n, a, c));
+        let done = std::panic::catch_unwind(call).ok().flatten();
+        done.unwrap_or_else(|| ToolOutput::error("the call did not survive"))
+    });
+    assert!(!is_error(&r), "{r}");
+    let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+    assert!(l.contains("no tabs are open"), "{l}");
+}
+
+#[test]
+fn an_older_close_event_does_not_overwrite_a_fresh_tab_list() {
+    let rig = Rig::new(shop());
+    rig.go("browser_open", json!({"url": SHOP}));
+    for _ in 0..2 {
+        rig.go("browser_open", json!({"url": SHOP, "new_tab": true}));
+    }
+    // an event from before the window in use arrives with the tab list's reply
+    rig.fake.0.lock().unwrap().events.push(json!({"type": "event", "event": "window_closed", "thread": "thr-1"}));
+    let full = rig.go("browser_open", json!({"url": SHOP, "new_tab": true}));
+    assert!(is_error(&full), "{full}");
+    rig.go("browser_snapshot", json!({}));
+    let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+    assert!(l.contains("2: "), "the fresh list was overwritten: {l}");
 }
