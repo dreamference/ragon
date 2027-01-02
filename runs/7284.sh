@@ -8,7 +8,7 @@ export RUN_HEAD=${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}
 export RUN_ISSUE=${RUN_ISSUE:-7284}
 spark=false
 for model in /proc/device-tree/model /sys/class/dmi/id/product_name; do
-    if [[ -r $model ]] && grep -aFq 'DGX Spark' "$model"; then
+    if [[ -r $model ]] && grep -aEq 'DGX Spark|^GX10$' "$model"; then
         spark=true
         break
     fi
@@ -53,7 +53,7 @@ cargo test --manifest-path "$manifest" --test disk_probe \
 run_pytest 2 tests/test_admin_exec.py::test_server_status_survives_slow_hardware_probe \
     tests/test_admin_exec.py::test_server_status_projects_aggregate_monitor_fields_only
 
-if $spark && { command -v ragon-admin >/dev/null || [[ -x $HOME/.local/bin/ragon-admin ]]; }; then
+if $spark || [[ $RUN_PLATFORM == spark ]]; then
     "$RUN_PYTHON" - "$CARGO_TARGET_DIR/debug/ragon-node-monitor" <<'PY'
 import json
 import subprocess
@@ -70,10 +70,22 @@ for name in ("nvme", "gpu_errors"):
         item for item in items if item["name"] == name or item["name"].startswith(f"{name}:")
     ]
     assert checks, f"{name} missing"
-    assert all("timed out" not in check["detail"].lower() for check in checks), f"{name} timed out"
+    for check in checks:
+        detail = check["detail"]
+        assert check["state"].lower() in {"ok", "degraded"}, f"{check['name']}: {detail}"
+        values = check["values"]
+        assert isinstance(values, dict), f"{check['name']}: no values ({detail})"
+        if name == "nvme":
+            assert any(
+                type(values.get(key)) in (int, float)
+                for key in ("available_spare", "percent_used", "media_errors", "temperature_k")
+            ), f"{check['name']}: no SMART reading ({detail})"
+        else:
+            assert isinstance(values.get("xids"), list), f"{name}: no journal reading ({detail})"
+        print(f"{check['name']}: {check['state']} {json.dumps(values, sort_keys=True)}")
 print(f"DGX Spark status completed in {elapsed:.3f}s")
 PY
 else
-    echo SKIPPED
+    echo 'DGX Spark probe skipped on a non-Spark host'
 fi
 finish_run

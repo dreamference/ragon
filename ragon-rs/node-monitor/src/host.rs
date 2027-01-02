@@ -256,6 +256,8 @@ fn scope_interface(address: SocketAddr) -> io::Result<Option<String>> {
 pub struct RealHost {
     pub root: PathBuf,
     probe_exe: Option<PathBuf>,
+    #[cfg(test)]
+    probe_via_shell: bool,
     blocked_disk_probes: Mutex<Vec<(String, Child)>>,
 }
 
@@ -264,6 +266,8 @@ impl RealHost {
         Self {
             root,
             probe_exe: None,
+            #[cfg(test)]
+            probe_via_shell: false,
             blocked_disk_probes: Mutex::default(),
         }
     }
@@ -548,7 +552,13 @@ impl Host for RealHost {
             Some(executable) => executable.clone(),
             None => std::env::current_exe()?,
         };
-        let mut child = Command::new(executable)
+        let mut command = Command::new(&executable);
+        #[cfg(test)]
+        if self.probe_via_shell {
+            command = Command::new("sh");
+            command.arg(&executable);
+        }
+        let mut child = command
             .arg(DISK_PROBE_COMMAND)
             .arg(path)
             .stdin(Stdio::null())
@@ -759,11 +769,17 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn command_reports_deadline_for_a_slow_writer() {
+        let start = Instant::now();
         let error = run_shell(
             "printf still-running; exec sleep 3",
             Duration::from_millis(100),
         )
         .unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "child outlived its deadline: {:?}",
+            start.elapsed()
+        );
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(error.to_string().contains("timed out"), "{error}");
     }
@@ -798,13 +814,11 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn disk_probe_reports_output_limit_before_deadline() {
-        use std::os::unix::fs::PermissionsExt;
-
         let fixture = tempfile::tempdir().unwrap();
         let executable = fixture.path().join("monitor");
         std::fs::write(&executable, "#!/bin/sh\nexec yes\n").unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let host = RealHost::new(fixture.path().into()).with_backup_probe_exe(executable);
+        let mut host = RealHost::new(fixture.path().into()).with_backup_probe_exe(executable);
+        host.probe_via_shell = true;
         let error = host.statvfs("/").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("output limit"), "{error}");
@@ -813,8 +827,6 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_stalled_volume_does_not_block_other_disk_reads() {
-        use std::os::unix::fs::PermissionsExt;
-
         let fixture = tempfile::tempdir().unwrap();
         let executable = fixture.path().join("monitor");
         std::fs::write(
@@ -827,8 +839,8 @@ esac
 "#,
         )
         .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let host = RealHost::new(fixture.path().into()).with_backup_probe_exe(executable);
+        let mut host = RealHost::new(fixture.path().into()).with_backup_probe_exe(executable);
+        host.probe_via_shell = true;
         let stalled = fixture.path().join("stalled");
         std::fs::create_dir(&stalled).unwrap();
 
