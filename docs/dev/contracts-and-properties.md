@@ -17,7 +17,7 @@ dependencies only: nothing here ships in a release.
 | Language | File | Settings |
 | --- | --- | --- |
 | Python | `tests/test_properties*.py` | `tests/property_settings.py`: decorate each test with `PROPERTY` |
-| TypeScript | none yet: fast-check waits for the dependency approval (`scripts/dependency_counts.py`) | a fixed seed, as below |
+| TypeScript | `desktop/electron/src/properties.test.ts` | its `run` constant |
 | Rust | `ragon-web-rs/tests/properties_*.rs` | its `config()` |
 
 proptest goes only into a crate with its own lockfile that the Codex export does not build. A crate of
@@ -74,9 +74,9 @@ is a snapshot; a repair on any of them adds a property.
 | 6 | `config.toml` read and rewrite | the launcher and its `hold_user_config` | |
 | 7 | Release check suites: selection and verdict | `scripts/release_check_suites.py` | verdict |
 | 8 | One spelling of a source address | `AccountsSource.address`, `ClusterDoor.address` | yes |
-| 9 | Git status and diff parsing | `desktop/electron/src/git.ts` | |
-| 10 | Automation TOML read and patch | `desktop/electron/src/automations.ts` | |
-| 11 | One folder, one path key | `desktop/electron/src/platform.ts` | |
+| 9 | Git status and diff parsing | `desktop/electron/src/git.ts` | status |
+| 10 | Automation TOML read and patch | `desktop/electron/src/automations.ts` | patch |
+| 11 | One folder, one path key | `desktop/electron/src/platform.ts` | yes |
 | 12 | Hand-off transfer file | `desktop/electron/src/handoff.ts` | |
 | 13 | Quiet hours and schedule windows | `BackgroundQuietHours`, Admin | reader |
 | 14 | The sign-in address rule (#6951) | accounts issuer checks | |
