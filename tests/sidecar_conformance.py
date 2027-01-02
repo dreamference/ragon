@@ -1368,3 +1368,250 @@ class SearchEndpoint:
     def headers(self, case):
         """Search sends no credential."""
         return {}
+
+
+def _night_alternatives(night, question):
+    """Expand a case into ordered, explicitly attributed requests."""
+    if "engine" in question:
+        raise ValueError("use the case engine list to name an engine")
+    if "engines" not in question:
+        return [question]
+    engines = question["engines"]
+    if not isinstance(engines, list) or not engines:
+        raise ValueError("the case needs at least one engine")
+    seen = set()
+    alternatives = []
+    for engine in engines:
+        name = engine["engine"]
+        if not night.IDENTIFIER.fullmatch(name) or name in seen:
+            raise ValueError("invalid or duplicate engine")
+        seen.add(name)
+        alternative = {
+            **question,
+            "engine": name,
+            "url": engine["url"],
+            "plain_url": engine["plain_url"],
+        }
+        night.validate_question(alternative)
+        alternatives.append(alternative)
+    return alternatives
+
+
+def _night_exchange(night, send, url, method="GET", body=None):
+    """Return a response or a fixed label for an allowed transport failure."""
+    from http.client import HTTPException
+    from urllib.error import URLError
+
+    try:
+        return send(url, method, body), None
+    except (OSError, HTTPException, ValueError) as error:
+        cause = error.reason if isinstance(error, URLError) else error
+        for error_type, label in (
+            (socket.gaierror, "no name"),
+            (ConnectionRefusedError, "connection refused"),
+            (TimeoutError, "timeout"),
+        ):
+            if isinstance(cause, error_type):
+                return None, label
+    return None, None
+
+
+def _night_engine_refusal(night, question, raw):
+    """Match only the configured engine against the service's structured refusal."""
+    try:
+        body = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    if (
+        isinstance(body, dict)
+        and not body.get("results")
+        and any(
+            isinstance(pair, list)
+            and pair
+            and pair[0] == question.get("engine")
+            and night.engine_refusal({"unresponsive_engines": [pair]})
+            for pair in _failures(body)
+        )
+    ):
+        return body
+    return None
+
+
+def _night_response(night, question, status, raw):
+    """Classify a response and identify a refusal that still needs a direct probe."""
+    if status in night.LIMITS:
+        return night.UNKNOWN, f"HTTP {status}"
+    refusal = _night_engine_refusal(night, question, raw)
+    if status in (401, 403):
+        return night.UNKNOWN, "engine refusal" if refusal is not None else None
+    if status != question.get("status", 200):
+        return night.UNKNOWN, None
+    if refusal is not None:
+        stripped = json.dumps({**refusal, "unresponsive_engines": []}).encode()
+        kind = night.classify(status, stripped, question)
+        if refusal.get("results") == [] and kind == night.RIGHT:
+            return night.UNKNOWN, "engine refusal"
+        return night.WRONG, None
+    kind = night.classify(status, raw, question)
+    return (night.UNKNOWN if kind == night.OUTAGE else kind), None
+
+
+def _night_probe_failed(night, question, send):
+    """Corroborate the refusal at the engine itself, with a plain GET."""
+    if not (url := question.get("plain_url")):
+        return False
+    response, cause = _night_exchange(night, send, url)
+    if response is None:
+        return cause is not None
+    status, _, raw = response
+    return status in night.LIMITS or (
+        status in (200, 401, 403) and _night_engine_refusal(night, question, raw) is not None
+    )
+
+
+def _night_ask(night, question, clock, sleep, send, record):
+    """Wait out temporary statuses, then classify the case and report its attempts."""
+    method = question.get("method", night.GET)
+    tries = len(night.RETRY) + 1 if question.get("repeat", method == night.GET) else 1
+    for attempt in range(1, tries + 1):
+        start = clock()
+        response, cause = _night_exchange(
+            night, send, question["url"], method, question.get("body")
+        )
+        wait = None
+        kind = night.UNKNOWN
+        if response is not None:
+            status, delay, raw = response
+            kind, cause = _night_response(night, question, status, raw)
+            if status in night.LIMITS and attempt < tries:
+                wait = night.retry_wait(
+                    delay, clock(), night.RETRY[attempt - 1], night.random.random
+                )
+        confirmed = wait is None and cause and _night_probe_failed(night, question, send)
+        if confirmed:
+            kind = night.OUTAGE
+        row = {
+            "service": question["service"],
+            "question": question["question"],
+            "kind": kind,
+            "attempt": attempt,
+            "start": start,
+            "end": clock(),
+            "wait": wait or 0,
+        }
+        if "engine" in question:
+            row["engine"] = question["engine"]
+        if confirmed:
+            row["cause"] = cause
+        record(row)
+        if wait is None:
+            return kind, cause
+        sleep(wait)
+    raise AssertionError("question has no attempts")
+
+
+def _night_case(night, alternatives, refused, clock, ask):
+    """Stop trying a case at its first answer or unexplained failure."""
+    skipped = []
+    for question in alternatives:
+        service, name = question["service"], question.get("engine")
+        cause = refused.get((service, name))
+        if cause is None:
+            kind, cause = ask(question)
+            if kind != night.OUTAGE or name is None:
+                return kind, []
+            refused[service, name] = cause
+        skipped.append(
+            {
+                "service": service,
+                "question": question["question"],
+                "engine": name,
+                "cause": cause,
+                "time": clock(),
+            }
+        )
+    return night.OUTAGE, skipped
+
+
+def run_night_search(source: Path, output: Path, *, clock=time.time, sleep=time.sleep, send=None):
+    """Run the nightly service plan with ordered per-case engine alternatives.
+
+    Plans use the real-services question fields. A search case can add `engines`: an ordered list
+    of objects with `engine` (a stable name within its service kind), `url`, and `plain_url`.
+    The direct probe is supplied by the plan and goes to the engine without the product in front.
+    """
+    import fcntl
+
+    from scripts import real_services as night
+
+    send = send or night.exchange
+    output = output.resolve()
+    lock_path = output.with_name(output.name + ".lock")
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        receipt: dict[str, Any] = {
+            "start": clock(),
+            "end": None,
+            "result": night.UNKNOWN,
+            "requests": [],
+            "skipped": [],
+        }
+        night.publish(output, receipt)
+        plan = night.read_plan(source)
+        cases = [_night_alternatives(night, question) for question in plan["questions"]]
+        receipt.update({key: plan[key] for key in ("line", "commit", "sums")})
+        night.publish(output, receipt)
+
+        def record(row):
+            receipt["requests"].append(row)
+            night.publish(output, receipt)
+
+        def ask(question):
+            return _night_ask(night, question, clock, sleep, send, record)
+
+        refused: dict[tuple[str, str], str] = {}
+        kinds = set()
+        for alternatives in cases:
+            kind, skipped = _night_case(night, alternatives, refused, clock, ask)
+            if skipped:
+                receipt["skipped"].extend(skipped)
+                night.publish(output, receipt)
+            kinds.add(kind)
+        end = clock()
+        if end < receipt["start"]:
+            kinds.add(night.UNKNOWN)
+        result = (
+            night.WRONG
+            if kinds & {night.UNKNOWN, night.WRONG}
+            else (night.OUTAGE if night.OUTAGE in kinds else night.RIGHT)
+        )
+        receipt.update(end=end, result=result)
+        night.publish(output, receipt)
+        return result
+
+
+def _night_main() -> int:
+    import argparse
+    import sys
+
+    # Direct invocation from a checkout has only tests/ on its module search path.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts import real_services as night
+
+    parser = argparse.ArgumentParser(
+        description="Run the nightly service plan with search-engine isolation.", allow_abbrev=False
+    )
+    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--output", type=Path, default=Path("real-services.json"))
+    args = parser.parse_args()
+    try:
+        return 0 if run_night_search(args.plan, args.output) == night.RIGHT else 1
+    except BlockingIOError:
+        sys.stderr.write("real-services: a writer is already running\n")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        sys.stderr.write("real-services: cannot read the plan or write the receipt\n")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(_night_main())
