@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+import sys
 from pathlib import PurePosixPath, PureWindowsPath
 from unittest.mock import MagicMock
 
@@ -34,11 +35,24 @@ def test_logs_mcp_unreadable_database(monkeypatch, tmp_path, capsys):
     assert "Could not read" in capsys.readouterr().out
 
 
-def test_logs_mcp_lists_lifecycle_entries(monkeypatch, tmp_path, capsys):
-    tmp_path = tmp_path / "session%20logs"
-    tmp_path.mkdir()
-    _home(monkeypatch, tmp_path)
-    conn = sqlite3.connect(tmp_path / "logs_2.sqlite")
+@pytest.mark.parametrize(
+    "directory",
+    [
+        "session%20logs",
+        pytest.param(
+            b"session-\xff",
+            id="filesystem-bytes",
+            marks=pytest.mark.skipif(
+                sys.platform != "linux", reason="Linux filesystem-byte fixture"
+            ),
+        ),
+    ],
+)
+def test_logs_mcp_lists_lifecycle_entries(monkeypatch, tmp_path, capsys, directory):
+    home = tmp_path / os.fsdecode(directory)
+    home.mkdir()
+    _home(monkeypatch, home)
+    conn = sqlite3.connect(home / "logs_2.sqlite")
     conn.execute("CREATE TABLE logs (msg TEXT)")
     for msg in (
         "server_name=alpha} Service initialized as client",
@@ -62,8 +76,6 @@ def test_logs_mcp_lists_lifecycle_entries(monkeypatch, tmp_path, capsys):
         (PureWindowsPath(r"C:\Users\a b\l.db"), "file:///C:/Users/a%20b/l.db?mode=ro"),
         # SQLite refuses a server name in the address, so a network path is all path.
         (PureWindowsPath(r"\\box\share\l.db"), "file:////box/share/l.db?mode=ro"),
-        # A Linux folder name may hold bytes that are no UTF-8; they reach SQLite as they are.
-        (PurePosixPath(os.fsdecode(b"/h/\xff/l.db")), "file:///h/%FF/l.db?mode=ro"),
     ],
 )
 def test_the_log_database_is_opened_read_only_wherever_it_is(path, uri):
