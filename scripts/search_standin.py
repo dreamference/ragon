@@ -43,6 +43,17 @@ IMAGES = {"lisbon": "Recorded city image", "a red bicycle": "Recorded bicycle im
 URL = "https://example.invalid"
 JSON = "application/json"
 HTML = "text/html; charset=utf-8"
+# The stock plugins that are on, except the tracker remover: it fetches its rules from three outside
+# hosts when it starts, also with `active: false`. This list replaces the stock one in SearXNG.
+PLUGINS = (
+    "calculator",
+    "hash_plugin",
+    "self_info",
+    "unit_converter",
+    "ahmia_filter",
+    "hostnames",
+    "time_zone",
+)
 ROUTES = {
     "/api/v1/search/": (MWMBL, "s", GENERAL),
     "/news": (BRAVE_NEWS, "q", {"lisbon": NEWS}),
@@ -119,9 +130,12 @@ def serve(port: int = ENGINE_PORT, tls: ssl.SSLContext | None = None) -> Iterato
 
 def settings(origin: str, certificate: Path) -> str:
     """Select the real engine parsers and point every enabled engine at loopback."""
+    plugins = "".join(f"  searx.plugins.{name}.SXNGPlugin:\n    active: true\n" for name in PLUGINS)
     return f"""use_default_settings:
   engines:
     keep_only: [mwmbl, brave.news, mastodon hashtags, imgur]
+plugins:
+{plugins}\
 server:
   secret_key: "recorded-search-fixtures-only"
   limiter: false
