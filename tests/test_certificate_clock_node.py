@@ -165,6 +165,12 @@ def _installed_timer(monkeypatch, home):
         return subprocess.CompletedProcess(arguments, 0)
 
     monkeypatch.setattr(NodeMonitorService, "systemctl", systemctl)
+    if sys.platform != "linux":
+        # The fixture exercises Linux's units without a host user manager.
+        from dreamference.node import certificate_run_timer
+
+        monkeypatch.setattr(certificate_run_timer, "LINUX", sys.platform)
+        monkeypatch.setattr(certificate_run_timer, "os", SimpleNamespace(geteuid=lambda: 1000))
     assert _admin("certificates", "schedule") == 0
     units = home / ".config/systemd/user"
     timer = units / "ragon-certificates.timer"
@@ -217,6 +223,11 @@ def scheduled_node(tmp_path, issuer_clock, monkeypatch):
     gate = tmp_path / "gate"
     gate.mkdir()
     monkeypatch.setattr("dreamference.vllm_server.model_gate.GATE_DIR", gate)
+    from dreamference.vllm_server import model_gate_service
+
+    boot_id = tmp_path / "boot-id"
+    boot_id.write_text("6ae6bad4-0b22-4272-98ff-3b37384110b1\n")
+    monkeypatch.setattr(model_gate_service, "BOOT_ID_PATH", boot_id, raising=False)
     ModelGateTls.stage(ModelGateTls.ensure(), gate)
     staged = gate / "tls"
     old = tmp_path / "old.pem"
@@ -243,21 +254,19 @@ def test_installed_timer_replaces_node_chain(scheduled_node, days, old_valid):
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="systemd timer on Linux")
-def test_boot_timer_renews_before_gate_binds(scheduled_node, monkeypatch):
-    from dreamference.vllm_server.model_gate_service import ModelGateService
+def test_boot_timer_renews_before_gate_binds(scheduled_node):
+    from dreamference.vllm_server import model_gate_service
 
     clock, _folder, gate, staged, old, timer, arguments = scheduled_node
     assert "Persistent=true" in timer
     assert "OnBootSec=1s" in timer
     assert _admin(*arguments) == 0
-    monkeypatch.setattr(model_gate_tls, "BOOT_ID_PATH", gate.parent / "new-boot-id")
-    model_gate_tls.BOOT_ID_PATH.write_text("6ae6bad4-0b22-4272-98ff-3b37384110b2\n")
+    model_gate_service.BOOT_ID_PATH.write_text("6ae6bad4-0b22-4272-98ff-3b37384110b2\n")
     clock.advance(timedelta(days=826))
     assert verify(clock, staged, leaf=old).returncode != 0
 
     async def open_gate():
-        service = ModelGateService(
+        service = model_gate_service.ModelGateService(
             ("127.0.0.1", 0), ("127.0.0.1", 1), str(gate), tls_dir=str(staged)
         )
         opening = asyncio.create_task(service.start())
@@ -266,10 +275,37 @@ def test_boot_timer_renews_before_gate_binds(scheduled_node, monkeypatch):
             assert not completed
             assert service.server is None
             assert _admin(*arguments) == 0
-            assert await asyncio.wait_for(opening, timeout=3) > 0
+            port = await asyncio.wait_for(opening, timeout=3)
             assert service.tls_context is not None
-            result = verify(clock, staged)
-            assert result.returncode == 0, result.stderr
+
+            async def accept_tls():
+                proc = await asyncio.create_subprocess_exec(
+                    "openssl",
+                    "s_client",
+                    "-connect",
+                    f"127.0.0.1:{port}",
+                    "-servername",
+                    "localhost",
+                    "-verify_hostname",
+                    "localhost",
+                    "-verify_return_error",
+                    "-CAfile",
+                    str(staged / "ca.pem"),
+                    *clock.verify_time,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                try:
+                    output, error = await asyncio.wait_for(proc.communicate(), timeout=5)
+                finally:
+                    if proc.returncode is None:
+                        proc.kill()
+                        await proc.wait()
+                assert proc.returncode == 0, error.decode()
+                assert b"Verify return code: 0 (ok)" in output
+
+            await accept_tls()
         finally:
             opening.cancel()
             await asyncio.gather(opening, return_exceptions=True)
