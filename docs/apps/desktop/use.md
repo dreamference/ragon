@@ -22,6 +22,8 @@ To use the question in an existing project, select **Continue in a project**. Ra
 - **Set permissions.** Choose **Ask for approval**, **Full access** or **Read only** in the composer. Full access is unavailable while air-gapped. Review any approval request before allowing a command to run.
 - **Check the result.** Open [Review](review.md) to inspect code changes and ask for corrections.
 
+Ragon can’t open a terminal while the Windows sandbox is on, but it can still run commands in chat, and you can use Windows Terminal in this folder.
+
 ## Get back to your conversations
 
 Choose another question or chat from the sidebar, or use its menu to rename or archive it. **File › New Window** opens another window. If the same chat is open twice, one window has the composer and the other follows along.
