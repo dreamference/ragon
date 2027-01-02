@@ -1167,7 +1167,9 @@ def test_a_failed_check_names_the_first_reply(tmp_path, monkeypatch, ok):
     whole = "Ragon is not reachable right now:\nrequest timed out " + "x" * 600
     suite, began = _failing_suite(report.Run(), tmp_path, "Heard: the question", whole, "later")
 
-    detail = suite.result("voice note", "bridge", ok, began, "the answer does not say Paris").detail
+    detail = suite.result(
+        "voice note", "bridge", ok, began, "the answer does not say Paris", reply_to=(0, began)
+    ).detail
 
     if ok:
         assert detail == "the answer does not say Paris"
@@ -1183,9 +1185,7 @@ def test_a_failed_check_names_the_first_reply(tmp_path, monkeypatch, ok):
 
 
 @pytest.mark.parametrize("first_fails", [False, True])
-def test_failure_diagnostic_is_correlated_and_body_free(
-    tmp_path, monkeypatch, capsys, first_fails
-):
+def test_failure_diagnostic_is_correlated_and_body_free(tmp_path, monkeypatch, capsys, first_fails):
     live_run = _load_suite_run()
     state = tmp_path / "state"
     notices = []
@@ -1220,8 +1220,12 @@ def test_failure_diagnostic_is_correlated_and_body_free(
         ]
         for ident, (topic, delay, body) in enumerate(replies, 1):
             suite.tracker.messages[ident] = telegram_suite.Seen(
-                ident, topic, True, began + delay,
-                {"@type": "messageText", "text": {"text": body}}, None,
+                ident,
+                topic,
+                True,
+                began + delay,
+                {"@type": "messageText", "text": {"text": body}},
+                None,
             )
         suite.check_two_topics(11, 22)
 
@@ -1243,7 +1247,9 @@ def test_failure_diagnostic_is_correlated_and_body_free(
     kept = (state / "first-replies.txt").read_text()
     assert second_reply in kept
     assert (first_reply in kept) is first_fails
-    assert all(body not in kept for body in ("stale-reply-body", "transcription-body", "later-reply-body"))
+    assert all(
+        body not in kept for body in ("stale-reply-body", "transcription-body", "later-reply-body")
+    )
 
 
 @pytest.mark.parametrize(
@@ -1301,7 +1307,7 @@ def test_a_red_check_names_the_refusal_that_came_instead_of_an_answer(tmp_path, 
     }[check]()
     (result,) = run.results
     assert result.status == "fail"
-    assert "; first reply: not reachable (capability not declared); " in result.detail
+    assert "first reply: not reachable (capability not declared); " in result.detail
     assert "made-up-account" not in result.detail
 
 
@@ -1335,7 +1341,7 @@ def test_no_secret_of_a_reply_leaves_in_a_report_the_console_or_the_notice(
 
     def failing(run, *args):
         suite, began = _failing_suite(run, tmp_path, whole)
-        suite.result("voice note", "bridge", False, began, "no answer")
+        suite.result("voice note", "bridge", False, began, "no answer", reply_to=(0, began))
 
     monkeypatch.setattr(live_run, "run_telegram", failing)
 
@@ -1359,13 +1365,13 @@ def test_the_kept_replies_are_of_this_run_only(tmp_path, monkeypatch):
     state = tmp_path / "state"
     monkeypatch.setattr("mlive.paths.telegram_dir", lambda: state)
     suite, began = _failing_suite(report.Run(), tmp_path, "the last run's")
-    suite.result("voice note", "bridge", False, began, "no answer")
+    suite.result("voice note", "bridge", False, began, "no answer", reply_to=(0, began))
     (state / "first-replies.txt").chmod(0o644)
 
     suite, began = _failing_suite(report.Run(), tmp_path, "this run's")
     assert not (state / "first-replies.txt").exists()
-    suite.result("voice note", "bridge", False, began, "no answer")
-    suite.result("/night add", "bridge", False, began, "no answer")
+    suite.result("voice note", "bridge", False, began, "no answer", reply_to=(0, began))
+    suite.result("/night add", "bridge", False, began, "no answer", reply_to=(0, began))
 
     kept = state / "first-replies.txt"
     assert kept.read_text() == "== voice note\nthis run's\n== /night add\nthis run's\n"

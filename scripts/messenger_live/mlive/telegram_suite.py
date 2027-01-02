@@ -428,12 +428,16 @@ class TelegramSuite:
         began: float,
         detail: str,
         latency: float | None = None,
+        *,
+        reply_to: tuple[int, float] | None = None,
         **data: Any,
     ) -> Result:
         """Records one check (`ok` None means "observed")."""
         status = "observed" if ok is None else ("pass" if ok else "fail")
-        if status == "fail":
-            detail += self.first_reply(check, began)
+        if status == "fail" and reply_to is not None:
+            reply = self.first_reply(check, *reply_to)
+            if reply:
+                detail += f"; first reply: {reply}"
         return self.run.add(
             Result(
                 "telegram",
@@ -447,16 +451,16 @@ class TelegramSuite:
             )
         )
 
-    def first_reply(self, check: str, began: float) -> str:
-        """What the bot first replied since `began`, to end a failed check's detail ("" for nothing).
+    def first_reply(self, check: str, topic: int, after: float) -> str:
+        """Labels the bot's first reply in `topic` since the question was sent ("" for nothing).
 
         A fixed sentence of the bridge, sent in place of the model's answer, is then named in the
         report; the sentence itself goes only to the replies file.
         """
-        for message in self.tracker.bot_messages(None, began):
+        for message in self.tracker.bot_messages(topic, after):
             if message.text.strip() and not message.text.startswith("Heard:"):
                 label = checks.reply_label(message.text)
-                return f"; first reply: {label}; {self.keep_reply(check, message.text)}"
+                return f"{label}; {self.keep_reply(check, message.text)}"
         return ""
 
     def keep_reply(self, check: str, text: str) -> str:
@@ -495,6 +499,7 @@ class TelegramSuite:
             topic is not None,
             began,
             f"topic made in {seconds:.1f} s" if topic else "no new topic within 60 s",
+            reply_to=(0, began),
         )
         return topic
 
@@ -502,7 +507,7 @@ class TelegramSuite:
         """The rich answer arrives as one structured message, and the thread is renamed after it."""
         began = time.monotonic()
         names_before = len(self.tracker.topics.get(topic, []))
-        messages, _, latency = self.ask(RICH_PROMPT, topic)
+        messages, at, latency = self.ask(RICH_PROMPT, topic)
         if checks.gate_refused([m.text for m in messages]):
             self.run.gate_held("telegram", "rich answer")
             return
@@ -549,6 +554,7 @@ class TelegramSuite:
             began,
             detail,
             latency,
+            reply_to=(topic, at),
             features=[{**f, "code": len(f["code"])} for f in features],
             renamed=bool(renamed),
         )
@@ -579,7 +585,13 @@ class TelegramSuite:
         latency = self.tracker.first_activity(topic, at)
         if not drafts():
             self.result(
-                "long answer streams", "bridge", False, began, "no draft before the answer", latency
+                "long answer streams",
+                "bridge",
+                False,
+                began,
+                "no draft before the answer",
+                latency,
+                reply_to=(topic, at),
             )
             return
         window_end = drafts()[0][0] + STREAM_WINDOW
@@ -594,6 +606,7 @@ class TelegramSuite:
             f"draft text grew {len(lengths)} times in {STREAM_WINDOW:.0f} s (lengths {lengths[:6]})"
             + ("" if streams else "; the answer's words did not stream"),
             latency,
+            reply_to=(topic, at),
         )
         if answered():
             self.run.add(
@@ -637,33 +650,42 @@ class TelegramSuite:
             not problems,
             stop_at,
             "; ".join(problems) or f"{seen}, turn aborted",
+            reply_to=(topic, stop_at),
         )
 
     def check_two_topics(self, first: int, second: int) -> None:
         """Two topics answer at once without their drafts or answers crossing."""
         began = time.monotonic()
+        topics = (first, second)
         starts = [
             self.driver.send_text(prompt, topic)
-            for (prompt, _), topic in zip(TOPIC_PROMPTS, (first, second), strict=True)
+            for (prompt, _), topic in zip(TOPIC_PROMPTS, topics, strict=True)
         ]
         answers = [
-            self.tracker.wait_answer(topic, at)
-            for topic, at in zip((first, second), starts, strict=True)
+            self.tracker.wait_answer(topic, at) for topic, at in zip(topics, starts, strict=True)
         ]
+        check = "two topics at once"
         problems = []
         for index, ((_, words), messages) in enumerate(zip(TOPIC_PROMPTS, answers, strict=True)):
             text = answer_text(messages).lower()
             other = TOPIC_PROMPTS[1 - index][1]
-            if not any(word in text.split() or word in text for word in words):
-                problems.append(f"topic {index + 1} has no answer of its own")
-            if sum(word in text.split() for word in other if len(word) > 3) >= 2:
-                problems.append(f"topic {index + 1} holds the other topic's answer")
+            has_answer = any(word in text.split() or word in text for word in words)
+            crossed = sum(word in text.split() for word in other if len(word) > 3) >= 2
+            topic_label = f"topic {index + 1}"
+            if not has_answer:
+                problems.append(f"{topic_label} has no answer of its own")
+            if crossed:
+                problems.append(f"{topic_label} holds the other topic's answer")
+            if not has_answer or crossed:
+                reply = self.first_reply(f"{check} ({topic_label})", topics[index], starts[index])
+                if reply:
+                    problems.append(f"{topic_label} first reply: {reply}")
         overlap = self.overlapped(first, second, starts)
         detail = "; ".join(problems) or (
             "both answered in their own topics"
             + (", streaming at the same time" if overlap else ", one after the other")
         )
-        self.result("two topics at once", "bridge", not problems, began, detail, overlapped=overlap)
+        self.result(check, "bridge", not problems, began, detail, overlapped=overlap)
 
     def overlapped(self, first: int, second: int, starts: list[float]) -> bool:
         """Says whether the two topics' activity overlapped in time."""
@@ -680,7 +702,7 @@ class TelegramSuite:
     def check_hostile(self, topic: int) -> None:
         """Markup and a javascript: link in the model's text stay text: no button, no such link."""
         began = time.monotonic()
-        messages, _, latency = self.ask(HOSTILE_PROMPT, topic)
+        messages, at, latency = self.ask(HOSTILE_PROMPT, topic)
         if checks.gate_refused([m.text for m in messages]):
             self.run.gate_held("telegram", "hostile answer stays text")
             return
@@ -698,7 +720,9 @@ class TelegramSuite:
                 + ("" if shown else "; the reply is not the text that was asked for")
             )
         )
-        self.result("hostile answer stays text", "bridge", ok, began, detail, latency)
+        self.result(
+            "hostile answer stays text", "bridge", ok, began, detail, latency, reply_to=(topic, at)
+        )
 
     def check_voice(self, topic: int) -> None:
         """A voice note is transcribed ("Heard: …") and answered."""
@@ -725,6 +749,7 @@ class TelegramSuite:
             began,
             "; ".join(problems) or "heard and answered",
             self.tracker.first_activity(topic, at),
+            reply_to=(topic, at),
         )
 
     def approval(self, topic: int, after: float) -> Seen | None:
@@ -751,7 +776,12 @@ class TelegramSuite:
         if first is None:
             texts = [checks.reply_label(m.text) for m in self.tracker.bot_messages(topic, at)]
             self.result(
-                "/night add: Cancel", "bridge", False, began, f"no confirmation buttons ({texts})"
+                "/night add: Cancel",
+                "bridge",
+                False,
+                began,
+                f"no confirmation buttons ({texts})",
+                reply_to=(topic, at),
             )
             return
         styles = [
@@ -768,6 +798,7 @@ class TelegramSuite:
             greyed and outcome == ["Not queued"],
             began,
             f"closed as {[checks.button_label(o) for o in outcome]}",
+            reply_to=(topic, at),
         )
         began = time.monotonic()
         at = self.driver.send_text(f"/night add {MARK} phase 0 probe", topic)
@@ -779,6 +810,7 @@ class TelegramSuite:
                 False,
                 began,
                 "no confirmation buttons the second time",
+                reply_to=(topic, at),
             )
         else:
             self.driver.press(second, styles[0][0] or "Queue it")
@@ -799,6 +831,7 @@ class TelegramSuite:
                 queued and self.closed(second),
                 began,
                 (checks.reply_label(said[-1]) if said else "nothing said"),
+                reply_to=(topic, at),
             )
         self.result(
             "approval buttons greyed when closed",
@@ -806,6 +839,7 @@ class TelegramSuite:
             greyed,
             began,
             f"greyed after the press: {greyed}",
+            reply_to=(topic, at),
         )
         # Only "Approve…" and "Decline" are coloured (telegram.rs `approval_keyboard`); command
         # approvals never reach a phone thread (approval_policy = "never"), so this is recorded.
@@ -828,7 +862,7 @@ class TelegramSuite:
     def check_typo(self, topic: int) -> None:
         """A typo ("history of Uni") is answered on its best reading, with no question back."""
         began = time.monotonic()
-        messages, _, latency = self.ask(TYPO_PROMPT, topic)
+        messages, at, latency = self.ask(TYPO_PROMPT, topic)
         check = "typo answered on its best reading"
         if checks.gate_refused([m.text for m in messages]):
             self.run.gate_held("telegram", check)
@@ -849,13 +883,14 @@ class TelegramSuite:
             began,
             "; ".join(problems) or f"answered ({checks.word_count(text)} words)",
             latency,
+            reply_to=(topic, at),
             answer_length=len(text),
         )
 
     def check_search(self, topic: int) -> None:
         """A dated question is searched with ragon-search, never curl."""
         began = time.monotonic()
-        messages, _, latency = self.ask(SEARCH_PROMPT, topic)
+        messages, at, latency = self.ask(SEARCH_PROMPT, topic)
         check = "searches with ragon-search, not curl"
         if checks.gate_refused([m.text for m in messages]):
             self.run.gate_held("telegram", check)
@@ -877,6 +912,7 @@ class TelegramSuite:
             began,
             detail,
             latency,
+            reply_to=(topic, at),
         )
 
     def check_outside_topics(self) -> None:
