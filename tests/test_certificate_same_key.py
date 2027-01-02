@@ -1,6 +1,7 @@
 """CT-2 pairing and node authority pins."""
 
 import datetime
+import hashlib
 import http.server
 import json
 import ssl
@@ -15,6 +16,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_settings import NodeSettings
@@ -201,3 +203,16 @@ def test_python_pairing_reuses_the_saved_authority(
     if scenario == "ended":
         checked = check_chain(pin, leaf, certificate_clock)
         assert checked.returncode == 0, checked.stderr
+
+
+def test_a_push_saves_the_reissued_authority(tmp_path, monkeypatch, certificate_clock):
+    old = FIXTURE["certificates"]["old"].encode("ascii")
+    shown = FIXTURE["certificates"]["renewed"].encode("ascii")
+    pin = save_pin(old)
+    monkeypatch.setattr(AccountsMigrate, "follow_role", classmethod(lambda cls: None))
+    assert NodeAdminRuntime._follow_push_trust(
+        PRIMARY, b"admin key", shown, "", tmp_path / "admin-pin", check_only=False
+    )
+    assert pin.read_bytes() == shown
+    digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(old.decode("ascii").strip())).hexdigest()
+    assert (pin.parents[2] / "authorities" / f"{digest}.pem").read_bytes() == old

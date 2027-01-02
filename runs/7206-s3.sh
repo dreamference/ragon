@@ -10,7 +10,7 @@ printf 'head=%s\n' "$RUN_HEAD" | tee "$RUN_EVIDENCE/head.log"
 if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, toml, rich, argon2, cryptography, numpy, tzlocal' 2>/dev/null; then
     prepare_run_python
 fi
-run_pytest 18 tests/test_certificate_same_key.py \
+run_pytest 19 tests/test_certificate_same_key.py \
     tests/test_cluster_certificates.py::test_the_daily_run_sends_the_reissued_authority_to_a_member
 
 git archive "$RUN_HEAD" \
