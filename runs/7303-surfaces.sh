@@ -18,7 +18,8 @@ for test in \
     auth::commands::empty_password_tests::remote_empty_password_stops_before_a_grant_for_any_username \
     auth::prove::tests::the_terminal_repeats_mismatched_empty_password_replacements \
     auth::prove::tests::the_terminal_replaces_a_one_time_password \
-    auth::prove::tests::password_stdin_tells_the_user_how_to_replace_an_empty_password
+    auth::prove::tests::password_stdin_tells_the_user_how_to_replace_an_empty_password \
+    auth::prove::tests::a_taken_new_password_is_not_called_refused_when_another_account_is_stored
 do
     log="$RUN_EVIDENCE/${test##*::}.log"
     cargo test --release -j "${CARGO_BUILD_JOBS:-4}" -p ragon-launcher --lib "$test" -- --exact \
