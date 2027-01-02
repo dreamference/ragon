@@ -1,9 +1,14 @@
 //! Cloudflare DNS-01 for the standalone listener. The service owns both the ACME
 //! state and a single-file generation. The original TLS paths remain the bootstrap.
-use crate::tls::{Leaf, PEM_LIMIT, Pems, openssl_date};
+use crate::tls::{ActiveLeaf, Leaf, PEM_LIMIT, Pems, openssl_date};
 use ragon_node_locator::find_program;
+use rustls::client::verify_server_name;
+use rustls::pki_types::ServerName;
+use rustls::server::ParsedCertificate;
+use rustls::sign::CertifiedKey;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
@@ -11,11 +16,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
+use x509_parser::prelude::{FromDer, GeneralName, X509Certificate};
 
 const LEGO: &str = "5.5.2";
 const SERVER: &str = "https://acme-v02.api.letsencrypt.org/directory";
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
+const MAX_WAIT: i64 = 7 * DAY;
 const OUTPUT_LIMIT: usize = 64 * 1024;
 
 pub(crate) struct Renewal {
@@ -60,15 +67,15 @@ impl Renewal {
         self.state.join(format!("live-{}.pem", self.name))
     }
 
-    pub(crate) fn start(self, live: Arc<RwLock<Option<Leaf>>>) {
+    pub(crate) fn start(self, live: Arc<RwLock<Option<ActiveLeaf>>>, generation: PathBuf) {
         if std::thread::Builder::new()
             .name("names-acme".into())
             .spawn(move || {
                 let mut next = 0;
                 loop {
                     let now = crate::http::now_secs() as i64;
-                    if now >= next {
-                        next = self.tick(&live, now).unwrap_or(now + 1);
+                    if !waiting(next, now) {
+                        next = self.tick(&live, &generation, now).unwrap_or(now + 1);
                     }
                     std::thread::sleep(Duration::from_secs(1));
                 }
@@ -79,10 +86,14 @@ impl Renewal {
         }
     }
 
-    fn tick(&self, live: &RwLock<Option<Leaf>>, now: i64) -> Option<i64> {
-        let old = live.read().unwrap().clone().filter(|leaf| {
-            leaf.expires_at - now <= (30 * DAY).min((leaf.expires_at - leaf.starts_at) / 3)
-        })?;
+    fn tick(&self, live: &RwLock<Option<ActiveLeaf>>, generation: &Path, now: i64) -> Option<i64> {
+        live.read()
+            .unwrap()
+            .as_ref()
+            .map(|active| &active.leaf)
+            .filter(|leaf| {
+                leaf.expires_at - now <= (30 * DAY).min((leaf.expires_at - leaf.starts_at) / 3)
+            })?;
         // Open and lock the private directory before reading the deadline or calling lego.
         let Ok(dir) = self.private_state() else {
             failure("cannot open the private ACME state");
@@ -101,7 +112,7 @@ impl Renewal {
             failure("cannot read the saved renewal deadline");
             return Some(now + HOUR);
         };
-        if next > now {
+        if waiting(next, now) {
             return Some(next);
         }
         // Persist the next attempt before invoking the CA, including across service restarts.
@@ -109,11 +120,16 @@ impl Renewal {
             failure("cannot write the renewal deadline");
             return Some(now + HOUR);
         }
-        let (error, retry) = match self.order(&old) {
+        let (error, retry) = match self.order(live, generation) {
             Ok(leaf) => {
                 let until = Instant::now() + Duration::from_secs(5);
                 while Instant::now() < until {
-                    if live.read().unwrap().as_ref() == Some(&leaf) {
+                    if live
+                        .read()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|active| active.leaf == leaf)
+                    {
                         return Some(now + HOUR);
                     }
                     std::thread::sleep(Duration::from_millis(100));
@@ -122,7 +138,7 @@ impl Renewal {
             }
             Err(error) => error,
         };
-        let retry = retry.unwrap_or(0).max(now + HOUR);
+        let retry = retry.unwrap_or(0).clamp(now + HOUR, now + MAX_WAIT);
         if retry > now + HOUR && save(&deadline, retry.to_string().as_bytes()).is_err() {
             eprintln!("TLS: could not persist the authority's retry time");
         }
@@ -146,7 +162,11 @@ impl Renewal {
         Ok(dir)
     }
 
-    fn order(&self, old: &Leaf) -> Result<Leaf, (&'static str, Option<i64>)> {
+    fn order(
+        &self,
+        live: &RwLock<Option<ActiveLeaf>>,
+        generation: &Path,
+    ) -> Result<Leaf, (&'static str, Option<i64>)> {
         let token = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -208,7 +228,7 @@ impl Renewal {
         let pems = Pems::read(&cert, &key).map_err(|_| invalid)?;
         let parsed = pems.certified_key().map_err(|_| invalid)?;
         let leaf = Leaf::read(&parsed.cert[0]).map_err(|_| invalid)?;
-        if leaf.starts_at > now || leaf.expires_at <= old.expires_at {
+        if leaf.starts_at > now || leaf.expires_at <= now {
             return Err(invalid);
         }
         let program = find_program("openssl").ok_or(invalid)?;
@@ -235,7 +255,13 @@ impl Renewal {
         let mut bundle = pems.cert;
         bundle.push(b'\n');
         bundle.extend(pems.key);
-        save(&self.generation(), &bundle).map_err(|_| ("cannot store the renewed pair", None))?;
+        let active = live.read().unwrap();
+        if !active.as_ref().is_some_and(|old| {
+            leaf.expires_at > old.leaf.expires_at && covers(&parsed.cert[0], &old.der)
+        }) {
+            return Err(invalid);
+        }
+        save(generation, &bundle).map_err(|_| ("cannot store the renewed pair", None))?;
         Ok(leaf)
     }
 
@@ -259,6 +285,119 @@ impl Renewal {
             .args(["--renew-force", "--no-random-sleep"]);
         command
     }
+}
+
+fn waiting(deadline: i64, now: i64) -> bool {
+    // A clock correction can put either the saved or the in-memory deadline far ahead.
+    deadline > now && deadline <= now + MAX_WAIT
+}
+
+// Serving an existing generation does not require credentials or permission to write ACME state.
+pub(crate) fn better_generation(
+    data: &Path,
+    bootstrap: Option<&CertifiedKey>,
+    now: i64,
+) -> Option<(PathBuf, Pems, CertifiedKey)> {
+    let dir = data.join("acme");
+    if !dir.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let validity = |der: &[u8]| {
+        let (_, cert) = X509Certificate::from_der(der).ok()?;
+        let dates = cert.validity();
+        let end = dates.not_after.timestamp();
+        (dates.not_before.timestamp() <= now && now < end).then_some(end)
+    };
+    let bootstrap_der = bootstrap.map(|pair| &pair.cert[0]);
+    let bootstrap_expiry = bootstrap_der.and_then(|der| validity(der));
+    dir.read_dir()
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?.strip_prefix("live-")?.strip_suffix(".pem")?;
+            if !dns_name(name) {
+                return None;
+            }
+            let path = entry.path();
+            let pems = Pems::read_bundle(&path).ok()?;
+            let pair = pems.certified_key().ok()?;
+            let expiry = validity(&pair.cert[0])?;
+            if bootstrap_expiry.is_some_and(|end| expiry <= end)
+                || bootstrap_der.is_some_and(|der| !covers(&pair.cert[0], der))
+            {
+                return None;
+            }
+            Some((expiry, path, pems, pair))
+        })
+        .max_by(|one, two| (&one.0, &one.1).cmp(&(&two.0, &two.1)))
+        .map(|(_, path, pems, pair)| (path, pems, pair))
+}
+
+pub(crate) fn open_generation(path: &Path) -> std::io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || !private(&metadata) {
+        return Err(std::io::Error::other("expected a private managed pair"));
+    }
+    Ok(file)
+}
+
+pub(crate) fn covers(replacement: &rustls::pki_types::CertificateDer<'_>, active: &[u8]) -> bool {
+    covered_names(replacement, active).unwrap_or(false)
+}
+
+fn covered_names(
+    replacement: &rustls::pki_types::CertificateDer<'_>,
+    active: &[u8],
+) -> Option<bool> {
+    let (_, active) = X509Certificate::from_der(active).ok()?;
+    let (_, candidate) = X509Certificate::from_der(replacement).ok()?;
+    let candidate = candidate.subject_alternative_name().ok()?;
+    let parsed = ParsedCertificate::try_from(replacement).ok()?;
+    let covers_dns = |name: &str| {
+        if name.starts_with("*.") {
+            return candidate.as_ref().is_some_and(|san| {
+                san.value.general_names.iter().any(|entry| {
+                    matches!(entry, GeneralName::DNSName(dns) if dns.eq_ignore_ascii_case(name))
+                })
+            });
+        }
+        ServerName::try_from(name).is_ok_and(|name| verify_server_name(&parsed, &name).is_ok())
+    };
+    let san = active.subject_alternative_name().ok()?;
+    let names = san
+        .as_ref()
+        .map_or(&[][..], |san| san.value.general_names.as_slice());
+    for name in names {
+        let matches = match name {
+            GeneralName::DNSName(name) => covers_dns(name),
+            GeneralName::IPAddress(bytes) => {
+                let name = match *bytes {
+                    &[a, b, c, d] => ServerName::from(Ipv4Addr::new(a, b, c, d)),
+                    bytes => ServerName::from(Ipv6Addr::from(<[u8; 16]>::try_from(bytes).ok()?)),
+                };
+                verify_server_name(&parsed, &name).is_ok()
+            }
+            _ => true,
+        };
+        if !matches {
+            return Some(false);
+        }
+    }
+    // Older clients may use a common name when the leaf has no DNS SAN.
+    Some(
+        names
+            .iter()
+            .any(|name| matches!(name, GeneralName::DNSName(_)))
+            || active
+                .subject()
+                .iter_common_name()
+                .all(|cn| cn.as_str().is_ok_and(covers_dns)),
+    )
 }
 
 fn failure(error: &str) {

@@ -31,10 +31,12 @@ fn read_pem(path: &Path) -> std::io::Result<Vec<u8>> {
     if !path.metadata()?.is_file() {
         return Err(std::io::Error::other("expected a regular PEM file"));
     }
+    read_pem_file(File::open(path)?)
+}
+
+fn read_pem_file(file: File) -> std::io::Result<Vec<u8>> {
     let mut pem = Vec::new();
-    File::open(path)?
-        .take(PEM_LIMIT + 1)
-        .read_to_end(&mut pem)?;
+    file.take(PEM_LIMIT + 1).read_to_end(&mut pem)?;
     if pem.len() as u64 > PEM_LIMIT {
         return Err(std::io::Error::other("PEM file exceeds 1 MiB"));
     }
@@ -55,8 +57,12 @@ impl Pems {
         })
     }
 
-    fn read_bundle(path: &Path) -> Result<Self, String> {
-        let cert = read_pem(path).map_err(|e| format!("cannot read the managed pair: {e}"))?;
+    pub(crate) fn read_bundle(path: &Path) -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
+        let contents = crate::renewal::open_generation(path).and_then(read_pem_file);
+        #[cfg(not(target_os = "linux"))]
+        let contents = read_pem(path);
+        let cert = contents.map_err(|e| format!("cannot read the managed pair: {e}"))?;
         Ok(Self {
             key: cert.clone(),
             cert,
@@ -255,18 +261,25 @@ impl State {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) struct ActiveLeaf {
+    pub(crate) leaf: Leaf,
+    pub(crate) der: CertificateDer<'static>,
+}
+
 struct Watch {
     cert: PathBuf,
     key: PathBuf,
     generation: Option<PathBuf>,
     managed: bool,
+    ignored_generation: Option<Pems>,
     path: PathBuf,
     seen: Option<Result<Pems, String>>,
     pending: Option<(CertifiedKey, Leaf)>,
     live: Arc<LivePair>,
     leaf: Option<Leaf>,
     #[cfg(target_os = "linux")]
-    renewed: Option<Arc<RwLock<Option<Leaf>>>>,
+    renewed: Option<Arc<RwLock<Option<ActiveLeaf>>>>,
     reload_error: Option<String>,
     published: Option<State>,
     state_write_failed: bool,
@@ -278,11 +291,15 @@ impl Watch {
             .generation
             .as_deref()
             .filter(|path| self.managed || path.exists());
-        let managed = generation.is_some();
-        let found = match generation {
-            Some(path) => Pems::read_bundle(path),
-            None => Pems::read(&self.cert, &self.key),
-        };
+        let bundle = generation.map(Pems::read_bundle).filter(|found| {
+            self.managed
+                || found
+                    .as_ref()
+                    .ok()
+                    .is_none_or(|pems| self.ignored_generation.as_ref() != Some(pems))
+        });
+        let managed = bundle.is_some();
+        let found = bundle.unwrap_or_else(|| Pems::read(&self.cert, &self.key));
         if self.seen.as_ref() != Some(&found) {
             self.seen = None;
             self.pending = None;
@@ -312,6 +329,23 @@ impl Watch {
             } else if self.leaf.as_ref() != Some(&leaf) && now >= leaf.expires_at {
                 self.reject("the replacement certificate has expired".into());
             } else {
+                #[cfg(target_os = "linux")]
+                if managed
+                    && !crate::renewal::covers(&pair.cert[0], &self.live.0.read().unwrap().cert[0])
+                {
+                    self.reject("the managed certificate does not cover the names in use".into());
+                    self.publish(now);
+                    return;
+                }
+                #[cfg(target_os = "linux")]
+                let mut active = self.renewed.as_ref().map(|slot| slot.write().unwrap());
+                #[cfg(target_os = "linux")]
+                if let Some(active) = &mut active {
+                    **active = Some(ActiveLeaf {
+                        leaf: leaf.clone(),
+                        der: pair.cert[0].clone(),
+                    });
+                }
                 *self.live.0.write().unwrap() = Arc::new(pair);
                 self.managed = managed;
                 self.leaf = Some(leaf);
@@ -321,10 +355,13 @@ impl Watch {
         if self.leaf.is_none() {
             let pair = self.live.0.read().unwrap().clone();
             self.leaf = Leaf::read(&pair.cert[0]).ok();
-        }
-        #[cfg(target_os = "linux")]
-        if let Some(renewed) = &self.renewed {
-            *renewed.write().unwrap() = self.leaf.clone();
+            #[cfg(target_os = "linux")]
+            if let Some(renewed) = &self.renewed {
+                *renewed.write().unwrap() = self.leaf.clone().map(|leaf| ActiveLeaf {
+                    leaf,
+                    der: pair.cert[0].clone(),
+                });
+            }
         }
         self.publish(now);
     }
@@ -415,27 +452,51 @@ pub fn watched_server_config(
     key: PathBuf,
     data: &Path,
 ) -> Result<Arc<ServerConfig>, String> {
+    let bootstrap = Pems::read(&cert, &key);
+    let bootstrap_pair = bootstrap
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(Pems::certified_key);
     #[cfg(target_os = "linux")]
     let renewal = crate::renewal::Renewal::configured(data);
     #[cfg(target_os = "linux")]
-    let generation = renewal.as_ref().map(crate::renewal::Renewal::generation);
+    let saved = crate::renewal::better_generation(
+        data,
+        bootstrap_pair.as_ref().ok(),
+        crate::http::now_secs() as i64,
+    );
+    #[cfg(not(target_os = "linux"))]
+    let saved: Option<(PathBuf, Pems, CertifiedKey)> = None;
+    #[cfg(target_os = "linux")]
+    let generation = renewal.as_ref().map(|config| {
+        saved
+            .as_ref()
+            .map_or_else(|| config.generation(), |(path, _, _)| path.clone())
+    });
     #[cfg(not(target_os = "linux"))]
     let generation: Option<PathBuf> = None;
-    let (pems, pair, managed) = match generation.as_deref().and_then(|path| {
-        let pems = Pems::read_bundle(path).ok()?;
-        let pair = pems.certified_key().ok()?;
-        Some((pems, pair, true))
-    }) {
-        Some(ready) => ready,
-        None => {
-            let pems = Pems::read(&cert, &key)?;
-            let pair = pems.certified_key()?;
-            (pems, pair, false)
-        }
+    let managed = saved.is_some() && generation.is_some();
+    // Keep an existing, lower-priority bundle from undoing the startup choice on the first tick.
+    let ignored_generation = generation
+        .as_deref()
+        .filter(|_| !managed)
+        .and_then(|path| Pems::read_bundle(path).ok());
+    // With ordering off, continue watching the operator's files for further replacements.
+    let (seen, pair) = match saved {
+        Some((_, pems, pair)) if managed => (Ok(pems), pair),
+        Some((_, _, pair)) => (bootstrap, pair),
+        None => (bootstrap, bootstrap_pair?),
     };
     let leaf = Leaf::read(&pair.cert[0])
         .inspect_err(|error| eprintln!("TLS: {UNAVAILABLE_WARNING} {error}"))
         .ok();
+    #[cfg(target_os = "linux")]
+    let renewed = renewal.as_ref().map(|_| {
+        Arc::new(RwLock::new(leaf.clone().map(|leaf| ActiveLeaf {
+            leaf,
+            der: pair.cert[0].clone(),
+        })))
+    });
     let live = Arc::new(LivePair(RwLock::new(Arc::new(pair))));
     let mut config = server_with(live.clone())?;
     // Resumed sessions would not present the new serial to returning clients.
@@ -445,17 +506,14 @@ pub fn watched_server_config(
     let published = File::open(&path)
         .ok()
         .and_then(|file| serde_json::from_reader(file).ok());
-    #[cfg(target_os = "linux")]
-    let renewed = renewal
-        .as_ref()
-        .map(|_| Arc::new(RwLock::new(leaf.clone())));
     let mut watch = Watch {
         cert,
         key,
-        generation,
+        generation: generation.clone(),
         managed,
+        ignored_generation,
         path,
-        seen: Some(Ok(pems)),
+        seen: Some(seen),
         pending: None,
         live,
         leaf,
@@ -476,8 +534,8 @@ pub fn watched_server_config(
         })
         .map_err(|e| format!("cannot start the certificate watcher: {e}"))?;
     #[cfg(target_os = "linux")]
-    if let (Some(renewal), Some(renewed)) = (renewal, renewed) {
-        renewal.start(renewed);
+    if let (Some(renewal), Some(renewed), Some(generation)) = (renewal, renewed, generation) {
+        renewal.start(renewed, generation);
     }
     Ok(Arc::new(config))
 }
