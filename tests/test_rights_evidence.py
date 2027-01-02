@@ -683,3 +683,17 @@ def test_bad_plan_sends_nothing_and_leaves_no_old_receipt(lab, change):
     process = subprocess.run(argv, env=env, capture_output=True, timeout=12, check=False)
     assert process.returncode == 2 and not receipt.exists()
     assert not lab[5] and not (lab[0] / "egress").exists()
+
+
+@pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: 0)() == 0, reason="root bypasses directory write permissions"
+)
+def test_folder_that_cannot_be_removed_holds_no_key(lab):
+    lab[2]["TEST_LOCK"] = "1"
+    row, scratch = "sign-release-checksums", lab[0] / "scratch"
+    result(inputs(lab, row), 2)
+    [key] = scratch.glob("*/*/key")
+    try:
+        assert key.read_bytes() == b""
+    finally:
+        key.parent.chmod(0o700)
