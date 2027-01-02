@@ -9,11 +9,13 @@
 
   const signin = document.getElementById("signin");
   if (signin) {
+    const password = document.getElementById("password");
+    password.required = false;
     signin.addEventListener("submit", async (event) => {
       event.preventDefault();
       const pair = {
         username: document.getElementById("username").value,
-        password: document.getElementById("password").value,
+        password: password.value,
       };
       if (!pair.password) {
         say(document.getElementById("remote-empty-password").textContent);
@@ -36,7 +38,7 @@
       } catch (error) {
         say("The node did not answer. Try again.");
       }
-      document.getElementById("password").value = "";
+      password.value = "";
       submit.disabled = false;
     });
   }

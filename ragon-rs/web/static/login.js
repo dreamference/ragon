@@ -360,6 +360,7 @@
     }).catch(function (error) { say(requestFailed(error), true); });
   }
   if ($("signin-form")) {
+    $("password").required = false;
     $("signin-form").addEventListener("submit", function (ev) { ev.preventDefault(); signIn(false); });
   }
   if ($("username")) $("username").addEventListener("input", forgetPasswords);
