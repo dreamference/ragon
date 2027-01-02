@@ -1008,6 +1008,43 @@ async fn finish_sign_in(primary: &Primary, result: anyhow::Result<Result<(), Str
     }
 }
 
+async fn terminal_password_sign_in(
+    primary: &Primary,
+    username: &str,
+    password: &str,
+    interactive: bool,
+    io: &mut Io<'_>,
+) -> anyhow::Result<Result<(), String>> {
+    if password.is_empty()
+        && !primary.info.as_ref().is_some_and(|info| {
+            crate::host_is_local(&primary.gate) && is_this_machine(&info.node_id)
+        })
+    {
+        return Ok(Err(REMOTE_EMPTY_PASSWORD.into()));
+    }
+    let result = primary.password_sign_in(username, password, false, None).await?;
+    if !matches!(result, Err(TokenRefusal::PasswordChangeRequired)) {
+        return Ok(result.map_err(TokenRefusal::message));
+    }
+    if !interactive {
+        return Ok(Err("Run ragon login in a terminal without --password-stdin to choose a new password.".into()));
+    }
+    let replacement = loop {
+        let first = prompt(io.out, io.input, "New password: ", true, io.tty)?;
+        let second = prompt(io.out, io.input, "Confirm new password: ", true, io.tty)?;
+        if first == second {
+            break first;
+        }
+        writeln!(io.out, "The passwords do not match. Try again.")?;
+    };
+    Ok(primary.password_sign_in(username, password, false, Some(&replacement)).await?.map_err(|why| {
+        match why {
+            TokenRefusal::RefusedInWords(_) => "The accounts server refused the new password. Choose a different one and try again.".into(),
+            other => other.message(),
+        }
+    }))
+}
+
 async fn account_form(primary: &Primary, io: &mut Io<'_>, create: bool) -> anyhow::Result<i32> {
     let username = prompt(io.out, io.input, "Username: ", false, io.tty)?;
     account_form_for(primary, io, &username, create).await
@@ -1030,7 +1067,7 @@ async fn account_form_for(primary: &Primary, io: &mut Io<'_>, username: &str, cr
         let result = primary.create_account(username, &password).await;
         return finish_sign_in(primary, result, io, true).await;
     }
-    let result = primary.sign_in(username, &password).await;
+    let result = terminal_password_sign_in(primary, username, &password, io.tty, io).await;
     finish_sign_in(primary, result, io, false).await
 }
 
@@ -1091,7 +1128,11 @@ pub async fn run_login(primary: &Primary, cmd: Cmd, io: &mut Io<'_>) -> anyhow::
         Cmd::CreateScreen => account_form(primary, io, true).await?,
         Cmd::Password { username, create, stdin } => {
             let password = if stdin { read_line(io.input)? } else { prompt(io.out, io.input, "Password: ", true, io.tty)? };
-            let result = if create { primary.create_account(&username, &password).await } else { primary.sign_in(&username, &password).await };
+            let result = if create {
+                primary.create_account(&username, &password).await
+            } else {
+                terminal_password_sign_in(primary, &username, &password, io.tty && !stdin, io).await
+            };
             finish_sign_in(primary, result, io, create).await?
         }
         Cmd::Status => {
@@ -1604,6 +1645,8 @@ fn asks_for_a_password(cmd: &Cmd) -> bool {
 /// What a sign-in says when the account's password must be changed first (AUTH §5.4); the
 /// desktop's sign-in tells it from a wrong password by this text ([`super::signin_rpc`]).
 pub const PASSWORD_CHANGE_LINE: &str = "Your password must be changed first: sign in on the node's web page or ask its admin.";
+
+const REMOTE_EMPTY_PASSWORD: &str = "An empty password works only on the node itself. Choose a new one there, or ask an administrator for a one-time password.";
 
 /// The words every [`https_only_line`] carries, for telling it from a wrong password.
 pub const HTTPS_ONLY_MARK: &str = " takes sign-in over https only";
