@@ -988,6 +988,7 @@ def test_overlay_opt_in_without_a_lease_reads_no_real_docker(opt_in, outside_the
 
 
 @pytest.mark.overlay_containers
+@pytest.mark.skipif(sys.platform == "win32", reason="the Overlay fixture uses a Unix daemon")
 def test_overlay_reads_docker_only_during_its_exact_opt_in_and_lease(
     request, tmp_path, outside_the_test, monkeypatch
 ):
