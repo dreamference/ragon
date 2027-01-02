@@ -634,6 +634,26 @@ def test_each_refusal_is_one_sentence_with_the_next_step(
     assert first == said, "the look before the change says the same"
 
 
+def test_a_finished_move_with_the_former_service_back_on_is_refused(
+    box: Box, tmp_path: Path
+) -> None:
+    box.moved_by_hand()
+    expected = (
+        "The relay on the box was left as it is because it was moved but its former service "
+        f"({OLD_UNIT}) is running or enabled at boot: {ASK} to switch the former service off."
+    )
+    sentences = []
+    for state in ("active", "enabled"):
+        marker = box.root / state / OLD
+        marker.touch()
+        before = box.files()
+        for change in (_deploy, _update):
+            sentences.append(_refusal(lambda: change(tmp_path)))
+            assert box.files() == before
+        marker.unlink()
+    assert sentences == [expected] * 4
+
+
 # -- the status -------------------------------------------------------------------------------------
 
 
