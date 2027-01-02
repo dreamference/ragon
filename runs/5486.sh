@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none platform=linux scope=shared
+# est_minutes=1 needs=none platform=linux scope=shared kit=none tools=python3.11,jq
 set -euo pipefail
 
 platform=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
@@ -19,6 +19,7 @@ cd "$repo"
 source runs/common.bash
 fixture=$(mktemp -d)
 RUN_EVIDENCE=$fixture
+prepare_run_python
 run_pytest 19 \
     tests/test_release_promotion.py::test_non_linux_skips_the_ubuntu_promotion_script_tests \
     tests/test_release_promotion.py::test_verify_private_draft \
