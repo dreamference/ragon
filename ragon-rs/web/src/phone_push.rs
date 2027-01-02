@@ -689,7 +689,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #7147 P07: no diagnostic reports refused listener initialization"]
+    // P07: no diagnostic reports refused listener initialization.
+    #[ignore = "bug #7147"]
     fn push_listener_reports_refused_initialization() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "phone_push::tests::push_listener_stops_after_refused_initialization", "--nocapture"])
