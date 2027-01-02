@@ -21,6 +21,9 @@ impl Engine for Fixture {
     fn needs_key(&self) -> bool {
         false
     }
+    fn supports_time_range(&self, _range: &str) -> bool {
+        self.categories.contains(&Category::News)
+    }
     async fn search(&self, q: &Query, _: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
         let category = q.categories.first().copied().unwrap_or(self.categories[0]);
         let mut result = RawResult::new(
