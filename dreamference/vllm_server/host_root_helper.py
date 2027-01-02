@@ -458,17 +458,33 @@ ca_index_lost() {
     [ ! -e index.txt ] || { [ ! -s index.txt ] && [ -e index.txt.attr ]; }
 }
 ca_number() {
-    # A node refuses a list with a lower number than its own, and some may have been made after
-    # $1 was written down. They were fewer than one a second, so the time is above them all.
-    number=$1
-    case "$number" in "" | *[!0-9A-Fa-f]*) number=0 ;; esac
-    [ ${#number} -le 12 ] || die "refused: the authority in this backup is damaged"
-    number=$((0x$number + 1))
+    # The next number of the list, above each of "$@". A node refuses a list with a lower number
+    # than its own, and some may have been made after these were written down. They were fewer than
+    # one a second, so the time is above them all, unless the clock was put back.
+    number=0
+    for held in "$@"; do
+        case "$held" in "" | *[!0-9A-Fa-f]*) continue ;; esac
+        [ ${#held} -le 12 ] || die "the number of the revocation list is damaged"
+        [ $((0x$held)) -le "$number" ] || number=$((0x$held))
+    done
+    number=$((number + 1))
     now=$(date +%s)
     [ "$number" -gt "$now" ] || number=$now
     number=$(printf '%X' "$number")
     [ $((${#number} % 2)) -eq 0 ] || number=0$number
     printf '%s\n' "$number"
+}
+ca_listed() {
+    # The number of the last list made here; nothing when there is none.
+    openssl crl -in crl.pem -noout -crlnumber 2> /dev/null | sed 's/^crlNumber=\(0x\)*//'
+}
+ca_latest() {
+    # The latest end of a certificate that is out and not revoked, in the form of ca_date. The
+    # index has two digits for a year up to 2049.
+    awk -F '\t' '$1 == "V" {
+        end = $2; sub(/Z$/, "", end)
+        if (length(end) == 12) end = (end < "5" ? "20" : "19") end
+        if (end > last) last = end } END { print last }' index.txt
 }
 ca_init() {
     key=ca.key
@@ -483,7 +499,7 @@ ca_init() {
         # Without its database the authority would forget what it revoked.
         ! ca_index_lost \
             || die "the authority's database is missing; restore @CLUSTER_CA_DIR@ from the backup"
-        [ -s crlnumber ] || { ca_number 0 > number.new && mv -f number.new crlnumber; }
+        [ -s crlnumber ] || { ca_number "$(ca_listed)" > number.new && mv -f number.new crlnumber; }
     else
         key=$work/ca.key
         ca_openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$key"
@@ -498,7 +514,11 @@ ca_init() {
             || die "the authority has ended, or is not valid yet, and is not issued again: its key is marked as copied"
         ! ca_due x509 ca.pem -startdate -enddate '1000 days' \
             || echo "ragon-node-root: the authority ends soon and is not issued again: its key is marked as copied" >&2
-    elif ca_due x509 ca.pem -startdate -enddate '1000 days'; then
+    elif latest=$(ca_latest) && { ca_due x509 ca.pem -startdate -enddate '1000 days' \
+        || [ "${latest:-0}" -gt "$(ca_date x509 ca.pem -enddate)" ]; }; then
+        # Thirty years, or longer when a certificate signed by a clock that was ahead ends later.
+        end=$(date -u -d '30 years' +%Y%m%d%H%M%S)
+        [ "${latest:-0}" -le "$end" ] || end=$latest
         id=$(openssl pkey -in "$key" -pubout -outform DER | sha256sum | cut -c1-16)
         # `req -x509` cannot set the start, so the authority signs its own request, with a
         # throwaway database: its own certificate is not one of those it can revoke.
@@ -510,7 +530,7 @@ ca_init() {
         ca_openssl ca -selfsign -batch -notext -config "$work/self.conf" -keyfile "$key" \
             -in "$work/ca.csr" -extensions authority -out "$work/ca.pem" \
             -startdate "$(date -u -d '1 day ago' +%Y%m%d%H%M%SZ)" \
-            -enddate "$(date -u -d '30 years' +%Y%m%d%H%M%SZ)"
+            -enddate "${end}Z"
         if [ "$key" = ca.key ]; then
             cp "$work/ca.pem" ca.new
             sync ca.new
@@ -595,6 +615,8 @@ ca_unseal() {
         ! awk -F '\t' '$1 == "V" && $6 ~ /^\/O=ragon-node\//' index.txt | grep -q . \
             || die "refused: this machine's own authority has given certificates to nodes"
     fi
+    # Here, so that a check refuses what an import would.
+    number=$(ca_number "$number" "$(cat crlnumber 2> /dev/null)" "$(ca_listed)")
 }
 ca_check() {
     # The authority unpacked in $1 is whole: what it lacks would stop a live one later. `-check`,
@@ -605,11 +627,19 @@ ca_check() {
     [ -z "$(tail -c 1 "$1/index.txt")" ] && awk -F '\t' '
         NF != 6 || $1 !~ /^[VRE]$/ || $4 !~ /^([0-9A-F][0-9A-F])+$/ { exit 1 }' "$1/index.txt" \
         || die "refused: the authority in this backup is damaged: its index"
+    number=$(cat "$1/crlnumber")
+    case "$number" in
+        "" | *[!0-9A-Fa-f]* | ?????????????*)
+            die "refused: the authority in this backup is damaged: the number of its list" ;;
+    esac
     awk -F '\t' '$1 == "R" { print $4 }' "$1/index.txt" > "$work/serials"
     while read -r serial; do
         [ "$(openssl x509 -in "$1/issued/$serial.pem" -noout -serial 2> /dev/null)" \
             = "serial=$serial" ] \
-            || die "refused: the authority in this backup is damaged: a revoked certificate is missing"
+            && openssl verify -no_check_time -CAfile "$1/ca.pem" -no-CApath -no-CAstore \
+                "$1/issued/$serial.pem" > /dev/null 2>&1 \
+            || die "refused: the authority in this backup is damaged:" \
+                "a revoked certificate is missing or not its own"
     done < "$work/serials"
     # And openssl can make a revocation list of it. In a copy, because it counts the number up.
     mkdir "$work/tried"
@@ -630,12 +660,10 @@ ca_import() {
     if [ "$same" = part ] && ! ca_index_lost; then
         cp index.txt "$work/found/index.txt"
         cp -R issued/. "$work/found/issued/"
-        [ ! -s crlnumber ] || cp crlnumber "$work/found/crlnumber"
     fi
     if [ -n "$same" ] || [ -z "$mine" ]; then
         [ ! -e ca.copied ] || : > "$work/found/ca.copied"
     fi
-    number=$(ca_number "$(cat "$work/found/crlnumber")")
     printf '%s\n' "$number" > "$work/found/crlnumber"
     # See ca_index_lost.
     [ ! -s "$work/found/index.txt" ] || echo "unique_subject = no" > "$work/found/index.txt.attr"
