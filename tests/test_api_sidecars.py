@@ -145,6 +145,10 @@ def test_the_embedding_folder_imports_without_the_rest_of_ragon(tmp_path):
     assert ran.returncode == 0, ran.stderr
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the standalone Linux container uses the Unix bind error",
+)
 def test_the_embedding_folder_alone_names_an_occupied_port(tmp_path):
     with socket.create_server(("127.0.0.1", 0)) as holder:
         port = str(holder.getsockname()[1])
