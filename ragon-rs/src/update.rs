@@ -4762,6 +4762,76 @@ pub(crate) mod tests {
         dir
     }
 
+    /// The inode of the lock's file in `dir`, as its path names it now.
+    #[cfg(target_os = "linux")]
+    fn lock_inode(dir: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(dir.join(DESTINATION_LOCK_FILE)).unwrap().ino()
+    }
+
+    /// An update that waits for the lock of `dir`, once the kernel lists it as waiting.
+    #[cfg(target_os = "linux")]
+    fn waiting_update(dir: &Path) -> std::thread::JoinHandle<anyhow::Result<DestinationLock>> {
+        let (inode, owned) = (lock_inode(dir), dir.to_path_buf());
+        let update = std::thread::spawn(move || acquire_destination_lock(&owned));
+        until("the update never waited for the held lock", || waits_for(inode));
+        update
+    }
+
+    /// Whether someone waits for the lock of `inode`: `1: -> FLOCK ADVISORY WRITE 4711 08:01:<inode> 0 EOF`.
+    #[cfg(target_os = "linux")]
+    fn waits_for(inode: u64) -> bool {
+        let file = format!(":{inode}");
+        std::fs::read_to_string("/proc/locks").unwrap().lines().any(|line| {
+            line.contains("-> FLOCK") && line.split_whitespace().any(|word| word.ends_with(&file))
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn until(never: &str, mut done: impl FnMut() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "{never}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// #4533: an uninstall unlinks the lock's file while an update waits for it, and the next update makes the file
+    /// anew. The one that waited gets the lock of the old file, which holds nobody off: it takes the new one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_update_that_waited_for_an_unlinked_lock_holds_none_beside_the_next_update() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = install_scratch("lock-unlinked");
+        let holder = acquire_destination_lock(&dir).unwrap();
+        let waiter = waiting_update(&dir);
+        std::fs::remove_file(dir.join(DESTINATION_LOCK_FILE)).unwrap();
+        let next = acquire_destination_lock(&dir).unwrap();
+        let made_anew = lock_inode(&dir);
+        drop(holder);
+        until("the update neither took a lock nor waited for the new one", || waiter.is_finished() || waits_for(made_anew));
+        assert!(!waiter.is_finished(), "two updates hold the install lock at the same time");
+        drop(next);
+        let lock = waiter.join().unwrap().unwrap();
+        assert_eq!(lock._file.metadata().unwrap().ino(), lock_inode(&dir), "the lock of the file that is there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #4533: the uninstall took the folder too. The update that waited ends with an error and makes no folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_update_that_waited_while_the_install_folder_went_ends_with_an_error() {
+        let dir = install_scratch("lock-folder-gone");
+        let holder = acquire_destination_lock(&dir).unwrap();
+        let waiter = waiting_update(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        drop(holder);
+        until("the update neither ended nor failed", || waiter.is_finished());
+        let error = waiter.join().unwrap().err().expect("an update holds a lock in a folder that is gone");
+        assert!(format!("{error:#}").contains("was removed while this update waited"), "{error:#}");
+        assert!(!dir.exists(), "the folder is not made again");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn update_dispatches_the_shipped_night_migration_command() {
