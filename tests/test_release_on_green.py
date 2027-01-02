@@ -311,14 +311,16 @@ def test_main_dry_prints_and_never_runs_the_dispatch(
     fake = FakeRepo()
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setenv("RELEASE_ON_GREEN", "true")
+    monkeypatch.setenv("DESKTOP_ASK_RELEASE_RECEIPT", str(fake.receipt))
     monkeypatch.setattr(mod, "run", fake)
     monkeypatch.setattr(
         mod.ReleaseOnGreen,
         "__init__",
-        lambda self, repo, runner=fake, now=NOW: (
+        lambda self, repo, runner=fake, now=NOW, receipt=None: (
             setattr(self, "repo", repo),
             setattr(self, "run", runner),
             setattr(self, "now", now),
+            setattr(self, "receipt", receipt),
             None,
         )[-1],
     )

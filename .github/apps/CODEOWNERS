@@ -4138,3 +4138,5 @@
 
 /runs/6896.ps1 @dreamference/desktop
 /runs/6896.sh @dreamference/desktop
+/scripts/qa/completed_ask_turn.d.mts @dreamference/quality
+/scripts/qa/completed_ask_turn.mjs @dreamference/quality
