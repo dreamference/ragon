@@ -9,23 +9,29 @@ import base64
 import contextlib
 import json
 import os
+import shutil
 import sqlite3
 import stat
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import test_model_gate_placement as gate_cluster
 from test_accounts_enterprise_links import Primary
 
-from dreamference.accounts import accounts_cutover
+from dreamference.accounts import accounts_cutover, accounts_service
 from dreamference.accounts import groups as groups_module
+from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_oauth import AccountsOauth
+from dreamference.accounts.accounts_service import UNIT, AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 from dreamference.accounts.invites import AccountsInvites
@@ -33,6 +39,8 @@ from dreamference.accounts.lifecycle import KEEP_SECONDS, AccountLifecycle
 from dreamference.admin.backups import AdminBackups
 from dreamference.admin.local_reads import AdminLocalReads
 from dreamference.admin.runner import AdminRunner
+from dreamference.node.accounts_unread_error import AccountsUnreadError
+from dreamference.node.cluster_upgrade import ClusterUpgrade
 from dreamference.node.group_endpoint.routing_log import RoutingLog
 from dreamference.node.move_primary import MovePrimary
 from dreamference.vllm_server import model_gate_placement as mgp
@@ -542,6 +550,239 @@ def test_a_running_old_service_answers_nobody_from_the_shared_store(node: Node, 
     old_program_opens(pair / "accounts.db")
     with contextlib.closing(sqlite3.connect(pair / "accounts.db")) as apart:
         assert old_service_answers(apart, session, second, pair / GROUPS_FILE) == GROUP
+
+
+# -- the service of the older release ends before the store changes --------------------------------
+
+# One request of the 0.9.12 service in a process of its own: after its last question to the database it
+# waits for a line, then reads the groups file by name.
+OLD_REQUEST = """
+import json, sqlite3, sys
+store, groups, user_id = sys.argv[1:]
+ask = "SELECT username FROM users WHERE user_id = ? AND removed IS NULL"
+(name,) = sqlite3.connect(store).execute(ask, (user_id,)).fetchone()
+print("asked", flush=True)
+sys.stdin.readline()
+with open(groups, "rb") as handle:
+    data = json.load(handle)
+assert data["version"] == 1
+print([key for key, group in data["groups"].items() if name in group["members"]])
+"""
+
+
+class OldService:
+    """The accounts unit of 0.9.12 with one request in it, and the service manager that runs it."""
+
+    def __init__(self, node: Node, user_id: str) -> None:
+        self.node = node
+        self.state, self.enabled = "active", True
+        self.verbs: list[str] = []
+        self.fails: set[str] = set()
+        self.before_stop: Callable[[], None] = lambda: None
+        self.before_start: Callable[[], None] = lambda: None
+        self.request = subprocess.Popen(
+            [sys.executable, "-c", OLD_REQUEST, str(node.path), str(node.groups), user_id],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        assert self.request.stdout is not None
+        assert self.request.stdout.readline() == "asked\n"
+
+    def run(self, argv: list[str], **_more: Any) -> subprocess.CompletedProcess[str]:
+        """Answers `systemctl --user <verb> ...` as systemd does; the stop waits for the process."""
+        assert argv[:2] == ["systemctl", "--user"], argv
+        verb = argv[2]
+        self.verbs.append(verb)
+        code, out = 0, ""
+        if verb in self.fails:
+            code = 1
+        elif verb == "show":
+            out = f"{self.state}\n"
+        elif verb == "is-enabled":
+            code, out = (0, "enabled\n") if self.enabled else (1, "disabled\n")
+        elif verb == "stop":
+            self.before_stop()
+            self.request.kill()
+            self.request.wait(10)
+            self.state = "inactive"
+        elif verb == "start":
+            self.before_start()
+            self.state = "active"
+        else:
+            raise AssertionError(argv)
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+    def goes_on(self) -> str:
+        """What the waiting request still answers; nothing when its process is gone."""
+        if self.request.poll() is not None:
+            return ""
+        return self.request.communicate("\n", timeout=10)[0].strip()
+
+
+def fenced(path: Path) -> bool:
+    """Whether the statements of 0.9.12 fail on the store."""
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        kind = db.execute("SELECT type FROM sqlite_master WHERE name = 'users'").fetchone()
+    return kind == ("view",)
+
+
+@pytest.fixture
+def old_service(node: Node, monkeypatch: pytest.MonkeyPatch) -> Iterator[OldService]:
+    """The update finds the service of 0.9.12 at work on the accounts of this node."""
+    node.old_file()
+    as_0_9_12(node.path)
+    unit = AccountsService.unit_dir() / UNIT
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\n")
+    service = OldService(node, node.first)
+    seen = SimpleNamespace(run=service.run, SubprocessError=subprocess.SubprocessError)
+    monkeypatch.setattr(accounts_service, "subprocess", seen)
+    monkeypatch.setattr(accounts_service.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(AccountsService, "_in_unit", lambda: False, raising=False)
+    yield service
+    if service.request.poll() is None:
+        service.request.kill()
+    service.request.communicate()
+
+
+def test_an_old_request_past_its_last_question_is_over_before_the_store_changes(
+    node: Node, old_service: OldService
+) -> None:
+    """The fence stops the next question of 0.9.12; this request has none left, only the file."""
+    old = node.groups.read_bytes()
+    at_the_stop: list[tuple[bool, bytes]] = []
+    old_service.before_stop = lambda: at_the_stop.append(
+        (fenced(node.path), node.groups.read_bytes())
+    )
+
+    open_that_stops(node, "convert")
+
+    assert fenced(node.path) and node.groups.read_bytes() == old
+    assert old_service.goes_on() == "", "a request of 0.9.12 was served after the fence"
+    assert at_the_stop == [(False, old)], "the service ends before anything is changed"
+    with pytest.raises(sqlite3.DatabaseError):  # a new request, and a restart of the old program
+        old_program_opens(node.path)
+    with node.open():
+        pass
+    assert_taken_over(node, old)  # the pair in `before-0.9.13` still opens with 0.9.12
+    assert old_service.state == "active", "the new service runs again"
+
+
+@pytest.mark.parametrize("cut", ["stop", "copy", "pair", "fence", "convert", "sync", "start"])
+def test_the_service_runs_again_after_an_update_that_was_cut_off(
+    node: Node, old_service: OldService, cut: str
+) -> None:
+    """Killed after the note and before the stop, and at each later step up to the start."""
+    old = node.groups.read_bytes()
+    if cut in ("stop", "start"):
+        setattr(old_service, f"before_{cut}", stop)
+        with pytest.raises(Stop), node.open():
+            pass
+        setattr(old_service, f"before_{cut}", lambda: None)
+    else:
+        open_that_stops(node, cut)
+    assert old_service.goes_on() == "" or not fenced(node.path)
+
+    with node.open():
+        pass
+
+    assert old_service.state == "active"
+    assert_taken_over(node, old)
+    asked = len(old_service.verbs)
+    with node.open():
+        pass
+    assert len(old_service.verbs) == asked, "a later open asks the service manager nothing"
+
+
+@pytest.mark.parametrize("why", ["stop fails", "no answer", "run by hand"])
+def test_a_store_whose_old_service_does_not_end_is_left_as_it_is(
+    node: Node, old_service: OldService, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """Nothing is fenced, copied or converted beside it; the next open does it all."""
+    old = node.groups.read_bytes()
+    monkeypatch.setattr(AccountsService, "_answers", lambda: why != "stop fails", raising=False)
+    if why == "run by hand":  # a machine without systemd, such as a Mac
+        (AccountsService.unit_dir() / UNIT).unlink()
+    old_service.fails = {"stop fails": {"stop"}, "no answer": {"show"}}.get(why, set())
+
+    with pytest.raises(AccountsError, match="accounts service"), node.open():
+        pass
+
+    assert not fenced(node.path) and node.groups.read_bytes() == old
+    assert not node.path.with_name(accounts_cutover.PAIR_DIR).exists()
+    assert old_service.goes_on() == f"['{GROUP}']", "0.9.12 goes on with its own files"
+    old_service.fails = set()
+    monkeypatch.setattr(AccountsService, "_answers", lambda: False, raising=False)
+    with node.open():
+        pass
+    assert_taken_over(node, old)
+    assert old_service.state == "active"
+
+
+def test_a_second_open_waits_until_the_old_service_is_gone(
+    node: Node, old_service: OldService
+) -> None:
+    """Two commands of this release: one is between its look at the service and the fence."""
+    old = node.groups.read_bytes()
+    seen: list[bool] = []
+
+    def open_once() -> None:
+        with node.open():
+            pass
+
+    with ThreadPoolExecutor(1) as pool:
+
+        def meanwhile() -> None:
+            others.append(pool.submit(open_once))
+            wait(others, 0.5)
+            seen.append(others[0].done() or fenced(node.path))
+
+        others: list[Future[None]] = []
+        old_service.before_stop = meanwhile
+        open_once()
+        assert seen == [False], "the second open changed the store beside the old service"
+        others[0].result(10)
+
+    assert old_service.verbs.count("stop") == 1, "the new service is not stopped again"
+    assert old_service.state == "active"
+    assert_taken_over(node, old)
+
+
+@pytest.mark.parametrize("who", ["the service itself", "another store", "stopped", "switched off"])
+def test_the_update_stops_and_starts_no_more_than_it_has_to(
+    node: Node, old_service: OldService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, who: str
+) -> None:
+    """The new service never ends itself, a copy has no service, and a stop by the admin stays."""
+    path = node.path
+    if who == "the service itself":
+        monkeypatch.setattr(AccountsService, "_in_unit", lambda: True, raising=False)
+    elif who == "another store":
+        path = tmp_path / "apart" / "accounts.db"
+        path.parent.mkdir()
+        shutil.copy(node.path, path)
+    elif who == "stopped":
+        old_service.state = "inactive"
+    else:  # `server stop` came between the cut-off update and the next command
+        open_that_stops(node, "convert")
+        old_service.enabled = False
+
+    AccountsStore(path, "box", audit_sink=lambda _line: True).db.close()
+
+    assert fenced(path)
+    assert "start" not in old_service.verbs
+    assert ("stop" in old_service.verbs) is (who == "switched off")
+
+
+def test_node_upgrade_says_that_the_old_service_did_not_end(
+    node: Node, old_service: OldService
+) -> None:
+    """`ragon-admin node upgrade` then ends with the code for accounts it could not read."""
+    old_service.fails = {"stop"}
+    with pytest.raises(AccountsUnreadError, match="accounts service"):
+        ClusterUpgrade._become_primary()
+    assert not fenced(node.path)
 
 
 @pytest.mark.parametrize("fleet", [10, None])
