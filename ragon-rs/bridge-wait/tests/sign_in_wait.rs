@@ -188,3 +188,37 @@ fn damage_does_not_reopen_the_hour_for_previously_reserved_conversations() {
     }
     assert!(recovered.reserve(CHAT, &pairing(), SignInEnded, START + 3600).unwrap());
 }
+
+#[test]
+fn acknowledged_recovery_keeps_cooldown_without_another_back_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = WaitStore::new(dir.path());
+    assert!(store.reserve(CHAT, &pairing(), SignInEnded, START).unwrap(), "seed the wait");
+    let recovery = store.pending(CHAT, &pairing()).unwrap().expect("back line");
+    assert_eq!(
+        store.pending(CHAT, &pairing()).err().unwrap().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    store.delivered(recovery).unwrap();
+    assert!(WaitStore::new(dir.path()).pending(CHAT, &pairing()).unwrap().is_none());
+    assert!(!store.reserve(CHAT, &pairing(), SignInAfterReset, START + 1).unwrap());
+    assert!(store.reserve(CHAT, &pairing(), SignInAfterReset, START + 3600).unwrap());
+
+    store.delivered(store.pending(CHAT, &pairing()).unwrap().unwrap()).unwrap();
+    store.discard(CHAT, &pairing()).unwrap();
+    assert!(store.reserve(CHAT, &pairing(), SignInEnded, START + 3601).unwrap());
+}
+
+#[test]
+fn a_group_reservation_counts_the_hour_without_creating_a_back_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = WaitStore::new(dir.path());
+    assert_eq!(ragon_bridge_wait::GENERIC_LINE, "I cannot answer at the moment.");
+    assert!(
+        store.reserve_group(CHAT, &pairing(), SignInEnded, START).unwrap(),
+        "the first group wait reserves a generic line"
+    );
+    assert!(!WaitStore::new(dir.path()).reserve_group(CHAT, &pairing(), SignInAfterReset, START + 1).unwrap());
+    assert!(store.pending(CHAT, &pairing()).unwrap().is_none());
+    assert!(store.reserve_group(CHAT, &pairing(), SignInAfterReset, START + 3600).unwrap());
+}

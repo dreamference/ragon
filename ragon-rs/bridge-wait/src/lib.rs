@@ -18,10 +18,12 @@ impl Pairing {
 }
 
 pub struct Recovery;
+pub const GENERIC_LINE: &str = "I cannot answer at the moment.";
 pub struct WaitStore;
 impl WaitStore {
     pub fn new(_: &Path) -> Self { Self }
     pub fn reserve(&self, _: &str, _: &Pairing, _: WaitCode, _: u64) -> io::Result<bool> { Ok(false) }
+    pub fn reserve_group(&self, _: &str, _: &Pairing, _: WaitCode, _: u64) -> io::Result<bool> { Ok(false) }
     pub fn pending(&self, _: &str, _: &Pairing) -> io::Result<Option<Recovery>> { Ok(None) }
     pub fn delivered(&self, _: Recovery) -> io::Result<()> { Ok(()) }
     pub fn discard(&self, _: &str, _: &Pairing) -> io::Result<()> { Ok(()) }
