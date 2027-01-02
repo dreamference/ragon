@@ -15,3 +15,9 @@ at = "scripts/auth_e2e_node.py::isolated_web"
 call = "openssl.req"
 kind = "test"
 reason = "One-day certificate of the private web server the sign-in gate starts."
+
+[[exception]]
+at = "scripts/search_standin.py::create_certificate"
+call = "openssl.req"
+kind = "test"
+reason = "One-day certificate of the loopback engines behind the recorded search node of the release proof."
