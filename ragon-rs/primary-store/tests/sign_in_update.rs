@@ -79,7 +79,7 @@ fn legacy_homes_make_the_same_bound_sign_in() {
         let account = name != "0.9.11.1-key";
         assert_eq!(status.user.as_deref(), account.then_some("fixture-account"));
         let update = read_sign_in_update(home).unwrap().unwrap();
-        assert_eq!(update.session.as_deref(), account.then_some("fixture-session"));
+        assert_eq!(update.session, account.then_some(27));
         assert_eq!(update.result, Some(AdoptionOutcome::Adopted));
         assert_eq!(home.join(ARCHIVE).exists(), name == "0.9.11.1-two");
         if home.join(ARCHIVE).exists() {
