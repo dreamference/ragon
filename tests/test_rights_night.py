@@ -496,7 +496,7 @@ def test_one_busy_answer_alone_defers(monkeypatch):
         assert not rights_night.quiet(), busy
 
 
-@pytest.mark.parametrize("before, after", [("queued", "in_progress"), ("requested", "queued")])
+@pytest.mark.parametrize("before, after", [("queued", "in_progress"), ("requested", "queued"), ("in_progress", "waiting")])
 def test_a_run_moving_forward_between_two_questions_is_seen(monkeypatch, before, after):
     """A run that exists all along moves on right after the first of the two states is asked."""
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
