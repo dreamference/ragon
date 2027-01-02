@@ -927,7 +927,24 @@ fn native_pairing_reuses_the_saved_authority() {
         let renewed = Authority { pem, issuer: Issuer::new(params, key) };
         let pin = machine.home.join(format!("{PRIMARY}.pem"));
         std::fs::write(&pin, &old).unwrap();
-        let (port, _) = certified(&renewed, &[(ROLE, &name_of(PRIMARY))], &renewed.pem, PRIMARY, PRIMARY);
+        let holders = [(ROLE, &*name_of(PRIMARY))];
+        if old_end == 2025 {
+            let (port, _) = certified(&renewed, &holders, &old, PRIMARY, PRIMARY);
+            assert!(connect(&machine, port, Some(PRIMARY), None).is_err(), "an ended pin is no longer a TLS anchor");
+            assert_eq!(std::fs::read_to_string(&pin).unwrap(), old);
+        }
+        let (port, _) = certified(&renewed, &holders, &renewed.pem, PRIMARY, PRIMARY);
+        let stopped = PrimaryLink::connect(
+            "127.0.0.1",
+            port,
+            Some(PRIMARY),
+            None,
+            &|node| machine.pinned_ca(node),
+            &|_, _| Err("stopped before the replacement".into()),
+            &Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(stopped.err().unwrap().to_string(), "stopped before the replacement");
+        assert_eq!(std::fs::read_to_string(&pin).unwrap(), old);
         for _ in 0..2 {
             let link = connect(&machine, port, Some(PRIMARY), None).unwrap_or_else(|fault| panic!("{old_end}: {fault}"));
             assert_eq!(link.call("GET", wire::INFO_PATH, &object(&[])).unwrap().0, 200);
