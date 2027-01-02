@@ -3,6 +3,8 @@
 Single use, expiry, role, step-up, no secret in any answer or audit line, the bound-chat reset and the hand-over.
 """
 
+import secrets
+
 import pytest
 
 from dreamference.accounts import AccountsStore
@@ -212,3 +214,23 @@ def test_an_invite_whose_group_is_gone_gives_no_group_and_tells_the_admin(tmp_pa
     assert groups.group_of("ann") is None and groups.list_groups() == {}
     told = [line for line in lines if "invite-group-not-applied:group=research" in line]
     assert len(told) == 1 and "user=ann" in told[0] and "by=root" in told[0]
+
+
+def test_issuing_a_reset_link_records_reset_for_the_ended_session(tmp_path):
+    store, invites, _lines, _sent, _clock = _setup(tmp_path)
+    store.create_user("test-member", secrets.token_urlsafe(24))
+    refresh, _ = store.open_session("test-member", "ragon-web", "Browser")
+    invites.reset("root", "test-member", hand_over=True, step_up=True)
+    assert store.session_end_reason(refresh) == "reset"
+
+
+def test_redeeming_a_reset_link_records_reset_for_sessions_opened_since_issue(tmp_path):
+    store, invites, _lines, _sent, _clock = _setup(tmp_path)
+    store.create_user("test-member", secrets.token_urlsafe(24))
+    answer = invites.reset("root", "test-member", hand_over=True, step_up=True)
+    refresh_tokens = [
+        store.open_session("test-member", "ragon-web", machine)[0]
+        for machine in ("Browser", "public-web")
+    ]
+    invites.redeem_reset(answer["once"].split("=", 1)[1], secrets.token_urlsafe(24))
+    assert [store.session_end_reason(token) for token in refresh_tokens] == ["reset", "reset"]
