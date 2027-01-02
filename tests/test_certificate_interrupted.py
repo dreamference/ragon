@@ -181,8 +181,8 @@ def test_restored_host_and_gate_with_links_followed(tmp_path, monkeypatch):
 
 
 @POSIX_LAYOUT
-@pytest.mark.parametrize("dangling", [False, True])
-def test_recovers_newest_whole_generation_when_links_are_lost(tmp_path, dangling):
+@pytest.mark.parametrize("damage", ["missing", "dangling", "missing-metadata"])
+def test_recovers_newest_whole_generation_when_links_are_lost(tmp_path, damage):
     folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
     now = datetime.now(UTC)
     wanted = [*NAMES, "current.local"]
@@ -192,8 +192,11 @@ def test_recovers_newest_whole_generation_when_links_are_lost(tmp_path, dangling
     for path in folder.iterdir():
         if path.is_symlink():
             path.unlink()
-    if dangling:
+    if damage == "dangling":
         (folder / "current").symlink_to("generations/" + "f" * 32)
+    if damage == "missing-metadata":
+        for path in (folder / "generations").glob("*/validity"):
+            path.unlink()
     ModelGateTls.ensure(folder, wanted, now=now + timedelta(seconds=3))
     assert (folder / "ca.key").read_bytes() == original_key
     assert (folder / "server.pem").read_bytes() == newest_leaf
@@ -212,14 +215,15 @@ def test_incomplete_authority_stops_with_folder(tmp_path):
 
 
 @POSIX_LAYOUT
-@pytest.mark.parametrize("record", ["", "damaged", "123 2"])
+@pytest.mark.parametrize("record", [None, "", "damaged", "123 2"])
 def test_damaged_current_and_last_look_fall_back(tmp_path, record):
     folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
     old = (folder / "current").resolve()
     old_leaf = (old / "server.pem").read_bytes()
     ModelGateTls.ensure(folder, [*NAMES, "new.local"])
     (folder / "current" / "ca.pem").write_bytes(b"")
-    (folder / "last-look").write_text(record, encoding="ascii")
+    if record is not None:
+        (folder / "last-look").write_text(record, encoding="ascii")
     ModelGateTls.ensure(folder, NAMES)
     assert (folder / "server.pem").read_bytes() == old_leaf
     assert (folder / "ca.key").read_bytes() == (old / "ca.key").read_bytes()
