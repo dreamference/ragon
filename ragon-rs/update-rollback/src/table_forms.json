@@ -89,7 +89,9 @@
     "a6fa3abd553a0d96"
   ],
   "accounts/enterprise_unlink_removed": [
-    "f2cbe4276e7999e3"
+    "f2cbe4276e7999e3",
+    "187477ebd3db5d36",
+    "9fed68eec5041bfd"
   ],
   "accounts/forgejo_clients": [
     "ebb0c40e77800001"
@@ -136,6 +138,18 @@
   "accounts/lock_notes": [
     "1bf4dd4a686ea405"
   ],
+  "accounts/needs_0_9_13_change": [
+    "b79ded99a94fcea4"
+  ],
+  "accounts/needs_0_9_13_create": [
+    "a6dd5d09c79e46eb"
+  ],
+  "accounts/needs_0_9_13_erase": [
+    "98cfc86dc319a4fa"
+  ],
+  "accounts/needs_0_9_13_open": [
+    "bb558c3357cf9df4"
+  ],
   "accounts/non_binding_keys": [
     "c8ab08cbe81a8f44"
   ],
@@ -177,6 +191,10 @@
   "accounts/password_checks": [
     "d1f713ddd812bd2b"
   ],
+  "accounts/people": [
+    "676ce9f0ea15b3e6",
+    "a1dc3a89b85cae98"
+  ],
   "accounts/provider_suspensions": [
     "c00d75389b3c82c0"
   ],
@@ -190,7 +208,9 @@
     "2dd8a8ebb54ce70b"
   ],
   "accounts/revoke_admin_keys_on_role_loss": [
-    "808347b382c8de8b"
+    "808347b382c8de8b",
+    "9f3f37b4f41efa34",
+    "b54e22386c7d3ca5"
   ],
   "accounts/revoke_binding_credential": [
     "7b05c6f24f32e177"
@@ -214,10 +234,13 @@
     "9fc120c45dc20bdd"
   ],
   "accounts/users": [
-    "9d57090702646f78"
+    "9d57090702646f78",
+    "9f472400524556b2"
   ],
   "accounts/users_name": [
-    "10b59d6b1f13c592"
+    "10b59d6b1f13c592",
+    "43789d46377e075b",
+    "623469b7c395be99"
   ],
   "forge/tables": [
     "ee26764cb3e6e366"

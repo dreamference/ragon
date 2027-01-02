@@ -57,12 +57,26 @@ CREATE TABLE people (
     created REAL NOT NULL,
     removed REAL
 )"""
+# These name ADMISSION in full: a text here is compared with the table forms that a rollback knows
+# (`ragon-rs/update-rollback/src/table_forms.json`).
+USERS: Final[str] = (
+    "CREATE VIEW users AS SELECT * FROM people WHERE this_accounts_store_needs_ragon_0_9_13()"
+)
 # `key_references`: release 0.9.12 inserts into it at every open of a store.
 FENCED: Final[dict[str, str]] = {
-    "needs_0_9_13_open": "INSERT ON key_references",
-    "needs_0_9_13_create": "INSERT ON people",
-    "needs_0_9_13_erase": "DELETE ON people",
-    "needs_0_9_13_change": "UPDATE OF user_id, username, username_lower, removed ON people",
+    "needs_0_9_13_open": """
+CREATE TRIGGER IF NOT EXISTS needs_0_9_13_open BEFORE INSERT ON key_references
+BEGIN SELECT this_accounts_store_needs_ragon_0_9_13(); END""",
+    "needs_0_9_13_create": """
+CREATE TRIGGER IF NOT EXISTS needs_0_9_13_create BEFORE INSERT ON people
+BEGIN SELECT this_accounts_store_needs_ragon_0_9_13(); END""",
+    "needs_0_9_13_erase": """
+CREATE TRIGGER IF NOT EXISTS needs_0_9_13_erase BEFORE DELETE ON people
+BEGIN SELECT this_accounts_store_needs_ragon_0_9_13(); END""",
+    "needs_0_9_13_change": """
+CREATE TRIGGER IF NOT EXISTS needs_0_9_13_change
+BEFORE UPDATE OF user_id, username, username_lower, removed ON people
+BEGIN SELECT this_accounts_store_needs_ragon_0_9_13(); END""",
 }
 
 
@@ -110,16 +124,13 @@ class AccountsCutover:
             else:
                 cls._keep_people(store, groups)
                 db.execute("ALTER TABLE users RENAME TO people")
-            db.execute(f"CREATE VIEW users AS SELECT * FROM people WHERE {ADMISSION}()")
+            db.execute(USERS)
 
     @staticmethod
     def finish(store: "AccountsStore") -> None:
         """The second guard, the groups file in this release's form, and the service again."""
-        for name, change in FENCED.items():
-            store.db.execute(
-                f"CREATE TRIGGER IF NOT EXISTS {name} BEFORE {change}"
-                f" BEGIN SELECT {ADMISSION}(); END"
-            )
+        for trigger in FENCED.values():
+            store.db.execute(trigger)
         # A damaged file, or one that cannot be written, stays: reading it fails closed.
         with suppress(OSError, AccountsError):
             AccountsGroups(store.path.with_name(GROUPS_FILE)).convert()
