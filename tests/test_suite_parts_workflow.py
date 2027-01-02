@@ -877,18 +877,40 @@ def test_a_job_that_is_twice_in_the_list_stops_the_join(second, fault):
     assert code == 1 and "twice" in text, text
 
 
-def test_an_artifact_that_is_twice_in_the_list_stops_the_join(second):
-    def repeat(_):
-        path = second.base / "listing.json"
-        other = {"name": "something-else", "expired": False}
+def other_artifacts(host, *more):
+    """Two artifacts of another name in the host's list; each entry of `more` changes one of them."""
+
+    def change(_):
+        path = host.base / "listing.json"
         (page,) = json.loads(path.read_text())
-        page["artifacts"] = [a for a in page["artifacts"] if a["name"] != other["name"]]
-        page["artifacts"] += [other, other | {"expired": True}]
+        entry = {"name": "another-artifact", "expired": False}
+        page["artifacts"] += [entry | changes for changes in more]
         page["total_count"] = len(page["artifacts"])
         path.write_text(json.dumps([page]))
 
-    code, text = second.join(2, repeat)
+    return change
+
+
+@pytest.mark.parametrize("fault", ["whole", "same id"])
+def test_an_artifact_that_is_twice_in_the_list_stops_the_join(second, fault):
+    """Another artifact may have its name in two attempts; it never has the same id."""
+    code, text = second.join(2, other_artifacts(second, {"id": 7}, {"id": 8}))
+    assert receipt(code, text)["good"] == 1
+    other = {"id": 7} | ({"expired": True} if fault == "same id" else {})
+    code, text = second.join(2, other_artifacts(second, {"id": 7}, other))
     assert code == 1 and "twice" in text, text
+
+
+def test_an_artifact_of_an_attempt_that_the_host_leaves_out_stops_the_join(second):
+    """Attempt 2 set out to run the part and wrote no row of it; the host's list has attempts 1 and 3."""
+    _, code, text = second.attempt(3, "suites")
+    assert receipt(code, text)["good"] == 1
+    path, value = selection_of(second, 2)
+    (value["parts"] if isinstance(value, dict) else value).append("good")
+    path.write_text(json.dumps(value))
+    second.starts.remove(job_entry(second, "suites / suites", 2))
+    code, text = second.join(3)
+    assert code == 1 and "has an artifact of attempt 2, the host shows attempt 3" in text, text
 
 
 def selection_of(host, attempt):
