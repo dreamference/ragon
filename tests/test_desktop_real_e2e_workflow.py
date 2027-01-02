@@ -267,7 +267,8 @@ def test_the_real_node_gate_is_reached_over_https_as_a_node_with_accounts_is(tmp
     )
     try:
         port = json.loads(gate.stdout.readline())["port"]
-        [ca] = tmp_path.rglob("ca.pem")
+        # Where a client on the node looks; every generation of the certificate keeps a copy too.
+        ca = tmp_path / ".local" / "share" / "dreamference" / "tls" / "ca.pem"
         opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
             urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(ca))),
