@@ -155,3 +155,27 @@ def test_a_wheel_that_pip_rejects_leaves_the_old_version_stamp(
     )
     assert _admin_version(tmp_path) == f"ragon-admin {OLD}"
     assert stamp.read_text().strip() == OLD
+
+
+def test_fresh_node_schedules_certificate_renewal_even_without_model_or_advertising(
+    tmp_path, release_server, real_python
+):
+    installed = _install(tmp_path, release_server, _bundle(tmp_path, NEW))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    # The real user wheel entry point logged the command as the installing user.
+    assert (
+        harness.logged(tmp_path, "admin-calls.log").splitlines().count("certificates schedule") == 1
+    )
+
+
+def test_node_from_0912_schedules_certificate_renewal_on_update(
+    tmp_path, release_server, real_python
+):
+    installed = _install(tmp_path, release_server, _bundle(tmp_path, "0.9.12"))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    (tmp_path / "admin-calls.log").write_text("")
+    upgraded = _install(tmp_path, release_server, _bundle(tmp_path, NEW))
+    assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
+    calls = harness.logged(tmp_path, "admin-calls.log").splitlines()
+    assert calls.count("certificates schedule") == 1
+    assert calls.index("certificates schedule") < calls.index("node upgrade")
