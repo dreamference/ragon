@@ -8,6 +8,7 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -26,6 +27,7 @@ NET: Final = ("--allow-net", "10.77.0.0/24")
 SILENT: Final = "10.77.0.9"  # an address of the test network where nobody answers
 MACHINE: Final = "127.0.0.1"
 LOCAL: Final = 4600  # a port of the machine
+OTHER: Final = 4700  # one more
 PARENT_NET: Final = os.environ.get("TEST_WALL_PARENT_NET")
 Done = subprocess.CompletedProcess[str]
 pytestmark = pytest.mark.skipif(
@@ -189,12 +191,12 @@ def _serving(server: socket.socket, serve: Callable[[], None]) -> Iterator[None]
 
 
 @contextlib.contextmanager
-def _machine_service(kind: int) -> Iterator[list[bytes]]:
+def _machine_service(kind: int, port: int = LOCAL) -> Iterator[list[bytes]]:
     """Run a service on the machine's loopback; give what it heard."""
     heard: list[bytes] = []
     with socket.socket(type=kind) as server:
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind((MACHINE, LOCAL))
+        server.bind((MACHINE, port))
 
         def serve() -> None:
             if kind == socket.SOCK_DGRAM:
@@ -459,7 +461,8 @@ def gone(folder, name, do):
     assert yard.driven(fault, "down", "--force").returncode == -signal.SIGKILL
     _expect(yard.run("true"), 2, "taken down")
     _expect(yard.wall("up", "--dns", PRIVATE, *NET), 2, "taken down")
-    _expect(yard.wall("down"), 0)
+    _expect(yard.wall("down"), 2, "down --force")
+    _expect(yard.wall("down", "--force"), 0)
     yard.up()
     _expect(yard.run("true"), 0)
 
@@ -573,6 +576,29 @@ def test_report_mode_keeps_an_inherited_proxy_and_tells_it(yard: Yard) -> None:
     _expect(done, 0, "value here", "inherited proxy setting kept: HTTP_PROXY")
 
 
+ENDPOINT: Final = "http://somebody:secret@away.test:3128"
+
+
+@pytest.mark.parametrize("mode", ["refuse", "report"])
+def test_only_a_proxy_setting_that_names_an_endpoint_is_taken(yard: Yard, mode: str) -> None:
+    yard.up("--mode", mode)
+    goes = {
+        "http_proxy": "away", "Wss_Proxy": "away", "NPM_CONFIG_PROXY": "away",
+        "CARGO_HTTP_PROXY": "away", "build_https_proxy": "away",
+        "SOCKS_PROXY_URL": ENDPOINT, "MY_PROXY_SERVER": "secret.test:3128",
+    }  # fmt: skip
+    stays = {"PROXY_TIMEOUT": "30", "HTTP_PROXY_TIMEOUT_S": "1.5", "no_proxy": "secret.test,.local"}
+    code = "import os; print('has', *sorted(k for k in os.environ if 'proxy' in k.lower()))"
+    done = yard.py(code, env={**os.environ, **goes, **stays})
+    has = stays if mode == "refuse" else {**goes, **stays}
+    _expect(done, 0, f"has {' '.join(sorted(has))}\n")
+    told = [row.rpartition(" ") for row in done.stdout.splitlines() if "inherited" in row]
+    verb = "removed:" if mode == "refuse" else "kept:"
+    assert [name for *_, name in told] == sorted(goes), done
+    assert all(row[0].endswith(verb) for row in told), done
+    assert "secret" not in done.stdout + done.stderr
+
+
 @pytest.mark.parametrize("kind", [socket.SOCK_STREAM, socket.SOCK_DGRAM])
 def test_a_service_of_the_machine_that_nobody_named_is_refused(yard: Yard, kind: int) -> None:
     yard.up()
@@ -597,6 +623,96 @@ def test_a_service_of_the_machine_that_the_call_names_is_reached_and_told(
         rest = ("--", sys.executable, "-c", code, "-", str(LOCAL), str(int(kind)))
         _expect(yard.wall(*run, str(LOCAL), *rest), 0, "got b'x!'", told)
         _expect(yard.wall(*run, str(LOCAL + 1), *rest), 1, f"refused: {MACHINE}:{LOCAL}")
+
+
+TWO: Final = """import socket, sys
+for port in sys.argv[2:]:
+    with socket.socket() as s:
+        s.settimeout(2)
+        try:
+            s.connect(("127.0.0.1", int(port)))
+            s.send(b"x")
+            print("got", port, s.recv(9))
+        except OSError as why:
+            print("not", port, type(why).__name__)
+"""
+ASK_BOTH: Final = TWO.replace("sys.argv[2:]", "PORTS").replace(
+    "for port", f"PORTS = {LOCAL}, {OTHER}\nfor port", 1
+)
+
+
+def _two(yard: Yard, *words: object, options: tuple[str, ...] = (), ask: object = TWO) -> Done:
+    """Ask two services of the machine, LOCAL first; the second one must hear nothing."""
+    head = ("run", "--suite", "check", *options, "--", sys.executable, "-c", ask)
+    with _machine_service(socket.SOCK_STREAM), _machine_service(socket.SOCK_STREAM, OTHER) as other:
+        done = yard.wall(*head, *words)
+    assert other == [], done
+    _expect(done, 1, f"refused: {MACHINE}:{OTHER}", f"not {OTHER} ")
+    assert yard.outside() == [f"{MACHINE}:{OTHER}"]
+    return done
+
+
+def test_a_declared_port_is_the_only_one_whatever_the_command_says(yard: Yard) -> None:
+    yard.up()
+    allow = ("--allow-local", str(LOCAL))
+    _expect(_two(yard, "localhost", LOCAL, OTHER, options=allow), 1, f"got {LOCAL}")
+    ask = TWO.replace("argv[2:]", "argv[3:]")
+    words = ("localhost", OTHER, LOCAL, OTHER)  # the command names the other one
+    _expect(_two(yard, *words, options=allow, ask=ask), 1, f"got {LOCAL}")
+
+
+def test_a_bare_machine_name_opens_the_first_port_alone(yard: Yard) -> None:
+    yard.up()
+    done = _two(yard, "localhost", "-", ask=ASK_BOTH)
+    _expect(done, 1, f"got {LOCAL}", f"\nlocal, not declared: {MACHINE}:{LOCAL}\n")
+    receipt = json.loads((yard.state / "receipts" / "check.json").read_text())["body"]
+    assert receipt["local, not declared"] == [f"{MACHINE}:{LOCAL}"]
+    assert receipt["local"] == []
+
+
+def test_the_first_port_counts_also_when_nobody_is_there(yard: Yard) -> None:
+    yard.up()
+    ask = ASK_BOTH.replace("PORTS = ", f"PORTS = {OTHER + 1}, ")
+    with _machine_service(socket.SOCK_STREAM) as heard:
+        done = yard.py(ask, "localhost")
+    _expect(done, 1, f"not {OTHER + 1} ConnectionRefusedError", f"refused: {MACHINE}:{LOCAL}")
+    assert heard == [] and "not declared" not in done.stdout
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        (f"localhost:{LOCAL}",),
+        (f"http://localhost:{LOCAL}/path?x=1",),
+        (f"redis://somebody:secret@{MACHINE}:{LOCAL}",),
+        ("localhost", LOCAL),
+        ("localhost", f"[::1]:{LOCAL}"),
+    ],
+)
+def test_a_command_opens_only_the_port_that_it_names(yard: Yard, words: tuple[object, ...]) -> None:
+    yard.up()
+    _expect(_two(yard, *words, ask=ASK_BOTH), 1, f"got {LOCAL}", f"machine: {MACHINE}:{LOCAL}")
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ("localhost:99999",),
+        ("localhost", "99999"),
+        ("localhost:53",),
+        ("http://localhost/",),
+        (f"http://localhost:{LOCAL}@away.test/",),
+        (f"http://away.test/localhost:{LOCAL}",),
+        (f"localhost:{LOCAL}.away.test",),
+    ],
+)
+def test_a_word_that_names_no_port_of_the_machine_opens_none(
+    yard: Yard, words: tuple[object, ...]
+) -> None:
+    yard.up()
+    with _machine_service(socket.SOCK_STREAM) as heard:
+        _expect(yard.py(ASK_BOTH, *words), 1, f"refused: {MACHINE}:{LOCAL}")
+    assert heard == []
 
 
 def test_a_closed_port_and_the_machines_resolver(yard: Yard) -> None:
@@ -698,7 +814,11 @@ for words in "link set lo up" "addr add 172.30.0.2/24 dev inner" "link set inner
 nsenter -t $p -n {sys.executable} {LAB} name engine.test box
 nsenter -t $p -n {sys.executable} {LAB} udp {OUTSIDE} box
 kill $p; wait $p || true"""
-    words = ("blocked", "refused: engine.test") if mode == "refuse" else ("delivered", "seen: ")
+    words = (
+        ("blocked", "refused: engine.test")
+        if mode == "refuse"
+        else ("delivered", "request seen: engine.test\n")
+    )
     _expect(yard.run("bash", "-c", script), int(mode == "refuse"), *words)
     assert yard.outside() == ["engine.test"]
 
@@ -814,6 +934,168 @@ def test_a_receipt_that_somebody_else_could_have_written_is_refused(yard: Yard, 
     assert yard.outside() == 2
 
 
+def _tree(top: Path) -> dict[str, tuple[int, bytes]]:
+    """Give each name below a folder with its kind, mode and content."""
+    found = {}
+    for path in sorted(top.rglob("*")):
+        seen = path.lstat()
+        link = os.fsencode(path.readlink()) if path.is_symlink() else b""
+        held = path.read_bytes() if stat.S_ISREG(seen.st_mode) else link
+        found[str(path.relative_to(top))] = (seen.st_mode, held)
+    return found
+
+
+@pytest.mark.parametrize("gone", ["receipts", "runs", "marks", "record.lock"])
+def test_a_report_makes_nothing_that_is_missing(yard: Yard, gone: str) -> None:
+    yard.up()
+    _expect(yard.run("true"), 0)
+    path = yard.state / gone
+    shutil.rmtree(path) if path.is_dir() else path.unlink()
+    before = _tree(yard.state)
+    _expect(yard.wall("report", "--suite", "check"), 2, "no complete receipt", gone)
+    assert _tree(yard.state) == before
+
+
+def test_a_report_before_the_first_run_makes_nothing(yard: Yard) -> None:
+    yard.up()
+    before = _tree(yard.state)
+    assert yard.outside() == 2
+    assert _tree(yard.state) == before
+
+
+def _cut(path: Path) -> None:
+    path.write_bytes(path.read_bytes()[:20])
+
+
+def _linked(path: Path) -> None:
+    path.rename(path.with_name("moved.json"))
+    path.symlink_to("moved.json")
+
+
+def _written(path: Path, text: str) -> None:
+    path.write_text(text)
+    path.chmod(0o600)
+
+
+def _cut_run(state: Path) -> None:
+    _written(state / "runs" / "check.json", _sum({"run": "first"}))
+    _cut(state / "receipts" / "check.json")
+
+
+def _harm(state: Path, harm: str) -> str:
+    """Damage a state folder; give the name that the program must tell."""
+    wall, last = state / "wall.json", state / "generation.json"
+    harms: dict[str, tuple[str, Callable[[], object]]] = {
+        "policy torn": ("wall.json", lambda: _cut(wall)),
+        "policy deep": ("wall.json", lambda: _written(wall, "[" * 100_000)),
+        "policy of another form": ("wall.json", lambda: _written(wall, _sum({"dns": PRIVATE}))),
+        "policy a link": ("wall.json", lambda: _linked(wall)),
+        "policy open to others": ("wall.json", lambda: wall.chmod(0o666)),
+        "policy of another wall": ("wall.json", lambda: _written(last, _sum({"wall": "another"}))),
+        "generation torn": ("generation.json", lambda: _cut(last)),
+        "run torn": ("check.json", lambda: _written(state / "runs" / "check.json", "{")),
+        "receipt of a cut run torn": ("check.json", lambda: _cut_run(state)),
+        "stopping a link": ("stopping", lambda: (state / "stopping").symlink_to("nowhere")),
+    }
+    path = state / harm
+    gone = (harm, lambda: shutil.rmtree(path) if path.is_dir() else path.unlink())
+    name, do = harms.get(harm, gone)
+    do()
+    return name
+
+
+@pytest.mark.parametrize(
+    "harm",
+    [
+        "policy torn", "policy deep", "policy of another form", "policy a link",
+        "policy open to others", "policy of another wall", "generation torn", "run torn",
+        "receipt of a cut run torn", "stopping a link", "runs", "receipts", "marks",
+        "record.lock", "wall.lock",
+    ],
+)  # fmt: skip
+def test_down_removes_nothing_that_it_cannot_read(yard: Yard, harm: str) -> None:
+    yard.up()
+    _expect(yard.run("true"), 0)
+    name = _harm(yard.state, harm)
+    before = _tree(yard.state)
+    _expect(yard.wall("down"), 2, name, "down --force")
+    assert _tree(yard.state) == before
+    _expect(yard.wall("down", "--force"), 0, name)
+    after = _tree(yard.state)
+    assert not {"wall.json", "stopping", "runs/check.json"} & set(after)
+    assert set(after) <= set(before) | {"record.lock", "wall.lock"}
+    _expect(yard.wall("down"), 0 if harm not in {"runs", "receipts", "marks"} else 2)
+    yard.up()
+    _expect(yard.run("true"), 0)
+    assert yard.outside() == []
+    _expect(yard.wall("down"), 0)
+
+
+@pytest.mark.parametrize("harm", ["policy torn", "generation torn", "wall.lock"])
+def test_a_forced_down_can_be_cut_off_anywhere(yard: Yard, harm: str) -> None:
+    yard.up()
+    with yard.live() as run:
+        run.kill()
+        run.wait(timeout=10)
+    _harm(yard.state, harm)
+    fault = """
+def gone(folder, name, do):
+    if STEP == 0:
+        os.kill(os.getpid(), signal.SIGKILL)
+    globals()["STEP"] = STEP - 1
+    do()
+"""
+    step = 0
+    while (done := yard.driven(f"STEP = {step}{fault}", "down", "--force")).returncode:
+        assert done.returncode == -signal.SIGKILL, done
+        _expect(yard.run("true"), 2)
+        assert yard.outside() == 2
+        _expect(yard.wall("down"), 2, "down --force")
+        step += 1
+    assert step >= 2, "the fault was never met"
+    yard.up()
+    _expect(yard.run("true"), 0)
+
+
+def test_a_forced_down_during_a_plain_one_ends_as_well(yard: Yard, tmp_path: Path) -> None:
+    yard.up()
+    told = tmp_path / "told"
+    fault = f"""
+def gone(folder, name, do):
+    if name == "wall.json":  # judged, and not yet removed
+        state = sys.argv[sys.argv.index("--state") + 1]
+        words = [sys.executable, outside_wall.__file__, "--state", state, "down", "--force"]
+        subprocess.Popen(["sh", "-c", '"$@"; echo $? >"$0.new"; mv "$0.new" "$0"', {str(told)!r},
+                          *words], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end = time.monotonic() + 5
+        while not os.path.exists(state + "/stopping"):
+            assert time.monotonic() < end
+            time.sleep(0.01)
+    do()
+"""
+    _expect(yard.driven(fault, "down"), 0)
+    end = time.monotonic() + 15
+    while not told.exists():
+        assert time.monotonic() < end
+        time.sleep(0.01)
+    assert told.read_text() == "0\n"
+    yard.up()
+    _expect(yard.run("true"), 0)
+
+
+def test_up_again_with_the_same_settings_is_no_other_wall(yard: Yard) -> None:
+    yard.up()
+    yard.up()
+    _expect(yard.run("true"), 0)
+
+
+def test_a_receipt_copied_to_another_suite_is_told_as_that(yard: Yard) -> None:
+    yard.up()
+    _expect(yard.run("true"), 0)
+    shutil.copy(yard.state / "receipts" / "check.json", yard.state / "receipts" / "other.json")
+    _expect(yard.wall("report", "--suite", "other"), 2, "another suite")
+
+
 def test_a_cut_off_run_leaves_nothing(yard: Yard) -> None:
     yard.up()
     with yard.live() as first:
@@ -890,3 +1172,12 @@ def test_every_phase_leaves_the_machine_as_it_was(yard: Yard) -> None:
         _expect(yard.wall("down", "--force"), 0)
         run.wait(timeout=10)
     assert _machine() == before, "a forced down"
+
+
+@pytest.mark.parametrize("mode", ["refuse", "report"])
+def test_an_ordinary_down_leaves_the_machine_as_it_was(yard: Yard, mode: str) -> None:
+    before = _machine()
+    yard.up("--mode", mode)
+    _expect(yard.run("true"), 0)
+    _expect(yard.wall("down"), 0)
+    assert _machine() == before
