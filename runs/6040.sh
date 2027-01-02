@@ -28,7 +28,17 @@ work=$(mktemp -d) || exit 1
 (cd "$repo" && tar -cf - --exclude=target ragon-rs) | tar -xf - -C "$work" || exit 1
 rm -f "$work/ragon-rs/Cargo.toml"
 manifest=$work/ragon-rs/watchdog/Cargo.toml
-CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target} cargo test --manifest-path "$manifest" \
-    --lib program::tests:: 2>&1 | tee "$work/log" || exit 1
-# A name that matches no test would pass as well.
-grep -q '^test result: ok\. [1-9]' "$work/log" && result=PASS
+tests=(
+    program::tests::an_unpaired_or_node_added_machine_is_not_the_primary
+    program::tests::the_installed_service_is_asked_wherever_its_state_is
+    program::tests::a_service_that_never_started_leaves_the_primary_supervised
+    program::tests::a_service_that_never_started_but_holds_a_pin_is_not_the_primary
+    program::tests::a_pin_that_cannot_be_looked_at_leaves_the_role_unknown
+)
+for test in "${tests[@]}"; do
+    CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target} cargo test --manifest-path "$manifest" \
+        --lib "$test" -- --exact 2>&1 | tee "$work/log" || exit 1
+    grep -Fxq "test $test ... ok" "$work/log" || exit 1
+    grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored' "$work/log" || exit 1
+done
+result=PASS

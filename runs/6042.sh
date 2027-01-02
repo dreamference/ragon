@@ -28,7 +28,16 @@ work=$(mktemp -d) || exit 1
 (cd "$repo" && tar -cf - --exclude=target ragon-rs) | tar -xf - -C "$work" || exit 1
 rm -f "$work/ragon-rs/Cargo.toml"
 manifest=$work/ragon-rs/watchdog/Cargo.toml
-CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target} cargo test --manifest-path "$manifest" \
-    --lib alert_tests:: 2>&1 | tee "$work/log" || exit 1
-# A name that matches no test would pass as well.
-grep -q '^test result: ok\. [1-9]' "$work/log" && result=PASS
+tests=(
+    alert_tests::attempts_that_could_not_be_recorded_are_not_spent
+    alert_tests::a_refused_key_stays_refused_when_the_answer_cannot_be_written
+    alert_tests::a_wait_the_server_asked_for_stays_when_the_answer_cannot_be_written
+    alert_tests::a_second_sender_neither_sends_nor_overwrites_the_record
+)
+for test in "${tests[@]}"; do
+    CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target} cargo test --manifest-path "$manifest" \
+        --lib "$test" -- --exact 2>&1 | tee "$work/log" || exit 1
+    grep -Fxq "test $test ... ok" "$work/log" || exit 1
+    grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored' "$work/log" || exit 1
+done
+result=PASS
