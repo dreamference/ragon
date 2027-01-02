@@ -2826,35 +2826,57 @@ where
     }
 }
 
+/// Waits for the install folder's lock. An uninstall may unlink its file meanwhile, and a lock of a file that the
+/// path does not name any more holds nobody off: then the file that is there now is locked instead. The folder
+/// is never made.
 #[cfg(unix)]
 pub fn acquire_destination_lock(install_dir: &Path) -> anyhow::Result<DestinationLock> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::os::unix::io::AsRawFd;
+    /// Each one takes an uninstall that ended while this update waited.
+    const TRIES: usize = 20;
 
     let lock_dir = install_dir
         .canonicalize()
         .unwrap_or_else(|_| install_dir.to_path_buf());
     let lock_path = lock_dir.join(DESTINATION_LOCK_FILE);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(&lock_path)
-        .with_context(|| format!("could not open destination lock {}", lock_path.display()))?;
-    loop {
+    for attempt in 0..TRIES {
+        let opened = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(&lock_path);
+        let file = match opened {
+            Err(error) if attempt > 0 && error.kind() == std::io::ErrorKind::NotFound => anyhow::bail!(
+                "the install folder {} was removed while this update waited for its lock; nothing was installed",
+                lock_dir.display()
+            ),
+            opened => opened
+                .with_context(|| format!("could not open destination lock {}", lock_path.display()))?,
+        };
         // SAFETY: `file` owns a live descriptor; the advisory flock releases when `_file` drops.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        if rc == 0 {
+        while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error).with_context(|| {
+                    format!("could not acquire destination lock {}", lock_path.display())
+                });
+            }
+        }
+        let held = file
+            .metadata()
+            .with_context(|| format!("could not look at destination lock {}", lock_path.display()))?;
+        if std::fs::metadata(&lock_path)
+            .is_ok_and(|now| (now.dev(), now.ino()) == (held.dev(), held.ino()))
+        {
             return Ok(DestinationLock { _file: file });
         }
-        let error = std::io::Error::last_os_error();
-        if error.kind() == std::io::ErrorKind::Interrupted {
-            continue;
-        }
-        return Err(error)
-            .with_context(|| format!("could not acquire destination lock {}", lock_path.display()));
     }
+    anyhow::bail!(
+        "destination lock {} was replaced {TRIES} times while this update waited for it; nothing was installed",
+        lock_path.display()
+    )
 }
 
 #[cfg(not(unix))]
