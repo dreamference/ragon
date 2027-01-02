@@ -2796,6 +2796,7 @@ mod tests {
     fn a_session_of_a_moved_repository_can_be_applied_or_discarded() {
         let fixture = Fixture::new("moved");
         let (home, repo) = (fixture.home(), fixture.repo());
+        run_git(&repo, &["config", "core.autocrlf", "true"]);
         let (mut session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
         session.pid = 0;
         session.write().unwrap();
@@ -2815,7 +2816,7 @@ mod tests {
         assert!(lines[0].starts_with(&session.id), "{lines:?}");
         let (lines, code) = command(&home, &moved, &format!("apply {}", session.id), false);
         assert_eq!(code, 0, "{lines:?}");
-        assert_eq!(std::fs::read_to_string(moved.join("auth.py")).unwrap(), "changed\n");
+        assert_eq!(std::fs::read_to_string(moved.join("auth.py")).unwrap().replace("\r\n", "\n"), "changed\n");
         let (lines, code) = command(&home, &moved, &format!("discard {}", session.id), false);
         assert_eq!(code, 0, "{lines:?}");
         assert!(!session.home.exists());
