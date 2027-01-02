@@ -40,9 +40,22 @@ certificate authority.
   listener continues to present that pair and sends a daily notice until a valid replacement takes
   effect. Clients enforcing expiry refuse the old certificate. The data directory's
   `tls-status.json` records the active leaf's serial, fingerprint, Unix expiry time, notice and any
-  reload error. The last notice time survives a restart. Automatic renewal for the provider named
-  in Q-11 is pending. The node's client verifies `https://` against the system roots, follows no
-  redirect, and takes `http://` for loopback only.
+  reload error. The last notice time survives a restart. The node's client verifies `https://`
+  against the system roots, follows no redirect, and takes `http://` for loopback only.
+- **Automatic TLS renewal (Linux):** Keep the original TLS flags as the bootstrap pair. In the
+  service unit's environment, set `RAGON_NAMES_CERT_NAME` to the listener's DNS hostname,
+  `RAGON_NAMES_LEGO` to an absolute path to lego 5.5.2, and
+  `RAGON_NAMES_CLOUDFLARE_TOKEN_FILE` to an absolute path to the service user's mode-0600 token
+  file. Install lego from the Linux archive after verifying the SHA-256 pin in `runs/7206-s14.sh`.
+  Give the token Zone:Read and DNS:Edit for the single Cloudflare zone holding the DNS-01 record.
+  The service uses Let's Encrypt and gives lego only the checked file's descriptor path in its
+  environment. Keep the service's data directory writable only by that service user.
+  The private `acme/` directory holds the account, retry time and checked TLS generation. The
+  service attempts renewal in the final third of the leaf's lifetime, up to 30 days before expiry.
+  A failed attempt waits at least an hour and honors a later reset time supplied by the authority.
+  A checked matching key and chain replace the managed generation in one rename. New connections
+  receive that pair while open streams continue. The original TLS paths remain usable for
+  operator replacement when the token setting is absent.
 - **Node:** `client::run` handles `claim <name> --address <ip>`, `update --address <ip>`, `release`; it
   refuses at `/airgapped on` before connecting and says names are public first. `ragon-admin web public
   name claim|update|release` (`remote_public_web_name.py`) asks the one air-gap reader, refuses unless it
