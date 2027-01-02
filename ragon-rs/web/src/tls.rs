@@ -705,6 +705,25 @@ mod tests {
     }
 
     #[test]
+    fn listener_certificate_reads_a_link_free_generation() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let name = "0123456789abcdef0123456789abcdef";
+        let snapshot = dir.join("generations").join(name);
+        std::fs::create_dir_all(&snapshot).unwrap();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        std::fs::write(snapshot.join(SERVER_CERT), cert.cert.pem()).unwrap();
+        std::fs::write(dir.join("current"), format!("{name}\n")).unwrap();
+        assert!(matches!(
+            read_listener_certificate(dir),
+            ListenerCertificate::Available { chain_len: 1, .. }
+        ));
+
+        std::fs::write(dir.join("current"), format!("generations/{name}\n")).unwrap();
+        assert_eq!(read_listener_certificate(dir), ListenerCertificate::Invalid);
+    }
+
+    #[test]
     fn listener_certificate_distinguishes_absent_invalid_and_available_without_key() {
         let dir = std::env::temp_dir().join(format!("ragon-tls-meta-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
