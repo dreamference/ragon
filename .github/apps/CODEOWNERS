@@ -1655,6 +1655,7 @@
 /tests/test_release_build_real_chromium_gate.py          @dreamference/quality
 /.github/workflows/desk-bundles.yml             @dreamference/release @dreamference/security
 /.github/workflows/ide-extension.yml            @dreamference/release @dreamference/security
+/.github/workflows/publish-editor-package.yml            @dreamference/release @dreamference/security
 /.github/workflows/node-provision-ssh.yml       @dreamference/release
 /.github/workflows/release-dry-run.yml          @dreamference/release @dreamference/security
 /tests/test_release_dry_run.py                  @dreamference/release @dreamference/security

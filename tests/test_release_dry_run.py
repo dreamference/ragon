@@ -217,8 +217,9 @@ def test_the_extension_reaches_the_marketplaces_only_after_a_published_release()
     assert extension["vsix"]["if"] == "${{ !inputs.publish }}"
     assert "environment" not in extension["vsix"]
     assert extension["open-vsx"]["if"] == "${{ inputs.publish }}"
-    assert extension["open-vsx"]["environment"] == "release"
-    assert "uses: actions/download-artifact" in (WORKFLOWS / "ide-extension.yml").read_text(
+    assert extension["open-vsx"]["uses"] == "./.github/workflows/publish-editor-package.yml"
+    assert workflow("publish-editor-package.yml")["jobs"]["open-vsx"]["environment"] == "release"
+    assert "uses: actions/download-artifact" in (WORKFLOWS / "publish-editor-package.yml").read_text(
         encoding="utf-8"
     )
     # One asset name in the script that packs it, the workflow that uploads it and the command that
@@ -227,7 +228,7 @@ def test_the_extension_reaches_the_marketplaces_only_after_a_published_release()
     assert 'out="ragon-vscode-$version.vsix"' in (
         root / "ide" / "vscode" / "scripts" / "package.sh"
     ).read_text(encoding="utf-8")
-    assert "ragon-vscode-$VERSION.vsix" in (WORKFLOWS / "ide-extension.yml").read_text(
+    assert "ragon-vscode-$VERSION.vsix" in (WORKFLOWS / "publish-editor-package.yml").read_text(
         encoding="utf-8"
     )
     installer = (root / "ragon-rs" / "src" / "ide_install.rs").read_text(encoding="utf-8")
@@ -237,7 +238,7 @@ def test_the_extension_reaches_the_marketplaces_only_after_a_published_release()
 
 
 def _run_marketplace_upload(tmp_path: Path, token: str) -> subprocess.CompletedProcess[str]:
-    steps = workflow("ide-extension.yml")["jobs"]["open-vsx"]["steps"]
+    steps = workflow("publish-editor-package.yml")["jobs"]["open-vsx"]["steps"]
     upload = next(
         step for step in steps if step.get("name") == "Upload to Visual Studio Marketplace"
     )
@@ -918,7 +919,7 @@ def _run_post_draft_step(
 ) -> subprocess.CompletedProcess[str]:
     step = next(
         s
-        for s in workflow("ide-extension.yml")["jobs"]["open-vsx"]["steps"]
+        for s in workflow("publish-editor-package.yml")["jobs"]["open-vsx"]["steps"]
         if s.get("name") == "Artifact from a published draft release run"
     )
     work = tmp_path / "work"
