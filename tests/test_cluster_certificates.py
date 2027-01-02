@@ -705,9 +705,9 @@ def test_the_daily_run_sends_the_reissued_authority_to_a_member(nodes, authority
     trust = node.folder / "trust.pem"
     previous = trust.read_bytes()
     leaf = (node.folder / "node.pem").read_bytes()
-    authority.script.write_text(
-        authority.script.read_text().replace("-checkend 86400000 ", "-checkend 900000000 ")
-    )
+    text = authority.script.read_text()
+    assert "-enddate '1000 days'" in text
+    authority.script.write_text(text.replace("-enddate '1000 days'", "-enddate '40 years'"))
     assert NodeCertificate.run(renew=True, replace_primary=False) == 0
     assert trust.read_bytes() != previous
     assert trust.read_bytes() == (ClusterTls.directory() / "trust.pem").read_bytes()

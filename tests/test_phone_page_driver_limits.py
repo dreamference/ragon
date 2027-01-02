@@ -26,6 +26,7 @@ PLAYWRIGHT = """
 const never = () => new Promise(() => {});
 const page = {
   setDefaultTimeout() {},
+  on() {},
   isClosed: () => false,
   evaluate: never,
   locator: () => ({ first: () => ({ click: async () => { throw new Error("nothing to click"); } }) }),
