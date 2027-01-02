@@ -3233,6 +3233,78 @@ mod tests {
         assert!(message.contains("--profile `atl`") && message.contains("atl.config.toml"), "{message}");
     }
 
+    /// The local files, except that the profile `gone` is there for a metadata request and missing for the read after it,
+    /// as when another process removes or renames it in between.
+    struct RemovedBeforeTheRead;
+
+    /// Hands a call of the trait to the local files.
+    macro_rules! local_files {
+        ($($name:ident($($arg:ident: $kind:ty),*) -> $out:ty;)*) => {$(
+            fn $name<'a>(
+                &'a self,
+                $($arg: $kind,)*
+                sandbox: Option<&'a codex_exec_server::FileSystemSandboxContext>,
+            ) -> codex_exec_server::ExecutorFileSystemFuture<'a, $out> {
+                codex_exec_server::LOCAL_FS.$name($($arg,)* sandbox)
+            }
+        )*};
+    }
+
+    impl codex_exec_server::ExecutorFileSystem for RemovedBeforeTheRead {
+        fn read_file<'a>(
+            &'a self,
+            path: &'a codex_utils_path_uri::PathUri,
+            options: codex_exec_server::ReadFileOptions,
+            sandbox: Option<&'a codex_exec_server::FileSystemSandboxContext>,
+        ) -> codex_exec_server::ExecutorFileSystemFuture<'a, Vec<u8>> {
+            if path.to_string().ends_with("/gone.config.toml") {
+                return Box::pin(async { Err(std::io::ErrorKind::NotFound.into()) });
+            }
+            codex_exec_server::LOCAL_FS.read_file(path, options, sandbox)
+        }
+
+        local_files! {
+            canonicalize(path: &'a codex_utils_path_uri::PathUri) -> codex_utils_path_uri::PathUri;
+            read_file_stream(path: &'a codex_utils_path_uri::PathUri) -> codex_exec_server::FileSystemReadStream;
+            write_file(path: &'a codex_utils_path_uri::PathUri, text: Vec<u8>, options: codex_exec_server::WriteFileOptions) -> ();
+            create_directory(path: &'a codex_utils_path_uri::PathUri, options: codex_exec_server::CreateDirectoryOptions) -> ();
+            get_metadata(path: &'a codex_utils_path_uri::PathUri, options: codex_exec_server::GetMetadataOptions) -> codex_exec_server::FileMetadata;
+            read_directory(path: &'a codex_utils_path_uri::PathUri) -> Vec<codex_exec_server::ReadDirectoryEntry>;
+            walk(path: &'a codex_utils_path_uri::PathUri, options: codex_exec_server::WalkOptions) -> codex_exec_server::WalkOutcome;
+            remove(path: &'a codex_utils_path_uri::PathUri, options: codex_exec_server::RemoveOptions) -> ();
+            copy(from: &'a codex_utils_path_uri::PathUri, to: &'a codex_utils_path_uri::PathUri, options: codex_exec_server::CopyOptions) -> ();
+        }
+    }
+
+    /// Tracker #5965: the read of a selected profile decides whether it is there, not a look at the file before it.
+    #[test]
+    #[ignore = "bug #5965"]
+    async fn a_profile_removed_before_its_read_is_refused() {
+        use codex_config::{LoaderOverrides, NoopThreadConfigLoader, loader::load_config_layers_state};
+        use codex_exec_server::ExecutorFileSystem;
+        use codex_utils_absolute_path::AbsolutePathBuf;
+
+        let home = tempfile::tempdir().expect("home");
+        let profile = AbsolutePathBuf::resolve_path_against_base("gone.config.toml", home.path());
+        std::fs::write(&profile, "model = \"gone-model\"\n").expect("write profile");
+        let uri = codex_utils_path_uri::PathUri::from_abs_path(&profile);
+        RemovedBeforeTheRead.get_metadata(&uri, Default::default(), None).await.expect("the metadata request finds the file");
+        let load = async |name: Option<&str>| {
+            let loader = LoaderOverrides {
+                user_config_path: Some(profile.clone()),
+                user_config_profile: name.map(|name| name.parse().expect("profile name")),
+                ..LoaderOverrides::without_managed_config_for_tests()
+            };
+            load_config_layers_state(&RemovedBeforeTheRead, home.path(), None, &[], loader, &NoopThreadConfigLoader).await
+        };
+        // A settings file that no --profile names stays optional, as does the config.toml that this home lacks.
+        load(None).await.expect("an unnamed settings file is optional");
+
+        let error = load(Some("gone")).await.map(|_| ()).expect_err("bug #5965: a profile removed before its read loaded the defaults");
+        let message = error.to_string();
+        assert!(message.contains("--profile `gone`") && message.contains(&profile.as_path().display().to_string()), "{message}");
+    }
+
     /// The record this process published for the desktop app, if any.
     fn own_record(home: &Path) -> anyhow::Result<Option<serde_json::Value>> {
         match std::fs::read(browser_first_run::own_record(home)) {
