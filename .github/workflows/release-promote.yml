@@ -321,11 +321,9 @@ jobs:
     if: ${{ needs.publish.result == 'success' && !inputs.rehearsal && !(inputs.version == '0.9.12') && !contains(inputs.version, '-') }}
     permissions:
       contents: read
-      actions: read
-    uses: ./.github/workflows/ide-extension.yml
+    uses: ./.github/workflows/publish-editor-package.yml
     with:
       version: ${{ inputs.version }}
-      publish: true
     secrets:
       OVSX_PAT: ${{ secrets.OVSX_PAT }}
       VSCE_PAT: ${{ secrets.VSCE_PAT }}

@@ -154,7 +154,7 @@ def test_resume_requires_one_release_at_the_proven_commit(tmp_path, phase):
             "GITHUB_OUTPUT": str(output),
             "FIXTURE": str(assets),
             "LISTING": json.dumps([[listing] * (2 if phase == "ambiguous" else 1)]),
-            "METADATA": json.dumps({"targetCommitish": head, "tagName": tag, "isDraft": draft}),
+            "METADATA": json.dumps({"targetCommitish": head, "tagName": tag, "isDraft": draft, "isPrerelease": False}),
         },
         check=False,
     )
@@ -769,7 +769,7 @@ def test_the_same_verifier_serves_a_version(tmp_path, version, phase):
         version,
         PROVEN_SUMS=hashlib.sha256(manifest).hexdigest(),
         LISTING=json.dumps([[listing]]),
-        METADATA=json.dumps({"targetCommitish": "b" * 40, "tagName": tag, "isDraft": draft}),
+        METADATA=json.dumps({"targetCommitish": "b" * 40, "tagName": tag, "isDraft": draft, "isPrerelease": False}),
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "outputs").read_text() == f"phase={phase}\n"
@@ -1191,7 +1191,7 @@ esac
         listing = {"tag_name": tag, "target_commitish": "b" * 40, "draft": True,
                    "assets": [{"name": p.name} for p in remote.iterdir()]}
         return bash(["-ec", command], tmp_path, "0.9.13", LISTING=json.dumps([[listing]]),
-                    METADATA=json.dumps({"targetCommitish": "b" * 40, "tagName": tag, "isDraft": True}),
+                    METADATA=json.dumps({"targetCommitish": "b" * 40, "tagName": tag, "isDraft": True, "isPrerelease": False}),
                     RELEASE_SIGNING_KEY=key.read_text(), PROVEN_SUMS=hashlib.sha256(manifest).hexdigest(),
                     **extra)
     def step(name, **extra):
@@ -1286,7 +1286,12 @@ def test_separate_promotion_runs_stable_publishers(job):
         assert _job_should_run(new, {"publish": status}, {"version": "0.9.13", "rehearsal": False}) == (status == "success")
     assert not _job_should_run(new, {"publish": "success"}, {"version": "0.9.12"})
     assert not _job_should_run(new, {"publish": "success"}, {"version": "0.9.13-beta.1"})
-    if "uses" in main:
+    if job == "open-vsx":
+        publisher = jobs("ide-extension.yml")["open-vsx"]
+        assert new["uses"] == publisher["uses"]
+        assert new["with"]["version"] == publisher["with"]["version"]
+        assert new["secrets"] == publisher["secrets"]
+    elif "uses" in main:
         assert (new["uses"], new["with"], new["secrets"]) == (main["uses"], main["with"], main["secrets"])
     else:
         assert new["steps"] == main["steps"]

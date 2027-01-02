@@ -30,7 +30,12 @@ case $phase in
   *) exit 2 ;;
 esac
 mkdir "$directory" "$directory/assets"
-metadata=$(gh release view "$tag" -R "$GH_REPO" --json isDraft,tagName,targetCommitish)
+fields=isDraft,tagName,targetCommitish
+if [[ $RELEASE_VERSION != 0.9.12 ]]; then fields+=,isPrerelease; fi
+metadata=$(gh release view "$tag" -R "$GH_REPO" --json "$fields")
+if [[ $RELEASE_VERSION != 0.9.12 ]]; then
+  jq -e '.isPrerelease == false' <<<"$metadata" >/dev/null
+fi
 jq -e --arg sha "$CANDIDATE_SHA" --arg tag "$tag" --argjson draft "$draft" \
   '.targetCommitish == $sha and .tagName == $tag and .isDraft == $draft' <<<"$metadata" >/dev/null
 gh release download "$tag" -R "$GH_REPO" -D "$directory/assets"
