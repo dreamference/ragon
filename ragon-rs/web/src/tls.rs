@@ -138,6 +138,10 @@ struct NodeCertificate {
     clock: Clock,
 }
 
+/// The public key of the authority that signed the served leaf: None for somebody's own certificate,
+/// Err when that authority could not be read.
+type Authority = Result<Option<Vec<u8>>, String>;
+
 /// A certificate and a key file, and their versions.
 type Files = ([PathBuf; 2], [Stamp; 2]);
 
@@ -148,6 +152,10 @@ struct Look {
     /// What could not be taken since `at`.
     refused: Vec<Files>,
     at: Instant,
+    /// What a set has to come from to be taken; only a restart changes the key.
+    authority: Authority,
+    /// What was reported as left alone because of its authority.
+    warned: Vec<Files>,
 }
 
 impl NodeCertificate {
@@ -175,12 +183,19 @@ impl NodeCertificate {
                 ));
                 continue;
             }
+            let look = Look {
+                authority: node_tls::authority_key(dir, &files[0], &pair.cert[0]),
+                seen: (files, versions),
+                refused: Vec::new(),
+                at: Instant::now(),
+                warned: Vec::new(),
+            };
             let certificate = Self {
                 dir: dir.to_path_buf(),
                 linked: linked.clone(),
                 advertised: Vec::new(),
                 pair: RwLock::new(Arc::new(pair)),
-                look: Mutex::new(Look { seen: (files, versions), refused: Vec::new(), at: Instant::now() }),
+                look: Mutex::new(look),
                 clock: clock.clone(),
             };
             // One whose authority cannot be read is taken only when there is no better one.
@@ -234,11 +249,34 @@ impl NodeCertificate {
             })
     }
 
+    /// The authority to hold on to when `pair` from the file `path` is taken, or why it is not taken.
+    fn same_authority(
+        &self,
+        held: &Authority,
+        path: &Path,
+        pair: &rustls::sign::CertifiedKey,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let new = node_tls::authority_key(&self.dir, path, &pair.cert[0])
+            .map_err(|err| format!("the authority of a new certificate cannot be read: {err}"))?;
+        let (key, same) = match (held, new) {
+            (Ok(None), new) => (new, true),
+            (Ok(Some(key)), _) => (Some(key.clone()), node_tls::issued_under(&pair.cert[0], key)),
+            (Err(_), Some(key)) => {
+                let same = node_tls::issued_under(&self.served().cert[0], &key);
+                (Some(key), same)
+            }
+            (Err(_), None) => (None, false),
+        };
+        if same { Ok(key) } else { Err(format!("{}: is from another authority", path.display())) }
+    }
+
     /// The pair to serve now: every handshake asks whether other files are current. A pair that does
     /// not match (two files can be read between their two renames), is not from its generation's
     /// authority, is outside its dates or lacks an advertised name is left alone: the old pair stays
-    /// and a later handshake tries again. Only when the old pair is itself outside its dates do the
-    /// generations before the current one count too, and a name may be lacking.
+    /// and a later handshake tries again. So is one of another authority than the listener started
+    /// with, since clients know that one, or of one that cannot be read; that is reported once. Only
+    /// when the old pair is itself outside its dates do the generations before the current one count
+    /// too, and a name may be lacking.
     fn current(&self) -> Arc<rustls::sign::CertifiedKey> {
         self.current_with(Self::read)
     }
@@ -265,13 +303,23 @@ impl NodeCertificate {
                     continue;
                 }
                 if let Ok((pair, versions)) = read(&found.0)
-                    && node_tls::signed_in_its_generation(&self.dir, &found.0[0], &pair.cert[0]) == Ok(true)
+                    && node_tls::signed_in_its_generation(&self.dir, &found.0[0], &pair.cert[0]) != Ok(false)
                     && self.in_dates(&pair)
                     && (!good || self.covers_advertised(&pair))
                 {
-                    *self.pair.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(pair);
-                    look.seen = (found.0, versions);
-                    break;
+                    match self.same_authority(&look.authority, &found.0[0], &pair) {
+                        Ok(authority) => {
+                            *self.pair.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(pair);
+                            look.seen = (found.0, versions);
+                            look.authority = Ok(authority);
+                            break;
+                        }
+                        Err(why) if !look.warned.contains(&found) => {
+                            eprintln!("ragon web: {why}; the certificate in use stays until a restart");
+                            look.warned.push(found.clone());
+                        }
+                        Err(_) => {}
+                    }
                 }
                 look.refused.push(found);
             }

@@ -732,6 +732,12 @@ fn chains_to(leaf: &X509Certificate, ca: &X509Certificate) -> bool {
     leaf.issuer().as_raw() == ca.subject().as_raw() && leaf.verify_signature(Some(ca.public_key())).is_ok()
 }
 
+/// The first certificate in `path`, which the server reads while it runs: a plain file of limited size.
+fn bounded_certificate(path: &Path) -> Result<CertificateDer<'static>, String> {
+    let (data, _) = crate::public_cert::read_input(path, false, crate::public_cert::MAX_PEM).map_err(at(path))?;
+    CertificateDer::from_pem_slice(&data).map_err(|err| format!("{}: {err}", path.display()))
+}
+
 /// Whether the authority beside the certificate file `path` signed its `leaf`, for a file of a
 /// generation in `dir`; any other file is somebody's own and passes. Err when that authority cannot
 /// be read.
@@ -742,9 +748,35 @@ pub(crate) fn signed_in_its_generation(dir: &Path, path: &Path, leaf: &Certifica
         return Ok(true);
     };
     let ca_path = place.join(CA_CERT);
-    let (data, _) = crate::public_cert::read_input(&ca_path, false, crate::public_cert::MAX_PEM).map_err(at(&ca_path))?;
-    let ca_der = CertificateDer::from_pem_slice(&data).map_err(|err| format!("{}: {err}", ca_path.display()))?;
+    let ca_der = bounded_certificate(&ca_path)?;
     Ok(chains_to(&parse(path, leaf)?, &parse(&ca_path, &ca_der)?))
+}
+
+/// The public key of the authority that signed `leaf` of the certificate file `path`: the authority
+/// of its generation, or the one in `dir` for any other file. None for somebody's own certificate.
+/// Err when that authority cannot be read.
+pub(crate) fn authority_key(dir: &Path, path: &Path, leaf: &CertificateDer) -> Result<Option<Vec<u8>>, String> {
+    let generation = path.parent().filter(|place| {
+        place.starts_with(dir.join(GENERATIONS)) || *place == dir.join(CURRENT)
+    });
+    let mut ca_path = generation.unwrap_or(dir).join(CA_CERT);
+    if generation.is_none() {
+        if !ca_path.exists() {
+            return Ok(None);
+        }
+        ca_path = ca_path.canonicalize().map_err(at(&ca_path))?;
+    }
+    let ca_der = bounded_certificate(&ca_path)?;
+    let (leaf, ca) = (parse(path, leaf)?, parse(&ca_path, &ca_der)?);
+    Ok(chains_to(&leaf, &ca).then(|| ca.public_key().raw.to_vec()))
+}
+
+/// Whether the authority with the public key `key` signed `leaf`.
+pub(crate) fn issued_under(leaf: &CertificateDer, key: &[u8]) -> bool {
+    use x509_parser::prelude::FromDer;
+
+    let Ok((_, key)) = x509_parser::x509::SubjectPublicKeyInfo::from_der(key) else { return false };
+    X509Certificate::from_der(leaf).is_ok_and(|(_, leaf)| leaf.verify_signature(Some(&key)).is_ok())
 }
 
 /// Whether the first pair in `dir` that is whole and within its dates at `now` covers `wanted`, so
