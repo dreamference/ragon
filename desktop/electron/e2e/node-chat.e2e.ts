@@ -205,12 +205,15 @@ test.describe("candidate model", () => {
         await expect(form).toHaveCount(0);
         await mode(page, "Ask");
         const composer = page.getByRole("textbox", { name: "Message", exact: true });
-        await composer.fill("Reply with exactly this uppercase word and no punctuation: PONG");
+        // A word nobody could know, in the finished turn of this very question: no other text on the page passes.
+        const word = randomBytes(8).toString("hex").toUpperCase();
+        const question = `Reply with exactly this string and nothing else: ${word}`;
+        await composer.fill(question);
         await composer.press("Enter");
-        const answer = page.locator(".item.agent");
-        await expect(answer).toHaveText("PONG", { timeout: 240_000 });
+        const answer = completedAskAnswer(page, question);
+        await expect(answer).toHaveText(word, { timeout: 240_000 });
         await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0, { timeout: 60_000 });
-        await expect(answer).toHaveText("PONG");
+        await expect(answer).toHaveText(word);
         await expect(page.locator(".turn-error")).toHaveCount(0);
       } finally {
         try {
