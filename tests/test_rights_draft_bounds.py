@@ -194,10 +194,13 @@ def test_tag_of_the_reserved_name_stops_before_the_create(lab):  # noqa: F811
 
 
 def test_hidden_drafts_do_not_count_as_gone(lab):  # noqa: F811
-    lab.interrupted()
-    lab.host.update(releases=[], push=False)
-    lab.probe(11, code=2)
-    assert record_file(lab).is_file()
+    lab.host.update(fault="busy-after-create")
+    assert lab.probe(code=2)["cause"] == "deferred"
+    before = record_file(lab).read_bytes()
+    assert json.loads(before)["phase"] == "created"
+    lab.host.update(fault="", busy=False, completed=[10], releases=[], push=False)
+    assert lab.probe(11, code=2)["cause"] == "unavailable"
+    assert record_file(lab).read_bytes() == before
 
 
 @pytest.mark.parametrize("field", ["nonce", "draft_id", "phase"])
