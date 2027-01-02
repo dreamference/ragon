@@ -525,9 +525,7 @@ class ModelGateAdapters:
         return None
 
     @classmethod
-    def list_adapters(
-        cls, record: dict[str, Any], listing: dict[str, object]
-    ) -> dict[str, object]:
+    def list_adapters(cls, record: dict[str, Any], listing: dict[str, object]) -> dict[str, object]:
         """Replace engine-managed adapter entries with the gate's verified adapters."""
         data = [
             entry
