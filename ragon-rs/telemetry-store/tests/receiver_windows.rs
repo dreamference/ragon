@@ -10,7 +10,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[test]
 #[ignore = "the store itself, started by the test"]
@@ -52,7 +52,10 @@ fn a_record_goes_through_every_pipe_into_the_files() {
     assert_eq!(start(&dir).wait().unwrap().code(), Some(3));
 
     let operation = Operation::registered("gate", "gate.route").unwrap();
-    let sent = Record::event(operation, Severity::Info, 1_700_000_000_000_000_000);
+    // The store removes what is older than its limit, also right after its start.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = u64::try_from(now.as_nanos()).unwrap();
+    let sent = Record::event(operation, Severity::Info, now);
     let payload = encode(&Message::Record(sent.clone()));
     let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
     for component in components() {
