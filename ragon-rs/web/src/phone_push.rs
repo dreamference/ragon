@@ -177,14 +177,32 @@ impl Push {
         let algorithm = &signature::ECDSA_P256_SHA256_FIXED_SIGNING;
         let read = |text: &str| signature::EcdsaKeyPair::from_pkcs8(algorithm, &from_hex(text.trim())?).ok();
         let file = state.join(KEY_FILE);
-        let key = match std::fs::read_to_string(&file).ok().and_then(|text| read(&text)) {
+        let read_file = || std::fs::read_to_string(&file).ok().and_then(|text| read(&text));
+        let key = match read_file() {
             Some(key) => key,
             None => {
-                let failed = |_| "no key for notifications could be made".to_string();
-                let made = signature::EcdsaKeyPair::generate_pkcs8(algorithm, &SystemRandom::new()).map_err(failed)?;
-                let text: String = made.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
-                auth::write_private(&file, &text).map_err(|err| format!("the key for notifications could not be kept: {err}"))?;
-                read(&text).ok_or("no key for notifications could be made")?
+                // Keep the lock file in place so every process locks the same file.
+                let lock_error = |err| format!("the key for notifications could not be locked: {err}");
+                auth::private_dir(state).map_err(lock_error)?;
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create(true).truncate(false);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                let lock = options.open(file.with_extension("lock")).map_err(lock_error)?;
+                lock.lock().map_err(lock_error)?;
+
+                if let Some(key) = read_file() {
+                    key
+                } else {
+                    let failed = |_| "no key for notifications could be made".to_string();
+                    let made = signature::EcdsaKeyPair::generate_pkcs8(algorithm, &SystemRandom::new()).map_err(failed)?;
+                    let text: String = made.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+                    auth::write_private(&file, &text).map_err(|err| format!("the key for notifications could not be kept: {err}"))?;
+                    read(&text).ok_or("no key for notifications could be made")?
+                }
             }
         };
         Ok(kept.insert(Arc::new(key)).clone())
@@ -684,7 +702,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #7309"]
     fn concurrent_first_use_keeps_the_same_notification_key() {
         use std::sync::{Barrier, mpsc};
         use std::time::Duration;
