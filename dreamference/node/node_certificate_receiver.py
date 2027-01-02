@@ -13,6 +13,7 @@ import hashlib
 import json
 import sys
 import time
+from pathlib import Path
 from typing import Final, TextIO
 
 from cryptography import x509
@@ -36,6 +37,8 @@ READ_OPERATION: Final[str] = "certificate-read"
 INSTALL_OPERATION: Final[str] = "certificate-install"
 PURPOSE: Final[str] = "ragon-cluster-certificate-v1"
 PENDING_KEY: Final[str] = "node.key"
+# The pair that a renewal replaced: a clock that was ahead signed one that is not valid yet.
+PREVIOUS: Final[str] = ".previous"
 MAX_BYTES: Final[int] = 4 * 1024 * 1024
 CRL_BEGIN: Final[str] = "-----BEGIN X509 CRL-----"
 
@@ -86,6 +89,9 @@ class NodeCertificateReceiver:
         """
         folder = ClusterTls.directory()
         certificate = trust = ""
+        with contextlib.suppress(OSError, ValueError, ClusterTlsError):
+            held = (folder / TRUST_FILE).read_text(encoding="ascii")
+            cls.put_back(folder / NODE_FILE, held)
         try:
             leaf = x509.load_pem_x509_certificate((folder / NODE_FILE).read_bytes())
             certificate = leaf.public_bytes(serialization.Encoding.PEM).decode()
@@ -98,6 +104,59 @@ class NodeCertificateReceiver:
             "trust": trust,
             PAIRING_ID: NodeSettings.pairing(),
         }
+
+    @staticmethod
+    def previous(path: Path) -> Path:
+        """Returns where the pair that a renewal replaced is kept."""
+        return path.with_name(f"{path.stem}{PREVIOUS}{path.suffix}")
+
+    @classmethod
+    def keep(cls, path: Path) -> None:
+        """Keeps the pair in use before another one replaces it, when it is valid now.
+
+        Raises:
+            OSError: When it could not be written.
+        """
+        try:
+            held = path.read_bytes()
+            leaf = x509.load_pem_x509_certificate(held)
+        except (OSError, ValueError):
+            return
+        if ClusterTls.valid_now(leaf):
+            ClusterTls.write(cls.previous(path), held)
+
+    @classmethod
+    def put_back(cls, path: Path, trust: str) -> None:
+        """Takes the kept pair into use when the one in use is not valid yet.
+
+        So after a jump of the clock the link works at once. A kept pair that is no good any more
+        is deleted.
+
+        Args:
+            path: The pair in use.
+            trust: The authority's certificate and its revocation list (PEM).
+
+        Raises:
+            ClusterTlsError: When the trust cannot be read.
+            OSError: When a file could not be read or replaced.
+            ValueError: When the pair in use is damaged.
+        """
+        kept = cls.previous(path)
+        if not kept.is_file():
+            return
+        authority, revoked = cls.parse_trust(trust)
+        try:
+            leaf = x509.load_pem_x509_certificate(kept.read_bytes())
+            leaf.verify_directly_issued_by(authority)
+            good = revoked.get_revoked_certificate_by_serial_number(leaf.serial_number) is None
+        except (ValueError, TypeError, InvalidSignature):
+            good = False
+        if not good or leaf.not_valid_after_utc.timestamp() <= time.time():
+            kept.unlink(missing_ok=True)
+            return
+        used = x509.load_pem_x509_certificate(path.read_bytes())
+        if used.not_valid_before_utc.timestamp() > time.time() and ClusterTls.valid_now(leaf):
+            kept.replace(path)
 
     @staticmethod
     def digest(certificate: str, trust: str) -> str:
@@ -182,6 +241,7 @@ class NodeCertificateReceiver:
             if cls._load_key(key_pem).public_key() != leaf.public_key():
                 raise ClusterTlsError("the certificate is for another key")
             before = (folder / NODE_FILE).read_bytes() if (folder / NODE_FILE).is_file() else None
+            cls.keep(folder / NODE_FILE)
             ClusterTls.write(folder / NODE_FILE, key_pem + certificate.encode("ascii"))
         else:
             before = (folder / NODE_FILE).read_bytes()
@@ -200,14 +260,14 @@ class NodeCertificateReceiver:
             (folder / PENDING_KEY).unlink(missing_ok=True)
         cls._close_if_paired()
 
-    @staticmethod
-    def remove() -> None:
+    @classmethod
+    def remove(cls) -> None:
         """Deletes this node's certificate and keys.
 
         The folder stays, because the gate's container has it mounted. The trust stays too: it is
         no secret, and its revocation list may not be replaced by an older one at the next pairing.
         """
-        for name in (NODE_FILE, PENDING_KEY, PAIRED_FILE):
+        for name in (NODE_FILE, cls.previous(Path(NODE_FILE)).name, PENDING_KEY, PAIRED_FILE):
             (ClusterTls.directory() / name).unlink(missing_ok=True)
 
     @classmethod

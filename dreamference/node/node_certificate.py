@@ -9,21 +9,24 @@ A node that cannot get one stays paired: the reason is shown at pairing and by `
 certificates`, and the timer tries again.
 """
 
+import contextlib
 import json
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any, Final
 
 from cryptography import x509
 
+from dreamference.config.file_lock import FileLock
 from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
 from dreamference.node.cluster_tls import (
     DAY_S,
     NODE_SUFFIX,
     PRIMARY_FILE,
     RENEW_DAYS,
+    TRUST_FILE,
     ClusterTls,
     ClusterTlsError,
 )
@@ -43,6 +46,10 @@ from dreamference.node.node_settings import PAIRING_ID, NodeSettings
 DEFAULT_NAMES: Final[tuple[str, ...]] = ("ragon.local",)
 NODES_DIR: Final[str] = "nodes"
 TOKEN_S: Final[int] = 600
+# What the root helper gives a certificate, and never more than its authority has.
+LEAF_DAYS: Final[int] = 825
+REVOKED_KEY: Final[str] = "certificate was revoked; make a new key"  # the helper's words
+CLOCK_SLACK_S: Final[int] = 3600
 # A renewal that still fails this close to the end is an alert, not only a line in a list.
 ALERT_DAYS: Final[int] = 30
 TOO_OLD: Final[str] = "it did not answer the certificate request (offline, or an older release)"
@@ -132,9 +139,28 @@ class NodeCertificate:
         Returns:
             str: Empty when the node now holds both, else why it does not.
         """
+        with cls._one_at_a_time(str(record["node"])):
+            return cls._ensure(record, replace=replace)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _one_at_a_time(node_id: str) -> Iterator[None]:
+        """The door and the timer may ask one node at once, and it keeps one pending key."""
+        path = ClusterTls.directory() / NODES_DIR / f"{node_id}.lock"
+        with contextlib.ExitStack() as held:
+            with contextlib.suppress(OSError):  # Without the lock the node is asked all the same.
+                path.parent.mkdir(parents=True, exist_ok=True)
+                lock = held.enter_context(path.open("a+b"))
+                FileLock.lock(lock)
+            yield
+
+    @classmethod
+    def _ensure(cls, record: dict[str, Any], *, replace: bool) -> str:
+        from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+
         node_id = str(record["node"])
         not_after: float | None = None
-        number: int | None = None
+        sent: tuple[int, str] | None = None
         try:
             # First: the node takes it as the word that its pairing is saved here, and removes the key
             # of a former primary (`NodeServe.end_former`), whatever this primary can sign.
@@ -143,17 +169,38 @@ class NodeCertificate:
             cls._keep_pairing(record, held.get(PAIRING_ID, ""))
             certificate = held["certificate"]
             fits = not replace and cls._fits(certificate, trust, node_id)
+            clock = ClusterCertificateTimer.clock()
+            if clock and not fits and not replace:
+                raise ClusterTlsError(clock)
             fresh = "" if fits else held["request"]
             if fresh:
-                certificate = cls._sign(node_id, fresh)
+                certificate = cls._sign_asked(record, fresh)
             if fresh or held["trust"] != trust:
                 cls._send(record, certificate if fresh else "", trust)
-            not_after, number = cls._end(certificate), cls._list_number(trust)
+            not_after = cls._end(certificate)
+            sent = cls._list_number(trust), NodeCertificateReceiver.digest("", trust)
             problem = ""
         except FAILURES as error:
             problem = str(error) or type(error).__name__
-        cls._note(node_id, not_after, number, problem)
+        cls._note(node_id, not_after, sent, problem)
         return problem
+
+    @classmethod
+    def _sign_asked(cls, record: dict[str, Any], request: str) -> str:
+        """Signs what the node asks for; with a new key when the one it has was revoked.
+
+        That key was signed for an earlier pairing, and the node never got the answer, so it
+        still asks with it. Told to let go of what it has, it makes another. Only a node that was
+        added again comes here: `_sign` refuses any other one before the helper is asked.
+        """
+        node_id = str(record["node"])
+        try:
+            return cls._sign(node_id, request)
+        except ClusterAuthorityError as error:
+            if REVOKED_KEY not in str(error):
+                raise
+        cls._send(record, "", "")
+        return cls._sign(node_id, cls._read(record)["request"])
 
     @staticmethod
     def _sign(node_id: str, request: str) -> str:
@@ -200,10 +247,14 @@ class NodeCertificate:
         Returns:
             dict[str, str]: `certificate` and `trust`, or nothing when it could not be signed.
         """
+        from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+
         if not isinstance(request, str) or not cls.is_primary():
             return {}
         try:
             trust = cls.ensure_primary()
+            if clock := ClusterCertificateTimer.clock():
+                raise ClusterTlsError(clock)
             certificate = cls._sign(node_id, request)
             # The answer may be lost, so nothing is claimed until the node itself shows it.
             cls._note(node_id, None, None, PENDING)
@@ -244,7 +295,8 @@ class NodeCertificate:
     @classmethod
     def forget(cls, node_id: str) -> None:
         """Forgets what was known of a removed node's certificate."""
-        (ClusterTls.directory() / NODES_DIR / f"{node_id}.json").unlink(missing_ok=True)
+        for suffix in ("json", "lock"):
+            (ClusterTls.directory() / NODES_DIR / f"{node_id}.{suffix}").unlink(missing_ok=True)
 
     @staticmethod
     def _read(record: dict[str, Any]) -> dict[str, str]:
@@ -274,7 +326,22 @@ class NodeCertificate:
             leaf = NodeCertificateReceiver.check(certificate, trust, node_id)
         except ClusterTlsError:
             return False
-        return leaf.not_valid_after_utc.timestamp() - time.time() > RENEW_DAYS * DAY_S
+        return not cls._due(leaf, NodeCertificateReceiver.parse_trust(trust)[0])
+
+    @classmethod
+    def _due(cls, leaf: x509.Certificate, authority: x509.Certificate) -> bool:
+        """Tells whether a certificate of this authority has to be replaced, by its dates."""
+        return leaf.not_valid_before_utc.timestamp() > time.time() or cls._ends_soon(
+            leaf.not_valid_after_utc.timestamp(), authority
+        )
+
+    @staticmethod
+    def _ends_soon(end: float, authority: x509.Certificate) -> bool:
+        """Tells whether an end is near, and a new certificate would last longer."""
+        now = time.time()
+        if end - now > RENEW_DAYS * DAY_S:
+            return False
+        return min(now + LEAF_DAYS * DAY_S, authority.not_valid_after_utc.timestamp()) > end
 
     @classmethod
     def signed(cls, record: dict[str, Any], purpose: str, digest: str) -> str:
@@ -323,6 +390,9 @@ class NodeCertificate:
         It also names this machine's id, which a machine that joins at the door compares with the
         id that the primary says (`PrimaryTrust`).
 
+        A clock that is behind renews nothing: the last pair that works and the trust stay, and
+        the root helper, which would renew its own, is not asked (CR-14).
+
         Args:
             names: The DNS names clients use at the door; None keeps those it has.
 
@@ -331,16 +401,39 @@ class NodeCertificate:
 
         Raises:
             ClusterAuthorityError: When the authority could not sign.
-            ClusterTlsError: When the certificate could not be read.
+            ClusterTlsError: When the certificate could not be read, or when there is none and the
+                clock is behind.
             OSError: When it could not be written.
         """
+        from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+
+        if clock := ClusterCertificateTimer.look():
+            folder = ClusterTls.directory()
+            if not all((folder / name).is_file() for name in (PRIMARY_FILE, TRUST_FILE)):
+                raise ClusterTlsError(clock)
+            trust = (folder / TRUST_FILE).read_text(encoding="ascii")
+            with ClusterCertificateTimer.locked():
+                NodeCertificateReceiver.put_back(folder / PRIMARY_FILE, trust)
+            return trust
         trust = ClusterAuthority.ensure()
+        ClusterCertificateTimer.keep_warning(ClusterAuthority.warning)
         cls._sign_primary(names, trust, replace=False)
         return trust
 
     @classmethod
     def _sign_primary(cls, names: Sequence[str] | None, trust: str, *, replace: bool) -> None:
+        from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+
+        with ClusterCertificateTimer.locked():
+            cls._sign_primary_locked(names, trust, replace=replace)
+
+    @classmethod
+    def _sign_primary_locked(
+        cls, names: Sequence[str] | None, trust: str, *, replace: bool
+    ) -> None:
         path = ClusterTls.directory() / PRIMARY_FILE
+        with contextlib.suppress(OSError, ValueError):
+            NodeCertificateReceiver.put_back(path, trust)
         authority, revoked = NodeCertificateReceiver.parse_trust(trust)
         held: list[str] = []
         good = False
@@ -352,7 +445,7 @@ class NodeCertificate:
                 good = (
                     leaf.issuer == authority.subject
                     and revoked.get_revoked_certificate_by_serial_number(leaf.serial_number) is None
-                    and leaf.not_valid_after_utc.timestamp() - time.time() > RENEW_DAYS * DAY_S
+                    and not cls._due(leaf, authority)
                 )
             except (ValueError, x509.ExtensionNotFound):
                 good = False
@@ -363,6 +456,8 @@ class NodeCertificate:
             return
         key = NodeCertificateReceiver.new_key()
         signed = ClusterAuthority.sign_primary(wanted, NodeCertificateReceiver.request_for(key))
+        if not replace:  # A copied key is not kept.
+            NodeCertificateReceiver.keep(path)
         ClusterTls.write(path, key + signed.encode("ascii"))
 
     @classmethod
@@ -395,6 +490,7 @@ class NodeCertificate:
             a node could not be reached and its certificate ends within `ALERT_DAYS` or it is
             not known to have the latest revocations.
         """
+        from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
         from dreamference.node.old_way_nodes import OldWayNodes
 
         try:
@@ -405,7 +501,8 @@ class NodeCertificate:
         except FAILURES as error:
             return [f"primary: {error}"]
 
-        alerts = []
+        clock = ClusterCertificateTimer.clock()
+        alerts = [f"primary: {clock}"] if clock else []
         for record in NodePairing.paired():
             if not NodePairing.is_member(str(record["node"])):
                 continue  # removed since this run began, or its removal was cut off
@@ -413,6 +510,8 @@ class NodeCertificate:
                 continue
             before = cls._noted(str(record["node"]))
             problem = cls.ensure(record, replace=replace)
+            if problem and problem == ClusterCertificateTimer.clock():
+                continue  # said once, for all of them
             end, number = before["not_after"], before["list_number"]
             # No number: nothing shows that the node ever got a list. That matters only once
             # something was revoked; an older node that cannot answer yet is no alert before.
@@ -422,6 +521,50 @@ class NodeCertificate:
             elif problem and end is not None and end - time.time() < ALERT_DAYS * DAY_S:
                 alerts.append(f"{record['name']}: {problem}")
         return alerts
+
+    @classmethod
+    def works(cls) -> bool:
+        """Tells whether the primary's certificate and its authority are valid at this moment."""
+        folder = ClusterTls.directory()
+        try:
+            authority = NodeCertificateReceiver.parse_trust((folder / TRUST_FILE).read_text())[0]
+            leaf = x509.load_pem_x509_certificate((folder / PRIMARY_FILE).read_bytes())
+        except (OSError, ValueError, ClusterTlsError):
+            return False
+        return ClusterTls.valid_now(authority, leaf)
+
+    @classmethod
+    def first_contact(cls) -> None:
+        """Gives each node what it is owed, as soon as it answers; the door calls it after a look.
+
+        A node that was off when the timer ran does not wait for the next day. One that is known
+        to have everything is not asked, and one that was removed is not in the list.
+
+        Raises:
+            ClusterTlsError: When this machine's trust cannot be read; also `OSError`.
+        """
+        from dreamference.node.old_way_nodes import OldWayNodes
+
+        if not cls.is_primary() or not (records := NodePairing.paired()):
+            return
+        trust = (ClusterTls.directory() / TRUST_FILE).read_text(encoding="ascii")
+        authority = NodeCertificateReceiver.parse_trust(trust)[0]
+        digest = NodeCertificateReceiver.digest("", trust)
+        for record in records:
+            node_id = str(record["node"])
+            if not NodePairing.is_member(node_id) or OldWayNodes.waits(record):
+                continue
+            noted = cls._noted(node_id)
+            end = noted["not_after"]
+            if (
+                noted["problem"]
+                or end is None
+                or noted["trust"] != digest
+                or cls._ends_soon(end, authority)
+                # Signed by a clock that was ahead.
+                or end - time.time() > LEAF_DAYS * DAY_S + CLOCK_SLACK_S
+            ):
+                cls.ensure(record)
 
     @classmethod
     def nodes(cls) -> list[NodeCertificateRecord]:
@@ -442,6 +585,7 @@ class NodeCertificate:
             "node": node_id,
             "not_after": None,
             "list_number": None,
+            "trust": "",
             "problem": "none issued yet",
         }
         try:
@@ -451,23 +595,28 @@ class NodeCertificate:
                 "node": node_id,
                 "not_after": None if end is None else float(end),
                 "list_number": None if number is None else int(number),
+                "trust": str(found.get("trust", "")),  # An older release did not write it.
                 "problem": str(found["problem"]),
             }
         except (OSError, ValueError, KeyError, TypeError):
             return empty
 
     @classmethod
-    def _note(cls, node_id: str, not_after: float | None, number: int | None, problem: str) -> None:
+    def _note(
+        cls, node_id: str, not_after: float | None, sent: tuple[int, str] | None, problem: str
+    ) -> None:
         if not NODE_ID.fullmatch(node_id) or not NodePairing.is_member(node_id):
             return
         # A failed renewal does not end the certificate the node still holds, or may hold.
         before = cls._noted(node_id)
         if problem and before["problem"] == PENDING:
             problem = PENDING
+        number, digest = sent or (before["list_number"], before["trust"])
         row: NodeCertificateRecord = {
             "node": node_id,
             "not_after": before["not_after"] if not_after is None else not_after,
-            "list_number": before["list_number"] if number is None else number,
+            "list_number": number,
+            "trust": digest,
             "problem": problem,
         }
         path = ClusterTls.directory() / NODES_DIR / f"{node_id}.json"
@@ -479,10 +628,15 @@ class NodeCertificate:
     @classmethod
     def lines(cls) -> list[str]:
         """Returns `ragon-admin node certificates`: this machine's certificates, then the nodes'."""
+        from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+
         out = []
         for row in ClusterTls.status():
             left = "" if row["days_left"] is None else f", {row['days_left']} days left"
             out.append(f"{row['role']}: {row['state']}{left}")
+        if cls.is_primary():
+            said = (ClusterCertificateTimer.clock(), ClusterCertificateTimer.warning())
+            out.extend(f"⚠️  {text}" for text in said if text)
         for node in cls.nodes():
             end = node["not_after"]
             state = (
@@ -521,6 +675,8 @@ class NodeCertificate:
                 problems = [f"primary: {error}"]
             if not ClusterCertificateTimer.install():
                 problems.append("the daily renewal timer could not be started")
+            if warning := ClusterCertificateTimer.warning_today():
+                sys.stderr.write(f"⚠️  {warning}\n")
         sys.stdout.write("\n".join(cls.lines()) + "\n")
         for problem in problems:
             sys.stderr.write(f"❌ {problem}\n")

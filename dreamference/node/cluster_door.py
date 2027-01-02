@@ -87,6 +87,10 @@ STOP_LOOK_S: Final[float] = 0.05
 RETRY_S: Final[float] = 60.0
 # Below the certificate's 60 days of renewal by far; a changed name is seen every minute.
 RENEW_LOOK_S: Final[float] = 12 * 3600.0
+# How long a start without a certificate that is valid now waits for the first look at it.
+FIRST_LOOK_S: Final[float] = 20.0
+# How often a node that is owed something is asked: one that was off gets it at its first contact.
+CONTACT_S: Final[float] = 900.0
 JSON_TYPE: Final[str] = "application/json"
 HEAD_END: Final[bytes] = b"\r\n\r\n"
 SCOPE: Final[re.Pattern[str]] = re.compile(r"%.*$")
@@ -107,6 +111,8 @@ class ClusterDoor:
         self.said = ""
         self.authority_unavailable = False
         self.clients: set[asyncio.StreamWriter] = set()
+        self.looked = asyncio.Event()
+        self.contact: threading.Thread | None = None
 
     @staticmethod
     def open_here() -> bool:
@@ -367,8 +373,9 @@ class ClusterDoor:
 
         A machine that joined another cluster and left it between two looks has that cluster's
         authority in its trust file. So a look that finds other files than the last one had asks
-        for its own again.
+        for its own again. A look that the clock holds (CR-14) is repeated until one renews.
         """
+        from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
         from dreamference.node.node_certificate import NodeCertificate
 
         def files() -> Generation | None:
@@ -380,20 +387,42 @@ class ClusterDoor:
         had: list[str] = []
         known: Generation | None = None
         waited = 0.0
+        works, contacted = False, -CONTACT_S
+        loop = asyncio.get_running_loop()
         while True:
             names = ClusterName.names()
             found = files()  # Before the certificate is made, so that a change meanwhile is seen.
             if not self.open_here():
-                had = []  # Back as the primary, this machine needs a certificate at once.
+                had, works = [], False  # Back as the primary, this machine needs one at once.
             elif names != had or found is None or found != known or waited >= RENEW_LOOK_S:
+                works = False
                 try:
                     await asyncio.to_thread(NodeCertificate.ensure_primary, names)
-                    had, known, waited = names, found, 0.0
-                    self.say(f"open as https://{names[0]}")
+                    works, clock = True, ClusterCertificateTimer.clock()
+                    had, known, waited = [] if clock else names, found, 0.0
+                    self.say(f"open as https://{names[0]}" + (f"; {clock}" if clock else ""))
                 except (ClusterAuthorityError, ClusterTlsError, OSError, ValueError) as error:
                     self.say(f"no certificate: {error}")
+            self.looked.set()
+            if works and loop.time() - contacted >= CONTACT_S:
+                contacted = loop.time()
+                self.contact_nodes()
             await asyncio.sleep(RETRY_S)
             waited += RETRY_S
+
+    def contact_nodes(self) -> None:
+        """Asks the nodes that are owed something, beside the door: no stop waits for a node."""
+        from dreamference.node.node_certificate import NodeCertificate
+
+        def ask() -> None:
+            try:
+                NodeCertificate.first_contact()
+            except (ClusterTlsError, OSError, ValueError) as error:
+                self.say(f"the nodes were not asked: {error}")
+
+        if self.contact is None or not self.contact.is_alive():
+            self.contact = threading.Thread(target=ask, daemon=True)
+            self.contact.start()
 
     async def serve(self, listeners: list[socket.socket], *, publish: bool = True) -> None:
         """Serves until cancelled; then takes nothing new and gives open answers `STOP_S` to end.
@@ -405,24 +434,31 @@ class ClusterDoor:
         Raises:
             asyncio.CancelledError: When the process is asked to end.
         """
+        from dreamference.node.node_certificate import NodeCertificate
+
         context = ClusterTls.door_server_context(
             gate=ModelGateTls.directory(), vpn_name=ModelGateTls.vpn_name
         )
-        servers = [
-            await asyncio.start_server(
-                self.handle,
-                sock=listener,
-                ssl=context,
-                ssl_handshake_timeout=HEAD_TIMEOUT_S,
-                limit=HEAD_LIMIT,
-            )
-            for listener in listeners
-        ]
+        servers: list[asyncio.Server] = []
         publisher = ClusterNamePublisher()
         tasks = [asyncio.create_task(self.keep_certificate())]
-        if publish:
-            tasks.append(asyncio.create_task(asyncio.to_thread(publisher.run)))
         try:
+            if not NodeCertificate.works():
+                # systemd listens already, so the first client waits and meets the new one (CR-9).
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self.looked.wait(), FIRST_LOOK_S)
+            for listener in listeners:
+                servers.append(
+                    await asyncio.start_server(
+                        self.handle,
+                        sock=listener,
+                        ssl=context,
+                        ssl_handshake_timeout=HEAD_TIMEOUT_S,
+                        limit=HEAD_LIMIT,
+                    )
+                )
+            if publish:
+                tasks.append(asyncio.create_task(asyncio.to_thread(publisher.run)))
             # The servers accept already. A cancelled `serve_forever` treats open connections
             # differently in each Python: 3.12 waits for all of them, 3.13 closes them at once.
             await asyncio.gather(*tasks)

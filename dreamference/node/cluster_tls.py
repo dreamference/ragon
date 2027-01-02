@@ -21,7 +21,10 @@ import ssl
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Final, TypedDict
+from typing import TYPE_CHECKING, Final, TypedDict
+
+if TYPE_CHECKING:
+    from cryptography import x509
 
 DIRECTORY: Final[str] = "~/.local/share/dreamference/cluster-tls"
 # An installed Mac node keeps it in its service's folder instead (`STATE_DIR` of `macos_launchd.rs`).
@@ -305,6 +308,15 @@ class ClusterTls:
         except (OSError, ValueError) as error:
             raise ClusterTlsError(f"no certificate in {path.name}: {error}") from error
         return certificate.not_valid_after_utc.timestamp()
+
+    @staticmethod
+    def valid_now(*certificates: "x509.Certificate") -> bool:
+        """Tells whether each certificate has started and not ended, by this machine's clock."""
+        now = time.time()
+        return all(
+            each.not_valid_before_utc.timestamp() <= now < each.not_valid_after_utc.timestamp()
+            for each in certificates
+        )
 
     @classmethod
     def write(cls, path: Path, data: bytes) -> None:

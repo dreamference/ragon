@@ -10,7 +10,7 @@ for a certificate, which it must be able to do.
 
 import subprocess
 from collections.abc import Sequence
-from typing import Final
+from typing import ClassVar, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.cluster_authority_error import ClusterAuthorityError
@@ -29,6 +29,8 @@ class ClusterAuthority:
     """Asks the root helper to make the authority, to sign and to revoke."""
 
     helper: tuple[str, ...] = ("sudo", "-n", HELPER_PATH)
+    # What the helper warned about when it last did what it was asked; empty when nothing.
+    warning: ClassVar[str] = ""
 
     @classmethod
     def ensure(cls) -> str:
@@ -162,6 +164,12 @@ class ClusterAuthority:
         except (OSError, subprocess.SubprocessError) as error:
             raise ClusterAuthorityError(f"the root helper did not run: {error}") from error
         if answer.returncode == 0 and answer.stdout.startswith(BEGIN):
+            voiced = [
+                line.removeprefix(HELPER_VOICE).strip()
+                for line in answer.stderr.splitlines()
+                if line.startswith(HELPER_VOICE)
+            ]
+            cls.warning = "; ".join(voiced)
             return answer.stdout
         reason = answer.stderr.strip()[-300:] or f"exit {answer.returncode}"
         # sudo itself refusing, or a helper of an older release: the same step mends both.
