@@ -241,7 +241,7 @@ This row is cut first if the schedule slips.
   - After the item completes, the editor reloads the changed files the usual way, from file-system events.
 - **Review and undo.**
   - "Review changes" runs `review/start` with the target `uncommittedChanges`: the working tree's staged, unstaged and untracked files (`v2/review.rs:45-47`). The protocol has no per-turn review target (its other targets are a base branch, a commit and custom text), so a per-turn review is not offered.
-  - "Undo turn's changes" (named difference N4) reverse-applies the turn's `fileChange` diffs as one editor `WorkspaceEdit`, so the user sees it in the editor and can undo it with the editor's own undo. Files changed since are skipped with a note. `thread/revert` (`common.rs:755`) is not used for this: "It does not revert local file changes", it only cuts the thread's history (`v2/thread.rs:1257-1259`). The panel offers it separately, as "Rewind thread", where the desktop app does.
+  - "Undo turn's changes" (named difference N4) reverse-applies the turn's `fileChange` diffs as one editor `WorkspaceEdit`, so the user sees it in the editor and can undo it with the editor's own undo. Files changed since are skipped with a note. `thread/revert` (`common.rs:755`) is not used for this: "It does not revert local file changes", it only cuts the thread's history (`v2/thread.rs:1257-1259`). The panel offers it separately, as "Rewind chat", where the desktop app does.
   - The turn's diff card opens all changed files as one multi-file diff.
 
 ---

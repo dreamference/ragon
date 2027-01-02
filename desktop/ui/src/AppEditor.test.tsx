@@ -222,7 +222,7 @@ it("the path menu opens any other file in its folder (bug #5892)", async () => {
     .toEqual([["C:\\docs", "notes.md"], ["/work/project", "notes.md"], ["/", "notes.md"]]);
 });
 
-it("bug #5866: edit-card Undo and Rewind thread are separate in an IDE webview", async () => {
+it("bug #5866: edit-card Undo and Rewind chat are separate in an IDE webview", async () => {
   contextFixture = true;
   await submit("Change the file");
   const threadId = exampleThread.id;
@@ -251,12 +251,12 @@ it("bug #5866: edit-card Undo and Rewind thread are separate in an IDE webview",
     expect(rewinds()).toEqual([]);
     expect(host.textContent).toContain("edit.txt");
 
-    await act(async () => button("Rewind thread").click());
-    const dialog = () => host.querySelector<HTMLDialogElement>('dialog[aria-label="Rewind thread"]')!;
+    await act(async () => button("Rewind chat").click());
+    const dialog = () => host.querySelector<HTMLDialogElement>('dialog[aria-label="Rewind chat"]')!;
     await act(async () => button("Cancel", dialog()).click());
     expect(rewinds()).toEqual([]);
-    await act(async () => button("Rewind thread").click());
-    await act(async () => button("Rewind thread", dialog()).click());
+    await act(async () => button("Rewind chat").click());
+    await act(async () => button("Rewind chat", dialog()).click());
     expect(rewinds()).toHaveLength(1);
     expect(rewinds()[0].message?.params).toEqual({ threadId, beforeTurnId: turnId });
     expect(messages.filter(({ type }) => type === "work/undo-files")).toHaveLength(1);

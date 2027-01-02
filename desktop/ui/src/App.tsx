@@ -5804,17 +5804,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           </div>
         ) : null}
         {rewind ? (
-          <dialog className="dialog rewind-thread" aria-label="Rewind thread" aria-describedby="rewind-thread-detail"
+          <dialog className="dialog rewind-thread" aria-label="Rewind chat" aria-describedby="rewind-thread-detail"
             ref={(dialog) => { if (dialog && !dialog.open) dialog.showModal(); }}
             onCancel={() => setRewind(null)}>
-            <header><h2>Rewind thread?</h2></header>
+            <header><h2>Rewind chat?</h2></header>
             <p id="rewind-thread-detail">Remove this turn from the conversation history.</p>
             <footer>
               <button type="button" onClick={() => setRewind(null)}>Cancel</button>
               <button type="button" className="primary" onClick={() => {
                 setRewind(null);
                 void rewindThread(rewind).catch(notice);
-              }}>Rewind thread</button>
+              }}>Rewind chat</button>
             </footer>
           </dialog>
         ) : null}
@@ -6649,7 +6649,7 @@ export function Turn(props: { turn: TurnView; waitingCommands?: ReadonlySet<stri
           {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new chat with this conversation up to here; this one stays as it is"><Icon name="gitFork" /><span className="label">Fork from here</span></button> : null}
           {props.last && props.onEdit ? <button className="icon edit-previous" onClick={props.onEdit} title="Edit this message in a new version; the one sent stays, a click away under it (Esc Esc)"><Icon name="pencil" /><span className="label">Edit</span></button> : null}
           {turn.at ? <time className="turn-time" dateTime={new Date(turn.at * 1000).toISOString()} title={new Date(turn.at * 1000).toLocaleString(locale ?? undefined)}>{new Date(turn.at * 1000).toLocaleTimeString(locale ?? undefined, { hour: "numeric", minute: "2-digit" })}</time> : null}
-          {props.last && props.onRevert ? <button className="icon second revert" onClick={props.onRevert} title={IN_EDITOR ? "Remove this turn from the conversation" : "Undo this turn and what it changed"}><Icon name="undo" /><span className="label">{IN_EDITOR ? "Rewind thread" : "Revert"}</span></button> : null}
+          {props.last && props.onRevert ? <button className="icon second revert" onClick={props.onRevert} title={IN_EDITOR ? "Remove this turn from the conversation" : "Undo this turn and what it changed"}><Icon name="undo" /><span className="label">{IN_EDITOR ? "Rewind chat" : "Revert"}</span></button> : null}
           {props.onFork ? <button className="icon second edit-in-new" onClick={() => props.onFork?.("before")} title="A new chat with the conversation before this message, the message in its composer to change; this one stays as it is"><Icon name="squarePen" /><span className="label">Edit in a new chat</span></button> : null}
         </span>
       ) : null}
