@@ -91,7 +91,9 @@ def homeserver(codex_home: Path, folder: Path, network: str) -> Iterator[MatrixP
     tailscale.parent.mkdir()
     status = {"BackendState": "Running", "Self": {"DNSName": f"{TAILNET_NAME}."}}
     answer = f"[ \"$1\" = status ] && echo '{json.dumps(status)}'"
-    tailscale.write_text(f"#!/bin/sh\n{answer}\nexit 0\n")
+    # `matrix remove` asks what is still offered, and takes no answer for "not confirmed" (#6980).
+    served = "[ \"$1 $2\" = 'serve status' ] && echo '{}'"
+    tailscale.write_text(f"#!/bin/sh\n{answer}\n{served}\nexit 0\n")
     tailscale.chmod(0o755)
     remote = folder / "remote"
     remote.mkdir()
