@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=10 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo,git
-# Exercise status and query fallback with damaged index fixtures.
+# Exercise status, query fallback and prompt readiness with damaged index fixtures.
 set -euo pipefail
 export RUN_REPO="${RUN_REPO:-$(cd -- "$(dirname -- "$0")/.." && pwd)}"
 export RUN_HEAD="${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}"
@@ -13,4 +13,6 @@ source "$RUN_REPO/runs/index-proof.bash"
 prepare_index
 prove_index damaged_index_manifest_is_reported_in_status_and_queries --test router
 prove_index damaged_index_graph_does_not_hide_exact_results --test router
+prove_index damaged_graph_coverage_does_not_hide_exact_results --test router
+prove_index damaged_graph_only_does_not_advertise_ready_tools --test router
 finish_run

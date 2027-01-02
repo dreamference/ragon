@@ -36,14 +36,14 @@ pub const BUILDING: &str = "# Code navigation
 
 A code index for this repository is being built. Use `rg` until `ragon-code status` reports it ready; then `ragon-code refs|def|callers <name>` answer from it.";
 
-/// Whether an index exists for `repo`.
+/// Whether `repo` has an openable graph or a recorded exact index.
 pub fn ready(repo: &Repo) -> bool {
     if !repo.is_git {
         return false;
     }
-    let graph = matches!(crate::graph::locate(repo), Ok(Some((graph, _))) if graph.is_file());
     let manifest = crate::manifest::Manifest::load(&repo.scip_dir());
-    graph || manifest.runs.values().any(|r| !r.store.is_empty())
+    manifest.runs.values().any(|r| !r.store.is_empty())
+        || matches!(crate::graph::GraphStore::open(repo), Ok(Some(_)))
 }
 
 /// Characters the submodules line may add to the block, which rides on every turn.
