@@ -117,6 +117,45 @@ impl ThreadState {
         Ok(())
     }
 
+    fn lose_window(&mut self) {
+        self.scope_open = false;
+        self.tabs.clear();
+        self.active = None;
+        self.forget_page();
+    }
+
+    fn adopt_tab(&mut self, tab: u64) -> bool {
+        if self.scope_open && !self.tabs.contains(&tab) {
+            if self.tabs.len() >= MAX_AGENT_TABS {
+                return false;
+            }
+            self.tabs.push(tab);
+            self.active.get_or_insert(0);
+        }
+        true
+    }
+
+    /// Makes the tabs those the extension lists: it adopts pop-ups, and the person closes tabs.
+    fn follow_tabs(&mut self, result: &Value) {
+        let Some(listed) = result.get("tabs").and_then(Value::as_array) else {
+            return;
+        };
+        let ids: Vec<u64> = listed.iter().filter_map(|t| t.get("id").and_then(Value::as_u64)).collect();
+        let active = self.active.and_then(|i| self.tabs.get(i).copied());
+        self.tabs.retain(|tab| ids.contains(tab));
+        for id in ids {
+            if self.tabs.len() < MAX_AGENT_TABS && !self.tabs.contains(&id) {
+                self.tabs.push(id);
+            }
+        }
+        self.active = active.and_then(|tab| self.tabs.iter().position(|t| *t == tab));
+        if self.active.is_none() {
+            self.forget_page();
+            self.active = self.tabs.len().checked_sub(1);
+        }
+        self.scope_open = true;
+    }
+
     fn forget_page(&mut self) {
         self.approved_origin = None;
         self.refs.clear();
@@ -168,6 +207,9 @@ pub struct ExtensionDispatcher<T: ExtTransport> {
     transport: Mutex<T>,
     threads: Mutex<HashMap<String, ThreadState>>,
     busy: Mutex<std::collections::HashSet<String>>,
+    /// Conversations told of a closed window while another's call was running: a call of theirs
+    /// may have held the state then, so the next one asks the extension again.
+    recheck: Mutex<std::collections::HashSet<String>>,
     airgapped: AirgapReader,
     settle: Duration,
     poll: Duration,
@@ -275,6 +317,7 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             transport: Mutex::new(transport),
             threads: Mutex::new(HashMap::new()),
             busy: Mutex::new(Default::default()),
+            recheck: Mutex::new(Default::default()),
             airgapped: Box::new(airgapped),
             settle: Duration::from_millis(300),
             poll: Duration::from_millis(500),
@@ -311,6 +354,86 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         })
     }
 
+    /// Asks for the conversation's tabs. An extension that refuses has no window for it.
+    fn fetch_tabs(&self, st: &mut ThreadState, thread: &str) -> Result<Vec<Value>, ToolOutput> {
+        // One retry per tab that could have left the window: the extension drops one at a time.
+        for _ in 0..=MAX_AGENT_TABS {
+            if st.lost {
+                return Err(ToolOutput::error(LINK_GONE));
+            }
+            let mut transport = lock(&self.transport);
+            if (self.airgapped)(Some(thread)) {
+                return Err(ToolOutput::error(AIRGAPPED));
+            }
+            let result = transport.call(thread, &Command::Tabs, Instant::now() + CALL_TIMEOUT);
+            // What came with the reply is older than it: applied first, the reply has the last word.
+            let events = transport.take_events();
+            drop(transport);
+            self.apply_events(st, thread, &events);
+            match result {
+                Ok(answer) if answer.untrusted => {
+                    st.follow_tabs(&answer.result);
+                    return Ok(answer
+                        .result
+                        .get("tabs")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default());
+                }
+                Err(LinkError::Refused(why)) if why != "no scope for thread" => {}
+                Err(LinkError::Refused(_)) => break,
+                Err(LinkError::BadCommand(why)) => {
+                    return Err(ToolOutput::error(format!("not sent: {why}")));
+                }
+                _ => {
+                    st.lost = true;
+                    return Err(ToolOutput::error(LINK_GONE));
+                }
+            }
+        }
+        st.lose_window();
+        Ok(Vec::new())
+    }
+
+    fn reconcile(&self, st: &mut ThreadState, thread: &str) {
+        let _ = self.fetch_tabs(st, thread);
+    }
+
+    /// Takes in what the extension reported beside a reply.
+    fn apply_events(&self, st: &mut ThreadState, thread: &str, events: &[Value]) {
+        for event in events {
+            let target = event.get("thread").and_then(Value::as_str);
+            match (
+                event.get("event").and_then(Value::as_str),
+                event.get("tab").and_then(Value::as_u64),
+            ) {
+                (Some("window_closed"), _) => match target {
+                    // Another conversation's window: its state is at rest.
+                    Some(other) if other != thread => {
+                        lock(&self.recheck).insert(other.to_owned());
+                        if let Some(state) = lock(&self.threads).get_mut(other) {
+                            state.lose_window();
+                        }
+                    }
+                    _ => st.lose_window(),
+                },
+                (Some("popup_adopted"), Some(id)) => match target {
+                    Some(other) if other != thread => {
+                        lock(&self.recheck).insert(other.to_owned());
+                        if let Some(state) = lock(&self.threads).get_mut(other) {
+                            state.adopt_tab(id);
+                        }
+                    }
+                    _ if !st.adopt_tab(id) => {
+                        lock(&self.recheck).insert(thread.to_owned());
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+
     fn send(
         &self,
         st: &mut ThreadState,
@@ -327,25 +450,17 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         let result = transport.call(thread, command, Instant::now() + CALL_TIMEOUT);
         let events = transport.take_events();
         drop(transport);
-        for event in &events {
-            if event.get("event").and_then(Value::as_str) == Some("window_closed")
-                && event
-                    .get("thread")
-                    .and_then(Value::as_str)
-                    .is_none_or(|t| t == thread)
-            {
-                st.scope_open = false;
-                st.tabs.clear();
-                st.active = None;
-                st.forget_page();
-            }
-        }
+        self.apply_events(st, thread, &events);
         match result {
             Ok(answer) => Ok(answer),
-            Err(LinkError::Refused(why)) => Err(ToolOutput::error(format!(
-                "the extension refused the action; its reason follows\n{}",
-                frame_untrusted_page("about:blank", &why)
-            ))),
+            Err(LinkError::Refused(why)) => {
+                // What was refused may be gone. The refused command is not sent again here.
+                self.reconcile(st, thread);
+                Err(ToolOutput::error(format!(
+                    "the extension refused the action; its reason follows\n{}",
+                    frame_untrusted_page("about:blank", &why)
+                )))
+            }
             Err(LinkError::BadCommand(why)) => Err(ToolOutput::error(format!("not sent: {why}"))),
             Err(_) => {
                 st.lost = true;
@@ -411,6 +526,9 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             Err(e) => return Some(e),
         };
         let idle_closed = std::mem::take(&mut st.idle_closed);
+        if lock(&self.recheck).remove(&thread) && st.scope_open {
+            self.reconcile(&mut st, &thread);
+        }
         let mut output = match name {
             "browser_open" => self.open(&mut st, gate, &thread, arguments, call),
             "browser_snapshot" => self.snapshot_tool(&mut st, gate, &thread, arguments, call),
@@ -534,6 +652,36 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         ToolOutput::ok(frame_untrusted_page(&origin_for_url(&snap.url), body))
     }
 
+    /// Sends what opens `url`: the new tab's or window's id, and whether the window is new.
+    fn load(
+        &self,
+        st: &mut ThreadState,
+        thread: &str,
+        new_tab: bool,
+        url: String,
+    ) -> Result<(Option<u64>, bool), ToolOutput> {
+        if !st.scope_open {
+            self.send(st, thread, &Command::OpenScope { url: Some(url) })
+                .map(|a| {
+                    let first = a
+                        .result
+                        .get("tabs")
+                        .and_then(Value::as_array)
+                        .and_then(|t| t.first())
+                        .and_then(Value::as_u64);
+                    (first, true)
+                })
+        } else if new_tab || st.tabs.is_empty() {
+            self.send(st, thread, &Command::OpenTab { url })
+                .map(|a| (a.result.get("tab").and_then(Value::as_u64), false))
+        } else if let Some(tab) = st.active.and_then(|i| st.tabs.get(i)).copied() {
+            self.send(st, thread, &Command::Navigate { tab, url })
+                .map(|_| (Some(tab), false))
+        } else {
+            Err(ToolOutput::error(NEED_PAGE))
+        }
+    }
+
     fn open<G: NavigationGate, W: Write>(
         &self,
         st: &mut ThreadState,
@@ -556,6 +704,10 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         if !url_allowed(target.as_str()) {
             return ToolOutput::error(format!("that address {UNSUPPORTED}"));
         }
+        // A tab or the window may have gone without word: ask before refusing on the count.
+        if new_tab && st.tabs.len() >= MAX_AGENT_TABS {
+            self.reconcile(st, thread);
+        }
         if new_tab && st.tabs.len() >= MAX_AGENT_TABS {
             return ToolOutput::error(format!(
                 "tab limit reached: at most {MAX_AGENT_TABS} agent tabs may be open"
@@ -577,26 +729,16 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             return e;
         }
         let url = target.as_str().to_owned();
-        let step = if !st.scope_open {
-            self.send(st, thread, &Command::OpenScope { url: Some(url) })
-                .map(|a| {
-                    let first = a
-                        .result
-                        .get("tabs")
-                        .and_then(Value::as_array)
-                        .and_then(|t| t.first())
-                        .and_then(Value::as_u64);
-                    (first, true)
-                })
-        } else if new_tab {
-            self.send(st, thread, &Command::OpenTab { url })
-                .map(|a| (a.result.get("tab").and_then(Value::as_u64), false))
-        } else if let Some(tab) = st.active.and_then(|i| st.tabs.get(i)).copied() {
-            self.send(st, thread, &Command::Navigate { tab, url })
-                .map(|_| (Some(tab), false))
-        } else {
-            return ToolOutput::error(NEED_PAGE);
-        };
+        let had_window = st.scope_open;
+        let navigated = st.scope_open && !new_tab && st.active.is_some_and(|i| i < st.tabs.len());
+        let mut step = self.load(st, thread, new_tab, url.clone());
+        // A refusal that showed the window or last agent tab gone did nothing: open anew.
+        if step.is_err()
+            && ((had_window && !st.scope_open)
+                || (navigated && st.scope_open && st.tabs.is_empty() && !st.lost))
+        {
+            step = self.load(st, thread, new_tab, url);
+        }
         let (tab, fresh_scope) = match step {
             Ok(v) => v,
             Err(e) => return e,
@@ -609,7 +751,7 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             st.scope_open = true;
             st.tabs = vec![tab];
             st.active = Some(0);
-        } else if new_tab {
+        } else if new_tab || st.tabs.is_empty() {
             st.tabs.push(tab);
             st.active = Some(st.tabs.len() - 1);
         }
@@ -780,20 +922,13 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
                 if !st.scope_open {
                     return ToolOutput::ok("no tabs are open");
                 }
-                let answer = match self.send(st, thread, &Command::Tabs) {
-                    Ok(a) => a,
+                let listed = match self.fetch_tabs(st, thread) {
+                    Ok(t) => t,
                     Err(e) => return e,
                 };
-                if !answer.untrusted {
-                    st.lost = true;
-                    return ToolOutput::error(LINK_GONE);
+                if st.tabs.is_empty() {
+                    return ToolOutput::ok("no tabs are open");
                 }
-                let listed = answer
-                    .result
-                    .get("tabs")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
                 let mut body = String::new();
                 for (i, id) in st.tabs.clone().into_iter().enumerate() {
                     let entry = listed
@@ -847,6 +982,10 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
                 )
             }
             "select" | "close" => {
+                if index.is_some_and(|i| i >= st.tabs.len() && i < MAX_AGENT_TABS) && st.scope_open
+                {
+                    self.reconcile(st, thread);
+                }
                 let Some(i) = index.filter(|i| *i < st.tabs.len()) else {
                     return ToolOutput::error("no such tab index");
                 };
@@ -857,17 +996,25 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
                 }
                 let tab = st.tabs[i];
                 if let Err(e) = self.send(st, thread, &Command::CloseTab { tab }) {
-                    return e;
+                    // Refused because the person had closed it: the list has followed.
+                    return if st.lost || st.tabs.contains(&tab) {
+                        e
+                    } else {
+                        ToolOutput::ok(format!("tab {i} closed"))
+                    };
                 }
-                st.tabs.remove(i);
-                st.active = match st.active {
-                    Some(a) if a == i => st.tabs.len().checked_sub(1),
-                    Some(a) if a > i => Some(a - 1),
-                    other => other,
-                };
+                // By its id: the window's end may have come with the reply and emptied the list.
+                if let Some(at) = st.tabs.iter().position(|t| *t == tab) {
+                    st.tabs.remove(at);
+                    st.active = match st.active {
+                        Some(a) if a == at => st.tabs.len().checked_sub(1),
+                        Some(a) if a > at => Some(a - 1),
+                        other => other,
+                    };
+                }
                 st.forget_page();
-                if st.tabs.is_empty() {
-                    st.scope_open = false;
+                if st.tabs.is_empty() && st.scope_open {
+                    self.reconcile(st, thread);
                 }
                 ToolOutput::ok(format!("tab {i} closed"))
             }
@@ -878,13 +1025,11 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
     fn close(&self, st: &mut ThreadState, thread: &str) -> ToolOutput {
         if st.scope_open
             && let Err(e) = self.send(st, thread, &Command::CloseScope)
+            && st.scope_open
         {
             return e;
         }
-        st.scope_open = false;
-        st.tabs.clear();
-        st.active = None;
-        st.forget_page();
+        st.lose_window();
         ToolOutput::ok("the agent's window is closed")
     }
 
