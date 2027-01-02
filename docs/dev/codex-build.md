@@ -219,7 +219,7 @@ The cap went from 136,180 to 139,040 bytes, allowed by the coordinator on 2026-1
 
 `0117-mcp-tools-changed` (3,876 bytes; tracker #5849) has an allowance of its own too. Codex only logged an MCP server's word that its tools changed, so a thread kept the first list. Now the next step reads the list again through `ragon-rs/mcp_tools_changed.rs`. It waits for that as long as for an optional server that starts, and never for a call that still runs. A server's lists are read one after the other, so an older answer never replaces a newer one.
 
-`0118-mcp-restart` (5,213 bytes; tracker #5843) has an allowance of its own too. A stdio MCP server that ended, or whose first start failed, stayed away until the configuration was loaded again. Codex's own retry for the apps server, with its waits of 1 to 30 seconds, now serves stdio servers as well, and `ragon-rs/mcp_restart.rs` asks it before every step. A healthy server keeps its process.
+`0118-mcp-restart` (12,550 bytes; tracker #5843) has an allowance of its own too. A stdio MCP server that ended, or whose first start failed, stayed away until the configuration was loaded again. Codex's own retry for the apps server, with its waits of 1 to 30 seconds, now serves stdio servers as well, and `ragon-rs/mcp_restart.rs` asks it before every step. A healthy server keeps its process. The new process starts only when the last one is known to be gone, on Unix with its whole process group; otherwise nothing starts and the next try comes later (`ragon-rs/mcp_stop.rs`).
 
 ### V8 is not denoland's
 

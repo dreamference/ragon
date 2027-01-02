@@ -4,82 +4,149 @@
  //! running RMCP clients.
  
 +#[path = "../../ragon/mcp_restart.rs"]
-+mod mcp_restart;
++pub(crate) mod mcp_restart;
  #[path = "../../ragon/mcp_tools_changed.rs"]
  mod mcp_tools_changed;
 --- a/codex-rs/codex-mcp/src/rmcp_client.rs
 +++ b/codex-rs/codex-mcp/src/rmcp_client.rs
-@@ -209,5 +209,5 @@ impl CodexAppsStartupReconnect {
+@@ -28,4 +28,5 @@ use crate::codex_apps::normalize_codex_apps_callable_namespace;
+ use crate::codex_apps::normalize_codex_apps_tool_title;
+ use crate::codex_apps::prepare_openai_file_params_for_model;
++use crate::connection_manager::mcp_restart::LastStdioClient;
+ use crate::elicitation::ElicitationRequestManager;
+ use crate::executor_environment_http_client::ExecutorEnvironmentHttpClient;
+@@ -176,4 +177,5 @@ pub(crate) struct CodexAppsStartupReconnect {
+     state: StdMutex<CodexAppsStartupReconnectState>,
+     startup_status_context: Option<CodexAppsStartupStatusContext>,
++    is_stdio: bool,
+ }
+ 
+@@ -184,4 +186,5 @@ impl CodexAppsStartupReconnect {
+             state: StdMutex::new(CodexAppsStartupReconnectState::default()),
+             startup_status_context: None,
++            is_stdio: false,
+         }
+     }
+@@ -209,5 +212,5 @@ impl CodexAppsStartupReconnect {
      }
  
 -    fn reconnect_in_background(self: &Arc<Self>) {
 +    fn reconnect_in_background(self: &Arc<Self>) -> Option<tokio::task::JoinHandle<()>> {
          {
              let mut state = self
-@@ -216,5 +216,5 @@ impl CodexAppsStartupReconnect {
+@@ -216,5 +219,5 @@ impl CodexAppsStartupReconnect {
                  .unwrap_or_else(std::sync::PoisonError::into_inner);
              if state.current_client.is_some() || state.reconnect_in_flight {
 -                return;
 +                return None;
              }
              if state
-@@ -222,5 +222,5 @@ impl CodexAppsStartupReconnect {
+@@ -222,5 +225,5 @@ impl CodexAppsStartupReconnect {
                  .is_some_and(|retry_not_before| TokioInstant::now() < retry_not_before)
              {
 -                return;
 +                return None;
              }
              state.reconnect_in_flight = true;
-@@ -228,5 +228,5 @@ impl CodexAppsStartupReconnect {
+@@ -228,5 +231,5 @@ impl CodexAppsStartupReconnect {
  
          let reconnect = Arc::clone(self);
 -        tokio::spawn(async move {
 +        Some(tokio::spawn(async move {
              let result = (reconnect.factory)().await;
              let startup_status_context = reconnect.startup_status_context.clone();
-@@ -242,5 +242,6 @@ impl CodexAppsStartupReconnect {
+@@ -242,5 +245,7 @@ impl CodexAppsStartupReconnect {
                          state.last_error = None;
                          state.consecutive_failures = 0;
 -                        state.retry_not_before = None;
-+                        // A server that ends again soon waits the longest time.
-+                        state.retry_not_before = Some(TokioInstant::now() + CODEX_APPS_RECONNECT_MAX_BACKOFF);
++                        // A stdio server that ends again soon waits the longest time.
++                        state.retry_not_before =
++                            reconnect.is_stdio.then(|| TokioInstant::now() + CODEX_APPS_RECONNECT_MAX_BACKOFF);
                          true
                      }
-@@ -253,5 +254,5 @@ impl CodexAppsStartupReconnect {
+@@ -253,5 +258,10 @@ impl CodexAppsStartupReconnect {
                              error = %error,
                              retry_after_ms = retry_after.as_millis(),
 -                            "Apps MCP startup reconnect failed; continuing with cached tools"
-+                            "MCP startup reconnect failed"
++                            "{}",
++                            if reconnect.is_stdio {
++                                "MCP server restart failed"
++                            } else {
++                                "Apps MCP startup reconnect failed; continuing with cached tools"
++                            }
                          );
                          false
-@@ -272,5 +273,5 @@ impl CodexAppsStartupReconnect {
+@@ -272,5 +282,5 @@ impl CodexAppsStartupReconnect {
                      .await;
              }
 -        });
 +        }))
      }
  }
-@@ -469,4 +470,5 @@ impl AsyncManagedClient {
+@@ -305,4 +315,5 @@ struct ManagedClientStartup {
+     startup_complete: Arc<AtomicBool>,
+     server_capabilities: Arc<StdMutex<Option<serde_json::Value>>>,
++    last_stdio_client: LastStdioClient,
+ }
+ 
+@@ -335,4 +346,5 @@ impl ManagedClientStartup {
+             startup_complete,
+             server_capabilities,
++            last_stdio_client,
+         } = self.clone();
+         let is_codex_apps_mcp_server = server_name == CODEX_APPS_MCP_SERVER_NAME;
+@@ -377,4 +389,7 @@ impl ManagedClientStartup {
+                     }
+                 };
++                if matches!(&server.config().transport, McpServerTransportConfig::Stdio { .. }) {
++                    last_stdio_client.set(&client);
++                }
+                 start_server_task(
+                     server_name.clone(),
+@@ -403,4 +418,7 @@ impl ManagedClientStartup {
+                 Err(CancelErr::Cancelled) => Err(StartupOutcomeError::Cancelled),
+             };
++            if outcome.is_err() {
++                last_stdio_client.end();
++            }
+             // Log once per startup attempt, including discovery without startup notifications.
+             if let Err(StartupOutcomeError::Failed { error, .. }) = &outcome {
+@@ -469,4 +487,5 @@ impl AsyncManagedClient {
          let reconnect_server_name = server_name.clone();
          let reconnect_tx_event = tx_event.clone();
 +        let is_stdio = matches!(&server.config().transport, McpServerTransportConfig::Stdio { .. });
          let cached_server_info = if is_codex_apps_mcp_server {
              codex_apps_tools_cache_context
-@@ -501,5 +503,5 @@ impl AsyncManagedClient {
+@@ -499,10 +518,19 @@ impl AsyncManagedClient {
+             startup_complete: Arc::clone(&startup_complete),
+             server_capabilities: Arc::clone(&server_capabilities),
++            last_stdio_client: LastStdioClient::default(),
          });
          let client = startup.start();
 -        let startup_reconnect = is_codex_apps_mcp_server.then(|| {
 +        let startup_reconnect = (is_codex_apps_mcp_server || is_stdio).then(|| {
              let startup = Arc::clone(&startup);
++            let factory: Arc<dyn Fn() -> ManagedClientFuture + Send + Sync> = if is_stdio {
++                Arc::new(move || {
++                    let startup = Arc::clone(&startup);
++                    startup.last_stdio_client.clone().start_again(move || startup.start())
++                })
++            } else {
++                Arc::new(move || startup.start())
++            };
              Arc::new(
-@@ -555,5 +557,5 @@ impl AsyncManagedClient {
+-                CodexAppsStartupReconnect::new(Arc::new(move || startup.start()))
++                CodexAppsStartupReconnect { is_stdio, ..CodexAppsStartupReconnect::new(factory) }
+                     .with_startup_status_context(
+                         startup_submit_id,
+@@ -555,5 +583,5 @@ impl AsyncManagedClient {
  
      pub(crate) async fn reconnect_failed_startup(&self) {
 -        let Some(startup_reconnect) = self.startup_reconnect.as_ref() else {
 +        let Some(startup_reconnect) = self.startup_reconnect.as_ref().filter(|_| self.is_codex_apps_mcp_server) else {
              return;
          };
-@@ -566,4 +568,27 @@ impl AsyncManagedClient {
+@@ -566,4 +594,25 @@ impl AsyncManagedClient {
      }
  
 +    /// Starts a stdio server again that ended or did not start, if it is due.
@@ -89,20 +156,18 @@
 +            return None;
 +        }
 +        match self.client().await {
-+            Err(StartupOutcomeError::Failed { .. }) => startup_reconnect.reconnect_in_background(),
-+            // What an ended server left running goes before its successor starts.
++            Err(StartupOutcomeError::Failed { .. }) => {}
 +            Ok(ended) if !self.cancel_token.is_cancelled() && ended.client.is_closed().await => {
-+                ended.client.shutdown().await;
 +                startup_reconnect
 +                    .state
 +                    .lock()
 +                    .unwrap_or_else(std::sync::PoisonError::into_inner)
 +                    .current_client
 +                    .take_if(|current| Arc::ptr_eq(&current.client, &ended.client));
-+                startup_reconnect.reconnect_in_background()
 +            }
-+            _ => None,
++            _ => return None,
 +        }
++        startup_reconnect.reconnect_in_background()
 +    }
 +
      pub(crate) async fn shutdown(&self) {
@@ -115,3 +180,121 @@
 +            current.connections.restart_stopped_servers(config.optional_mcp_startup_grace).await;
              current.connections.relist_changed_tools(config.optional_mcp_startup_grace).await;
          }
+--- a/codex-rs/rmcp-client/src/rmcp_client.rs
++++ b/codex-rs/rmcp-client/src/rmcp_client.rs
+@@ -1080,4 +1080,13 @@ impl RmcpClient {
+     }
+ 
++    /// Like `shutdown`, and waits until the stdio server is gone; an error when it may still run.
++    pub async fn stop(&self) -> io::Result<()> {
++        *self.state.lock().await = ClientState::Closed;
++        match &self.stdio_process {
++            Some(process) => process.stop().await,
++            None => Ok(()),
++        }
++    }
++
+     /// This should be called after every tool call so that if a given tool call triggered
+     /// a refresh of the OAuth tokens, they are persisted.
+--- a/codex-rs/rmcp-client/src/stdio_server_launcher.rs
++++ b/codex-rs/rmcp-client/src/stdio_server_launcher.rs
+@@ -13,4 +13,7 @@
+ //! Unix local servers use the stdio-only descriptor policy.
+ 
++#[path = "../../ragon/mcp_stop.rs"]
++mod mcp_stop;
++
+ use std::collections::HashMap;
+ use std::ffi::OsString;
+@@ -250,4 +253,5 @@ struct StdioServerProcessHandleInner {
+     kind: StdioServerProcessKind,
+     terminated: AtomicBool,
++    stopped: tokio::sync::OnceCell<()>,
+     // An escaped descendant can keep stderr open after the MCP server exits.
+     stderr_reader: Option<watch::Sender<()>>,
+@@ -428,5 +432,5 @@ impl LocalProcessTerminator {
+ 
+     #[cfg(unix)]
+-    fn terminate(&self) {
++    fn terminate(&self) -> io::Result<()> {
+         let process_group_id = self.process_group_id;
+         let should_escalate = match terminate_process_group(process_group_id) {
+@@ -445,8 +449,9 @@ impl LocalProcessTerminator {
+             });
+         }
++        Ok(())
+     }
+ 
+     #[cfg(windows)]
+-    fn terminate(&self) {
++    fn terminate(&self) -> io::Result<()> {
+         let result = match self {
+             Self::Job(job) => job.terminate(),
+@@ -455,11 +460,14 @@ impl LocalProcessTerminator {
+             }
+         };
+-        if let Err(error) = result {
++        if let Err(error) = &result {
+             warn!("Failed to terminate Windows MCP process: {error}");
+         }
++        result
+     }
+ 
+     #[cfg(not(any(unix, windows)))]
+-    fn terminate(&self) {}
++    fn terminate(&self) -> io::Result<()> {
++        Ok(())
++    }
+ }
+ 
+@@ -475,4 +483,5 @@ impl StdioServerProcessHandle {
+                 kind: StdioServerProcessKind::Local(terminator),
+                 terminated: AtomicBool::new(false),
++                stopped: Default::default(),
+                 stderr_reader,
+             }),
+@@ -486,4 +495,5 @@ impl StdioServerProcessHandle {
+                 kind: StdioServerProcessKind::Executor(process),
+                 terminated: AtomicBool::new(false),
++                stopped: Default::default(),
+                 stderr_reader: None,
+             }),
+@@ -498,6 +508,7 @@ impl StdioServerProcessHandle {
+         let result = match &self.inner.kind {
+             StdioServerProcessKind::Local(Some(terminator)) => {
+-                terminator.terminate();
+-                Ok(())
++                let result = terminator.terminate();
++                self.inner.terminated.store(result.is_ok(), Ordering::Release);
++                result
+             }
+             StdioServerProcessKind::Local(None) => Ok(()),
+@@ -525,5 +536,5 @@ impl Drop for StdioServerProcessHandleInner {
+         match &self.kind {
+             StdioServerProcessKind::Local(Some(terminator)) => {
+-                terminator.terminate();
++                let _ = terminator.terminate();
+             }
+             StdioServerProcessKind::Local(None) => {}
+--- a/codex-rs/utils/pty/src/process_group.rs
++++ b/codex-rs/utils/pty/src/process_group.rs
+@@ -253,4 +253,19 @@ pub fn terminate_process_group(_process_group_id: u32) -> io::Result<bool> {
+ }
+ 
++#[cfg(unix)]
++/// Returns whether a process of the group is left.
++pub fn process_group_exists(process_group_id: u32) -> io::Result<bool> {
++    #[cfg(target_os = "macos")]
++    let exists = signal_process_group_with_member_fallback(
++        process_group_id,
++        /*signal*/ 0,
++        signal_process_group_id,
++        signal_process_id,
++    );
++    #[cfg(not(target_os = "macos"))]
++    let exists = signal_process_group_id(process_group_id as libc::pid_t, /*signal*/ 0);
++    exists
++}
++
+ #[cfg(unix)]
+ /// Send SIGINT to a specific process group ID (best-effort).

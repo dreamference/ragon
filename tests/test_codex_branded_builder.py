@@ -686,7 +686,7 @@ def test_the_patches_stay_small():
         ("0114-profile-without-a-file.patch", 2_514),
         ("0115-cut-edit.patch", 10_674),
         ("0116-same-account-sign-in.patch", 6_037),
-        ("0118-mcp-restart.patch", 5_213),
+        ("0118-mcp-restart.patch", 12_550),
         ("0117-mcp-tools-changed.patch", 3_876),
     ):
         assert sizes.pop(name) <= allowed

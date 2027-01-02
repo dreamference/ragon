@@ -4171,3 +4171,4 @@
 /ragon-rs/mcp_restart.rs @dreamference/agent
 /codex-tests/patches/0104-tests-mcp-tools-order.patch @dreamference/agent
 /codex-tests/patches/0105-tests-mcp-stop-first.patch @dreamference/agent
+/ragon-rs/mcp_stop.rs @dreamference/agent

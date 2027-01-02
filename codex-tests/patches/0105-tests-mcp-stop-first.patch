@@ -35,14 +35,13 @@
 +        time.sleep(60)
  "#;
  
-@@ -6870,2 +6883,35 @@ async fn a_stdio_server_that_timed_out_is_back_on_a_later_turn() {
+@@ -6869,2 +6882,150 @@ async fn a_stdio_server_that_timed_out_is_back_on_a_later_turn() {
      assert_eq!(call_first(&later_turn, "slow").await.expect("call"), "start 2");
  }
 +
 +// bug #5843: a server was started again while its predecessor still ran and held what both need.
 +#[cfg(unix)]
 +#[tokio::test]
-+#[should_panic(expected = "bug #5843: a server started before its predecessor was gone")]
 +async fn a_stdio_server_starts_again_when_its_predecessor_is_gone() {
 +    let home = tempdir().expect("tempdir");
 +    let modes = ["lingers", "leaves", "stuck"];
@@ -70,4 +69,120 @@
 +            "bug #5843: a server started before its predecessor was gone ({mode})"
 +        );
 +    }
++}
++
++// bug #5843: an executor's server. Its end is refused at first; then it is on its way while two ask for it.
++#[cfg(unix)]
++#[tokio::test]
++async fn an_executor_server_starts_again_only_when_its_end_is_confirmed() {
++    use super::mcp_restart::LastStdioClient;
++    use codex_exec_server::*;
++
++    #[derive(Clone)]
++    struct Held<T: ?Sized> {
++        real: Arc<T>,
++        refuses: Arc<AtomicBool>,
++        may_end: Arc<tokio::sync::Semaphore>,
++    }
++
++    impl ExecBackend for Held<dyn ExecBackend> {
++        fn start(&self, params: ExecParams) -> ExecBackendFuture<'_> {
++            Box::pin(async move {
++                let started = self.real.start(params).await?;
++                Ok(StartedExecProcess {
++                    process: Arc::new(Held {
++                        real: started.process,
++                        refuses: Arc::clone(&self.refuses),
++                        may_end: Arc::clone(&self.may_end),
++                    }),
++                    sandbox_type: started.sandbox_type,
++                })
++            })
++        }
++    }
++
++    impl ExecProcess for Held<dyn ExecProcess> {
++        fn process_id(&self) -> &ProcessId {
++            self.real.process_id()
++        }
++        fn subscribe_wake(&self) -> tokio::sync::watch::Receiver<u64> {
++            self.real.subscribe_wake()
++        }
++        fn subscribe_events(&self) -> ExecProcessEventReceiver {
++            self.real.subscribe_events()
++        }
++        fn read(
++            &self,
++            after_seq: Option<u64>,
++            max_bytes: Option<usize>,
++            wait_ms: Option<u64>,
++        ) -> ExecProcessFuture<'_, ReadResponse> {
++            self.real.read(after_seq, max_bytes, wait_ms)
++        }
++        fn write(&self, chunk: Vec<u8>) -> ExecProcessFuture<'_, WriteResponse> {
++            self.real.write(chunk)
++        }
++        fn signal(&self, signal: ProcessSignal) -> ExecProcessFuture<'_, ()> {
++            self.real.signal(signal)
++        }
++        fn terminate(&self) -> ExecProcessFuture<'_, ()> {
++            Box::pin(async {
++                if self.refuses.load(Ordering::Acquire) {
++                    return Err(ExecServerError::Protocol("refused".to_string()));
++                }
++                let _permit = self.may_end.acquire().await;
++                self.real.terminate().await
++            })
++        }
++    }
++
++    let home = tempdir().expect("tempdir");
++    let pid_file = home.path().join("pid");
++    let refuses = Arc::new(AtomicBool::new(true));
++    let may_end = Arc::new(tokio::sync::Semaphore::new(0));
++    let backend: Held<dyn ExecBackend> = Held {
++        real: Environment::default_for_tests().get_exec_backend(),
++        refuses: Arc::clone(&refuses),
++        may_end: Arc::clone(&may_end),
++    };
++    let client = RmcpClient::new_stdio_client(
++        "/bin/sh".into(),
++        vec!["-c".into(), "echo $$ > pid; exec sleep 60".into()],
++        /*env*/ None,
++        &[],
++        Some(home.path().to_string_lossy().into_owned()),
++        Arc::new(codex_rmcp_client::ExecutorStdioServerLauncher::new(Arc::new(backend))),
++    )
++    .await
++    .expect("start the server");
++    until("the server runs", async || {
++        std::fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n'))
++    })
++    .await;
++    let pid = std::fs::read_to_string(&pid_file).expect("pid").trim().to_string();
++
++    let last = LastStdioClient::default();
++    last.set(&Arc::new(client));
++    // Whether the predecessor still ran, for each start.
++    let starts = Arc::new(std::sync::Mutex::new(Vec::new()));
++    let start_again = || {
++        let (starts, pid) = (Arc::clone(&starts), pid.clone());
++        last.clone().start_again(move || {
++            let kill = std::process::Command::new("kill").args(["-0", &pid]).output();
++            starts.lock().unwrap().push(kill.expect("kill").status.success());
++            futures::future::ready(Err(StartupOutcomeError::Cancelled)).boxed().shared()
++        })
++    };
++    let refused = start_again().await.err().expect("no start").to_string();
++    assert!(refused.contains("refused"), "{refused}");
++
++    refuses.store(false, Ordering::Release);
++    let waiting = [tokio::spawn(start_again()), tokio::spawn(start_again())];
++    tokio::time::sleep(Duration::from_millis(300)).await;
++    assert_eq!(*starts.lock().unwrap(), Vec::<bool>::new(), "a start while the server runs");
++    may_end.add_permits(8);
++    for start in waiting {
++        assert!(matches!(start.await.expect("join"), Err(StartupOutcomeError::Cancelled)));
++    }
++    assert_eq!(*starts.lock().unwrap(), [false, false]);
 +}
