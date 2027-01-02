@@ -835,3 +835,76 @@ pub async fn reload() {
         manager.reload().await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client() -> Screen {
+        Screen::new(&Node {
+            node_name: "Primary".into(),
+            primary_name: "Primary".into(),
+            client_password_only: true,
+            ..Node::default()
+        })
+    }
+
+    fn key(screen: &mut Screen, code: KeyCode) -> Step {
+        screen.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn draw(screen: &Screen, width: u16, height: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        let lines = screen.lines_in(width.into());
+        let above = rows_above(&lines, area);
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((above, 0))
+            .render(area, &mut buf);
+        (0..height)
+            .map(|row| (0..width).map(|col| buf[(col, row)].symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn client_opens_the_password_form_with_other_ways_below() {
+        let screen = client();
+        assert!(screen.typing());
+        let rows = draw(&screen, 80, 14);
+        let password = rows.iter().position(|row| row.contains("Password:")).unwrap();
+        let other = rows
+            .iter()
+            .position(|row| row.trim() == "Esc: other ways to sign in")
+            .unwrap();
+        assert!(password < other);
+    }
+
+    #[test]
+    fn client_escape_opens_the_picker_and_returns_without_the_password() {
+        let mut screen = client();
+        assert!(screen.paste("typed-user"));
+        key(&mut screen, KeyCode::Tab);
+        assert!(screen.paste("typed-password"));
+        key(&mut screen, KeyCode::Esc);
+        assert!(matches!(screen.view, View::Pick));
+        let picker = draw(&screen, 80, 18).join("\n");
+        assert!(picker.contains("Sign in with a device code"));
+        assert!(picker.contains("Provide your own API key"));
+        assert!(picker.contains("Create an account on Primary"));
+
+        key(&mut screen, KeyCode::Esc);
+        let View::Form(form) = &screen.view else { panic!("expected the password form") };
+        assert_eq!(form.kind, Kind::SignIn);
+        assert_eq!(form.fields, ["typed-user", ""]);
+    }
+
+    #[test]
+    fn narrow_client_form_keeps_the_escape_hint_visible() {
+        let screen = client();
+        let rows = draw(&screen, 28, 8);
+        assert!(rows.iter().any(|row| row.contains("Username:")));
+        assert!(rows.iter().any(|row| row.contains("Password:")));
+        assert!(rows.iter().any(|row| row.trim() == "Esc: other ways to sign in"));
+    }
+}
