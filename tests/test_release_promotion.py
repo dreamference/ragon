@@ -1147,3 +1147,66 @@ def test_prerelease_and_draft_keep_their_publish_and_predecessor_rules(tmp_path)
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "compared").read_text().strip() == "v0.9.10"
+
+
+@linux_only
+@pytest.mark.parametrize("uploaded", [0, 1])
+def test_interrupted_digest_publication(tmp_path, uploaded):
+    """Resume with a fresh runner and a draft holding zero or one added asset."""
+    (tmp_path / "scripts").symlink_to(ROOT / "scripts")
+    signing = tmp_path / "ragon-rs"
+    signing.mkdir()
+    key = tmp_path / "key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+    (signing / "release-signing.pub").write_bytes(key.with_suffix(".pub").read_bytes())
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    (remote / "cli.gz").write_bytes(b"packaged")
+    manifest = f"{hashlib.sha256(b'packaged').hexdigest()}  cli.gz\n".encode()
+    (remote / "SHA256SUMS").write_bytes(manifest)
+    tag = "candidate-0.9.13-" + "b" * 12
+    program(tmp_path, "gh", """
+set -eu
+case "$1 $2" in
+  'release upload')
+    shift 3
+    for file do
+      dest=remote/${file##*/}
+      test ! -e "$dest"
+      cp "$file" "$dest"
+      test "$(ls remote | wc -l)" != "${STOP_AT:-0}" || exit 78
+    done;;
+  'release download') cp remote/* "$7/" ;;
+  'release view') echo "$METADATA";;
+  'api --paginate') case "$*" in *matching-refs*) ;; *) echo "$LISTING";; esac;;
+  *) exit 99;;
+esac
+""")
+    publish = jobs("release-promote.yml")["publish"]["steps"]
+    def run(command, **extra):
+        listing = {"tag_name": tag, "target_commitish": "b" * 40, "draft": True,
+                   "assets": [{"name": p.name} for p in remote.iterdir()]}
+        return bash(["-ec", command], tmp_path, "0.9.13", LISTING=json.dumps([[listing]]),
+                    METADATA=json.dumps({"targetCommitish": "b" * 40, "tagName": tag, "isDraft": True}),
+                    RELEASE_SIGNING_KEY=key.read_text(), PROVEN_SUMS=hashlib.sha256(manifest).hexdigest(),
+                    **extra)
+    def step(name, **extra):
+        return run(next(s["run"] for s in publish if s.get("name") == name), **extra)
+    for attempt in range(2):
+        result = run("bash scripts/verify_promotion.sh resume candidate")
+        assert result.returncode == 0, result.stderr
+        assert step("Sign the proven manifest").returncode == 0
+        result = step("Verify the detached signature against the trusted release key")
+        assert result.returncode == 0, result.stderr
+        sums = {"SHA256SUMS" + suffix for suffix in ("", ".sig", ".digest", ".digest.sig")}
+        assert sums <= {line.split()[1] for line in (tmp_path / "subjects").read_text().splitlines()}
+        if attempt or uploaded:
+            result = step("Attach the detached signature", STOP_AT="3" if not attempt else "0")
+            assert result.returncode == (0 if attempt else 78), result.stderr
+        if not attempt:
+            (tmp_path / "candidate").rename(tmp_path / "interrupted")
+    assert sums <= {p.name for p in remote.iterdir()}
+    assert step("Confirm the attached signature").returncode == 0
+    digest = tmp_path / "candidate/SHA256SUMS.digest"
+    digest.write_bytes(b"changed\n")
+    assert step("Verify the detached signature against the trusted release key").returncode != 0
