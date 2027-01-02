@@ -1,0 +1,58 @@
+diff --git a/codex-rs/hooks/src/engine/mod_tests.rs b/codex-rs/hooks/src/engine/mod_tests.rs
+index a185e45..3e52a42 100644
+--- a/codex-rs/hooks/src/engine/mod_tests.rs
++++ b/codex-rs/hooks/src/engine/mod_tests.rs
+@@ -2887,3 +2887,53 @@ async fn mcp_interrupt_hooks_expand_event_input_and_bound_timeout() {
+         }]
+     );
+ }
++
++#[test]
++#[ignore = "bug #6427: a UTF-8 byte order mark makes hooks.json fail to load"]
++fn hooks_json_with_a_utf8_bom_loads_as_without_it() {
++    // What Windows PowerShell 5.1 writes for `Set-Content -Encoding UTF8`.
++    let dir = tempdir().expect("tempdir");
++    let folder = AbsolutePathBuf::from_absolute_path(dir.path()).expect("absolute path");
++    let stack = ConfigLayerStack::new(
++        vec![ConfigLayerEntry::new(
++            ConfigLayerSource::User {
++                file: folder.join("config.toml"),
++                profile: None,
++            },
++            TomlValue::Table(Default::default()),
++        )],
++        ConfigRequirements::default(),
++        ConfigRequirementsToml::default(),
++    )
++    .expect("config layer stack");
++    let json = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo NEVER_RUNS"}]}]}}"#;
++    let discover = |contents: String| {
++        fs::write(dir.path().join("hooks.json"), contents).expect("write hooks.json");
++        super::discovery::discover_handlers(
++            Some(&stack),
++            Vec::new(),
++            Vec::new(),
++            /*bypass_hook_trust*/ false,
++        )
++    };
++
++    let plain = discover(json.to_string());
++    assert_eq!(plain.warnings, Vec::<String>::new());
++    assert_eq!(plain.hook_entries.len(), 1);
++    assert_eq!(
++        plain.hook_entries[0].trust_status,
++        HookTrustStatus::Untrusted
++    );
++
++    let marked = discover(format!("\u{feff}{json}"));
++    assert_eq!(marked.warnings, Vec::<String>::new());
++    assert_eq!(marked.hook_entries, plain.hook_entries);
++
++    // Only one mark is an encoding signature, and broken JSON is still reported.
++    for broken in [format!("\u{feff}\u{feff}{json}"), "\u{feff}{".to_string()] {
++        let found = discover(broken);
++        assert_eq!(found.hook_entries, Vec::new());
++        assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
++        assert!(found.warnings[0].starts_with("failed to parse hooks config"));
++    }
++}
