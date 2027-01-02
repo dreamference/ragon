@@ -47,6 +47,7 @@ def cert(
     issuer: tuple[x509.Certificate, ec.EllipticCurvePrivateKey] | None = None,
     *,
     start: datetime = START,
+    dns_names: tuple[str, ...] | None = None,
 ) -> tuple[x509.Certificate, ec.EllipticCurvePrivateKey]:
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, subject)])
@@ -62,7 +63,8 @@ def cert(
     )
     if issuer is not None:
         builder = builder.add_extension(
-            x509.SubjectAlternativeName([x509.DNSName(subject)]), critical=False
+            x509.SubjectAlternativeName([x509.DNSName(name) for name in dns_names or (subject,)]),
+            critical=False,
         )
     return builder.sign(key if issuer is None else issuer[1], hashes.SHA256()), key
 

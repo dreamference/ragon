@@ -1,6 +1,7 @@
 """CT-5 with release lego, loopback ACME and Cloudflare, and the certificate clock."""
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -21,7 +22,7 @@ import pytest
 from certificate_clock import CertificateClock, certificate_clock  # noqa: F401
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
-from test_certificate_live_reload import Listener, eventually
+from test_certificate_live_reload import Listener, cert, eventually, install
 
 LEGO = os.environ.get("RAGON_NAMES_TEST_LEGO")
 
@@ -169,7 +170,11 @@ def local_lego(
         HTTPServer(("localhost", 0), http_handler(authority)) as server,
     ):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(listener.chain, listener.key)
+        acme_cert = listener.path / "authority.pem"
+        acme_key = listener.path / "authority.key"
+        acme_cert.write_bytes(listener.chain_for(listener.new[0]))
+        acme_key.write_bytes(listener.key_for(listener.new[1]))
+        context.load_cert_chain(acme_cert, acme_key)
         server.socket = context.wrap_socket(server.socket, server_side=True)
         monkeypatch.setattr(acme, "BASE", f"https://localhost:{server.server_port}")
         wrapper = lego_wrapper(listener, release_lego, acme.BASE, dns.server_address[1])
@@ -185,28 +190,42 @@ def served_serial(listener: Listener) -> int:
         return x509.load_der_x509_certificate(conn.getpeercert(binary_form=True)).serial_number
 
 
+@pytest.fixture
+def renewal_listener(tmp_path: Path, certificate_clock: CertificateClock) -> Listener:  # noqa: F811
+    listener = Listener(tmp_path, certificate_clock)
+    listener.old = cert("names.test", 2, listener.end, listener.ca)
+    install(listener.chain, listener.chain_for(listener.old[0]))
+    install(listener.key, listener.key_for(listener.old[1]))
+    return listener
+
+
+def renewal_settings(listener: Listener, wrapper: Path) -> dict[str, str]:
+    credential = listener.path / "dns-credential"
+    credential.write_text("fixture-bearer", encoding="ascii")
+    credential.chmod(0o600)
+    return {
+        "RAGON_NAMES_CLOUDFLARE_TOKEN_FILE": str(credential),
+        "RAGON_NAMES_CERT_NAME": "names.test",
+        "RAGON_NAMES_LEGO": str(wrapper),
+        "SSL_CERT_FILE": str(listener.ca_file),
+    }
+
+
 def test_ct5_names_renews_through_dns_and_authority_failures(
-    tmp_path: Path,
-    certificate_clock: CertificateClock,  # noqa: F811
+    renewal_listener: Listener,
     release_lego: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    listener = Listener(tmp_path, certificate_clock)
+    listener = renewal_listener
     name = "names.test"
-    credential = listener.path / "dns-credential"
-    credential.write_text("fixture-bearer", encoding="ascii")
-    credential.chmod(0o644)
     attempts = listener.path / "attempts"
     authority = Authority(listener, name)
     issued = authority.issued
     with local_lego(listener, release_lego, authority, monkeypatch) as wrapper:
-        settings = {
-            "RAGON_NAMES_CLOUDFLARE_TOKEN_FILE": str(credential),
-            "RAGON_NAMES_CERT_NAME": name,
-            "RAGON_NAMES_LEGO": str(wrapper),
-            "CLOUDFLARE_DNS_API_TOKEN": "fixture-never-inherited",
-            "SSL_CERT_FILE": str(listener.ca_file),
-        }
+        settings = renewal_settings(listener, wrapper)
+        settings["CLOUDFLARE_DNS_API_TOKEN"] = "fixture-never-inherited"
+        credential = Path(settings["RAGON_NAMES_CLOUDFLARE_TOKEN_FILE"])
+        credential.chmod(0o644)
 
         def failure_count():
             return listener.text().count("certificate renewal failed")
@@ -253,3 +272,90 @@ def test_ct5_names_renews_through_dns_and_authority_failures(
             (listener.data / "acme" / f"live-{name}.pem").unlink()
             eventually(listener.state, lambda value: value.get("reload_error"))
             assert serial() == current
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["running", "restart"])
+def test_ct5_names_recovers_from_future_deadline(
+    renewal_listener: Listener, release_lego: str, monkeypatch: pytest.MonkeyPatch, restart: bool
+) -> None:
+    listener = renewal_listener
+    authority = Authority(listener, "names.test")
+    corrected = listener.clock.now + timedelta(days=1)
+    listener.clock.advance(timedelta(days=365))
+    with (
+        local_lego(listener, release_lego, authority, monkeypatch) as wrapper,
+        contextlib.ExitStack() as process,
+    ):
+        settings = renewal_settings(listener, wrapper)
+        process.enter_context(listener.running(settings=settings))
+        eventually(listener.text, lambda log: "certificate renewal failed" in log)
+        assert authority.calls and not authority.issued
+        if restart:
+            process.close()
+        authority.provider_broken = False
+        listener.clock.set(corrected)
+        if restart:
+            process.enter_context(listener.running(settings=settings))
+        eventually(
+            partial(served_serial, listener),
+            lambda serial: bool(authority.issued) and serial == authority.issued[-1].serial_number,
+        )
+
+
+def test_ct5_names_keeps_managed_pair_without_ordering(
+    renewal_listener: Listener, release_lego: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listener = renewal_listener
+    authority = Authority(listener, "names.test")
+    authority.provider_broken = False
+    serial = partial(served_serial, listener)
+    with local_lego(listener, release_lego, authority, monkeypatch) as wrapper:
+        settings = renewal_settings(listener, wrapper)
+        with listener.running(settings=settings):
+            renewed = eventually(
+                serial,
+                lambda value: (
+                    bool(authority.issued) and value == authority.issued[-1].serial_number
+                ),
+            )
+        listener.clock.advance(timedelta(days=65))
+        state = listener.data / "acme"
+        for changes, mode in [
+            ({"RAGON_NAMES_LEGO": "relative"}, 0o700),
+            ({"RAGON_NAMES_CERT_NAME": ""}, 0o700),
+            ({"RAGON_NAMES_CLOUDFLARE_TOKEN_FILE": None}, 0o700),
+            ({}, 0o755),
+        ]:
+            state.chmod(mode)
+            disabled = settings | changes
+            with listener.running(
+                settings={key: value for key, value in disabled.items() if value is not None}
+            ):
+                assert serial() == renewed
+                time.sleep(1.2)
+                assert (listener.path / "attempts").read_text().splitlines() == ["run"]
+
+
+def test_ct5_names_refuses_replacement_that_loses_a_name(
+    renewal_listener: Listener, release_lego: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listener = renewal_listener
+    old, key = cert(
+        "names.test", 2, listener.end, listener.ca, dns_names=("names.test", "extra.names.test")
+    )
+    install(listener.chain, listener.chain_for(old))
+    install(listener.key, listener.key_for(key))
+    authority = Authority(listener, "names.test")
+    authority.provider_broken = False
+    with (
+        local_lego(listener, release_lego, authority, monkeypatch) as wrapper,
+        listener.running(settings=renewal_settings(listener, wrapper)),
+    ):
+        eventually(
+            lambda: (served_serial(listener), listener.text().count("certificate renewal failed")),
+            lambda result: result != (2, 0),
+        )
+        assert authority.issued
+        assert served_serial(listener) == 2
+        assert listener.text().count("certificate renewal failed") == 1
+        assert not (listener.data / "acme" / "live-names.test.pem").exists()
