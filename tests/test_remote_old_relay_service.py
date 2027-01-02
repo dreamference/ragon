@@ -7,7 +7,6 @@ product never moves such a relay: the administrator of the box does it by hand, 
 finished nothing of the box changes.
 """
 
-import fcntl
 import os
 import re
 import subprocess
@@ -32,6 +31,8 @@ from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
 from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.remote.remote_tunnel import RemoteTunnel
 from dreamference.remote.remote_unfinished_box import RemoteUnfinishedBox
+
+fcntl = pytest.importorskip("fcntl")
 
 BOX: Final[str] = "remote.example.org"
 NEW: Final[str] = "ragon-relay"
