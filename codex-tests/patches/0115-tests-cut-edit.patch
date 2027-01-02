@@ -1,0 +1,197 @@
+diff --git a/codex-rs/core/src/context_manager/history_tests.rs b/codex-rs/core/src/context_manager/history_tests.rs
+index 2e14df4..4fddb3a 100644
+--- a/codex-rs/core/src/context_manager/history_tests.rs
++++ b/codex-rs/core/src/context_manager/history_tests.rs
+@@ -2412,6 +2412,53 @@ fn normalize_adds_missing_output_for_function_call_inserts_output() {
+     );
+ }
+ 
++#[test]
++#[ignore = "bug #6106"]
++fn an_edit_without_an_output_tells_the_model_it_may_be_partly_applied() {
++    let function = ResponseItem::FunctionCall {
++        id: None,
++        name: "apply_patch".to_string(),
++        namespace: None,
++        arguments: "{}".to_string(),
++        call_id: "call-function".to_string(),
++        encrypted_function_args: None,
++        internal_chat_message_metadata_passthrough: None,
++    };
++    let custom = ResponseItem::CustomToolCall {
++        id: None,
++        status: None,
++        call_id: "call-custom".to_string(),
++        name: "apply_patch".to_string(),
++        namespace: None,
++        input: "*** Begin Patch\n*** End Patch".to_string(),
++        internal_chat_message_metadata_passthrough: None,
++    };
++    // A build with debug assertions panics on any custom call without an output.
++    let calls = if cfg!(debug_assertions) {
++        vec![function]
++    } else {
++        vec![function, custom]
++    };
++    for call in calls {
++        let mut history = create_history_with_items(vec![call]);
++        history.normalize_history(&default_input_modalities());
++        let items = raw_items(&history);
++        let [
++            _,
++            ResponseItem::FunctionCallOutput { output, .. }
++            | ResponseItem::CustomToolCallOutput { output, .. },
++        ] = items.as_slice()
++        else {
++            panic!("expected the call and its output: {items:?}");
++        };
++        let text = output.body.to_text().expect("text output");
++        assert!(
++            text.starts_with("aborted") && text.contains("may be partly applied"),
++            "{text}"
++        );
++    }
++}
++
+ #[test]
+ fn normalize_preserves_named_function_call_output_without_call_id() {
+     let item = ResponseItem::FunctionCallOutput {
+diff --git a/codex-rs/thread-store/src/local/thread_history_materialization_tests.rs b/codex-rs/thread-store/src/local/thread_history_materialization_tests.rs
+index d9034ac..a875af4 100644
+--- a/codex-rs/thread-store/src/local/thread_history_materialization_tests.rs
++++ b/codex-rs/thread-store/src/local/thread_history_materialization_tests.rs
+@@ -8,6 +8,7 @@ use codex_app_server_protocol::ThreadItem;
+ use codex_protocol::ThreadId;
+ use codex_protocol::items::AgentMessageContent;
+ use codex_protocol::items::AgentMessageItem;
++use codex_protocol::items::FileChangeItem;
+ use codex_protocol::items::TurnItem;
+ use codex_protocol::items::UserMessageItem;
+ use codex_protocol::models::BaseInstructions;
+@@ -17,6 +18,8 @@ use codex_protocol::models::ResponseItem;
+ use codex_protocol::protocol::EventMsg;
+ use codex_protocol::protocol::HistoryPosition;
+ use codex_protocol::protocol::ItemCompletedEvent;
++use codex_protocol::protocol::ItemStartedEvent;
++use codex_protocol::protocol::PatchApplyStatus;
+ use codex_protocol::protocol::RateLimitSnapshot;
+ use codex_protocol::protocol::RateLimitWindow;
+ use codex_protocol::protocol::SessionSource;
+@@ -1435,6 +1438,73 @@ async fn projection_preserves_exact_lifecycle_timestamps() {
+     assert_eq!(actual, timestamps);
+ }
+ 
++#[tokio::test]
++#[ignore = "bug #6106"]
++async fn an_edit_that_never_completed_is_in_the_reopened_history() {
++    let home = TempDir::new().expect("temp dir");
++    let store = projection_store(home.path()).await;
++    let thread_id = ThreadId::default();
++    create_paginated_thread(&store, thread_id).await;
++    let edit = |id: &str, status| {
++        TurnItem::FileChange(FileChangeItem {
++            id: id.to_string(),
++            changes: std::collections::HashMap::from([(
++                format!("{id}.txt").into(),
++                codex_protocol::protocol::FileChange::Add {
++                    content: "new\n".to_string(),
++                },
++            )]),
++            status,
++            auto_approved: Some(true),
++            stdout: None,
++            stderr: None,
++        })
++    };
++    let started = |id: &str| {
++        RolloutItem::EventMsg(EventMsg::ItemStarted(ItemStartedEvent {
++            thread_id,
++            turn_id: "turn-1".to_string(),
++            item: edit(id, None),
++            started_at_ms: 1,
++        }))
++    };
++    store
++        .append_items(AppendThreadItemsParams {
++            thread_id,
++            items: vec![
++                turn_started("turn-1"),
++                started("whole"),
++                completed_item(
++                    thread_id,
++                    "turn-1",
++                    edit("whole", Some(PatchApplyStatus::Completed)),
++                ),
++                // The process ends during this one.
++                started("cut"),
++            ],
++        })
++        .await
++        .expect("append edits");
++    store
++        .shutdown_thread(thread_id)
++        .await
++        .expect("shutdown thread");
++    let pool = codex_state::open_thread_history_db(&codex_state::SqliteConfig::new_for_testing(
++        home.path().abs(),
++    ))
++    .await
++    .expect("open thread history db");
++    let actual = sqlx::query_as::<_, (String, String, String)>(
++        "SELECT item_id, json_extract(item_json, '$.status'), json_extract(item_json, '$.changes[0].path') FROM thread_items WHERE thread_id = ? ORDER BY rollout_ordinal",
++    )
++    .bind(thread_id.to_string())
++    .fetch_all(&pool)
++    .await
++    .expect("read persisted edits");
++    let row = |id: &str, status: &str| (id.to_string(), status.to_string(), format!("{id}.txt"));
++    assert_eq!(actual, [row("whole", "completed"), row("cut", "inProgress")]);
++}
++
+ #[tokio::test]
+ async fn unexpected_duplicate_item_completion_does_not_poison_projection() {
+     let home = TempDir::new().expect("temp dir");
+diff --git a/codex-rs/tui/src/chatwidget/tests/history_replay.rs b/codex-rs/tui/src/chatwidget/tests/history_replay.rs
+index ad26ff9..5de46ff 100644
+--- a/codex-rs/tui/src/chatwidget/tests/history_replay.rs
++++ b/codex-rs/tui/src/chatwidget/tests/history_replay.rs
+@@ -408,6 +408,39 @@ async fn replayed_nested_review_prompts_do_not_render_or_seed_composer_history()
+     assert_eq!(chat.bottom_pane.composer_text(), review_hint);
+ }
+ 
++#[tokio::test]
++#[ignore = "bug #6106"]
++async fn replayed_edit_that_was_cut_names_its_file_and_says_so() {
++    let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
++    let turn = |status| AppServerTurn {
++        items: vec![AppServerThreadItem::FileChange {
++            id: "cut".to_string(),
++            changes: vec![codex_app_server_protocol::FileUpdateChange {
++                path: "cut.txt".to_string(),
++                kind: codex_app_server_protocol::PatchChangeKind::Add,
++                diff: "new\n".to_string(),
++            }],
++            status: codex_app_server_protocol::PatchApplyStatus::InProgress,
++        }],
++        ..app_server_turn(
++            "turn-1", status, /*duration_ms*/ None, /*error*/ None,
++        )
++    };
++    let mut replay = |status| {
++        chat.replay_thread_turns(vec![turn(status)], ReplayKind::ResumeInitialMessages);
++        drain_insert_history_transcript(&mut rx)
++            .into_iter()
++            .map(|lines| lines_to_single_string(&lines))
++            .collect::<String>()
++    };
++    let rendered = replay(AppServerTurnStatus::Interrupted);
++    assert!(rendered.contains("cut.txt"), "{rendered}");
++    assert!(rendered.contains("may be partly applied"), "{rendered}");
++    // An edit of a turn that still runs was not cut.
++    let rendered = replay(AppServerTurnStatus::InProgress);
++    assert!(!rendered.contains("may be partly applied"), "{rendered}");
++}
++
+ #[tokio::test]
+ async fn replayed_user_message_preserves_text_elements_and_local_images() {
+     let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
