@@ -138,6 +138,7 @@ a release asset in this repository and can point to a private draft. This approv
 authorizes including those bytes in the public release and submitting them to the
 marketplace. The candidate adds the verified ZIP to the sealed inventory. Trials and
 0.9.12 skip this collection. Leave the variable empty when omitting the plugin.
+A release may omit it even when the release before it carried the plugin.
 
 Keep the approval through promotion. After stable publication, the channel reads back
 the release ZIP, checks the approval again, runs the plugin smoke check on Linux, macOS
