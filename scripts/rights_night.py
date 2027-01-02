@@ -72,8 +72,8 @@ def _empty_page(conn, path, headers):
         return response.getheader("Link", "")
 
 
-def _workflow_idle(conn, workflow, status, headers):
-    path = f"/repos/{REPO}/actions/workflows/{workflow}/runs?"
+def _workflow_idle(conn, workflow, status, headers, repo=REPO):
+    path = f"/repos/{repo}/actions/workflows/{workflow}/runs?"
     for page in range(1, 12):
         query = urlencode({"status": status, "page": page, "per_page": 100})
         link = _empty_page(conn, path + query, headers)
@@ -92,8 +92,9 @@ def _workflow_idle(conn, workflow, status, headers):
     return False
 
 
-def quiet():
+def quiet(repo=REPO):
     """Only complete, empty result sets permit a write. Never follow a supplied URL."""
+    named = {} if repo == REPO else {"repo": repo}
     try:
         headers = {
             "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
@@ -105,7 +106,7 @@ def quiet():
         ) as conn:
             conn.set_debuglevel(0)
             return all(
-                _workflow_idle(conn, workflow, state, headers)
+                _workflow_idle(conn, workflow, state, headers, **named)
                 for state in STATES
                 for workflow in RELEASE_WORKFLOWS
             )

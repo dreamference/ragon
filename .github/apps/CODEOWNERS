@@ -4054,6 +4054,7 @@
 /tests/test_rights_draft.py @dreamference/release
 /tests/fixtures/rights_draft/ @dreamference/release
 /tests/test_rights_draft_bounds.py @dreamference/release
+/scripts/rights_draft.py @dreamference/release @dreamference/security
 /runs/7280-k5.sh @dreamference/release
 /.github/workflows/release-rights.yml @dreamference/release @dreamference/security
 /scripts/rights_night.py @dreamference/release @dreamference/security
