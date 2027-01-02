@@ -5,6 +5,7 @@ import io
 import ipaddress
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -199,6 +200,48 @@ def test_list_and_default_inventory(store, server):
     assert inventory["codex-linux-arm64"]["sha256"] != "unpinned"
     assert inventory["gradle"]["version"] == "9.9.3"
     assert not server.requests
+
+
+def listed_copies():
+    result = subprocess.run(
+        isolated_command([str(SCRIPT), "list"]), capture_output=True, text=True, timeout=15
+    )
+    passed(result)
+    return json.loads(result.stdout)
+
+
+def test_release_archives_are_listed():
+    from scripts import mac_sidecars_bundle as sidecars
+
+    sources = {row["source"]: row for row in listed_copies()}
+    cpython = json.loads(sidecars.CPYTHON_PIN.read_text())["archives"][sidecars.TARGET]
+    assert sources[sidecars.SEARXNG_URL]["sha256"] == sidecars.SEARXNG_SHA256
+    assert sources[cpython["url"]]["sha256"] == cpython["sha256"]
+    workflow = (ROOT / ".github/workflows/release-build.yml").read_text()
+    for machine, driver in (("linux-aarch64", "linux-aarch64"), ("linux-x86_64", "linux64")):
+        case = workflow.split(f"firefox_arch={machine} driver_arch={driver}")[1]
+        browser_sum, driver_sum = re.findall(r"(?:firefox|driver)_sha=([a-f0-9]{64})", case)[:2]
+        firefox = f"https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/{machine}/en-US"
+        gecko = "https://github.com/mozilla/geckodriver/releases/download/v0.37.1"
+        assert sources[f"{firefox}/firefox-153.9.0esr.tar.xz"]["sha256"] == browser_sum
+        assert sources[f"{gecko}/geckodriver-v0.37.1-{driver}.tar.gz"]["sha256"] == driver_sum
+    gradle = "https://services.gradle.org/distributions/gradle-8.10.2-bin.zip"
+    assert sources[gradle]["sha256"] == re.search(r'echo "([0-9a-f]{64})', workflow.split(gradle)[1])[1]
+
+
+def missing_workflow_pins(path, listed):
+    # Every literal SHA-256 in this workflow currently describes an outside input.
+    pins = re.findall(r"(?<![a-fA-F0-9])[a-fA-F0-9]{64}(?![a-fA-F0-9])", path.read_text())
+    return {pin.lower() for pin in pins} - {row["sha256"] for row in listed}
+
+
+def test_every_release_build_digest_has_a_copy(tmp_path):
+    workflow = ROOT / ".github/workflows/release-build.yml"
+    listed = listed_copies()
+    assert not missing_workflow_pins(workflow, listed)
+    modified = tmp_path / "release-build.yml"
+    modified.write_text(workflow.read_text() + f'        run: |\n          curl -o new https://example.invalid/new\n          echo "{SUM}  new" | sha256sum -c -\n')
+    assert missing_workflow_pins(modified, listed) == {SUM}
 
 
 def test_bad_sources_and_unsafe_destinations_refuse_before_fetch(store, server, tmp_path):
