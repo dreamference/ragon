@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none
-set -eu
+# est_minutes=3 needs=none platform=linux,mac,spark scope=shared kit=none tools=cargo,tar
+set -euo pipefail
 
 platform=${RUN_PLATFORM:-unknown}
 head=${RUN_HEAD:-unknown}
+fixture=
 receipt() {
     local rc=$? result=FAIL
+    if [[ -n $fixture ]]; then rm -rf -- "$fixture" || rc=1; fi
     if (( rc == 0 )); then result=PASS; fi
     printf 'RUN-RESULT issue=6290 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
     if (( rc != 0 )); then exit 1; fi
@@ -22,10 +24,16 @@ if [[ -z ${RUN_PLATFORM:-} ]]; then
     esac
 fi
 
+# Copy the standalone supervisor and its inputs without the Codex launcher manifest.
+fixture=$(mktemp -d "${TMPDIR:-/tmp}/ragon-run-6290.XXXXXX")
+(cd "$repo/ragon-rs" && tar --exclude=target -cf - supervisor airgapped log safegit node-package telemetry-store vectors) |
+    tar -xf - -C "$fixture"
+export CARGO_TARGET_DIR="$fixture/target" CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4 CARGO_PROFILE_DEV_DEBUG=0 RUSTC_WRAPPER=
+
 # A filter that matches nothing exits 0, so the count is read too.
 one() {
     local out
-    out=$(cargo test --manifest-path "$repo/ragon-rs/supervisor/Cargo.toml" "${@:1:$#-1}" -- --exact "${@: -1}" 2>&1) || { printf '%s\n' "$out"; return 1; }
+    out=$(cargo test --manifest-path "$fixture/supervisor/Cargo.toml" "${@:1:$#-1}" -- --exact "${@: -1}" 2>&1) || { printf '%s\n' "$out"; return 1; }
     printf '%s\n' "$out"
     grep -q '^test result: ok\. 1 passed' <<< "$out"
 }
