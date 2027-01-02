@@ -146,6 +146,6 @@ def test_a_damaged_record_of_the_last_look_is_none(house):
     house.pair(NODE)
     _works(house)
     record = ClusterTls.directory() / "renewal.json"
-    for text in ("", "[]", '{"look": "x"}', '{"look": null, "held": {}}'):
+    for text in ("", "[]", '{"look": "x"}', '{"look": null, "held": {}}', '{"look": 1e300}'):
         record.write_text(text)
         _works(house)

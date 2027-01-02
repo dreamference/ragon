@@ -9,6 +9,7 @@ import asyncio
 import os
 import socket
 import ssl
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -91,6 +92,7 @@ class House:
 
         systemd listens before it starts the door, so that connection is there already.
         """
+        others = set(threading.enumerate())
         listener = socket.create_server(("127.0.0.1", 0))
         first = socket.create_connection(listener.getsockname(), timeout=60)
         listener.setblocking(False)
@@ -111,6 +113,9 @@ class House:
         finally:
             loop.stop()
             listener.close()
+            # In a process of its own they end with it; here they would work in the next test's home.
+            for thread in set(threading.enumerate()) - others:
+                thread.join(timeout=60)
 
     @staticmethod
     def trust() -> str:
