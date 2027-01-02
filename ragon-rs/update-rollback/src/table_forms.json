@@ -162,6 +162,18 @@
   "accounts/pairing_requests_pending": [
     "5275971aed9526fe"
   ],
+  "accounts/pairing_service_key_closed": [
+    "122f65a35e56efbf"
+  ],
+  "accounts/pairing_service_key_removed": [
+    "8cb217197971e74a"
+  ],
+  "accounts/pairing_service_key_used": [
+    "a9ccdc2ba9907cac"
+  ],
+  "accounts/pairing_service_keys": [
+    "4bfe26203fb7a826"
+  ],
   "accounts/password_checks": [
     "d1f713ddd812bd2b"
   ],
