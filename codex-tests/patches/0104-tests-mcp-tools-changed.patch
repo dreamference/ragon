@@ -1,0 +1,140 @@
+--- a/codex-rs/codex-mcp/src/connection_manager_tests.rs
++++ b/codex-rs/codex-mcp/src/connection_manager_tests.rs
+@@ -6619,2 +6619,137 @@ async fn view_only_changes_reuse_connection_and_preserve_the_old_step() {
+     assert_eq!(new_call.tool_approval_mode(), AppToolApproval::Approve);
+ }
++
++/// A stdio server that notes each of its starts in `home`. What it does besides answering is its mode:
++/// `changes` adds the tool `second` during its first call, `exits` ends after a call, `slow` never
++/// answers in its first start.
++#[cfg(unix)]
++const STDIO_SERVER: &str = r#"
++import json, pathlib, sys, time
++mode, home = sys.argv[1], pathlib.Path(sys.argv[2])
++with open(home / mode, "a") as starts:
++    starts.write("x")
++start = len((home / mode).read_text())
++if mode == "slow" and start == 1:
++    time.sleep(60)
++tools = ["first"]
++def send(message):
++    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
++for line in sys.stdin:
++    message = json.loads(line)
++    if "id" not in message:
++        continue
++    method, result = message["method"], {}
++    if method == "initialize":
++        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": True}},
++                  "serverInfo": {"name": mode, "version": "1"}}
++    elif method == "tools/list":
++        result = {"tools": [{"name": name, "inputSchema": {"type": "object"}} for name in tools]}
++    elif method == "tools/call":
++        result = {"content": [{"type": "text", "text": f"start {start}"}]}
++        if mode == "changes" and "second" not in tools:
++            tools.append("second")
++            for _ in range(2):
++                send({"method": "notifications/tools/list_changed"})
++    send({"id": message["id"], "result": result})
++    if mode == "exits" and method == "tools/call":
++        sys.exit()
++"#;
++
++/// The runtime of a thread with one stdio server for each mode, named after it.
++#[cfg(unix)]
++async fn stdio_runtime(home: &std::path::Path, modes: &[&str]) -> crate::McpRuntime {
++    let script = home.join("server.py");
++    std::fs::write(&script, STDIO_SERVER).expect("write the server");
++    let mut config = crate::mcp::tests::test_mcp_config(home.to_path_buf());
++    // Zero: a turn waits for a server that starts, so the test does not depend on the machine's speed.
++    config.optional_mcp_startup_grace = Duration::ZERO;
++    let mut mcp_servers = HashMap::new();
++    for mode in modes {
++        config
++            .server_permission_profiles
++            .insert(mode.to_string(), PermissionProfile::default());
++        let server: McpServerConfig = serde_json::from_value(serde_json::json!({
++            "command": "python3",
++            "args": [script, mode, home],
++            "startup_timeout_sec": 5,
++        }))
++        .expect("server config");
++        mcp_servers.insert(mode.to_string(), EffectiveMcpServer::configured(server));
++    }
++    crate::McpRuntime::new(McpRuntimeInput {
++        startup_policy: McpStartupPolicy::Eager,
++        config: Arc::new(config),
++        plugins_available: false,
++        ready_selected_capability_roots: Vec::new(),
++        mcp_servers,
++        submit_id: "test".to_string(),
++        tx_event: None,
++        startup_cancellation_token: CancellationToken::new(),
++        runtime_context: McpRuntimeContext::new(
++            Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
++            home.to_path_buf(),
++        ),
++        codex_apps_tools_cache: ConnectorRuntimeManager::default(),
++        tool_catalog_cache: McpToolCatalogCache::default(),
++        codex_apps_tools_cache_key: ConnectorRuntimeContextKey::personal(
++            /*account_id*/ None, /*chatgpt_user_id*/ None,
++        ),
++        client_mcp_extensions: ClientMcpExtensions::default(),
++        auth: None,
++        auth_manager: None,
++        elicitation_reviewer: None,
++        elicitation_lifecycle: None,
++    })
++    .await
++}
++
++/// The tools one turn offers, as `server/tool`.
++#[cfg(unix)]
++fn offered(binding: &McpBinding) -> Vec<String> {
++    let mut tools = binding
++        .tools()
++        .iter()
++        .map(|tool| format!("{}/{}", tool.server_name, tool.tool.name))
++        .collect::<Vec<_>>();
++    tools.sort();
++    tools
++}
++
++#[cfg(unix)]
++async fn call_first(binding: &McpBinding, server: &str) -> anyhow::Result<String> {
++    let result = binding
++        .prepare_call(server, "first")
++        .with_context(|| format!("{server} offers no tool"))?
++        .call(/*arguments*/ None, /*meta*/ None, /*timeout*/ None)
++        .await?;
++    Ok(result.content[0]["text"].as_str().unwrap_or_default().to_string())
++}
++
++// bug #5849: the notification was only logged, so the thread kept its first list of tools.
++#[cfg(unix)]
++#[tokio::test]
++#[should_panic(expected = "bug #5849")]
++async fn tool_list_changed_refreshes_the_active_catalog() {
++    let home = tempdir().expect("tempdir");
++    let runtime = stdio_runtime(home.path(), &["changes"]).await;
++    let first_turn = runtime.current_binding().await.expect("first turn");
++    assert_eq!(offered(&first_turn), ["changes/first"]);
++    call_first(&first_turn, "changes").await.expect("first call");
++
++    let later_turn = runtime.current_binding().await.expect("later turn");
++    assert_eq!(
++        offered(&later_turn),
++        ["changes/first", "changes/second"],
++        "bug #5849: the later turn keeps the old tools"
++    );
++    assert_eq!(
++        call_first(&later_turn, "changes").await.expect("later call"),
++        "start 1",
++        "the server must be the same process"
++    );
++    let last_turn = runtime.current_binding().await.expect("last turn");
++    assert!(
++        Arc::ptr_eq(&later_turn, &last_turn),
++        "nothing changed since, so nothing is read again"
++    );
++}

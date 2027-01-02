@@ -4161,3 +4161,5 @@
 /codex-patches/0115-cut-edit.patch @dreamference/agent
 /runs/6106.sh @dreamference/agent
 /runs/6937.sh @dreamference/agent
+/codex-tests/patches/0104-tests-mcp-tools-changed.patch @dreamference/agent
+/runs/5849.sh @dreamference/agent
