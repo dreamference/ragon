@@ -1169,3 +1169,83 @@ def test_night_interrupted_receipt_can_be_restarted(tmp_path, monkeypatch):
     if os.environ.get("F4_RUNNER") != "scripts/real_services.py":
         monkeypatch.setattr(fixture, "SCRIPT", Path(sc.__file__))
     fixture.test_interrupted_night_and_competing_writer(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("value", "plain_status", "result"),
+    [(7, 503, "outage"), (7, 200, "wrong answer"), ("blocked", 503, "wrong answer")],
+)
+def test_night_refusal_in_a_success_answer_still_checks_the_fields(
+    tmp_path, value, plain_status, result
+):
+    from test_real_services import reply
+
+    body = {"value": value, "results": [], "unresponsive_engines": [["alpha", "captcha"]]}
+    status, receipt = _run_night(
+        tmp_path,
+        [("lookup", ["alpha"])],
+        {
+            "/lookup-alpha?key=secret-fixture": reply(200, json.dumps(body).encode()),
+            "/plain-alpha": reply(plain_status),
+        },
+    )
+    assert status == 1 and receipt["result"] == result
+    assert len(receipt["skipped"]) == (1 if result == "outage" else 0)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the nightly receipt uses a POSIX writer lock")
+def test_night_plan_without_a_plain_address_asks_nothing_and_stays_unknown(tmp_path):
+    from test_real_services import plan
+
+    source = plan(tmp_path, "http://service.invalid", "lookup")
+    config = json.loads(source.read_text())
+    question = config["questions"][0]
+    question["engines"] = [{"engine": "alpha", "url": question["url"]}]
+    source.write_text(json.dumps(config))
+    output = tmp_path / "receipt.json"
+    with pytest.raises(KeyError):
+        sc.run_night_search(source, output, send=lambda *_: pytest.fail("a request was sent"))
+    assert json.loads(output.read_text())["result"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "plain", "plain_body"),
+    [
+        (200, {"value": 7, "unresponsive_engines": [["other", "captcha"]]}, 503, None),
+        (403, {"value": 7}, 503, None),
+        (401, {"value": 7}, 503, None),
+        (
+            403,
+            {"unresponsive_engines": [["alpha", "captcha"]]},
+            200,
+            {"results": [{}], "unresponsive_engines": [["alpha", "captcha"]]},
+        ),
+    ],
+)
+def test_night_unexplained_refusals_stay_unknown(tmp_path, status, body, plain, plain_body):
+    from test_real_services import reply
+
+    direct = reply(plain, json.dumps(plain_body).encode()) if plain_body else reply(plain)
+    code, receipt = _run_night(
+        tmp_path,
+        [("lookup", ["alpha"])],
+        {
+            "/lookup-alpha?key=secret-fixture": reply(status, json.dumps(body).encode()),
+            "/plain-alpha": direct,
+        },
+    )
+    assert code == 1 and receipt["result"] == "wrong answer"
+    assert receipt["skipped"] == []
+    assert [row["kind"] for row in receipt["requests"]] == ["unknown"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the nightly receipt uses a POSIX writer lock")
+def test_night_with_a_clock_set_back_is_not_green(tmp_path):
+    from test_real_services import plan
+
+    source = plan(tmp_path, "http://service.invalid", "lookup")
+    times = iter([100.0, 100.0, 100.0, 50.0])
+    answer = (200, "", b'{"value":7}')
+    output = tmp_path / "receipt.json"
+    result = sc.run_night_search(source, output, clock=lambda: next(times), send=lambda *_: answer)
+    assert result == "wrong answer"
