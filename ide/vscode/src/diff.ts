@@ -256,6 +256,7 @@ interface UndoSkip {
 
 interface Completed {
   id: string;
+  threadId: string;
   groups: ReverseGroup[];
   skipped: UndoSkip[];
 }
@@ -338,7 +339,7 @@ function notKnownNew(on: DiffSystem, turn: Turn, headers: ReadonlyMap<string, st
   return found;
 }
 
-function captureCompleted(on: DiffSystem, root: string, turn: Turn, strings: Strings): Completed {
+function captureCompleted(on: DiffSystem, root: string, turn: Turn, threadId: string, strings: Strings): Completed {
   const groups: ResolvedChange[][] = [];
   const skipped: UndoSkip[] = [];
   const badPaths = new Set<string>();
@@ -388,7 +389,7 @@ function captureCompleted(on: DiffSystem, root: string, turn: Turn, strings: Str
       skipped.push(...group.map(({ change }) => ({ path: change.path, reason })));
     }
   }
-  return { id: turn.id, groups: reversible, skipped };
+  return { id: turn.id, threadId, groups: reversible, skipped };
 }
 
 interface View {
@@ -459,7 +460,7 @@ export class DiffSession {
       this.turns.delete(key);
       this.documents.detach(key, this);
       if (info?.status === "completed" && !turn.invalid && turn.items.size) {
-        this.completed = captureCompleted(this.on, this.root, turn, this.documents.strings);
+        this.completed = captureCompleted(this.on, this.root, turn, thread, this.documents.strings);
       }
       return;
     }
@@ -559,7 +560,16 @@ export class DiffSession {
     return !this.undoing && this.activeRoot() && !this.turns.size ? this.completed : null;
   }
 
-  async undo(turn: Completed): Promise<void> {
+  async confirmUndo(turn: Completed): Promise<void> {
+    if (this.undoChoice() !== turn) return;
+    const strings = this.documents.strings;
+    const confirmed = await vscode.window.showWarningMessage(
+      fillText(strings.nativeUndoTurn, { id: turn.id }), { modal: true, detail: strings.nativeUndoDetail }, strings.nativeUndoConfirm,
+    );
+    if (confirmed === strings.nativeUndoConfirm) await this.undo(turn);
+  }
+
+  private async undo(turn: Completed): Promise<void> {
     if (this.undoChoice() !== turn) return;
     this.undoing = true;
     const skipped = [...turn.skipped];
@@ -772,8 +782,11 @@ export class DiffDocuments implements vscode.Disposable {
   private offered = "[[],false,false]";
   private readonly registrations: vscode.Disposable[];
 
-  constructor(private readonly locale: () => string | undefined = () => vscode.env?.language) {
-    this.registrations = ([BEFORE_SCHEME, PROPOSED_SCHEME] as const).map((scheme) =>
+  constructor(
+    private readonly locale: () => string | undefined = () => vscode.env?.language,
+    readonly nativeDiffs = true,
+  ) {
+    this.registrations = nativeDiffs ? ([BEFORE_SCHEME, PROPOSED_SCHEME] as const).map((scheme) =>
       vscode.workspace.registerTextDocumentContentProvider(scheme, {
         onDidChange: this.emitters[scheme].event,
         provideTextDocumentContent: (uri) => {
@@ -781,7 +794,7 @@ export class DiffDocuments implements vscode.Disposable {
           if (!doc || uri.scheme !== scheme) throw new Error(this.strings.nativeDiffUnavailable);
           return doc.text;
         },
-      }));
+      })) : [];
   }
 
   /** The texts in the editor's language. */

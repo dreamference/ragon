@@ -532,6 +532,9 @@
   "work/target": {
    "ide": "real"
   },
+  "work/undo-files": {
+   "ide": "real"
+  },
   "worktree/bind": {
    "ide": "none"
   },

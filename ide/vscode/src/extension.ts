@@ -203,7 +203,7 @@ function attachSurface(
   surface: WebviewSurface,
   extensionUri: vscode.Uri,
   options: ExtensionOptions,
-  documents: DiffDocuments | null,
+  documents: DiffDocuments,
   onDisposed?: () => void,
   ownVersion?: string,
   prefs?: vscode.Memento,
@@ -294,7 +294,6 @@ function attachSurface(
     .filter(({ uri }) => uri.scheme === "file")
     .map(({ uri }) => uri.fsPath);
   const updateDiffSessions = () => {
-    if (!documents) return;
     const roots = new Map(diffRoots().map((root) => [diffPathKey(root), root]));
     for (const [key, session] of diffSessions) {
       if (roots.has(key)) continue;
@@ -327,10 +326,10 @@ function attachSurface(
   };
   // The approval session checks the whole request, its progress and unsaved edits with or without native diffs.
   const approvals = new ApprovalSession(
-    (thread) => filter.placeOf(thread), (message) => server.send(message), documents, locale,
-    documents ? () => approvalsWaiting(documents) : undefined, system,
+    (thread) => filter.placeOf(thread), (message) => server.send(message), documents.nativeDiffs ? documents : null, locale,
+    documents.nativeDiffs ? () => approvalsWaiting(documents) : undefined, system,
   );
-  if (documents) waitingSessions.add(approvals);
+  if (documents.nativeDiffs) waitingSessions.add(approvals);
   updateDiffSessions();
   const restartPolicy = options.restart === undefined ? DEFAULT_RESTART : options.restart;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -698,6 +697,19 @@ function attachSurface(
             file: file?.name ?? null,
           };
         }
+        case "work/undo-files": {
+          const { threadId, turnId } = message;
+          if (!disposed && typeof threadId === "string" && typeof turnId === "string") {
+            for (const session of diffSessions.values()) {
+              const turn = session.undoChoice();
+              if (turn?.threadId === threadId && turn.id === turnId) {
+                await session.confirmUndo(turn);
+                return null;
+              }
+            }
+          }
+          throw new Error(documents.strings.nativeUndoUnavailable);
+        }
         case "work/send": {
           if (!Object.hasOwn(message, "message") || Object.keys(message).some((key) => key !== "type" && key !== "message")) {
             throw new Error("work/send carries only type and message");
@@ -771,7 +783,7 @@ function attachSurface(
       authAbove = null;
       closeAuthWatch();
       for (const diff of diffSessions.values()) {
-        documents?.sessions.delete(diff);
+        documents.sessions.delete(diff);
         diff.reset();
       }
       diffSessions.clear();
@@ -794,12 +806,11 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
   // A requirements file that cannot be read keeps off what it can restrict: said, so nobody wonders.
   const unread = requirementsFault(codexHome(options.env ?? process.env) ?? "", options.platform ?? process.platform);
   if (unread) void vscode.window.showWarningMessage(fillText(stringsFor(options.locale?.() ?? vscode.env?.language).requirementsUnread, unread));
-  const documents = nativeDiffsEnabled(options.env ?? process.env) ? new DiffDocuments(options.locale) : null;
-  if (documents) {
+  const documents = new DiffDocuments(options.locale, nativeDiffsEnabled(options.env ?? process.env));
+  if (documents.nativeDiffs) {
     const setContext = (enabled: boolean) => vscode.commands.executeCommand("setContext", "ragon.nativeDiffs", enabled);
     void setContext(true);
     context.subscriptions.push(
-      documents,
       ...registerApprovals(documents),
       vscode.commands.registerCommand(OPEN_DIFF_COMMAND, () => documents.open(documents.sessions)),
       vscode.commands.registerCommand(UNDO_TURN_COMMAND, async () => {
@@ -813,12 +824,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
         }
         const picked = choices.length === 1 ? choices[0] : await vscode.window.showQuickPick(choices);
         if (!picked) return;
-        const confirmed = await vscode.window.showWarningMessage(
-          fillText(documents.strings.nativeUndoTurn, { id: picked.turn.id }), { modal: true, detail: documents.strings.nativeUndoDetail }, documents.strings.nativeUndoConfirm,
-        );
-        if (confirmed === documents.strings.nativeUndoConfirm && documents.sessions.has(picked.session)) {
-          await picked.session.undo(picked.turn);
-        }
+        if (documents.sessions.has(picked.session)) await picked.session.confirmUndo(picked.turn);
       }),
       { dispose() { void setContext(false); } },
     );
@@ -930,6 +936,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       dispose() {
         for (const tabSession of [...tabSessions]) tabSession.dispose();
         commandRegistration.dispose();
+        documents.dispose();
       },
     },
   );

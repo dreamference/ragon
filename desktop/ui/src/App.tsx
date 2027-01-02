@@ -1881,6 +1881,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const pendingReverts = useRef(new Map<string, { turnId: string; root: string; patch: string }>());
   const revertingThreads = useRef(new Set<string>());
 
+  const [rewind, setRewind] = useState<{ threadId: string; turnId: string } | null>(null);
+  const rewindThread = async ({ threadId, turnId }: NonNullable<typeof rewind>) => {
+    const current = stateRef.current.threads[threadId];
+    if (selectedRef.current !== threadId || !current || current.activeTurnId || current.turns.at(-1)?.id !== turnId ||
+        revertingThreads.current.has(threadId)) return;
+    const front = destination.watch();
+    revertingThreads.current.add(threadId);
+    try {
+      await client.request("thread/revert", { threadId, beforeTurnId: turnId });
+      await openThread(threadId, front);
+    } finally {
+      revertingThreads.current.delete(threadId);
+    }
+  };
+
   /**
    * Revert: the turn's file changes undone (its diff applied in reverse, in the thread's repository),
    * then the turn and every later one removed from the thread (`thread/revert`, which changes the
@@ -5788,6 +5803,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <button className="icon" aria-label="Close find" onClick={() => setFindOpen(false)}><Icon name="x" size={14} /></button>
           </div>
         ) : null}
+        {rewind ? (
+          <dialog className="dialog rewind-thread" aria-label="Rewind thread" aria-describedby="rewind-thread-detail"
+            ref={(dialog) => { if (dialog && !dialog.open) dialog.showModal(); }}
+            onCancel={() => setRewind(null)}>
+            <header><h2>Rewind thread?</h2></header>
+            <p id="rewind-thread-detail">Remove this turn from the conversation history.</p>
+            <footer>
+              <button type="button" onClick={() => setRewind(null)}>Cancel</button>
+              <button type="button" className="primary" onClick={() => {
+                setRewind(null);
+                void rewindThread(rewind).catch(notice);
+              }}>Rewind thread</button>
+            </footer>
+          </dialog>
+        ) : null}
         <OpenFileContext.Provider value={view === "work" ? {
           open: (path, line) => {
             if (plainWork && selected) setDeskDetails(selected.thread.id);
@@ -5862,7 +5892,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           {!known && incognitoShown ? null : selected ? selected.turns.map((turn, index) => (
             <Turn key={turn.id} turn={turn} waitingCommands={waitingCommands} last={index === selected.turns.length - 1} commandOutput={plainWork && detailsOpen ? "running" : prefs.commandOutput} plain={plainWork && !detailsOpen}
               onFork={selected.thread.ephemeral ? null : (where) => void forkFrom(turn, where)}
-              onRevert={composerHere ? () => void revertTurn(turn).catch(notice) : null}
+              onRevert={composerHere && (!IN_EDITOR || !selected.activeTurnId) ? () => {
+                if (IN_EDITOR) setRewind({ threadId: selected.thread.id, turnId: turn.id });
+                else void revertTurn(turn).catch(notice);
+              } : null}
+              onUndo={IN_EDITOR && composerHere && !selected.activeTurnId
+                ? () => void bridge.undoEditorFiles(selected.thread.id, turn.id).catch(notice) : undefined}
               onEdit={!selected.activeTurnId && index === selected.turns.length - 1 ? () => void editPrevious() : null}
               onOpenOutput={(itemId) => setOutputTarget({ threadId: selected.thread.id, itemId })}
               versions={versionsAt(prefs.messageVersions, selected.thread.id, index)} onVersion={(threadId) => void openThread(threadId, destination.asks())} />
@@ -6208,7 +6243,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               refreshKey={turnsDone(selected)}
               onRefresh={selectedChatRepoThread ? () => setGitTick((tick) => tick + 1) : undefined}
               onComments={(comments) => setDraft((text) => (text.trim() ? `${text.trimEnd()}\n\n${comments}` : comments))}
-              onRevertTurn={composerHere && selected && selected.turns.length > 0 && !selected.activeTurnId ? () => {
+              onRevertTurn={!IN_EDITOR && composerHere && selected && selected.turns.length > 0 && !selected.activeTurnId ? () => {
                 void revertTurn(selected.turns[selected.turns.length - 1]).catch(notice);
               } : null}
               generateMessage={(root, diff) => commitMessage(client, listen, root, chosenModel ?? servedModel, diff, prefs.commitPrompt ?? undefined)}
@@ -6550,7 +6585,7 @@ function NodePicker({ onPick, elsewhere = false }: { onPick: (choice: string) =>
 }
 
 /** One turn of a chat: the message, what the agent did, the answer and its buttons. */
-export function Turn(props: { turn: TurnView; waitingCommands?: ReadonlySet<string>; plain?: boolean; last: boolean; onRevert: (() => void) | null; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
+export function Turn(props: { turn: TurnView; waitingCommands?: ReadonlySet<string>; plain?: boolean; last: boolean; onRevert: (() => void) | null; onUndo?: () => void; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
   const { locale } = useDesktopText();
   const { turn } = props;
   const firstMessage = turn.items.find((item) => item.type === "userMessage")?.id;
@@ -6572,7 +6607,7 @@ export function Turn(props: { turn: TurnView; waitingCommands?: ReadonlySet<stri
     const item = block.item;
     if (props.plain && item.type !== "userMessage" && item.type !== "agentMessage") return [];
     return [
-      <Item key={item.id} item={item} folded={props.commandOutput === "collapsed"} progress={turn.progress?.[item.id]} onOpenOutput={props.onOpenOutput} onUndo={props.last && turn.status === "completed" ? props.onRevert ?? undefined : undefined} />,
+      <Item key={item.id} item={item} folded={props.commandOutput === "collapsed"} progress={turn.progress?.[item.id]} onOpenOutput={props.onOpenOutput} onUndo={props.last && turn.status === "completed" ? (IN_EDITOR ? props.onUndo : props.onRevert ?? undefined) : undefined} />,
       item.id === firstMessage && props.versions ? <VersionSwitch key={`${item.id}-versions`} versions={props.versions} onVersion={props.onVersion} /> : null,
     ];
   };
@@ -6614,7 +6649,7 @@ export function Turn(props: { turn: TurnView; waitingCommands?: ReadonlySet<stri
           {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new chat with this conversation up to here; this one stays as it is"><Icon name="gitFork" /><span className="label">Fork from here</span></button> : null}
           {props.last && props.onEdit ? <button className="icon edit-previous" onClick={props.onEdit} title="Edit this message in a new version; the one sent stays, a click away under it (Esc Esc)"><Icon name="pencil" /><span className="label">Edit</span></button> : null}
           {turn.at ? <time className="turn-time" dateTime={new Date(turn.at * 1000).toISOString()} title={new Date(turn.at * 1000).toLocaleString(locale ?? undefined)}>{new Date(turn.at * 1000).toLocaleTimeString(locale ?? undefined, { hour: "numeric", minute: "2-digit" })}</time> : null}
-          {props.last && props.onRevert ? <button className="icon second revert" onClick={props.onRevert} title="Undo this turn and what it changed"><Icon name="undo" /><span className="label">Revert</span></button> : null}
+          {props.last && props.onRevert ? <button className="icon second revert" onClick={props.onRevert} title={IN_EDITOR ? "Remove this turn from the conversation" : "Undo this turn and what it changed"}><Icon name="undo" /><span className="label">{IN_EDITOR ? "Rewind thread" : "Revert"}</span></button> : null}
           {props.onFork ? <button className="icon second edit-in-new" onClick={() => props.onFork?.("before")} title="A new chat with the conversation before this message, the message in its composer to change; this one stays as it is"><Icon name="squarePen" /><span className="label">Edit in a new chat</span></button> : null}
         </span>
       ) : null}
@@ -6796,7 +6831,7 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
                 ) : null}
                 {!failed && (onUndo || files?.viewChanges) ? (
                   <span className="edit-card-actions">
-                    {onUndo ? <button type="button" className="link-button" title="Undo this turn and what it changed" onClick={(event) => { event.preventDefault(); onUndo(); }}>Undo</button> : null}
+                    {onUndo ? <button type="button" className="link-button" title={IN_EDITOR ? "Undo this turn’s file changes" : "Undo this turn and what it changed"} onClick={(event) => { event.preventDefault(); onUndo(); }}>Undo</button> : null}
                     {files?.viewChanges ? <button type="button" className="link-button" title="Open the review pane" onClick={(event) => { event.preventDefault(); files.viewChanges?.(); }}>View changes</button> : null}
                   </span>
                 ) : null}

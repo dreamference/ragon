@@ -1195,7 +1195,7 @@ describe("native IDE diffs and undo", () => {
     path: file, kind: { type: "update", move_path: null }, diff: `@@ -1 +1 @@\n-${oldText}\n+${newText}\n`,
   });
 
-  test.fails("bug #5866: panel file undo confirms and skips later edits without rewinding", async () => {
+  test("bug #5866: panel file undo confirms and skips later edits without rewinding", async () => {
     const fixture = withSurface(null);
     try {
       const current = path.join(fixture.root, "current.txt");

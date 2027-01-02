@@ -324,6 +324,7 @@ export interface EditorContextInput {
   revision: number | null;
 }
 
+export const undoEditorFiles = (threadId: string, turnId: string) => send<null>({ type: "work/undo-files", threadId, turnId });
 export const editorContextSummary = (cwd: string | null) => send<EditorContextSummary | null>({ type: "work/editor-context", cwd });
 export const editorContextInput = (cwd: string, text: string) =>
   send<EditorContextInput | null>({ type: "work/editor-context", cwd, text, enabled: true });

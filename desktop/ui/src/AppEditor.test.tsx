@@ -222,7 +222,7 @@ it("the path menu opens any other file in its folder (bug #5892)", async () => {
     .toEqual([["C:\\docs", "notes.md"], ["/work/project", "notes.md"], ["/", "notes.md"]]);
 });
 
-it.fails("bug #5866: edit-card Undo and Rewind thread are separate in an IDE webview", async () => {
+it("bug #5866: edit-card Undo and Rewind thread are separate in an IDE webview", async () => {
   contextFixture = true;
   await submit("Change the file");
   const threadId = exampleThread.id;
