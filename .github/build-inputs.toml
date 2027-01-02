@@ -1,0 +1,95 @@
+# Unsigned program inputs. The pinned codex tree includes the Windows setup action,
+# toolchain, and V8 checksum manifest. The input list itself is always included.
+form = 1
+shown_id = true
+paths = [
+    ".gitmodules",
+    "codex",
+    "codex-patches",
+    "ragon-rs",
+    "ragon-web-rs",
+    "ragon-code-rs",
+    "ragon-docs-rs",
+    "contracts",
+    "desktop/ui",
+    "desktop/shared",
+    "desktop/electron/icons/32x32.png",
+    "desktop/electron/src/durable.ts",
+    "desktop/electron/src/git.ts",
+    "desktop/electron/src/handoff-copy.ts",
+    "desktop/electron/src/platform.ts",
+    "desktop/electron/src/prefs.ts",
+    "desktop/electron/src/send-queue.ts",
+    "desktop/electron/src/turnChanges.ts",
+    "desktop/electron/src/userfs.ts",
+    "desktop/electron/src/worktree-cleanup.ts",
+    "desktop/electron/src/worktree-start.ts",
+    "desktop/electron/src/worktree-use.ts",
+    "desktop/electron/src/worktree.ts",
+    "dreamference",
+    "README.md",
+    "pyproject.toml",
+    "setup.py",
+    "scripts/build_fingerprint.py",
+]
+environment = ["RAGON_VERSION", "RAGON_DISPLAY_VERSION", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER", "CARGO_BUILD_TARGET", "CC", "CXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "AR", "SOURCE_DATE_EPOCH", "DREAMFERENCE_SCCACHE"]
+
+[targets.linux-arm64]
+paths = [".github/workflows/release-build.yml"]
+environment = []
+[targets.linux-arm64.machine]
+rustc = ["rustc", "-vV"]
+linker = ["ld", "--version"]
+library = ["getconf", "GNU_LIBC_VERSION"]
+node = ["node", "--version"]
+python = ["python", "--version"]
+
+[targets.linux-x64]
+paths = [".github/workflows/release-build.yml"]
+environment = []
+[targets.linux-x64.machine]
+rustc = ["rustc", "-vV"]
+linker = ["ld", "--version"]
+library = ["getconf", "GNU_LIBC_VERSION"]
+node = ["node", "--version"]
+python = ["python", "--version"]
+
+[targets.macos-arm64]
+paths = [".github/workflows/build-clients.yml", ".github/ci-requirements/build-clients.txt", "scripts/install_test_deps.py"]
+environment = ["MACOSX_DEPLOYMENT_TARGET", "SDKROOT"]
+[targets.macos-arm64.machine]
+rustc = ["rustc", "-vV"]
+linker = ["xcrun", "ld", "-version_details"]
+library = ["xcrun", "--show-sdk-version"]
+node = ["node", "--version"]
+python = ["python", "--version"]
+
+[targets.macos-x64]
+paths = [".github/workflows/build-clients.yml", ".github/ci-requirements/build-clients.txt", "scripts/install_test_deps.py"]
+environment = ["MACOSX_DEPLOYMENT_TARGET", "SDKROOT"]
+[targets.macos-x64.machine]
+rustc = ["rustc", "-vV"]
+linker = ["xcrun", "ld", "-version_details"]
+library = ["xcrun", "--show-sdk-version"]
+node = ["node", "--version"]
+python = ["python", "--version"]
+
+[targets.windows-arm64]
+paths = [".github/workflows/windows.yml", ".github/ci-requirements/windows-builder.txt", ".github/ci-requirements/launcher-tests.txt"]
+environment = ["INCLUDE", "LIB", "CL", "LINK", "WindowsSDKVersion", "VCToolsVersion"]
+[targets.windows-arm64.machine]
+rustc = ["rustc", "-vV"]
+linker = ["lld-link", "--version"]
+library = ["pwsh", "-NoProfile", "-Command", "$v=$env:WindowsSDKVersion; if (!$v -or !(Test-Path -LiteralPath (Join-Path $env:WindowsSdkDir ('Include/' + $v))) { exit 1 }; $v"]
+node = ["node", "--version"]
+python = ["python", "--version"]
+
+[targets.windows-x64]
+paths = [".github/workflows/windows.yml", ".github/ci-requirements/windows-builder.txt", ".github/ci-requirements/launcher-tests.txt"]
+environment = ["INCLUDE", "LIB", "CL", "LINK", "WindowsSDKVersion", "VCToolsVersion"]
+[targets.windows-x64.machine]
+rustc = ["rustc", "-vV"]
+linker = ["lld-link", "--version"]
+library = ["pwsh", "-NoProfile", "-Command", "$v=$env:WindowsSDKVersion; if (!$v -or !(Test-Path -LiteralPath (Join-Path $env:WindowsSdkDir ('Include/' + $v))) { exit 1 }; $v"]
+node = ["node", "--version"]
+python = ["python", "--version"]

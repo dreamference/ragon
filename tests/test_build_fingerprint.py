@@ -509,3 +509,13 @@ def test_what_the_builder_and_the_interface_import_is_in_our_list(
     assert len(needed) > 1, "the imports were not followed"
     missing = {target: sorted(needed - listed(made, target))[:5] for target in TARGETS}
     assert not any(missing.values()), missing
+
+
+def test_git_overrides_cannot_hide_a_changed_input(made: MadeUp) -> None:
+    """Replace refs and inherited repository settings must not select old content."""
+    before = made.read()
+    later = made.variant(lambda: made.write("builder.py", "changed\n"))
+    changed = made.read(commit=later)
+    assert moved(before, changed) == {"source"}
+    git(made.repo, "replace", later, made.base)
+    assert made.read(commit=later, env={"GIT_DIR": str(made.folder / "absent")}) == changed
