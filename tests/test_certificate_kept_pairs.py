@@ -9,6 +9,7 @@ import os
 import shutil
 import socket
 import ssl
+import sys
 from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -307,6 +308,23 @@ def test_a_pair_that_the_list_in_use_revokes_is_not_used_with_flat_files(
     assert ClusterTls.used(tmp_path, NODE_FILE)[0] == tmp_path / NODE_FILE
 
     ClusterGenerations.publish(tmp_path, ClusterAuthority.revoke_node(NODE))
+    with pytest.raises(ClusterTlsError, match="revoked"):
+        ClusterTls.used(tmp_path, NODE_FILE)
+
+
+def test_flat_files_are_judged_with_the_standard_library_alone(house, monkeypatch, tmp_path):
+    """The model gate's container has this module and Python, and no other library."""
+    house.pair(NODE)
+    house.pair(OTHER)
+    pair = (house.nodes[NODE].folder / NODE_FILE).read_bytes()
+    monkeypatch.setattr("dreamference.node.cluster_generations.LINKS", False)
+    ClusterGenerations.publish(tmp_path, ClusterAuthority.revoke_node(OTHER), NODE_FILE, pair)
+    with monkeypatch.context() as bare:
+        bare.setitem(sys.modules, "cryptography", None)
+        assert ClusterTls.used(tmp_path, NODE_FILE)[0] == tmp_path / NODE_FILE
+
+    ClusterGenerations.publish(tmp_path, ClusterAuthority.revoke_node(NODE))
+    monkeypatch.setitem(sys.modules, "cryptography", None)
     with pytest.raises(ClusterTlsError, match="revoked"):
         ClusterTls.used(tmp_path, NODE_FILE)
 
