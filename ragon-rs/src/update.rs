@@ -6359,6 +6359,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_same_release_node_with_an_interrupted_swap_is_due_for_recovery() {
+        let root = tempfile::tempdir().unwrap();
+        let record = "tag=v0.9.11\nservice=ragon-node\nport=8000\nstate=node\n";
+        let node = crate::node_update::parse_record(record, root.path()).unwrap();
+        let current = node.current();
+        std::fs::create_dir_all(current.join("bin/sidecars")).unwrap();
+        std::fs::create_dir_all(current.join("bin/voice")).unwrap();
+        std::fs::write(
+            current.join("bin/sidecars/voice.json"),
+            r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#,
+        )
+        .unwrap();
+        std::fs::write(current.join("bin/voice/ragon-voice.exe"), "voice").unwrap();
+        std::fs::write(current.join("bin/ragon-telemetry-export.exe"), "exporter").unwrap();
+        std::fs::write(
+            current.join(ragon_node_package::manifest::MANIFEST),
+            r#"{"schema":1,"version":"0.9.11","target":"windows-x86_64","sidecars":[],"files":[]}"#,
+        )
+        .unwrap();
+
+        let assets = HashMap::new();
+        assert!(!node_due(&node, "v0.9.11"));
+        assert!(!node_still_due(&node, "v0.9.11", &assets, b"", false));
+        std::fs::write(root.path().join(".node-swap"), format!("{}\nfalse\n", "a".repeat(32))).unwrap();
+
+        assert_eq!(
+            (node_due(&node, "v0.9.11"), node_still_due(&node, "v0.9.11", &assets, b"", false)),
+            (true, true)
+        );
+        assert!(!node_due(&node, "v0.9.10"));
+        assert!(!node_still_due(&node, "v0.9.10", &assets, b"", false));
+    }
+
+    #[test]
     fn a_node_the_old_updater_left_on_the_release_without_its_sidecars_is_updated_again() {
         // Review rv3/rv4: the updater from before the sidecars staged the client and the engine and
         // recorded the new tag. `ragon update` must not take that node for current before it has
