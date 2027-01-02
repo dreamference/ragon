@@ -40,7 +40,8 @@ CRL_BEGIN: Final[str] = "-----BEGIN X509 CRL-----"
 LOCK: Final[str] = "generation.lock"
 PAIRS: Final[tuple[str, ...]] = (NODE_FILE, PRIMARY_FILE)
 # Windows gives links to administrators only: there each file is replaced by itself.
-LINKS: Final[bool] = os.name != "nt"
+WINDOWS_OS: Final[str] = "nt"
+LINKS: Final[bool] = os.name != WINDOWS_OS
 Files = dict[str, bytes]
 
 
@@ -70,13 +71,10 @@ class ClusterGenerations:
             if LINKS:
                 cls._adopt(home)
             listed = cls._relist(home, trust)
-            if not LINKS or not (pair or cls._current(home)):
-                for file, data in ((name, pair), (TRUST_FILE, listed)):
-                    path = home / file
-                    if data and not (path.is_file() and path.read_bytes() == data):
-                        ClusterTls.write(path, data)
+            held = cls._files(cls._used(home))
+            if not LINKS or not (pair or held):
+                cls._plain(home, {**({name: pair} if pair else {}), TRUST_FILE: listed})
                 return
-            held = cls._files(cls._current(home))
             wanted = {**held, TRUST_FILE: listed, **({name: pair} if pair else {})}
             if wanted != held:
                 cls._make(home, wanted)
@@ -106,10 +104,8 @@ class ClusterGenerations:
             held = cls._files(cls._current(home))
             if held and all((home / name).is_symlink() for name in held if name in PAIRS):
                 return
-            for path in (home / name for name in (*PAIRS, TRUST_FILE)):
-                if path.is_symlink():
-                    with contextlib.suppress(FileNotFoundError):
-                        ClusterTls.write(path, path.read_bytes())
+            linked = [home / name for name in held if (home / name).is_symlink()]
+            cls._plain(home, {path.name: path.read_bytes() for path in linked})
             (home / CURRENT).unlink(missing_ok=True)
             shutil.rmtree(home / GENERATIONS)
 
@@ -136,6 +132,18 @@ class ClusterGenerations:
         return found if found.parent.name == GENERATIONS and found.is_dir() else None
 
     @staticmethod
+    def _plain(home: Path, files: Files) -> None:
+        """Writes the folder's files as files of their own, those that are not so already."""
+        for path, data in ((home / name, data) for name, data in files.items()):
+            if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
+                ClusterTls.write(path, data)
+
+    @staticmethod
+    def _used(home: Path) -> Path | None:
+        """Returns the current generation when the folder's files are its links, all of them."""
+        return first if (first := ClusterTls.chain(home)[0]) != home else None
+
+    @staticmethod
     def _files(folder: Path | None) -> Files:
         return {path.name: path.read_bytes() for path in folder.glob("*.pem")} if folder else {}
 
@@ -144,9 +152,7 @@ class ClusterGenerations:
         """Takes over files that an older version wrote, when they fit; their text stays the same."""
         names = [name for name in PAIRS if (home / name).is_file()]
         flat = {name: (home / name).read_bytes() for name in names}
-        if not flat or not (home / TRUST_FILE).is_file():
-            return
-        if all((home / name).is_symlink() for name in (*names, TRUST_FILE)):
+        if not flat or not (home / TRUST_FILE).is_file() or cls._used(home):
             return
         trust = (home / TRUST_FILE).read_bytes()
         if all(cls._fits(pair, trust.decode("ascii", "replace")) for pair in flat.values()):
@@ -156,7 +162,7 @@ class ClusterGenerations:
     @classmethod
     def _make(cls, home: Path, files: Files) -> None:
         """Writes a generation, flushes it and makes it the current one in one rename."""
-        before, folder = cls._current(home), home / GENERATIONS / uuid.uuid4().hex
+        before, folder = cls._used(home), home / GENERATIONS / uuid.uuid4().hex
         (home / GENERATIONS).mkdir(mode=0o700, exist_ok=True)
         for name, data in files.items():
             ClusterTls.write(folder / name, data)
@@ -178,7 +184,7 @@ class ClusterGenerations:
 
     @classmethod
     def _point(cls, path: Path, target: str) -> None:
-        if path.is_symlink() and os.readlink(path) == target:
+        if path.is_symlink() and path.readlink() == Path(target):
             return
         staging = path.with_name(f".{path.name}.new")
         staging.unlink(missing_ok=True)

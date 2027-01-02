@@ -131,7 +131,9 @@ def leaves_nothing_but_the_owners_files(node, before):
         *(f".ragon/nodes/{primary_id}/{name}" for name in ("ca.pem", "machine-ca.pem")),
         MOVED,
     }
-    assert set(before) - set(after) == gone
+    kept = ".local/share/dreamference/cluster-tls/generations/"
+    assert not any(name.startswith(kept) for name in after), "the node's key is still there"
+    assert {name for name in set(before) - set(after) if not name.startswith(kept)} == gone
     changed = {name for name in after if after[name] != before.get(name)}
     changed -= {f"{CONFIG}/node-advertise.json", f"{CONFIG}/wipe-tokens", ".ssh/authorized_keys"}
     assert changed == set()

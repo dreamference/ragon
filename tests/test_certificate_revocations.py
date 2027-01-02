@@ -220,7 +220,8 @@ def _lose_the_answer(house: House, monkeypatch) -> None:
 
     with monkeypatch.context() as patch:
         patch.setattr(NodePairing, "run", run)
-        session_problem = NodeCertificate.ensure(house.nodes[NODE].record)
+        [record] = [row for row in NodePairing.paired() if row["node"] == NODE]
+        session_problem = NodeCertificate.ensure(record)
     assert "no route" in session_problem
 
 

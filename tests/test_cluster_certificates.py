@@ -416,9 +416,12 @@ def test_pairing_leaves_the_node_with_a_certificate(nodes, primary, pairing_key,
     node = nodes[NODE]
     # Only the Linux node can have been a primary, so only it marks that a pairing closed it (#3746).
     mark = [] if node.program else ["paired"]
-    assert sorted(path.name for path in node.folder.iterdir()) == ["node.pem", *mark, "trust.pem"]
-    for path in node.folder.iterdir():
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    # And only it keeps the earlier pairs, in generations (CR-14).
+    kept = [] if node.program else ["current", "generation.lock", "generations"]
+    names = sorted(path.name for path in node.folder.iterdir())
+    assert names == [*kept, "node.pem", *mark, "trust.pem"]
+    for path in node.folder.rglob("*"):
+        assert stat.S_IMODE(path.stat().st_mode) == (0o700 if path.is_dir() else 0o600)
     assert stat.S_IMODE(node.folder.stat().st_mode) == 0o700
     held = (node.folder / "node.pem").read_text()
     leaf = NodeCertificateReceiver.check(
@@ -957,7 +960,8 @@ def test_a_detached_node_deletes_its_certificate_and_may_be_added_again(nodes):
     assert node.certify() == ""
     trust = (node.folder / "trust.pem").read_bytes()
     assert NodeCertificate.withdraw(node.record)
-    assert [path.name for path in node.folder.iterdir()] == ["trust.pem"]
+    # The empty file that is locked stays: another process may wait for it.
+    assert {path.name for path in node.folder.iterdir()} - {"generation.lock"} == {"trust.pem"}
     assert (node.folder / "trust.pem").read_bytes() == trust
     assert node.certify() == ""
     assert (node.folder / "node.pem").exists()

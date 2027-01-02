@@ -18,7 +18,6 @@ this one file beside `model_gate_tls.py`.
 
 import contextlib
 import os
-import re
 import ssl
 import time
 from collections.abc import Callable
@@ -88,20 +87,20 @@ class ClusterTls:
     def chain(cls, home: Path) -> list[Path]:
         """Returns the generations in a folder, the current one first, then each one's earlier one.
 
-        It is the folder itself when its files are no links: nothing was renewed since an older
-        version wrote them.
+        It is the folder itself when its files are no links, as an older version wrote them, or
+        when one was deleted: what its owner took away does not come back from a generation.
         """
         found: list[Path] = []
-        names = [home / name for name in (NODE_FILE, PRIMARY_FILE, TRUST_FILE)]
-        if all(path.is_symlink() for path in names if path.exists()):
-            with contextlib.suppress(OSError, ValueError):
-                name = (home / CURRENT).readlink().name
-                while re.fullmatch("[0-9a-f]{32}", name):
-                    folder = home / GENERATIONS / name
-                    if folder in found or not (folder / TRUST_FILE).is_file():
-                        break
-                    found.append(folder)
-                    name = (folder / PREVIOUS).read_text("ascii").strip()
+        names = {path.name for path in (home / CURRENT).glob("*.pem")}
+        names |= {name for name in (NODE_FILE, PRIMARY_FILE, TRUST_FILE) if (home / name).exists()}
+        if not all((home / name).is_symlink() for name in names):
+            return [home]
+        with contextlib.suppress(OSError, ValueError):
+            folder = home / GENERATIONS / (home / CURRENT).readlink().name
+            while folder not in found and (folder / TRUST_FILE).is_file():
+                found.append(folder)
+                before = (folder / PREVIOUS).read_text("ascii").strip()
+                folder = home / GENERATIONS / Path(before).name
         return found or [home]
 
     @classmethod

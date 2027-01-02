@@ -34,6 +34,7 @@ from dreamference.forge.forge_service import ForgeService
 from dreamference.forge.forge_settings import ForgeSettings
 from dreamference.node import cluster_upgrade, node_provisioner
 from dreamference.node.cluster_door import ClusterDoor
+from dreamference.node.cluster_generations import ClusterGenerations
 from dreamference.node.cluster_tls import NODE_FILE, PAIRED_FILE, TRUST_FILE, ClusterTls
 from dreamference.node.cluster_upgrade import NO_DOOR, ClusterUpgrade
 from dreamference.node.node_admin_hop import NodeAdminHop
@@ -675,6 +676,10 @@ def test_a_certificate_that_cannot_be_written_whole_leaves_the_machine_as_it_was
         NodeCertificateReceiver,
         "_load_key",
         staticmethod(lambda pem: SimpleNamespace(public_key=lambda: "k")),
+    )
+    monkeypatch.setattr(ClusterGenerations, "_fits", staticmethod(lambda _pair, _trust: True))
+    monkeypatch.setattr(
+        ClusterGenerations, "_relist", classmethod(lambda cls, _home, trust: trust.encode())
     )
     (folder / "node.key").write_text("key")
     write_file = ClusterTls.write

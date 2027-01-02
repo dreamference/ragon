@@ -10,32 +10,22 @@ for a certificate, which it must be able to do.
 
 import subprocess
 from collections.abc import Sequence
-from typing import Final, Self
+from typing import Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.cluster_authority_error import ClusterAuthorityError
 from dreamference.node.cluster_generations import ClusterGenerations
+from dreamference.node.cluster_helper_answer import HelperAnswer
 from dreamference.node.cluster_tls import PRIMARY_FILE, TRUST_FILE, ClusterTls
 from dreamference.vllm_server.host_root_helper import HELPER_PATH
 
 VERB: Final[str] = "cluster-ca"
+REVOKE_NODE: Final[str] = "revoke-node"
 TIMEOUT_S: Final[int] = 60
 USAGE_EXIT: Final[int] = 2
 HELPER_VOICE: Final[str] = "ragon-node-root:"  # how each refusal of the helper itself begins
 BEGIN: Final[str] = "-----BEGIN CERTIFICATE-----"
 INSTALL_HINT: Final[str] = "run `sudo ragon-admin host root-helper install` on the primary"
-
-
-class HelperAnswer(str):
-    """What the helper answered, with what it warned about in that very answer."""
-
-    warning: str
-
-    def __new__(cls, text: str, warning: str = "") -> Self:
-        """Makes it from the helper's two outputs."""
-        made = super().__new__(cls, text)
-        made.warning = warning
-        return made
 
 
 class ClusterAuthority:
@@ -87,7 +77,7 @@ class ClusterAuthority:
         Returns:
             str: The new trust (PEM), already written on this machine.
         """
-        return cls._trust("revoke-node", node_id)
+        return cls._trust(REVOKE_NODE, node_id)
 
     @classmethod
     def revoke_primary(cls) -> str:
@@ -155,7 +145,7 @@ class ClusterAuthority:
                 trust = cls._ask(*arguments, request=request)
                 # Beside a certificate of another authority or a revoked one it would stop the
                 # primary: `NodeCertificate` then writes it together with the new certificate.
-                if arguments[0] == "revoke-node" or ClusterGenerations.serves(
+                if arguments[0] == REVOKE_NODE or ClusterGenerations.serves(
                     path.parent, PRIMARY_FILE, trust
                 ):
                     ClusterGenerations.publish(path.parent, trust)
@@ -202,5 +192,4 @@ __all__ = [
     "VERB",
     "ClusterAuthority",
     "ClusterAuthorityError",
-    "HelperAnswer",
 ]
