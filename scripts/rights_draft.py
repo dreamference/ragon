@@ -52,18 +52,21 @@ JOB = {"GITHUB_RUN_ID": NUMBER, "GITHUB_RUN_ATTEMPT": NUMBER, "GITHUB_SHA": SHA}
 
 # Each step is written down before it is taken. `reserved` was never sent. `sending` may be on its
 # way and stays open until its draft was found and removed, or a person settles it. `created` has
-# a draft that was seen. `deleting` may have been sent, `unanswered` was sent without an answer.
+# a draft that was seen. The removal of a `deleting` one may have been sent. From `sending` on, no
+# answer leads back: the same try only reads, and another one takes away what still stands there.
 RESERVED, SENDING, CREATED = "reserved", "sending", "created"
-DELETING, UNANSWERED = "deleting", "unanswered"
+DELETING = "deleting"
 # A finished try keeps its word, and only `verified` is a proof: its own create and its own
 # removal, both confirmed.
 VERIFIED, DENIED = "verified", night.DENIED
 RECOVERED, ABSENT, SETTLED = "recovered", "absent", "settled"
 # The try of a pass that was spent on the draft of an older one.
 CLEANUP = "cleanup"
+# The answer, not a phase: the draft of this try stands there and this try may not remove it.
+OPEN = "open"
 FINISHED = {VERIFIED, DENIED, RECOVERED, ABSENT, SETTLED, CLEANUP}
 WITHOUT_DRAFT = {RESERVED, SENDING, DENIED}
-WITH_DRAFT = {CREATED, DELETING, UNANSWERED, VERIFIED}
+WITH_DRAFT = {CREATED, DELETING, VERIFIED}
 RECORD = {
     "version": (int,),
     "repository": (str,),
@@ -91,13 +94,17 @@ EVIDENCE = {
 }
 # Version 1 had one state for "never sent" and "may be on its way", and a receipt without a job.
 VERSION = 2
-LEFTOVER = {"ambiguous", "changed", "record", "run-not-ended", "unfinished", "unsettled"}
+LEFTOVER = {"ambiguous", "changed", OPEN, "record", "run-not-ended", "unfinished", "unsettled"}
 LOOK = (
     "Open the record of this ref in the state folder. At the host, look for the draft with its "
     "draft_id, or without one for the title and tag rights-try-RUN-ATTEMPT. It is the leftover "
     "only if it is still private, has no file, and its text is exactly the run_id, attempt and "
     "nonce of the record. Remove only that one, then run settle for this run and attempt. Leave "
     "alone whatever is published, renamed, changed, has a file or stands there twice."
+)
+WAIT = (
+    "This try sends nothing more. A later try of this ref, after this run has ended, or a person "
+    "takes the draft away. "
 )
 PROMOTE, DIRECT, RESUME = "promote-draft", "create-direct", "resume-published"
 
@@ -148,7 +155,6 @@ class Api:
         token = os.environ.get("GITHUB_TOKEN", "")
         require(matches("[!-~]+", token), UNKNOWN, "credential")
         self.repo = repo
-        self.sent = False
         self.headers = {
             "Authorization": "Bearer " + token,
             "User-Agent": "release-rights",
@@ -158,7 +164,6 @@ class Api:
 
     def call(self, method, route, body=None):
         """Return status, parsed answer and page links; no answer at all is a stop."""
-        self.sent = False
         try:
             with closing(
                 http.client.HTTPSConnection(HOST, timeout=TIMEOUT, context=image.tls_context())
@@ -166,7 +171,6 @@ class Api:
                 conn.set_debuglevel(0)
                 raw = None if body is None else json.dumps(body).encode()
                 conn.request(method, f"/repos/{self.repo}{route}", body=raw, headers=self.headers)
-                self.sent = True
                 with conn.getresponse() as response:
                     text = response.read(MAX_BYTES + 1)
                     require(len(text) <= MAX_BYTES, UNKNOWN, "unavailable")
@@ -480,27 +484,33 @@ class Trial:
         self.reservation.update(record, phase=VERIFIED)
 
     def recover(self, record, own):
-        """Clean what an ended run left. This pass never makes a draft of its own."""
+        """Clean what an older try left and return the word for it, which is never a proof.
+
+        A try that is called again, or an earlier one of the same run, only reads.
+        """
         if record["phase"] == RESERVED:
             # Nothing was sent, so nothing can be there; the next pass has its own try.
             self.reservation.forget(record)
             raise Stop(UNKNOWN, "not-tried")
-        run = self.api.get(f"/actions/runs/{record['run_id']}", absent=True)
-        require(
-            run and same(run.get("id"), record["run_id"]) and run.get("status") == ENDED,
-            UNKNOWN,
-            "run-not-ended",
-        )
+        later = own["run_id"] != record["run_id"] or own["attempt"] > record["attempt"]
+        if later:
+            run = self.api.get(f"/actions/runs/{record['run_id']}", absent=True)
+            require(
+                run and same(run.get("id"), record["run_id"]) and run.get("status") == ENDED,
+                UNKNOWN,
+                "run-not-ended",
+            )
         rows = self.api.releases()
         found = related(rows, record)
         require(len(found) <= 1, UNKNOWN, "ambiguous")
         if found:
             require(owned(found[0], record), UNKNOWN, "changed")
+            require(later, UNKNOWN, OPEN)
             if record["draft_id"] is None:
                 self.reservation.update(record, phase=CREATED, draft_id=found[0]["id"])
             self.remove(record, own)
             self.reservation.update(record, phase=RECOVERED)
-            return
+            return RECOVERED
         # A renamed draft still carries the nonce.
         require(
             record["draft_id"] or not any(carries(row, record) for row in rows),
@@ -512,12 +522,10 @@ class Trial:
         # Without write permission the host hides drafts, so an empty list proves nothing.
         require(self.api.writable(), UNKNOWN, "unavailable")
         require(self.gone(record), UNKNOWN, "unfinished")
-        if record["phase"] != UNANSWERED:
-            # Nobody saw a removal of ours leave, so somebody else may have removed it.
-            self.reservation.update(record, phase=ABSENT)
-            raise Stop(UNKNOWN, ABSENT)
+        # No removal of ours was answered, so somebody else may have removed it.
         self.spend(record, own)
-        self.reservation.update(record, phase=RECOVERED)
+        self.reservation.update(record, phase=ABSENT)
+        return ABSENT
 
     def spend(self, record, own):
         """Note that the try of this pass is used up by an older one and proves no right."""
@@ -537,11 +545,8 @@ class Trial:
         self.spend(record, own)
         self.reservation.update(record, phase=DELETING)
         status, _ = self.write(DELETE, route)
-        if status != HTTPStatus.NO_CONTENT:
-            # A refusal is no removal of ours, whoever removes the draft later.
-            lost = status is None and self.api.sent
-            self.reservation.update(record, phase=UNANSWERED if lost else CREATED)
-            raise Stop(UNKNOWN, "unfinished")
+        # Whatever the answer is, the record keeps that the removal was sent.
+        require(status == HTTPStatus.NO_CONTENT, UNKNOWN, "unfinished")
         for left in reversed(range(ABSENCE_READS)):
             if self.gone(record):
                 return
@@ -601,9 +606,8 @@ def attempt(args):
                 return {"outcome": night.GREEN, "cause": VERIFIED}
         trial = Trial(Api(args.repo), reservation)
         if unfinished:
-            trial.recover(unfinished, own)
-        else:
-            trial.create(own)
+            raise Stop(UNKNOWN, trial.recover(unfinished, own))
+        trial.create(own)
     return {"outcome": night.GREEN, "cause": VERIFIED}
 
 
@@ -822,7 +826,7 @@ def main():
         outcome = "red" if code == CONFLICT else "missing"
         answer = {"outcome": outcome, "cause": stop.cause}
         if command == TRY and stop.cause in LEFTOVER:
-            answer["look"] = LOOK
+            answer["look"] = (WAIT if stop.cause == OPEN else "") + LOOK
     except Exception:  # noqa: BLE001 - never disclose a private diagnostic
         answer, code = {"outcome": "missing", "cause": "unavailable"}, UNKNOWN
     sys.stdout.write(json.dumps(answer, sort_keys=True) + "\n")
