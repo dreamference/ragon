@@ -280,7 +280,7 @@ fn reissued_machine(old_end: i32) -> (String, Authority) {
     (old, Authority { pem, issuer: Issuer::new(params, key) })
 }
 
-#[tokio::test]
+#[test]
 async fn first_vpn_contact_keeps_the_saved_sign_in() {
     crate::destination::without_vpn();
     for has_cluster in [false, true] {
@@ -327,7 +327,7 @@ async fn first_vpn_contact_keeps_the_saved_sign_in() {
     }
 }
 
-#[tokio::test]
+#[test]
 async fn vpn_refuses_a_different_authority_with_a_way_to_confirm_it() {
     crate::destination::without_vpn();
     let home = tempfile::tempdir().unwrap();
@@ -348,7 +348,7 @@ async fn vpn_refuses_a_different_authority_with_a_way_to_confirm_it() {
     assert!(gate.requests.lock().unwrap().iter().all(|(_, _, credential)| !credential));
 }
 
-#[tokio::test]
+#[test]
 async fn an_ended_machine_pin_only_vouches_for_its_successor_at_the_door() {
     let home = tempfile::tempdir().unwrap();
     let (old, renewed) = reissued_machine(2000);
@@ -376,7 +376,7 @@ async fn an_ended_machine_pin_only_vouches_for_its_successor_at_the_door() {
     assert_eq!(genuine.attested_machine("one").await.unwrap(), renewed.pem);
 }
 
-#[tokio::test]
+#[test]
 async fn meet_rechecks_the_exact_renewal_before_updating_the_pin() {
     crate::destination::without_vpn();
     let home = tempfile::tempdir().unwrap();
@@ -389,7 +389,7 @@ async fn meet_rechecks_the_exact_renewal_before_updating_the_pin() {
     assert_eq!(pin::held(home.path(), "one").unwrap().unwrap(), old);
 }
 
-#[tokio::test]
+#[test]
 async fn door_pinned_rechecks_the_exact_renewal_before_accepting_it() {
     crate::destination::without_vpn();
     let home = tempfile::tempdir().unwrap();
