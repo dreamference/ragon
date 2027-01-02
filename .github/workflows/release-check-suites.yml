@@ -290,6 +290,7 @@ jobs:
           path: |
             ${{ runner.temp }}/suite-parts/rows.jsonl
             ${{ runner.temp }}/suite-parts/final.json
+            ${{ runner.temp }}/suite-parts/pending.json
           if-no-files-found: warn
       - name: Stop the candidate's node
         if: always()
@@ -357,10 +358,14 @@ jobs:
           # the host's own list: a download that brought less than it names stops the join
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
             > "$RUNNER_TEMP/artifacts.json"
+          # and its list of jobs in all attempts: which run of each part counts
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" \
+            > "$RUNNER_TEMP/jobs.json"
           python3 scripts/suite_parts.py list > "$RUNNER_TEMP/suite-parts-list.json"
           python3 scripts/suite_parts.py join --manifest "$RUNNER_TEMP/suite-parts-list.json" \
             --run "$GITHUB_RUN_ID" --commit "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" \
             --uploads "$RUNNER_TEMP/suite-parts" --listing "$RUNNER_TEMP/artifacts.json" \
+            --jobs "$RUNNER_TEMP/jobs.json" \
             --candidate "$RUNNER_TEMP/candidate" --app "$RUNNER_TEMP/app/usr/lib/ragon"
 
   required-suites:

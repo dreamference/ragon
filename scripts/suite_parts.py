@@ -20,6 +20,11 @@ A row counts only when the attempt in it is the one in the name of the artifact 
 (suite-parts-ATTEMPT of the machine, suite-parts-ATTEMPT-JOB of another check) and no later than the current
 one. A file of rows that is torn proves nothing, and nothing before it in the same place does.
 
+Which run of a part counts is decided before any row is read: the newest attempt in which the host's list of
+jobs shows its job really started and, for a part on the machine, whose selection (pending.json) names it. A
+selection that is not there may have named every part. Only the row of that attempt counts; without it the part
+is missing, whatever an older attempt says.
+
 JSON goes to stdout. Exit 2: wrong arguments; exit 1: no proof, or something that cannot be read, with
 the reason on stderr and nothing on stdout.
 """
@@ -35,6 +40,7 @@ import os
 import re
 import shutil
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -47,6 +53,8 @@ RUNNER: Final[str] = "scripts/release_check_suites.py"
 MACHINE: Final[str] = ".github/scripts/release_check_machine.sh"
 # The job other workflows and the landing check know as the gate of this check.
 GATE: Final[str] = "required-suites"
+# The job that joins: its own entry in the host's list shows what the callers' names put before each job's.
+JOIN: Final[str] = "required-parts"
 ROW_KEYS: Final[frozenset[str]] = frozenset(
     ("run", "commit", "manifest_digest", "part", "archives", "attempt", "result", "cause")
 )
@@ -118,7 +126,7 @@ KNOWN_STEPS: Final[dict[str, tuple[str, ...]]] = {
     "Sums of the tested files after the last part": (
         "156022d383b0b83b4b547c0e8f99f5e0bf8d89b702e1f3200adadef69de5e6bb",
     ),
-    "Rows of this attempt": ("56aff163303384d68cd25fef9672df604132a90ae554f7d644f358d2e7475dca",),
+    "Rows of this attempt": ("91a99fa6704de5668a722a8c20d5e1bb5629a64983db3486f28d35fa5bb44708",),
     "Stop the candidate's node": (
         "64e93a449f561ad00aadc683e4b45ff259b96de758227efc016e8e960627a14a",
     ),
@@ -127,7 +135,7 @@ KNOWN_STEPS: Final[dict[str, tuple[str, ...]]] = {
         "d7d3067bd4fc203456ef7cc409e5f8963c3daaf38fd66857ab3ba24e3d70181c",
     ),
     "Join the parts of all attempts": (
-        "70fcca84feb8cfd8ad2c4a4b4f7bdd91d42cf6a02026a8aa19d33d56ae79400f",
+        "9dae5d22ab7a7724685e1caff4a14ec76916e5e8d533a5a74772810179571fa3",
     ),
     "Require the node suites to pass": (
         "73ac031f986f9e9c87ca866ec83a359f667227df4f8708a908e8eb201282e834",
@@ -589,6 +597,27 @@ def same_files(row: Row, now: Sums | None, attempt: int | None = None) -> bool:
     return None not in now.values() or row["attempt"] == attempt
 
 
+def chosen_in(folder: Path, attempt: int) -> list[str] | None:
+    """What an attempt of the machine set out to run; None when that is not known."""
+    try:
+        value = read_json(folder / f"suite-parts-{attempt}" / "pending.json")
+    except Refused:
+        return None
+    known = isinstance(value, list) and all(isinstance(part, str) for part in value)
+    return value if known else None
+
+
+def run_that_counts(part: str, attempts: Iterable[int], folder: Path) -> int | None:
+    """The newest of the attempts in which its job started that started this part, or may have."""
+    for attempt in sorted(attempts, reverse=True):
+        if part.startswith("job:"):
+            return attempt
+        chosen = chosen_in(folder, attempt)
+        if chosen is None or part in chosen:
+            return attempt
+    return None
+
+
 # --- the commands ---------------------------------------------------------------------------------
 
 
@@ -605,6 +634,16 @@ def select(args: argparse.Namespace) -> list[str]:
     if set(newest) - set(parts):
         print("the earlier rows name unknown parts: every part runs again", file=sys.stderr)
         newest = {}
+    if (
+        args.uploads
+    ):  # by the join's own rule; an attempt without an artifact may have run the machine
+        earlier = range(1, args.attempt)
+        newest = {
+            part: row
+            for part, row in newest.items()
+            if part.startswith("job:")
+            or row["attempt"] == run_that_counts(part, earlier, args.uploads)
+        }
     return [
         part
         for part in parts
@@ -617,20 +656,71 @@ def select(args: argparse.Namespace) -> list[str]:
     ]
 
 
-def refuse_cut_download(listing: Path, folder: Path) -> None:
-    """The host's own list of this run's artifacts, all its pages, against what the download brought."""
+def whole_list(listing: Path, what: str) -> list[dict[str, Any]]:
+    """The host's own list of this run's artifacts or jobs, all its pages."""
     pages = read_json(listing)
     try:
-        found = [item for page in pages for item in page["artifacts"]]
+        found = [item for page in pages for item in page[what]]
         whole = bool(pages) and all(page["total_count"] == len(found) for page in pages)
-        names = [item["name"] for item in found if item["name"].startswith("suite-parts-")]
-        there = sorted(path.name for path in folder.iterdir())
-    except (OSError, KeyError, TypeError, AttributeError) as err:
+        readable = all(isinstance(item["name"], str) for item in found)
+    except (KeyError, TypeError) as err:
         raise Refused(
-            f"the list of this run's artifacts cannot be read: {type(err).__name__}"
+            f"the list of this run's {what} cannot be read: {type(err).__name__}"
         ) from err
-    if not whole:
-        raise Refused("the list of this run's artifacts is cut")
+    if not whole or not readable:
+        raise Refused(f"the list of this run's {what} is cut")
+    return found
+
+
+def starts_of_jobs(
+    listing: Path, names: dict[str, str], current: int
+) -> dict[str, dict[int, bool]]:
+    """The attempts in which each job (by the name the host shows) really started, and whether each ended.
+
+    A job that is not started again stands in the newer attempt once more, with its old times and runner.
+    """
+    starts: dict[str, dict[int, bool]] = {owner: {} for owner in names}
+    try:
+        jobs = sorted(whole_list(listing, "jobs"), key=lambda job: job["run_attempt"])
+        before = [
+            job["name"].removesuffix(JOIN)
+            for job in jobs
+            if job["run_attempt"] == current and re.fullmatch(rf"(?:.* / )?{JOIN}", job["name"])
+        ]
+        if len(before) != 1 or not all(0 < job["run_attempt"] <= current for job in jobs):
+            raise Refused(f"the list of this run's jobs does not fit attempt {current}")
+        for owner, name in names.items():
+            seen = set()
+            for job in jobs:
+                if not f"{job['name']} / ".startswith(f"{before[0]}{name} / "):
+                    continue
+                same = (job["name"], job["started_at"], job["completed_at"], job["runner_id"])
+                if job["conclusion"] == "skipped" or same in seen:
+                    continue
+                seen.add(same)
+                ended = job["status"] == "completed" and bool(job["conclusion"])
+                attempt = job["run_attempt"]
+                starts[owner][attempt] = starts[owner].get(attempt, True) and ended
+    except (KeyError, TypeError) as err:
+        raise Refused(f"the list of this run's jobs cannot be read: {type(err).__name__}") from err
+    return starts
+
+
+def shown_name(part: str) -> str:
+    """How the host shows the job of a part: an instance of a matrix with its values in brackets."""
+    name, _, values = part.removeprefix("job:").rstrip("]").partition("[")
+    shown = ", ".join(value.partition("=")[2] for value in values.split(","))
+    return f"{name} ({shown})" if values else name
+
+
+def refuse_cut_download(listing: Path, folder: Path) -> None:
+    """The host's own list of this run's artifacts against what the download brought."""
+    found = whole_list(listing, "artifacts")
+    names = [item["name"] for item in found if item["name"].startswith("suite-parts-")]
+    try:
+        there = sorted(path.name for path in folder.iterdir())
+    except OSError as err:
+        raise Refused(f"the artifacts cannot be listed: {type(err).__name__}") from err
     if sorted(names) != there:
         raise Refused(
             f"rows that did not arrive whole: {' '.join(sorted(set(names) ^ set(there)))}"
@@ -639,10 +729,11 @@ def refuse_cut_download(listing: Path, folder: Path) -> None:
 
 def attempts_of_jobs(
     parts: list[str], uploads: list[Upload], needs: str, current: int
-) -> tuple[dict[str, int], list[str]]:
+) -> tuple[dict[str, int], list[str], str]:
     """In which attempt each producing job last ran (`job:NAME`, or "" for the machine), as it says itself.
 
     Also what is wrong: a job that did not succeed, or whose rows of that attempt are not among the uploads.
+    And the name of the machine's job.
     """
     try:
         jobs = {
@@ -669,7 +760,7 @@ def attempts_of_jobs(
             wrong.append(f"{name} ran in attempt {attempt} and its rows are not there")
         else:
             attempts[owner] = int(attempt)
-    return attempts, wrong
+    return attempts, wrong, machine[0]
 
 
 def sums_at_the_join(
@@ -711,11 +802,14 @@ def join(args: argparse.Namespace) -> list[Row]:
     wrong: list[str] = []
     attempts: dict[str, int] = {}
     now: dict[str, Sums] | None = None
+    starts: dict[str, dict[int, bool]] = {}
     if args.uploads:
         refuse_cut_download(args.listing, args.uploads)
-        attempts, wrong = attempts_of_jobs(
+        attempts, wrong, machine = attempts_of_jobs(
             parts, uploads, os.environ.get("NEEDS", ""), args.attempt
         )
+        names = {part: shown_name(part) for part in parts if part.startswith("job:")}
+        starts = starts_of_jobs(args.jobs, names | {"": machine}, args.attempt)
         if "" in attempts:
             now = sums_at_the_join(args, key, attempts[""])
     else:
@@ -725,8 +819,15 @@ def join(args: argparse.Namespace) -> list[Row]:
         raise Refused(f"extra parts that the list does not know: {' '.join(extra)}")
     for part in parts:
         row = newest.get(part)
-        last = attempts.get(part.partition("[")[0] if part.startswith("job:") else "")
-        if row is None:
+        job = part.startswith("job:")
+        last = attempts.get(part.partition("[")[0] if job else "")
+        begun = starts.get(part if job else "", {})
+        counts = run_that_counts(part, begun, args.uploads) if args.uploads else None
+        if args.uploads and counts is None:
+            wrong.append(f"{part}: missing, the host shows no start of it")
+        elif counts and (row is None or row["attempt"] != counts or not begun[counts]):
+            wrong.append(f"{part}: missing in attempt {counts}, the last that started it")
+        elif row is None:
             wrong.append(f"{part}: missing")
         elif row["result"] != "green":
             wrong.append(f"{part}: red in attempt {row['attempt']} ({row['cause']})")
@@ -837,7 +938,7 @@ def parser() -> argparse.ArgumentParser:
     tested.add_argument(
         "--uploads", type=Path, help="the downloaded artifacts; NEEDS holds the jobs"
     )
-    for flag in ("--listing", "--candidate", "--app"):
+    for flag in ("--listing", "--jobs", "--candidate", "--app"):
         joined.add_argument(flag, type=Path, help="with --uploads")
     return top
 
@@ -866,9 +967,10 @@ def answer(args: argparse.Namespace) -> str:
         found = outputs(read_json(args.pending), load_runner(ROOT))
         return "\n".join(f"{name}={value}" for name, value in found.items())
     if args.command == "join":
-        if args.uploads and (args.rows or not (args.listing and args.candidate and args.app)):
+        beside = (args.listing, args.jobs, args.candidate, args.app)
+        if args.uploads and (args.rows or not all(beside)):
             raise Misused(
-                "--uploads goes with --listing, --candidate and --app, and without --rows"
+                "--uploads goes with --listing, --jobs, --candidate and --app, and without --rows"
             )
         return json.dumps(join(args), indent=1)
     record(args.folder, args.part, args.state, args.cause, load_runner(ROOT), dict(os.environ))
