@@ -755,6 +755,17 @@ def test_a_clarified_row_is_audited_with_the_answer():
     assert not judge(CASES["69"], seen, ACTIONS)["passed"]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #4433: dashboard row reuses Ask session history")
+def test_ambiguous_dashboard_row_starts_a_fresh_ask_session():
+    planned = {c["id"]: c for c in commands([CASES["43"], CASES["44"]], seed_values(), "advisor")}
+
+    assert CASES["44"]["expect"]["kind"] == "clarify"
+    assert planned["43"]["before"] == ["Is the forge running?"]
+    assert not planned["43"].get("fresh_session")
+    assert "before" not in planned["44"]
+    assert planned["44"].get("fresh_session") is True
+
+
 def test_a_seed_that_lacks_a_value_writes_no_commands(tmp_path, capsys):
     with pytest.raises(KeyError):
         commands(load_cases(), {})
