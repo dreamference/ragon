@@ -9,7 +9,7 @@ import socket
 import subprocess
 import sys
 import threading
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -26,6 +26,7 @@ PRIVATE = "private-fixture-diagnostic"
 SETTINGS = "a" * 64
 TARGET = "example/product"
 ARTIFACT = "rights-try-7-2"
+SLOW_DISK = 60  # one flush to the disk of a busy build host was seen to take 6 seconds
 
 # Each answer has independently required facts, including the exact resource under test.
 # fmt: off
@@ -110,6 +111,17 @@ def keys(tmp_path_factory):
     return folder
 
 
+def send(stream, answer, drip):
+    """Write an answer at once, or in parts that each come well before a socket gives up."""
+    raw = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+    size = len(raw) // 8 + 1 if drip else max(1, len(raw))
+    for start in range(0, len(raw), size):
+        with suppress(OSError):
+            stream.write(raw[start : start + size])
+        if drip:
+            threading.Event().wait(0.3)
+
+
 @pytest.fixture
 def lab(tmp_path, keys):
     """Supply raw facts and sanitized inputs while recording actual external calls."""
@@ -123,6 +135,9 @@ def lab(tmp_path, keys):
             row = self.path.removeprefix("/")
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             calls.append((self.command, row, body, {k.lower(): v for k, v in self.headers.items()}))
+            if hold := answers.get("hold"):
+                hold[0].set()
+                hold[1].wait(SLOW_DISK)
             if row == "artifact" and (tmp_path / "trace").exists():
                 answers[row] = (409, {"message": PRIVATE})
             expected_method = "POST" if row == "artifact" else "GET"
@@ -138,7 +153,7 @@ def lab(tmp_path, keys):
             if status == 307:
                 self.send_header("Location", "https://outside.invalid/sink")
             self.end_headers()
-            self.wfile.write(json.dumps(answer).encode())
+            send(self.wfile, answer, "drip" in answers)
 
         def __getattr__(self, name):
             if name.startswith("do_"):
@@ -150,7 +165,7 @@ def lab(tmp_path, keys):
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
         thread.start()
         folder = tmp_path / "scratch"
-        folder.mkdir()
+        folder.mkdir(mode=0o700)
         tools = tmp_path / "tools"
         tools.mkdir()
         for name in ("ssh-keygen", "fixture-signer"):
@@ -241,7 +256,7 @@ def inputs(lab, *rows, run="7", promotion=False, clock=True):
 def result(invocation, code):
     """Require the redacted receipt and its expected exit from the real command."""
     argv, env, receipt = invocation
-    process = subprocess.run(argv, env=env, capture_output=True, timeout=12, check=False)
+    process = subprocess.run(argv, env=env, capture_output=True, timeout=SLOW_DISK, check=False)
     assert SCRIPT.is_file(), "K6 command scripts/rights_evidence.py is absent at the pinned base"
     assert process.returncode == code
     record = json.loads(receipt.read_bytes())
@@ -316,28 +331,29 @@ def test_local_fixture(lab, row, case):
             env.update(
                 APPLE_DEVELOPER_ID_P12=archive, WINDOWS_SIGNING_PFX=archive, APPLE_TEAM_ID="beta"
             )
-    code, outcome = {
-        "right": (0, "green"),
-        "wrong": (1, "red"),
-        "other-identity": (1, "red"),
-        "empty": (2, "missing"),
+    # No check of ours reads a platform's own signature format, so those rows are never green here.
+    # A tool that fails to sign is a refusal; a wrong identity shows only in the owed native check.
+    owed = (2, "missing", "native-check-owed")
+    ssh = probe == "ssh"
+    public = credential in {"JETBRAINS_CERTIFICATE_CHAIN", "APPLE_TEAM_ID"}
+    code, outcome, cause = {
+        "right": (0, "green", "verified") if ssh else owed,
+        "wrong": owed if public else (1, "red", "denied"),
+        "other-identity": (1, "red", "denied") if ssh else owed,
+        "empty": (2, "missing", "missing-input"),
     }[case]
     rows = result(inputs(lab, row, clock=case != "right"), code)
-    assert rows[row]["outcome"] == outcome
+    assert (rows[row]["outcome"], rows[row]["cause"]) == (outcome, cause)
     trace = Path(env["TEST_TRACE"])
     if case == "right":
         labels = [line.split()[0] for line in trace.read_text().splitlines()]
-        expected = [
-            f"{action}:{kind}"
-            for kind in SSH_ROWS.get(row, [probe])
-            for action in ("sign", "verify")
-        ]
-        assert sorted(labels) == sorted(expected)
+        # The signer is asked to sign and is never asked whether it signed well.
+        assert labels == [f"sign:{kind}" for kind in SSH_ROWS.get(row, [probe])]
     assert not lab[5]
     assert not list((lab[0] / "scratch").iterdir())
 
 
-@pytest.mark.parametrize("row", NT)
+@pytest.mark.parametrize("row", [row for row in NT if row != "apple-notary-submit"])
 @pytest.mark.parametrize("case", ["fresh", "missing", "stale", "wrong-fact"])
 def test_lesser_evidence(lab, row, case):
     facts = {} if case == "missing" else dict(NT[row])
@@ -466,7 +482,7 @@ def test_two_runs_keep_distinct_scratch_and_receipts(lab):
         assert first.wait(timeout=8) == 0
         assert json.loads(receipt.read_bytes())["run"] == "7"
     paths = [
-        line.split(maxsplit=1)[1]
+        line.split()[1]
         for line in Path(lab[2]["TEST_TRACE"]).read_text().splitlines()
         if line.startswith("sign:")
     ]
@@ -484,17 +500,32 @@ def test_cleanup_failure_cannot_leave_green(lab):
         assert result(inputs(lab, row), 2)[row]["cause"] == "cleanup-failed"
         assert list((lab[0] / "scratch").iterdir())
     finally:
-        for folder in (lab[0] / "scratch").iterdir():
-            folder.chmod(0o700)
+        for key in (lab[0] / "scratch").glob("*/*/key"):
+            key.parent.chmod(0o700)
 
 
 @pytest.mark.parametrize(
-    "native", ["macOS Keychain and codesign", "Windows certificate store and SignTool"]
+    "native",
+    [
+        "macOS: sign an inert program from a throwaway keychain; codesign --verify --strict, team",
+        "Windows: sign an inert program from a throwaway store; signtool verify /pa, chain",
+        "JetBrains client: sign a zip; verify it with the client against the approved chain",
+    ],
 )
 def test_native_signing_integration(native):
-    pytest.skip(
-        f"{native} requires an isolated native runner and an approved disposable code-signing identity"
-    )
+    pytest.skip(f"owed on a native runner with an approved disposable identity: {native}")
+
+
+def wait_until_gone(lab):
+    """Wait, for at most 5 seconds, until nothing of the last traced tool is left."""
+    group = int(Path(lab[2]["TEST_TRACE"]).read_text().split()[-1])
+    for _ in range(500):
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return
+        threading.Event().wait(0.01)
+    pytest.fail("the tool did not end")
 
 
 def install(lab, body):
@@ -577,7 +608,7 @@ def test_unwritable_receipt_folder_stops_before_the_upload(lab):
     closed = lab[0] / "closed"
     closed.mkdir(mode=0o500)
     argv[argv.index("--receipt") + 1] = str(closed / "receipt.json")
-    process = subprocess.run(argv, env=env, capture_output=True, timeout=12, check=False)
+    process = subprocess.run(argv, env=env, capture_output=True, timeout=SLOW_DISK, check=False)
     assert process.returncode == 2
     assert not lab[5] and not Path(env["TEST_TRACE"]).exists()
     assert not list(closed.iterdir()) and not list((lab[0] / "scratch").iterdir())
@@ -590,6 +621,7 @@ def test_hard_stop_is_cleaned_by_the_next_run_but_nothing_else(lab):
         process.wait(timeout=8)
         control.shutdown(socket.SHUT_WR)
         assert control.recv(1) == b""
+    wait_until_gone(lab)
     [left] = scratch.iterdir()
     assert list(left.glob("*/key"))
     next(left.glob("*/key")).parent.chmod(0o500)
@@ -607,10 +639,10 @@ def test_hard_stop_is_cleaned_by_the_next_run_but_nothing_else(lab):
 
 
 @pytest.mark.parametrize("encoded", [True, False])
-def test_private_key_is_never_sent_as_a_token(lab, encoded):
-    row, raw = "apple-notary-submit", (lab[1] / "alpha").read_bytes()
+def test_private_key_in_a_token_slot_is_not_sent(lab, encoded):
+    row, raw = "open-vsx-publish", (lab[1] / "alpha").read_bytes()
     proof(lab, row)
-    lab[2]["APPLE_API_KEY_P8"] = base64.b64encode(raw).decode() if encoded else raw.decode()
+    lab[2]["OVSX_PAT"] = base64.b64encode(raw).decode() if encoded else raw.decode()
     answer = result(inputs(lab, row), 2)[row]
     assert (answer["outcome"], answer["cause"]) == ("missing", "missing-input")
     assert not lab[5]
@@ -626,8 +658,8 @@ def test_password_of_an_unlocked_key_was_not_tried(lab):
         text=True,
     ).stdout
     rows = result(inputs(lab, "jetbrains-key", "jetbrains-password"), 2)
-    assert rows["jetbrains-key"]["outcome"] == "green"
-    assert rows["jetbrains-password"]["outcome"] == "missing"
+    assert rows["jetbrains-key"]["cause"] == "native-check-owed"
+    assert rows["jetbrains-password"]["cause"] == "missing-evidence"
 
 
 @pytest.mark.parametrize(
@@ -647,9 +679,25 @@ def test_proof_that_is_not_ours_is_missing(lab, change):
     assert (answer["outcome"], answer["cause"]) == ("missing", "missing-evidence")
 
 
-def test_a_number_is_no_permission(lab):
+@pytest.mark.parametrize(
+    ("row", "fact", "value"),
+    [
+        ("open-vsx-publish", "publisher", 1),
+        ("open-vsx-publish", "publisher", "true"),
+        ("open-vsx-publish", "namespace", ["fixture"]),
+        ("deploy-pages", "prior_deployment", True),
+        ("deploy-pages", "prior_deployment", 17.0),
+    ],
+)
+def test_a_fact_of_the_wrong_type_is_missing(lab, row, fact, value):
+    proof(lab, row, facts={**NT[row], fact: value})
+    answer = result(inputs(lab, row), 2)[row]
+    assert (answer["outcome"], answer["cause"]) == ("missing", "missing-evidence")
+
+
+def test_a_clear_refusal_stays_red_beside_a_wrong_type(lab):
     row = "open-vsx-publish"
-    proof(lab, row, facts={"namespace": "fixture", "publisher": 1})
+    proof(lab, row, facts={"namespace": 5, "publisher": False})
     assert result(inputs(lab, row), 1)[row]["outcome"] == "red"
 
 
@@ -675,12 +723,11 @@ def test_unclear_upload_is_not_repeated_and_signs_nothing(lab, answer):
         {"run": "7\n"},
     ],
 )
-def test_bad_plan_sends_nothing_and_leaves_no_old_receipt(lab, change):
+def test_bad_plan_sends_nothing_and_writes_no_receipt(lab, change):
     """A fixed clock with a real service is one of the refused plans."""
     invocation = change_plan(inputs(lab, "open-vsx-publish"), **change)
     argv, env, receipt = invocation
-    receipt.write_text("{}")
-    process = subprocess.run(argv, env=env, capture_output=True, timeout=12, check=False)
+    process = subprocess.run(argv, env=env, capture_output=True, timeout=SLOW_DISK, check=False)
     assert process.returncode == 2 and not receipt.exists()
     assert not lab[5] and not (lab[0] / "egress").exists()
 
@@ -697,3 +744,341 @@ def test_folder_that_cannot_be_removed_holds_no_key(lab):
         assert key.read_bytes() == b""
     finally:
         key.parent.chmod(0o700)
+
+
+HOSTILE = """import os, pathlib, subprocess, sys
+args = sys.argv[1:]
+mode = args[args.index("-Y") + 1] if "-Y" in args else args[0]
+target = pathlib.Path(args[-1] + ".sig" if "-Y" in args else args[-1])
+if mode == "sign":
+    {sign}
+elif {honest}:
+    os.execv(os.environ["TEST_SSH"], ["ssh-keygen", *args])
+"""
+
+
+@pytest.mark.parametrize(
+    ("row", "sign", "honest"),
+    [
+        ("sign-release-checksums", "target.write_text('any file')", False),
+        ("windows-certificate", "target.write_text('any file')", False),
+        ("apple-identity", "target.write_text('any file')", False),
+        ("jetbrains-key", "target.write_text('any file')", False),
+        # An older signature, made with the right key over the bytes that never changed.
+        ("sign-release-checksums", "target.write_bytes(pathlib.Path('{old}').read_bytes())", True),
+        # A right signature over bytes that the tool put in place of ours.
+        (
+            "sign-release-checksums",
+            "pathlib.Path(args[-1]).write_text('other');"
+            " sys.exit(subprocess.call([os.environ['TEST_SSH'], *args]))",
+            True,
+        ),
+        # A right signature over our bytes, for another use.
+        (
+            "sign-release-checksums",
+            "args[args.index('-n') + 1] = 'other';"
+            " sys.exit(subprocess.call([os.environ['TEST_SSH'], *args]))",
+            False,
+        ),
+    ],
+)
+def test_word_of_the_signer_is_no_proof(lab, row, sign, honest):
+    old = lab[0] / "old"
+    old.write_bytes(b"release-rights fixture\n")
+    subprocess.run(
+        ["ssh-keygen", "-q", "-Y", "sign", "-f", lab[1] / "alpha", "-n", "ragon-release", old],
+        check=True,
+        capture_output=True,
+        timeout=8,
+    )
+    body = HOSTILE.format(sign=sign.replace("{old}", f"{old}.sig"), honest=honest)
+    install(lab, body)
+    shutil.copy(lab[0] / "tools/ssh-keygen", lab[0] / "tools/fixture-signer")
+    assert result(inputs(lab, row), 2)[row]["outcome"] == "missing"
+
+
+@pytest.mark.parametrize("row", ["sign-release-checksums", "windows-certificate"])
+@pytest.mark.parametrize("sign", ["pass", "target.write_text('')", "target.mkdir()"])
+def test_signer_without_a_signature_is_missing(lab, row, sign):
+    install(lab, HOSTILE.format(sign=sign, honest=False))
+    shutil.copy(lab[0] / "tools/ssh-keygen", lab[0] / "tools/fixture-signer")
+    answer = result(inputs(lab, row), 2)[row]
+    assert (answer["outcome"], answer["cause"]) == ("missing", "unavailable")
+
+
+def second_call(lab):
+    """Repeat the same run and attempt with a scratch folder and a receipt of its own."""
+    argv, env, _ = inputs(lab, "sign-release-checksums", promotion=True)
+    other, receipt = lab[0] / "scratch-2", lab[0] / "receipt-again.json"
+    other.mkdir(mode=0o700)
+    argv[argv.index("--scratch") + 1] = str(other)
+    argv[argv.index("--receipt") + 1] = str(receipt)
+    return argv, env, receipt
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [((503, {}), 2), ((403, {"code": "insufficient_scope"}), 1), ((201, {"id": 29}), 2)],
+)
+def test_one_attempt_uploads_once(lab, answer, code):
+    lab[4]["artifact"] = answer
+    result(inputs(lab, "sign-release-checksums", promotion=True), code)
+    lab[4]["artifact"] = (201, {"id": 29, "name": ARTIFACT})
+    rows = result(second_call(lab), 2)
+    assert rows["artifact"]["cause"] == "already-attempted"
+    assert [call[:2] for call in lab[5]] == [("POST", "artifact")]
+    assert not Path(lab[2]["TEST_TRACE"]).exists()
+
+
+@pytest.mark.parametrize("ending", ["running", "terminate", "kill"])
+def test_upload_without_an_answer_is_not_repeated(lab, ending):
+    """The service has the request, and the first call is stopped before it hears so."""
+    arrived, answer = lab[4]["hold"] = threading.Event(), threading.Event()
+    lab[4]["artifact"] = (201, {"id": 29, "name": ARTIFACT})
+    argv, env, receipt = inputs(lab, "sign-release-checksums", promotion=True)
+    with subprocess.Popen(
+        argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ) as first:
+        try:
+            assert arrived.wait(SLOW_DISK)
+            if ending != "running":
+                getattr(first, ending)()
+                assert first.wait(SLOW_DISK) != 0
+                assert not receipt.exists()
+                answer.set()
+            assert result(second_call(lab), 2)["artifact"]["cause"] == "already-attempted"
+        finally:
+            answer.set()
+        assert first.wait(SLOW_DISK) == 0 or ending != "running"
+    assert [call[:2] for call in lab[5]] == [("POST", "artifact")]
+
+
+def test_upload_that_cannot_be_recorded_is_not_sent(lab):
+    lab[4]["artifact"] = (201, {"id": 29, "name": ARTIFACT})
+    (lab[0] / ".local").write_text("")
+    rows = result(inputs(lab, "sign-release-checksums", promotion=True), 2)
+    assert rows["artifact"]["outcome"] == "missing"
+    assert not lab[5]
+
+
+def at(invocation, time, name):
+    """Give the same plan another time and a receipt of its own."""
+    argv, env, receipt = invocation
+    receipt = receipt.with_name(name)
+    argv = [*argv]
+    argv[argv.index("--now") + 1] = time
+    argv[argv.index("--receipt") + 1] = str(receipt)
+    return argv, env, receipt
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_clock_set_back_does_not_renew_a_proof(lab, answered):
+    row = "open-vsx-publish"
+    proof(lab, row)
+    good = lab[4][row]
+    if not answered:
+        lab[4][row] = (503, {})
+    invocation = inputs(lab, row)
+    later = at(invocation, "2030-01-03T00:00:01+00:00", "later.json")
+    assert result(later, 2)[row]["cause"] == ("stale-evidence" if answered else "unavailable")
+    lab[4][row] = good
+    assert result(invocation, 2)[row]["cause"] == "clock-set-back"
+    lab[4][row] = (403, {"code": "insufficient_scope"})
+    assert result(at(invocation, NOW, "denied.json"), 1)[row]["outcome"] == "red"
+
+
+def test_unreadable_time_mark_is_missing(lab):
+    row, state = "open-vsx-publish", lab[0] / ".local/state/release-rights"
+    proof(lab, row)
+    state.mkdir(mode=0o700, parents=True)
+    (state / "clock-fixed").write_text("no time")
+    assert result(inputs(lab, row), 2)[row]["outcome"] == "missing"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"code": "unknown", "code": "insufficient_scope"}',
+        b'{"errors": [], "errors": [{"code": "DENIED"}]}',
+    ],
+)
+def test_refusal_with_a_repeated_key_is_no_refusal(lab, raw):
+    row = "open-vsx-publish"
+    lab[4][row] = (403, raw)
+    assert result(inputs(lab, row), 2)[row]["cause"] == "unavailable"
+
+
+@pytest.mark.parametrize("upload", [True, False])
+def test_answer_that_drips_has_one_deadline(lab, upload):
+    """Each byte comes in time; the whole answer does not."""
+    row = "sign-release-checksums" if upload else "open-vsx-publish"
+    lab[4]["drip"] = True
+    lab[4]["artifact"] = (201, {"id": 29, "name": ARTIFACT})
+    if not upload:
+        proof(lab, row)
+    argv, env, receipt = inputs(lab, row, promotion=upload)
+    rows = result(([*argv, "--tool-timeout", "1"], env, receipt), 2)
+    assert rows[row]["cause"] == "unavailable"
+    assert len(lab[5]) == (1 if upload else 2)
+
+
+@pytest.mark.parametrize(
+    "credential",
+    [
+        "APPLE_API_KEY_P8",
+        "APPLE_API_KEY_ID",
+        "APPLE_API_ISSUER_ID",
+        "ACTIONS_RUNTIME_TOKEN",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        "LATER_SLOT",
+    ],
+)
+def test_only_a_known_token_slot_is_sent(lab, credential):
+    """The value looks like any token; the name of its slot alone keeps it here."""
+    row = "apple-notary-submit"
+    proof(lab, row)
+    lab[2][credential] = "opaque-canary"
+    invocation = change_plan(inputs(lab, row), credential=credential)
+    answer = result(invocation, 2)[row]
+    assert (answer["outcome"], answer["cause"]) == ("missing", "no-adapter")
+    assert not lab[5]
+    assert b"opaque-canary" not in invocation[2].read_bytes()
+
+
+def test_ssh_row_takes_only_the_release_key(lab):
+    lab[2]["OTHER_KEY"] = lab[2]["RELEASE_SIGNING_KEY"]
+    argv, env, receipt = change_plan(inputs(lab, "sign-release-checksums"), credential="OTHER_KEY")
+    process = subprocess.run(argv, env=env, capture_output=True, timeout=SLOW_DISK, check=False)
+    assert process.returncode == 2 and not receipt.exists()
+    assert not Path(env["TEST_TRACE"]).exists()
+
+
+@pytest.mark.parametrize("row", ["sign-release-checksums", "windows-certificate"])
+def test_tool_sees_no_variable_it_was_not_given(lab, row):
+    lab[2]["PLAIN_NAME"] = "unrelated-canary"
+    install(
+        lab,
+        """import os, pathlib
+pathlib.Path(os.environ["TEST_TRACE"]).write_text(str("unrelated-canary" in os.environ.values()))
+raise SystemExit(1)
+""",
+    )
+    shutil.copy(lab[0] / "tools/ssh-keygen", lab[0] / "tools/fixture-signer")
+    result(inputs(lab, row), 1)
+    assert Path(lab[2]["TEST_TRACE"]).read_text() == "False"
+
+
+def strangers_folder(lab):
+    folder = lab[0] / "stranger"
+    (folder / "deep").mkdir(parents=True)
+    for path in (folder / "owner", folder / "keep", folder / "deep/keep"):
+        path.write_text("not ours")
+    return folder
+
+
+def files(folder):
+    return sorted(path.name for path in folder.rglob("*") if path.is_file())
+
+
+@pytest.mark.parametrize("link", [True, False])
+def test_clean_up_does_not_follow_a_swapped_folder(lab, link):
+    stranger, moved = strangers_folder(lab), lab[0] / "moved"
+    with paused_signer(lab) as (process, control, _):
+        [ours] = (lab[0] / "scratch").iterdir()
+        ours.rename(moved)
+        if link:
+            ours.symlink_to(stranger)
+        else:
+            ours.mkdir()
+        control.shutdown(socket.SHUT_WR)
+        assert process.wait(timeout=8) == 2
+    assert files(stranger) == ["keep", "keep", "owner"]
+    assert ours.is_dir(), "the folder of somebody else was removed"
+    assert not files(moved)
+
+
+def killed_run(lab):
+    """Stop the command hard while its tool waits, then let the tool end."""
+    with paused_signer(lab) as (process, control, _):
+        process.kill()
+        process.wait(timeout=8)
+        control.shutdown(socket.SHUT_WR)
+        control.recv(1)
+    wait_until_gone(lab)
+    [left] = (lab[0] / "scratch").iterdir()
+    return left
+
+
+def test_sweep_does_not_follow_a_folder_swapped_after_its_check(lab):
+    """The swap comes at the moment the next run takes the lock of the leftover."""
+    left, stranger = killed_run(lab), strangers_folder(lab)
+    lab[2]["TEST_SWAP"] = f"{left}:{stranger}"
+    argv, env, receipt = inputs(lab, "sign-release-checksums", run="8")
+    process = subprocess.run(argv, env=env, capture_output=True, timeout=SLOW_DISK, check=False)
+    assert process.returncode == 2 and not receipt.exists()
+    assert left.is_symlink(), "the swap did not happen"
+    assert files(stranger) == ["keep", "keep", "owner"]
+
+
+def test_copied_mark_gives_no_right_to_another_folder(lab):
+    left = killed_run(lab)
+    moved = left.rename(lab[0] / "moved")
+    left.mkdir(mode=0o700)
+    (left / "owner").write_bytes((moved / "owner").read_bytes())
+    (left / "keep").write_text("not ours")
+    row = "sign-release-checksums"
+    assert result(inputs(lab, row, run="8"), 0)[row]["outcome"] == "green"
+    assert files(left) == ["keep", "owner"]
+
+
+@pytest.mark.parametrize("sign_of_life", ["lock", "note"])
+def test_folder_of_a_living_tool_is_not_swept(lab, sign_of_life):
+    """The tool outlives its command. The lock it holds, or the note of its group, is enough."""
+    row, scratch = "sign-release-checksums", lab[0] / "scratch"
+    if sign_of_life == "note":
+        lab[2]["TEST_CLOSE"] = "1"
+    with paused_signer(lab) as (process, control, _):
+        process.kill()
+        process.wait(timeout=8)
+        [left] = scratch.iterdir()
+        if sign_of_life == "lock":
+            (left / "tool").unlink(missing_ok=True)
+        assert result(inputs(lab, row, run="8"), 0)[row]["outcome"] == "green"
+        assert list(left.glob("*/key")), "the folder of a living tool was swept"
+        control.shutdown(socket.SHUT_WR)
+        control.recv(1)
+    # The second run was the last one traced; its tool is long gone. Ask for the first.
+    trace = Path(lab[2]["TEST_TRACE"])
+    trace.write_text(trace.read_text().splitlines()[0])
+    wait_until_gone(lab)
+    assert result(inputs(lab, row, run="9"), 0)[row]["outcome"] == "green"
+    assert not list(scratch.iterdir())
+
+
+@pytest.mark.parametrize("mode", [0o770, 0o707])
+def test_scratch_that_others_can_change_is_refused(lab, mode):
+    (lab[0] / "scratch").chmod(mode)
+    argv, env, receipt = inputs(lab, "sign-release-checksums")
+    process = subprocess.run(argv, env=env, capture_output=True, timeout=SLOW_DISK, check=False)
+    assert process.returncode == 2 and not receipt.exists()
+    assert not Path(env["TEST_TRACE"]).exists()
+
+
+def test_receipt_of_an_earlier_call_stays(lab):
+    argv, env, receipt = inputs(lab, "sign-release-checksums")
+    receipt.write_text("{}")
+    process = subprocess.run(argv, env=env, capture_output=True, timeout=SLOW_DISK, check=False)
+    assert process.returncode == 2 and receipt.read_text() == "{}"
+    assert not Path(env["TEST_TRACE"]).exists()
+
+
+def test_two_calls_at_once_keep_the_first_receipt(lab):
+    row = "sign-release-checksums"
+    with paused_signer(lab) as (first, control, receipt):
+        argv, env, _ = inputs(lab, row, run="8")
+        argv[argv.index("--receipt") + 1] = str(receipt)
+        assert result((argv, env, receipt), 0)[row]["outcome"] == "green"
+        control.shutdown(socket.SHUT_WR)
+        assert first.wait(timeout=8) == 2
+    assert json.loads(receipt.read_bytes())["run"] == "8"
+    assert not list(lab[0].glob("tmp*"))

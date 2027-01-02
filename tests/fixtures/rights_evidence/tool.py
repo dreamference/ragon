@@ -59,7 +59,7 @@ def main():
     if ssh and mode == "sign":
         signature = Path(str(signature) + ".sig")
     with Path(os.environ["TEST_TRACE"]).open("a") as stream:
-        stream.write(f"{mode}:{kind} {signature.parent}\n")
+        stream.write(f"{mode}:{kind} {signature.parent} {os.getpid()}\n")
     code = subprocess.call([os.environ["TEST_SSH"], *args]) if ssh else platform(*args)
     if code or mode != "sign":
         return code
@@ -74,6 +74,9 @@ def main():
         with socket.socket(socket.AF_UNIX) as control:
             control.settimeout(8)
             control.connect(endpoint)
+            if os.environ.get("TEST_CLOSE"):
+                os.closerange(3, control.fileno())
+                os.closerange(control.fileno() + 1, 256)
             control.sendall(b"!")
             control.recv(1)
     return 0
