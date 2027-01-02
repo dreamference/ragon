@@ -11,11 +11,20 @@
 //!   in such a job too: a command is born in it, and ends with this process before it is in its own.
 //! - macOS: the kernel numbers processes in the order they start, never uses a number again, and
 //!   keeps with each the number of the one that started it, also when that one has ended
-//!   (`p_puniqueid`, "set on fork/spawn, doesn't change if reparented"). [`family`] looks at every
+//!   (`p_puniqueid`), until it goes on by an exec after that end: then launchd's number stands there,
+//!   and only the version of its first parent (`p_orig_ppidversion`) tells that it is not launchd's.
+//!   [`family`] looks at every
 //!   process there is: the run is over when each one younger than the command is shown to come from
-//!   another. One whose origin is lost is an error. One that cannot be read counts as young, unless
-//!   it was there before the command, with the same start. A [`guard`] ends the family first, or
-//!   alone when this process ends before the command.
+//!   another. The origin of one is lost when the programs between it and the one that started them
+//!   ended before a look, as every program that goes to the background does. For those there is
+//!   [`mark`]: the command and all it starts hold a port of this process, and when the kernel says
+//!   that nobody holds it any more, what still runs is somebody else's. While one does, a process of
+//!   lost origin may be the holder or not, so it is not ended: the answer is an error that names it.
+//!   A process that cannot be read counts as young, unless it was there before the command, with the
+//!   same start. A program with another account's rights (setuid) drops the port, so of a process of
+//!   lost origin that is not wholly this account's the port says nothing. One case stays open: such
+//!   a program that takes this account again, goes to the background and is met by no look.
+//!   A [`guard`] ends the family first, or alone when this process ends before the command.
 //! - Other systems give no such proof: nothing is started there.
 //!
 //! What a service of the system starts when asked (systemd, a container engine) is no child of the
@@ -44,6 +53,9 @@ pub struct Contained {
     /// Stops when this is dropped.
     #[cfg(target_os = "macos")]
     guard: guard::Guard,
+    /// `None` when every place for one is taken, by runs around this one.
+    #[cfg(target_os = "macos")]
+    mark: Option<mark::Mark>,
 }
 
 impl Contained {
@@ -273,7 +285,9 @@ impl Contained {
     pub fn spawn(cmd: &mut Given) -> io::Result<Self> {
         use std::os::unix::process::CommandExt;
         let before = family::Before::now()?;
-        let guard = guard::Guard::start()?;
+        // It is a fork that lives as long as the command: forked while another run's mark is in
+        // place, it would hold that mark.
+        let guard = mark::without(guard::Guard::start)?;
         let line = guard.line();
         cmd.configure(|cmd| {
             // SAFETY: system calls alone, which is what a forked child may do.
@@ -287,9 +301,15 @@ impl Contained {
                 });
             }
         });
-        let mut child = cmd.spawn()?;
+        let (child, mark) = mark::Mark::on(|| cmd.spawn());
+        let mut child = child?;
         match guard.command() {
-            Ok(own) => Ok(Self { child, family: family::Family::of(own, before), guard }),
+            Ok(own) => Ok(Self {
+                child,
+                family: family::Family::of(own, before),
+                mark,
+                guard,
+            }),
             Err(e) => {
                 // SAFETY: the group is the one this command was started in.
                 unsafe {
@@ -309,11 +329,11 @@ impl Contained {
     }
 
     /// After the command's end: its process group is empty, and every process that runs is shown to
-    /// come from another; or an error. A process of unknown origin that stands in a `disposable`
-    /// folder is ended too.
+    /// come from another, or nobody holds the mark; or an error. A process of unknown origin that
+    /// stands in a `disposable` folder is ended too.
     pub fn settle(&mut self, disposable: Option<&Path>) -> Result<(), String> {
         let group = -(self.child.id() as i32);
-        let (child, family) = (&mut self.child, &mut self.family);
+        let (child, family, mark) = (&mut self.child, &mut self.family, &self.mark);
         // The guard looks more often than `family` and may know one whose parent that has never met.
         // What it leaves is met below, also when it does not answer.
         self.guard.ask();
@@ -337,15 +357,22 @@ impl Contained {
             let Some(young) = family.look() else {
                 return false;
             };
+            let mut others = true;
             for process in &young {
                 if process.ours || dir.as_ref().is_some_and(|dir| process.stands_in(dir)) {
                     process.kill();
+                    others = false;
                 } else {
                     why = format!(
                         "whether it started process {}, which still runs, cannot be known",
                         process.pid
                     );
+                    others &= process.keeps_marks();
                 }
+            }
+            // Asked after the look: whatever it did not show has ended too.
+            if others && mark.as_ref().is_some_and(mark::Mark::is_free) {
+                return true;
             }
             young.is_empty()
         });
@@ -678,6 +705,165 @@ mod kin {
     }
 }
 
+/// What a command and all it starts carry on macOS, and nobody else.
+///
+/// The kernel gives a new process the exception ports of the one that starts it and keeps them over
+/// an exec, a new session, an empty environment and closed files. A port of this process stands
+/// there, for a kind of exception that no system raises any more, only while the command starts.
+/// Nothing is ever sent to it: what counts is whether a right to send exists.
+#[cfg(target_os = "macos")]
+pub(crate) mod mark {
+    use std::sync::{Mutex, PoisonError};
+
+    type Port = u32;
+
+    /// The kinds with no use: `EXC_RPC_ALERT`, `EXC_SYSCALL`, `EXC_MACH_SYSCALL`. A run inside a run
+    /// takes the next, so that what it starts carries both marks.
+    const PLACES: [u32; 3] = [1 << 9, 1 << 7, 1 << 8];
+    const EXCEPTION_DEFAULT: i32 = 1;
+    const THREAD_STATE_NONE: i32 = 5;
+    const RIGHT_SEND: u32 = 0;
+    const RIGHT_RECEIVE: u32 = 1;
+    const MAKE_SEND: u32 = 20;
+    const RECEIVE_STATUS: i32 = 2;
+
+    /// `struct mach_port_status`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Status {
+        counts: [u32; 6],
+        send_rights: i32,
+        requests: [i32; 2],
+        flags: u32,
+    }
+
+    unsafe extern "C" {
+        static mach_task_self_: Port;
+        fn mach_port_allocate(task: Port, right: u32, name: *mut Port) -> i32;
+        fn mach_port_insert_right(task: Port, name: Port, right: Port, how: u32) -> i32;
+        fn mach_port_mod_refs(task: Port, name: Port, right: u32, delta: i32) -> i32;
+        fn mach_port_deallocate(task: Port, name: Port) -> i32;
+        fn mach_port_get_attributes(
+            task: Port,
+            name: Port,
+            kind: i32,
+            info: *mut Status,
+            count: *mut u32,
+        ) -> i32;
+        fn task_get_exception_ports(
+            task: Port,
+            mask: u32,
+            masks: *mut u32,
+            count: *mut u32,
+            ports: *mut Port,
+            behaviors: *mut i32,
+            flavors: *mut i32,
+        ) -> i32;
+        fn task_set_exception_ports(
+            task: Port,
+            mask: u32,
+            port: Port,
+            behavior: i32,
+            flavor: i32,
+        ) -> i32;
+    }
+
+    /// The right to receive at the port.
+    pub struct Mark(Port);
+
+    /// Held while a mark is in place, which is the whole process's. What another thread starts in this
+    /// moment by other ways carries it too: then it is held for longer, never free too soon.
+    static ONE: Mutex<()> = Mutex::new(());
+
+    /// Runs `spawn` while no mark is in place: for a process that is no run's.
+    pub fn without<T>(spawn: impl FnOnce() -> T) -> T {
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        spawn()
+    }
+
+    impl Mark {
+        /// Runs `spawn`; the process it starts carries the mark. Without a free place it has none.
+        pub fn on<T>(spawn: impl FnOnce() -> T) -> (T, Option<Self>) {
+            let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+            let placed = PLACES.into_iter().find(|place| is_empty(*place));
+            let placed = placed.and_then(|place| Some((place, Self::at(place)?)));
+            let done = spawn();
+            let mark = placed.and_then(|(place, mark)| put(place, 0).then_some(mark));
+            (done, mark)
+        }
+
+        fn at(place: u32) -> Option<Self> {
+            let mut port = 0;
+            // SAFETY: a new port of this process; its one right to send goes to the place.
+            unsafe {
+                let own = mach_task_self_;
+                if mach_port_allocate(own, RIGHT_RECEIVE, &mut port) != 0 {
+                    return None;
+                }
+                let mark = Self(port);
+                if mach_port_insert_right(own, port, port, MAKE_SEND) != 0 {
+                    return None;
+                }
+                let put = put(place, port);
+                mach_port_mod_refs(own, port, RIGHT_SEND, -1);
+                put.then_some(mark)
+            }
+        }
+
+        /// True when no process carries it any more.
+        pub fn is_free(&self) -> bool {
+            let mut status = Status::default();
+            let words = (size_of::<Status>() / size_of::<u32>()) as u32;
+            let mut count = words;
+            // SAFETY: the system fills at most `count` words of a plain structure.
+            let got = unsafe {
+                let own = mach_task_self_;
+                mach_port_get_attributes(own, self.0, RECEIVE_STATUS, &mut status, &mut count)
+            };
+            got == 0 && count == words && status.send_rights == 0
+        }
+    }
+
+    impl Drop for Mark {
+        fn drop(&mut self) {
+            // SAFETY: the right is this mark's own, given back once.
+            unsafe {
+                mach_port_mod_refs(mach_task_self_, self.0, RIGHT_RECEIVE, -1);
+            }
+        }
+    }
+
+    fn put(place: u32, port: Port) -> bool {
+        // SAFETY: a setting of this process, for a kind of exception that is not raised.
+        unsafe {
+            let own = mach_task_self_;
+            task_set_exception_ports(own, place, port, EXCEPTION_DEFAULT, THREAD_STATE_NONE) == 0
+        }
+    }
+
+    /// True when nobody uses `place` in this process, a run around it either.
+    fn is_empty(place: u32) -> bool {
+        // As many as there can be kinds (`EXC_TYPES_COUNT`), and more.
+        let (mut masks, mut ports) = ([0u32; 32], [0 as Port; 32]);
+        let (mut behaviors, mut flavors) = ([0i32; 32], [0i32; 32]);
+        let mut count = masks.len() as u32;
+        // SAFETY: each list is as long as said. A right it gives is given back.
+        unsafe {
+            let own = mach_task_self_;
+            let (masks, given) = (masks.as_mut_ptr(), ports.as_mut_ptr());
+            let (behaviors, flavors) = (behaviors.as_mut_ptr(), flavors.as_mut_ptr());
+            let got =
+                task_get_exception_ports(own, place, masks, &mut count, given, behaviors, flavors);
+            let mut empty = true;
+            for port in ports.into_iter().filter(|port| *port != 0) {
+                mach_port_deallocate(own, port);
+                empty = false;
+            }
+            got == 0 && empty
+        }
+    }
+}
+
 /// The processes a command started, on macOS.
 #[cfg(target_os = "macos")]
 mod family {
@@ -718,6 +904,9 @@ mod family {
         parents: HashMap<u64, u64>,
     }
 
+    /// Stands for the number of a parent that is not known: no process has it.
+    const LOST: u64 = u64::MAX;
+
     /// The number of the process `pid` and of the one that started it. One that has ended and was
     /// not waited for has them too.
     pub fn unique(pid: i32) -> Option<Unique> {
@@ -732,10 +921,12 @@ mod family {
         (got == size && found.id != 0).then_some(found)
     }
 
-    /// When the process `pid` began. Said of every process, also of one that is not to be read.
-    fn began(pid: i32) -> Option<Began> {
-        // `struct kinfo_proc`, which starts with the time.
-        let mut found = [0u64; 81];
+    /// `struct kinfo_proc`.
+    type Kinfo = [u64; 81];
+
+    /// What the system says of every process, also of one that is not to be read.
+    fn kinfo(pid: i32) -> Option<Kinfo> {
+        let mut found: Kinfo = [0; 81];
         let mut size = size_of_val(&found);
         let mut name = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
         let (names, to) = (name.len() as u32, found.as_mut_ptr().cast());
@@ -744,10 +935,16 @@ mod family {
             let none = std::ptr::null_mut();
             libc::sysctl(name.as_mut_ptr(), names, to, &mut size, none, 0)
         };
+        (got == 0 && size == size_of_val(&found)).then_some(found)
+    }
+
+    /// When the process `pid` began: the first field.
+    fn began(pid: i32) -> Option<Began> {
+        let found = kinfo(pid)?;
         let mut time = Began::default();
         time[..8].copy_from_slice(&found[0].to_ne_bytes());
         time[8..].copy_from_slice(&found[1].to_ne_bytes());
-        (got == 0 && size == size_of_val(&found)).then_some(time)
+        Some(time)
     }
 
     impl Before {
@@ -791,12 +988,21 @@ mod family {
         /// The processes that may come from the command. One of them may have ended before it was
         /// looked at, and what it had started may be missing: only an empty list says it all.
         pub fn look(&mut self) -> Option<Vec<Process>> {
+            const LAUNCHD: i32 = 1;
+            let launchd = unique(LAUNCHD).map(|found| found.versions[0]);
             let mut young = Vec::new();
             let mut unread = Vec::new();
             for pid in all()?.into_iter().filter(|pid| *pid > 0) {
                 match unique(pid) {
                     Some(found) if found.id >= self.own => {
-                        self.parents.insert(found.id, found.parent);
+                        // What was seen first stays true. Launchd stands for a lost one, unless it
+                        // is shown to have started the process.
+                        let lost = found.parent == 1 && Some(found.versions[1]) != launchd;
+                        let parent = if lost { LOST } else { found.parent };
+                        let known = self.parents.entry(found.id).or_insert(parent);
+                        if *known == LOST {
+                            *known = parent;
+                        }
                         young.push((pid, found.id));
                     }
                     Some(_) => {}
@@ -830,6 +1036,23 @@ mod family {
     }
 
     impl Process {
+        /// True when it has this account's rights and no other's: it is no program that drops a
+        /// mark by taking others.
+        pub fn keeps_marks(&self) -> bool {
+            /// `P_SUGID`: its rights changed since its program started.
+            const CHANGED: u32 = 0x100;
+            // `kp_proc.p_flag`, `e_ucred.cr_uid`, then real and saved in `e_pcred`.
+            let Some(found) = kinfo(self.pid) else {
+                return false;
+            };
+            let word = |at: usize| (found[at / 8] >> (at % 8 * 8)) as u32;
+            // SAFETY: a plain question.
+            let own = unsafe { libc::getuid() };
+            word(32) & CHANGED == 0
+                && [word(420), word(392), word(396)] == [own; 3]
+                && word(400) == word(404)
+        }
+
         pub fn kill(&self) {
             // Its pid may be another's by now.
             if unique(self.pid).is_some_and(|now| now.id == self.id) {

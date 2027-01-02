@@ -1228,7 +1228,7 @@ pub(crate) mod tests {
             let to = dir.join(file).display().to_string();
             let mut perl = Command::new("perl");
             perl.args(["-MPOSIX", "-e", BACKGROUND, "0", &to]).args(then);
-            let made = perl.spawn();
+            let made = crate::contain::mark::without(|| perl.spawn());
             assert!(made.unwrap().wait().unwrap().success());
         }
         std::fs::write(dir.join("go"), "").unwrap();
