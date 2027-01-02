@@ -16,6 +16,10 @@ every other skip and every failure still fails the suite.
 
     release_check_suites.py [--only NAME ...] [--list]
 
+Without --only the default suites run; --only without a name runs none and is no error (a second attempt
+of the release check with nothing left to do). RAGON_SUITE_PARTS, set by the workflow, is the folder where
+each suite leaves its row (scripts/suite_parts.py).
+
 Candidate: RAGON_CANDIDATE_VERSION names the release under test; the binaries RAGON_CONFORM_RAGON,
 RAGON_T9_BINARY and RAGON_E2E_RAGON must print it from `--version` (the workflow unpacks them from the build's artifacts).
 
@@ -67,6 +71,8 @@ class Suite:
     explicit_only: bool = False
     # Submodules whose files the suite reads; the workflow fetches each of them.
     submodules: tuple[str, ...] = ()
+    # Archives the suite makes itself while it runs: nobody can compare them before, so it always runs.
+    makes: tuple[str, ...] = ()
 
 
 LIVE_IMAGE_SKIP = "its cases run on fixture upstreams only"
@@ -98,7 +104,12 @@ SUITES: tuple[Suite, ...] = (
         needs=("RAGON_REMOTE_REACHABILITY_BIN_DIR",),
     ),
     # An unmodified codex lists and installs from the plugin mirror with no vendor route.
-    Suite("plugin-mirror", ("tests/test_plugin_mirror_proof.py",), needs=("RAGON_CONFORM_CODEX",)),
+    Suite(
+        "plugin-mirror",
+        ("tests/test_plugin_mirror_proof.py",),
+        needs=("RAGON_CONFORM_CODEX",),
+        makes=("plugins-mirror.tar.zst",),
+    ),
     Suite(
         "sidecars",
         ("tests/test_sidecar_conformance.py", "tests/test_sidecar_conformance_web.py"),
@@ -315,6 +326,13 @@ FILE_SWITCHES = (
     "RAGON_WEB_SIGNIN_NODE",
     "RAGON_BIN",
 )
+# The switches that name a folder of tested programs.
+FOLDER_SWITCHES = ("RAGON_REMOTE_REACHABILITY_BIN_DIR",)
+
+
+def default_names() -> list[str]:
+    """The suites that run when none is named."""
+    return [suite.name for suite in SUITES if not suite.explicit_only]
 
 
 def unarmed(suite: Suite, environ: dict[str, str]) -> list[str]:
@@ -475,10 +493,20 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
         return verdict(suite, [], junit_counts(report, allowed), proc.returncode)
 
 
+def _note(folder: str, name: str, state: str, cause: str = "") -> str | None:
+    """Write the suite's row for the next attempt and the join; the reason when that fails."""
+    import suite_parts  # beside this script; only the release check needs it
+
+    return suite_parts.note(folder, name, state, cause, sys.modules[__name__])
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument(
-        "--only", nargs="*", default=[], help="suite names to run (default: node suites)"
+        "--only",
+        nargs="*",
+        action="extend",
+        help="suite names to run (not given: the node suites; given without a name: none)",
     )
     parser.add_argument("--list", action="store_true", help="print the suites and their switches")
     args = parser.parse_args(argv)
@@ -486,17 +514,33 @@ def main(argv: list[str]) -> int:
         for s in SUITES:
             print(f"{s.name}: needs {' '.join(s.needs) or '-'}; sets {' '.join(s.sets) or '-'}")
         return 0
-    unknown = [n for n in args.only if n not in {s.name for s in SUITES}]
+    names = default_names() if args.only is None else args.only
+    unknown = [n for n in names if n not in {s.name for s in SUITES}]
     if unknown:
         print(
             f"unknown suite name(s): {' '.join(unknown)}; known: {' '.join(s.name for s in SUITES)}",
             file=sys.stderr,
         )
         return 2
-    chosen = [s for s in SUITES if (s.name in args.only if args.only else not s.explicit_only)]
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if twice:
+        print(f"suite name(s) given twice: {' '.join(twice)}", file=sys.stderr)
+        return 2
+    if args.only == []:
+        print("no suite is selected: nothing to run", flush=True)
+        return 0
+    chosen = [s for s in SUITES if s.name in names]
+    folder = os.environ.get("RAGON_SUITE_PARTS", "")
     failed = 0
     for suite in chosen:
-        reason = run(suite, dict(os.environ))
+        # A suite whose row cannot be written is not run: its result would count for nothing.
+        reason = _note(folder, suite.name, "begin") if folder else None
+        if reason is None:
+            reason = run(suite, dict(os.environ))
+            if folder:
+                cause = "not armed" if (reason or "").startswith("not armed") else "failed"
+                unwritten = _note(folder, suite.name, "red" if reason else "green", cause)
+                reason = reason or unwritten
         print(
             f"RELEASE_CHECK_SUITE {suite.name}: {'PASS' if reason is None else 'FAIL (' + reason + ')'}",
             flush=True,
