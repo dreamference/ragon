@@ -1072,6 +1072,82 @@ def test_only_a_list_that_the_inputs_settle_has_a_number(cli, product, unsettled
     refused_runs(cli, product, "forge-mac.yml", "build")
 
 
+NOTHING_LEFT = [
+    "{copy: [a, b], exclude: [{copy: a}, {copy: b}]}",
+    """{copy: [a, b], exclude: "${{ fromJSON('[{\\"copy\\":\\"a\\"},{\\"copy\\":\\"b\\"}]') }}"}""",
+    "{copy: [a, b], kind: [c, d], exclude: [{copy: a}, {kind: c}, {copy: b, kind: d}]}",
+    """{copy: [a, b], kind: [c], exclude: "${{ fromJSON('[{\\"kind\\":\\"c\\"}]') }}"}""",
+    "{exclude: []}",
+    "{}",
+]
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    NOTHING_LEFT,
+    ids=["one-axis", "one-axis-computed", "two-axes", "two-axes-computed", "no-axis", "nothing"],
+)
+def test_a_matrix_that_leaves_no_run_has_no_number(cli, product, matrix):
+    """No run is made up in the place of the last one that is left out."""
+    add_matrix(product, "forge-mac.yml", "build", matrix)
+    refused_runs(cli, product, "forge-mac.yml", "build")
+
+
+def test_a_run_that_is_added_after_all_are_left_out_counts(cli, product):
+    bare = "{copy: [a, b], exclude: [{copy: a}, {copy: b}]}"
+    added = bare[:-1] + ", include: [{copy: c}]}"
+    add_matrix(product, "forge-mac.yml", "build", added)
+    inventory(cli, product)
+    edit(product, added, bare, name="forge-mac.yml")
+    refused_runs(cli, product, "forge-mac.yml", "build")
+
+
+@pytest.mark.parametrize(
+    "rest",
+    [
+        "||",
+        "|| 'a' &&",
+        "|| 'a' ==",
+        "|| 'a' !=",
+        "|| !",
+        "|| && || 'a'",
+        "|| )",
+        "|| ())",
+        "|| format('a',))",
+        "|| ,",
+        "|| extra",
+        "|| inputs.",
+    ],
+)
+def test_a_text_that_lacks_a_part_has_no_number(cli, product, rest):
+    """A name without a value may stand on the side that is not used; a part may not be missing."""
+    whole = f"fromJSON({ONE}) || inputs.absent"
+    listed_by(product, whole)
+    inventory(cli, product)
+    listed_by(product, f"fromJSON({ONE}) {rest}", before=whole)
+    refused_runs(cli, product, "forge-mac.yml", "build")
+
+
+@pytest.mark.parametrize(
+    "rest", ["|| ()", "|| format('a',)", "|| format()", "|| 'a' extra", "|| || 'a'"]
+)
+def test_a_text_that_was_refused_before_stays_refused(cli, product, rest):
+    listed_by(product, f"fromJSON({ONE}) {rest}")
+    refused_runs(cli, product, "forge-mac.yml", "build")
+
+
+def test_a_text_handed_in_that_lacks_a_part_settles_nothing(cli, product):
+    one = "      build_clients: true\n"
+    runner = "      desktop_runner: ${{ 'ubuntu-24.04-arm' || }}\n"
+    edit(product, one, one + runner, name="release-dry-run.yml")
+    refused_runs(cli, product, "release-build.yml", "desktop")
+
+
+def test_an_input_that_must_be_handed_in_has_no_value_without_it(cli, product):
+    edit(product, RUNNER, RUNNER + "-arm\n        required: true\n#", name="release-build.yml")
+    refused_runs(cli, product, "release-build.yml", "desktop")
+
+
 def test_the_event_settles_a_list_only_where_there_is_one(cli, product):
     by_event = f"fromJSON(github.event_name == 'workflow_dispatch' && {ONE} || {TWO})"
     other = by_event.replace("==", "!=")
