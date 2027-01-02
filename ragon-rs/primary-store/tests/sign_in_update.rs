@@ -566,6 +566,22 @@ fn another_group_may_read_the_home_but_not_write_it() {
     }
 }
 
+/// A snapshot takes over the inherited entries of a home that others can write.
+#[cfg(unix)]
+#[test]
+fn a_snapshot_that_others_can_write_refuses_and_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = fixture("0.9.11.1-two");
+    let home = dir.path();
+    snapshot_sign_in_update(home, RELEASE, None).unwrap();
+    fs::set_permissions(home.join(UPDATE), fs::Permissions::from_mode(0o666)).unwrap();
+    let before = (read(home, AUTH), read(home, UPDATE));
+    snapshot_sign_in_update(home, RELEASE, None).unwrap();
+    assert_eq!(adopt(home, unexpected), AdoptionOutcome::Refused);
+    assert!((read(home, AUTH), read(home, UPDATE)) == before);
+    assert!(!home.join(RECORD).exists());
+}
+
 /// The installer's sandbox gives its group an inherited read entry on the whole home.
 #[cfg(windows)]
 #[test]
