@@ -443,3 +443,30 @@ def test_wrong_arguments_are_refused_by_name(build: Build) -> None:
         refused(run([*words, *more], build.top), more[0])
     for at in range(2, len(words), 2):  # each but --repo is needed
         refused(run(words[:at] + words[at + 2 :], build.top), words[at])
+
+
+def test_a_script_sets_a_name_only_for_its_own_crate(build: Build) -> None:
+    build.reads(names=(f"MADE_HERE={VALUE}",))
+    assert run(build.arguments(), build.top) == (1, "undeclared name: MADE_HERE\n", "")
+
+
+def test_a_script_without_rerun_directives_watches_its_package(build: Build) -> None:
+    build.list.write_text(
+        LIST.replace('["demo-rs"]', '["demo-rs/one/src", "demo-rs/one/build.rs", "demo-rs/shared"]')
+    )
+    build.script.write_text(f"cargo::rustc-env=MADE_HERE={VALUE}\n")
+    assert run(build.arguments(), build.top) == (1, "undeclared file: demo-rs/one\n", "")
+
+
+def test_a_runtime_script_name_is_not_supplied_when_compiling_build_rs(build: Build) -> None:
+    build.dep(
+        build.target / "release/build/probe-one-55/build_script_build-55",
+        ["one/build.rs"],
+        ["TARGET"],
+    )
+    assert run(build.arguments(), build.top) == (1, "undeclared name: TARGET\n", "")
+
+
+def test_an_escaped_backslash_in_a_value_cannot_hide_the_next_name(build: Build) -> None:
+    build.reads(names=("PROBE_MODE=" + VALUE + "\\\\", "UNDECLARED"))
+    assert run(build.arguments(), build.top) == (1, "undeclared name: UNDECLARED\n", "")
