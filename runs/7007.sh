@@ -7,7 +7,8 @@ start_run 7007 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 
 cd "$RUN_REPO"
 prepare_run_python
-run_pytest 9 \
+run_pytest 10 \
     tests/test_release_install.py::test_node_update_budgets_only_for_missing_default_model_downloads \
-    tests/test_fit_embed.py::test_windows_update_budgets_only_for_missing_default_model_downloads
+    tests/test_fit_embed.py::test_windows_update_budgets_only_for_missing_default_model_downloads \
+    tests/test_install_node_ps1.py::test_the_installer_fit_proof_works_without_a_userprofile
 finish_run
