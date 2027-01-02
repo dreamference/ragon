@@ -507,7 +507,6 @@ def test_a_live_old_installer_keeps_its_marker(installer, bundle, tmp_path, caps
         FileNotFoundError("ps"),
         subprocess.TimeoutExpired("ps", 60),
         subprocess.CompletedProcess([], 0, stdout=""),
-        subprocess.CompletedProcess([], 0, stdout="70 1 a list without the first process"),
         subprocess.CompletedProcess([], 0, stdout="1 0 /sbin/init\nnot a process"),
         process_list(f"70 1 {INSTALLER_COMMAND}"),
         process_list(r'70 1 python.exe "C:\older release\jetbrains_offline_install.py" plugin.zip'),
@@ -528,6 +527,22 @@ def test_an_old_marker_stays_when_its_installer_may_run(installer, bundle, answe
     assert run_install(installer, bundle) == 1
     assert "delete '.ragon-install.lock'" in capsys.readouterr().err
     assert install_entries(plugins) == [marker]
+
+
+def test_an_old_marker_with_a_process_list_without_pid_one(installer, bundle, capsys):
+    _, _, _, plugins = bundle
+    marker = old_marker(plugins, age=OLD_AGE)
+    installer.subprocess.run.return_value = subprocess.CompletedProcess(
+        [], 0, stdout="70 1 a list without the first process"
+    )
+
+    if os.name == "nt":
+        assert run_install(installer, bundle) == 0
+        assert not marker.exists()
+    else:
+        assert run_install(installer, bundle) == 1
+        assert "delete '.ragon-install.lock'" in capsys.readouterr().err
+        assert install_entries(plugins) == [marker]
 
 
 def test_an_old_marker_that_changes_hands_during_the_check_stays(installer, bundle):
