@@ -1022,5 +1022,5 @@ def test_the_names_shared_today_are_notes_and_refused_at_run_time(cli, check, pr
     refused = check("winget", {}, status=REFUSAL, issue="ambiguous-job", root=product)
     both_places(refused, *shared, job="winget")
     one_more = "\njobs:\n  winget: {permissions: {}, steps: [{run: ':'}]}\n"
-    edit(product, "\njobs:\n", one_more, name="release-promote.yml")
+    edit(product, "\njobs:\n", one_more, name="desk-bundles.yml")
     inventory(cli, product, issue="ambiguous-job")
