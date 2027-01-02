@@ -515,18 +515,31 @@ def test_gate_opens_when_no_user_manager_starts_at_boot(scheduled_node, monkeypa
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux generation lock")
 def test_gate_opens_when_run_is_killed_holding_generation_lock(scheduled_node, monkeypatch, capsys):
-    _clock, folder, _gate, _staged, _old, _timer, _arguments = scheduled_node
-    code = (
-        "import sys, time; from pathlib import Path; "
-        "from dreamference.vllm_server.model_gate_tls import ModelGateTls\n"
-        "with ModelGateTls.generation_lock(Path(sys.argv[1])):\n"
-        "    print('locked', flush=True)\n"
-        "    time.sleep(20)\n"
-    )
+    _clock, folder, gate, _staged, _old, _timer, _arguments = scheduled_node
+    code = """
+import sys
+import time
+from pathlib import Path
+
+from dreamference.node.certificate_run import CertificateRun
+from dreamference.vllm_server import model_gate
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+ModelGateTls.directory = classmethod(lambda cls: Path(sys.argv[1]))
+model_gate.GATE_DIR = Path(sys.argv[2])
+
+def interrupted(cls, folder, wanted, now):
+    # The real renewal reached the issuer inside generation.lock.
+    print("locked", flush=True)
+    time.sleep(20)
+
+ModelGateTls._ensure_locked = classmethod(interrupted)
+raise SystemExit(CertificateRun.renew())
+"""
     import select
 
     with subprocess.Popen(
-        [sys.executable, "-c", code, str(folder)], stdout=subprocess.PIPE, text=True
+        [sys.executable, "-c", code, str(folder), str(gate)], stdout=subprocess.PIPE, text=True
     ) as run:
         try:
             assert run.stdout is not None
