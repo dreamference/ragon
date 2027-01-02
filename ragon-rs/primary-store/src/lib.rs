@@ -643,7 +643,10 @@ fn publish_with_update(
     if let Some(entry) = entry {
         put(staged, "auth.json", entry)?;
     }
-    if let MigrationWrite::Adopt { update, archive } = &migration {
+    if let MigrationWrite::Adopt {
+        update, archive, ..
+    } = &migration
+    {
         put(staged, UPDATE, update)?;
         if !archive.is_empty() {
             put(staged, ARCHIVE, archive)?;
