@@ -989,6 +989,127 @@ def test_the_runs_follow_the_default_back_up(cli, product, tmp_path):
     assert (place["listed"], place["found"]) == ("1", "2")
 
 
+def refused_runs(cli, root, workflow, job):
+    """The command names the file and the job whose runs it cannot work out."""
+    place = inventory(cli, root, issue="unresolved-workflow")["where"]
+    assert place == [{"workflow": workflow, "job": job}]
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["desktop_runner: ubuntu-24.04", "Desktop_Runner: ubuntu-24.04", "build_clients: false"],
+    ids=["runner", "other-case", "switch"],
+)
+def test_the_runs_follow_what_the_caller_hands_in(cli, product, line):
+    edit(product, "      build_clients: true\n", "", name="release-dry-run.yml")
+    both = f"      {line}\n" + ("" if "clients" in line else "      build_clients: true\n")
+    edit(product, "      build_desk: true\n", both, name="release-dry-run.yml")
+    place = inventory(cli, product, issue="unlisted-workflow")["where"][0]
+    assert DESKTOP.items() <= place.items()
+    assert (place["listed"], place["found"]) == ("2", "1")
+
+
+def test_a_word_handed_in_for_a_switch_settles_nothing(cli, product):
+    """The run turns the word into a switch or fails; neither is worked out here."""
+    edit(product, "build_clients: true", "build_clients: 'true'", name="release-dry-run.yml")
+    refused_runs(cli, product, "release-build.yml", "desktop")
+
+
+ONE, TWO = """'[{"copy":"a"}]'""", """'[{"copy":"a"},{"copy":"b"}]'"""
+
+
+def listed_by(root, expression, before=None):
+    """Let an expression make the list of runs of a job that runs once today."""
+    path = root / WORKFLOWS / "forge-mac.yml"
+    text = path.read_text(encoding="utf-8")
+    matrix = "    strategy:\n      matrix:\n        include: ${{ %s }}\n"
+    if before is None:
+        text = text.replace("\n  build:\n", "\n  build:\n" + matrix % expression, 1)
+    else:
+        assert matrix % before in text
+        text = text.replace(matrix % before, matrix % expression, 1)
+    path.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "unsettled",
+    [
+        f"fromJSON(needs.a.outputs.b && {ONE} || {ONE})",
+        f"fromJSON(vars.ANY == 'a' && {ONE} || {ONE})",
+        f"fromJSON(inputs.sign && {ONE} || {ONE})",
+        f"fromJSON(inputs.absent == '' && {ONE} || {ONE})",
+        f"fromJSON('a' == true && {ONE} || {ONE})",
+        f"fromJSON(contains('ab', 'a') && {ONE} || {ONE})",
+        f"fromJSON(format('{{1}}', {ONE}))",
+        f"fromJSON({ONE}) extra",
+        f"fromJSON({ONE}",
+        "fromJSON('[')",
+        "fromJSON('[]')",
+        "fromJSON('[1]')",
+        """fromJSON('{"copy":"a"}')""",
+        ONE,
+    ],
+)
+def test_only_a_list_that_the_inputs_settle_has_a_number(cli, product, unsettled):
+    """One run by an expression that is settled; then one that is not, for the same job."""
+    settled = f"fromJSON(('a' != 'A' || !true) && {TWO} || format('{{0}}', {ONE}))"
+    listed_by(product, settled)
+    inventory(cli, product)
+    listed_by(product, unsettled, before=settled)
+    refused_runs(cli, product, "forge-mac.yml", "build")
+
+
+def test_the_event_settles_a_list_only_where_there_is_one(cli, product):
+    by_event = f"fromJSON(github.event_name == 'workflow_dispatch' && {ONE} || {TWO})"
+    other = by_event.replace("==", "!=")
+    listed_by(product, by_event)
+    inventory(cli, product)
+    listed_by(product, other, before=by_event)
+    place = inventory(cli, product, issue="unlisted-workflow")["where"][0]
+    assert (place["job"], place["listed"], place["found"]) == ("build", "1", "2")
+    listed_by(product, by_event, before=other)
+    edit(product, "\non:\n", "\non:\n  push:\n", name="forge-mac.yml")
+    refused_runs(cli, product, "forge-mac.yml", "build")
+
+
+MADE = "version: ${{ needs.gate.outputs.version }}"
+
+
+def test_a_version_that_is_written_down_settles_the_windows_apps(cli, product):
+    edit(product, MADE, "version: '0.9.12'", name="release-dry-run.yml")
+    place = inventory(cli, product, issue="unlisted-workflow")["where"][0]
+    assert (place["job"], place["file"]) == ("build/windows/desktop", "windows.yml")
+    assert (place["listed"], place["found"]) == ("2", "1")
+
+
+WINDOWS_CALL = """windows.yml
+    with:
+      display_version: ${{ inputs.display_version }}
+      sign: """
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new"),
+    [
+        ("release-build.yml", WINDOWS_CALL + "${{ inputs.sign }}", WINDOWS_CALL + "false"),
+        ("release-dry-run.yml", MADE, MADE.replace(" }}", " || 'a' }}")),
+        ("release-dry-run.yml", "inputs.windows_x64_runner || 'box'", "'box'"),
+        ("release-dry-run.yml", "version=$base-dev.$GITHUB_RUN_NUMBER", "version=$base"),
+        ("release-dry-run.yml", "${{ steps.check.outputs.version }}", "0.9.12"),
+        (
+            "windows.yml",
+            "  workflow_call:\n    inputs:\n",
+            "  workflow_call:\n    inputs:\n      more: {type: string}\n",
+        ),
+    ],
+    ids=["call", "version", "other-input", "script", "output", "new-input"],
+)
+def test_the_windows_apps_count_only_by_the_call_that_was_read(cli, product, name, old, new):
+    """What an earlier job says settles nothing, so each part that was read is held."""
+    edit(product, old, new, name=name)
+    refused_runs(cli, product, "windows.yml", "desktop")
+
+
 def test_an_effect_that_moves_to_another_run_keeps_the_sum(cli, product):
     """The named limit: which run has the one upload is not seen, only that there is one."""
     both = "{copy: [a, b]}"
