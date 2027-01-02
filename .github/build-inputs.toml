@@ -80,7 +80,7 @@ environment = ["INCLUDE", "LIB", "CL", "LINK", "WindowsSDKVersion", "VCToolsVers
 [targets.windows-arm64.machine]
 rustc = ["rustc", "-vV"]
 linker = ["lld-link", "--version"]
-library = ["pwsh", "-NoProfile", "-Command", "$v=$env:WindowsSDKVersion; if (!$v -or !(Test-Path -LiteralPath (Join-Path $env:WindowsSdkDir ('Include/' + $v))) { exit 1 }; $v"]
+library = ["pwsh", "-NoProfile", "-Command", "$v=$env:WindowsSDKVersion; if (!$v) { exit 1 }; (Get-Item -ErrorAction Stop -LiteralPath (Join-Path $env:WindowsSdkDir ('Include/' + $v))).Name"]
 node = ["node", "--version"]
 python = ["python", "--version"]
 
@@ -90,6 +90,6 @@ environment = ["INCLUDE", "LIB", "CL", "LINK", "WindowsSDKVersion", "VCToolsVers
 [targets.windows-x64.machine]
 rustc = ["rustc", "-vV"]
 linker = ["lld-link", "--version"]
-library = ["pwsh", "-NoProfile", "-Command", "$v=$env:WindowsSDKVersion; if (!$v -or !(Test-Path -LiteralPath (Join-Path $env:WindowsSdkDir ('Include/' + $v))) { exit 1 }; $v"]
+library = ["pwsh", "-NoProfile", "-Command", "$v=$env:WindowsSDKVersion; if (!$v) { exit 1 }; (Get-Item -ErrorAction Stop -LiteralPath (Join-Path $env:WindowsSdkDir ('Include/' + $v))).Name"]
 node = ["node", "--version"]
 python = ["python", "--version"]
