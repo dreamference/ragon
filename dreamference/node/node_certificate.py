@@ -11,8 +11,10 @@ certificates`, and the timer tries again.
 
 import contextlib
 import json
+import queue
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterator, Sequence
 from typing import Any, Final
@@ -55,6 +57,7 @@ CLOCK_SLACK_S: Final[int] = 3600
 ALERT_DAYS: Final[int] = 30
 TOO_OLD: Final[str] = "it did not answer the certificate request (offline, or an older release)"
 REMOVED: Final[str] = "it is being removed, or is not paired any more"
+ENDED: Final[str] = "its pairing ended while it was asked; nothing more was sent"
 PENDING: Final[str] = "sent; the daily run confirms that the node holds it"
 NODE_SAYS: Final[tuple[str, ...]] = ("🔒", "🔓", "⚠️")  # how a line for the person begins
 NO_TIMER: Final[str] = (
@@ -63,6 +66,8 @@ NO_TIMER: Final[str] = (
 )
 # A node that takes longer counts as offline, so it does not hold up the others.
 NODE_TIMEOUT_S: Final[int] = 60
+# How many nodes are asked at once: some that hang do not hold up the others.
+ASKED_AT_ONCE: Final[int] = 8
 # A node that was just paired may not answer the first request (a Windows node was seen not to):
 # right after the pairing it is asked again after each of these pauses, in seconds.
 RETRY_AFTER_PAIRING_S: Final[tuple[int, ...]] = (10, 30, 60)
@@ -167,7 +172,7 @@ class NodeCertificate:
             # of a former primary (`NodeServe.end_former`), whatever this primary can sign.
             held = cls._read(record)
             trust = cls.ensure_primary()
-            cls._keep_pairing(record, held.get(PAIRING_ID, ""))
+            record = cls._keep_pairing(record, held.get(PAIRING_ID, ""))
             certificate = held["certificate"]
             fits = not replace and cls._fits(certificate, trust, node_id)
             clock = ClusterCertificateTimer.clock()
@@ -183,7 +188,9 @@ class NodeCertificate:
             problem = ""
         except FAILURES as error:
             problem = str(error) or type(error).__name__
-        cls._note(node_id, not_after, sent, problem)
+        with NodePairing.node_lock(node_id):
+            if cls._still_paired(record):  # Else the row is of another pairing by now.
+                cls._note(node_id, not_after, sent, problem)
         return problem
 
     @classmethod
@@ -221,21 +228,35 @@ class NodeCertificate:
         return str(cls._read(record).get(PAIRING_ID, ""))
 
     @staticmethod
-    def _keep_pairing(record: dict[str, Any], pairing: str) -> None:
+    def _still_paired(record: dict[str, Any]) -> bool:
+        """Tells whether a record is still of the node's pairing; stable under its `node_lock`."""
+        node_id = str(record["node"])
+        stored = NodePairing.stored(node_id)
+        return (
+            stored is not None
+            and NodePairing.is_member(node_id)
+            and NodePairing.same_pairing(stored, record)
+            and stored.get(PAIRING_ID, "") == record.get(PAIRING_ID, "")
+        )
+
+    @classmethod
+    def _keep_pairing(cls, record: dict[str, Any], pairing: object) -> dict[str, Any]:
         """Notes the pairing's id that the node has, when this machine's record has another.
 
         So it is after a pairing made while one of the two still had an earlier release.
+
+        Returns:
+            dict[str, Any]: The record with that id; as it was when the node was paired again since.
         """
         node_id = str(record["node"])
         if not isinstance(pairing, str) or pairing == record.get(PAIRING_ID, ""):
-            return
+            return record
         with NodePairing.node_lock(node_id):
-            if not NodePairing.is_member(node_id):
-                return
-            stored = json.loads(NodePairing.record_path(node_id).read_text())
-            # Another id than the caller's record: paired again since the node was asked.
-            if stored.get(PAIRING_ID, "") == record.get(PAIRING_ID, ""):
-                NodePairing._save({**stored, PAIRING_ID: pairing})
+            stored = NodePairing.stored(node_id)
+            if stored is None or not cls._still_paired(record):
+                return record
+            NodePairing._save({**stored, PAIRING_ID: pairing})
+        return {**record, PAIRING_ID: pairing}
 
     @classmethod
     def answer_request(cls, node_id: str, request: object) -> dict[str, str]:
@@ -295,9 +316,11 @@ class NodeCertificate:
 
     @classmethod
     def forget(cls, node_id: str) -> None:
-        """Forgets what was known of a removed node's certificate."""
-        for suffix in ("json", "lock"):
-            (ClusterTls.directory() / NODES_DIR / f"{node_id}.{suffix}").unlink(missing_ok=True)
+        """Forgets what was known of a removed node's certificate.
+
+        Its lock stays: with another file a new pairing would not wait for who still holds it.
+        """
+        (ClusterTls.directory() / NODES_DIR / f"{node_id}.json").unlink(missing_ok=True)
 
     @staticmethod
     def _read(record: dict[str, Any]) -> dict[str, str]:
@@ -345,8 +368,15 @@ class NodeCertificate:
         return min(now + LEAF_DAYS * DAY_S, authority.not_valid_after_utc.timestamp()) > end
 
     @classmethod
-    def signed(cls, record: dict[str, Any], purpose: str, digest: str) -> str:
-        """Signs a request to a node, which `NodeCertificateReceiver.check_signed` checks there."""
+    def signed(cls, record: dict[str, Any], purpose: str, digest: str, **bound: str) -> str:
+        """Signs a request to a node, which `NodeCertificateReceiver.check_signed` checks there.
+
+        Args:
+            record: The node's pairing record.
+            purpose: What the request is for.
+            digest: The digest of what else goes with it.
+            bound: The id of the pairing it is for, when only that one may take it.
+        """
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
         signer = NodeAdminRuntime.signer()
@@ -358,15 +388,17 @@ class NodeCertificate:
                 "node": record["node"],
                 "digest": digest,
                 "exp": int(time.time()) + TOKEN_S,
+                **bound,
             }
         )
         return token
 
     @classmethod
     def _install(
-        cls, record: dict[str, Any], certificate: str, trust: str
+        cls, record: dict[str, Any], certificate: str, trust: str, **bound: str
     ) -> subprocess.CompletedProcess[str]:
-        token = cls.signed(record, PURPOSE, NodeCertificateReceiver.digest(certificate, trust))
+        digest = NodeCertificateReceiver.digest(certificate, trust)
+        token = cls.signed(record, PURPOSE, digest, **bound)
         body = json.dumps({"token": token, "certificate": certificate, "trust": trust})
         answer = NodePairing.run(
             record, INSTALL_OPERATION, input_text=body + "\n", timeout=NODE_TIMEOUT_S
@@ -380,7 +412,18 @@ class NodeCertificate:
 
     @classmethod
     def _send(cls, record: dict[str, Any], certificate: str, trust: str) -> None:
-        answer = cls._install(record, certificate, trust)
+        """Sends a node what was made for this pairing of it, unless that one ended meanwhile.
+
+        No lock is held while the node is asked, so it checks the pairing's id once more.
+
+        Raises:
+            ClusterTlsError: The pairing ended, or the node did not take it.
+        """
+        with NodePairing.node_lock(str(record["node"])):
+            if not cls._still_paired(record):
+                raise ClusterTlsError(ENDED)
+        bound = {PAIRING_ID: str(record.get(PAIRING_ID, ""))}
+        answer = cls._install(record, certificate, trust, **bound)
         if answer.returncode != 0:
             raise ClusterTlsError((answer.stderr or "").strip()[-300:] or TOO_OLD)
 
@@ -416,7 +459,7 @@ class NodeCertificate:
                 raise ClusterTlsError(clock)
             return (folder / TRUST_FILE).read_text(encoding="ascii")
         trust = ClusterAuthority.ensure()
-        ClusterCertificateTimer.keep_warning(ClusterAuthority.warning)
+        ClusterCertificateTimer.keep_warning(getattr(trust, "warning", ""))
         cls._sign_primary(names, trust, replace=False)
         return trust
 
@@ -547,6 +590,7 @@ class NodeCertificate:
         trust = (ClusterTls.directory() / TRUST_FILE).read_text(encoding="ascii")
         authority = NodeCertificateReceiver.parse_trust(trust)[0]
         digest = NodeCertificateReceiver.digest("", trust)
+        owed: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
         for record in records:
             node_id = str(record["node"])
             if not NodePairing.is_member(node_id) or OldWayNodes.waits(record):
@@ -561,7 +605,22 @@ class NodeCertificate:
                 # Signed by a clock that was ahead.
                 or end - time.time() > LEAF_DAYS * DAY_S + CLOCK_SLACK_S
             ):
-                cls.ensure(record)
+                owed.put(record)
+
+        def ask() -> None:
+            with contextlib.suppress(queue.Empty):
+                while True:
+                    cls.ensure(owed.get_nowait())
+
+        # Not an executor: the program would wait for its threads, and so for a node, at its end.
+        asking = [
+            threading.Thread(target=ask, daemon=True)
+            for _ in range(min(ASKED_AT_ONCE, owed.qsize()))
+        ]
+        for thread in asking:
+            thread.start()
+        for thread in asking:
+            thread.join()
 
     @classmethod
     def nodes(cls) -> list[NodeCertificateRecord]:

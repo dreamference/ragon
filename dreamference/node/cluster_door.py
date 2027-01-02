@@ -25,15 +25,17 @@ import os
 import re
 import signal
 import socket
+import ssl
 import sys
 import threading
 from pathlib import Path
 from typing import Final
 
+from dreamference.node.cluster_authority import TIMEOUT_S
 from dreamference.node.cluster_authority_error import ClusterAuthorityError
 from dreamference.node.cluster_name import ClusterName
 from dreamference.node.cluster_name_publisher import ClusterNamePublisher
-from dreamference.node.cluster_tls import ClusterTls, ClusterTlsError, Generation
+from dreamference.node.cluster_tls import GATE_PROOF_NAME, ClusterTls, ClusterTlsError, Generation
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server.model_gate import GATE_DIR
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
@@ -87,8 +89,11 @@ STOP_LOOK_S: Final[float] = 0.05
 RETRY_S: Final[float] = 60.0
 # Below the certificate's 60 days of renewal by far; a changed name is seen every minute.
 RENEW_LOOK_S: Final[float] = 12 * 3600.0
-# How long a start without a certificate that is valid now waits for the first look at it.
-FIRST_LOOK_S: Final[float] = 20.0
+# How long a start without a certificate that is valid now waits for the first look at it: the
+# helper is asked for the trust and for the certificate, and may take `TIMEOUT_S` for each.
+FIRST_LOOK_S: Final[float] = 2 * TIMEOUT_S + 10.0
+HELLO_LOOK_S: Final[float] = 0.05
+HELLO_LIMIT: Final[int] = 65536
 # How often a node that is owed something is asked: one that was off gets it at its first contact.
 CONTACT_S: Final[float] = 900.0
 JSON_TYPE: Final[str] = "application/json"
@@ -442,11 +447,10 @@ class ClusterDoor:
         servers: list[asyncio.Server] = []
         publisher = ClusterNamePublisher()
         tasks = [asyncio.create_task(self.keep_certificate())]
+        early: set[asyncio.Task[None]] = set()
         try:
             if not NodeCertificate.works():
-                # systemd listens already, so the first client waits and meets the new one (CR-9).
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(self.looked.wait(), FIRST_LOOK_S)
+                await self.first_look(listeners, context, early)
             for listener in listeners:
                 servers.append(
                     await asyncio.start_server(
@@ -466,9 +470,102 @@ class ClusterDoor:
             for server in servers:
                 server.close()
             publisher.stop()
-            for task in tasks:
+            for task in (*tasks, *early):
                 task.cancel()
             await self.end_clients()
+
+    async def first_look(
+        self,
+        listeners: list[socket.socket],
+        context: ssl.SSLContext,
+        early: set[asyncio.Task[None]],
+    ) -> None:
+        """Waits for the first look: the first client waits too, and meets the new pair (CR-9)."""
+        opened = asyncio.Event()
+        accepting = [
+            asyncio.create_task(self.accept_early(listener, context, opened, early))
+            for listener in listeners
+        ]
+        try:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.looked.wait(), FIRST_LOOK_S)
+        finally:
+            for task in accepting:
+                task.cancel()
+        opened.set()
+
+    async def accept_early(
+        self,
+        listener: socket.socket,
+        context: ssl.SSLContext,
+        opened: asyncio.Event,
+        early: set[asyncio.Task[None]],
+    ) -> None:
+        """Takes connections while there is no certificate that works, until it is cancelled."""
+        listener.setblocking(False)
+        while True:
+            try:
+                link, _ = await asyncio.get_running_loop().sock_accept(listener)
+            except OSError:  # That client is gone, or there are too many.
+                await asyncio.sleep(HELLO_LOOK_S)
+                continue
+            task = asyncio.create_task(self.serve_early(link, context, opened))
+            early.add(task)
+            task.add_done_callback(early.discard)
+
+    async def serve_early(
+        self, link: socket.socket, context: ssl.SSLContext, opened: asyncio.Event
+    ) -> None:
+        """Serves a client of the model port's certificate at once, and another once it is open."""
+        try:
+            name = await asyncio.wait_for(self.asked_name(link), HEAD_TIMEOUT_S)
+            if not name or name not in (GATE_PROOF_NAME, ModelGateTls.vpn_name()):
+                await opened.wait()
+            await asyncio.get_running_loop().connect_accepted_socket(
+                lambda: asyncio.StreamReaderProtocol(
+                    asyncio.StreamReader(limit=HEAD_LIMIT), self.handle
+                ),
+                link,
+                ssl=context,
+                ssl_handshake_timeout=HEAD_TIMEOUT_S,
+            )
+        except asyncio.CancelledError:
+            link.close()
+            raise
+        except OSError:  # Also a failed handshake and `TimeoutError`.
+            link.close()
+
+    @staticmethod
+    async def asked_name(link: socket.socket) -> str:
+        """Returns the name a client's first message asks for, and leaves the message unread.
+
+        Empty when it asks for none or speaks no TLS; the handshake itself refuses that.
+
+        Raises:
+            OSError: The client is gone.
+        """
+        names: list[str] = []
+
+        def note(_link: object, name: str | None, _context: ssl.SSLContext) -> int:
+            names.append(name or "")
+            return ssl.ALERT_DESCRIPTION_USER_CANCELLED
+
+        reader = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        reader.sni_callback = note
+        while True:
+            with contextlib.suppress(BlockingIOError):
+                hello = link.recv(HELLO_LIMIT, socket.MSG_PEEK)
+                if not hello:
+                    raise ConnectionResetError
+                coming = ssl.MemoryBIO()
+                coming.write(hello)
+                try:
+                    reader.wrap_bio(coming, ssl.MemoryBIO(), server_side=True).do_handshake()
+                except ssl.SSLWantReadError:
+                    pass  # The rest of the message is still on its way.
+                except ssl.SSLError:
+                    return names[0] if names else ""
+            await asyncio.sleep(HELLO_LOOK_S)
 
     async def end_clients(self) -> None:
         """Waits for the open answers, at most `STOP_S`, and cuts those that go on."""

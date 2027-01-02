@@ -10,7 +10,7 @@ for a certificate, which it must be able to do.
 
 import subprocess
 from collections.abc import Sequence
-from typing import ClassVar, Final
+from typing import Final, Self
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.cluster_authority_error import ClusterAuthorityError
@@ -26,12 +26,22 @@ BEGIN: Final[str] = "-----BEGIN CERTIFICATE-----"
 INSTALL_HINT: Final[str] = "run `sudo ragon-admin host root-helper install` on the primary"
 
 
+class HelperAnswer(str):
+    """What the helper answered, with what it warned about in that very answer."""
+
+    warning: str
+
+    def __new__(cls, text: str, warning: str = "") -> Self:
+        """Makes it from the helper's two outputs."""
+        made = super().__new__(cls, text)
+        made.warning = warning
+        return made
+
+
 class ClusterAuthority:
     """Asks the root helper to make the authority, to sign and to revoke."""
 
     helper: tuple[str, ...] = ("sudo", "-n", HELPER_PATH)
-    # What the helper warned about when it last did what it was asked; empty when nothing.
-    warning: ClassVar[str] = ""
 
     @classmethod
     def ensure(cls) -> str:
@@ -173,8 +183,7 @@ class ClusterAuthority:
                 for line in answer.stderr.splitlines()
                 if line.startswith(HELPER_VOICE)
             ]
-            cls.warning = "; ".join(voiced)
-            return answer.stdout
+            return HelperAnswer(answer.stdout, "; ".join(voiced))
         reason = answer.stderr.strip()[-300:] or f"exit {answer.returncode}"
         # sudo itself refusing, or a helper of an older release: the same step mends both.
         if answer.returncode == USAGE_EXIT or HELPER_VOICE not in answer.stderr:
@@ -193,4 +202,5 @@ __all__ = [
     "VERB",
     "ClusterAuthority",
     "ClusterAuthorityError",
+    "HelperAnswer",
 ]

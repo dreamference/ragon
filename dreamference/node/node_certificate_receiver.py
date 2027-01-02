@@ -13,10 +13,10 @@ import hashlib
 import json
 import sys
 import time
-from pathlib import Path
 from typing import Final, TextIO
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
@@ -315,3 +315,6 @@ class NodeCertificateReceiver:
             raise ClusterTlsError("the request is not signed by this node's primary")
         if not isinstance(expires, int) or expires <= time.time():
             raise ClusterTlsError("the request has expired; check both clocks")
+        # Only what belongs to one pairing names it, and an older primary never does.
+        if PAIRING_ID in claims and claims[PAIRING_ID] != NodeSettings.pairing():
+            raise ClusterTlsError("the request is for an earlier pairing of this machine")
