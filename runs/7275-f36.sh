@@ -24,5 +24,5 @@ start_run 7275 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 cd "$RUN_REPO"
 if [[ -z ${RUN_PYTHON:-} ]]; then prepare_run_python; fi
 # The comparison's tests serve both sides on this machine and ask nothing outside it.
-run_pytest 24 tests/test_standin_compare.py
+run_pytest 34 tests/test_standin_compare.py
 finish_run

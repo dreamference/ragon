@@ -31,6 +31,7 @@ class Reply:
     body: bytes
     status: int = 200
     extra_bytes: int = 0
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 def answer(body, status=200):
@@ -57,6 +58,8 @@ def serve():
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(reply.body) + reply.extra_bytes))
                     self.send_header("Retry-After", "0")
+                    for header_name, header_value in reply.headers:
+                        self.send_header(header_name, header_value)
                     self.end_headers()
                     # The interrupted-writer test ends its own client.
                     with suppress(BrokenPipeError, ConnectionResetError):
@@ -408,3 +411,212 @@ def test_a_second_writer_refuses_while_the_first_owns_the_receipt(cli, serve):
     assert writer.returncode == 0
     assert real_seen == [("GET", SEARCH, None)]
     assert cli.receipt()["result"] == RIGHT
+
+
+def test_real_duplicate_field_nan_or_unworded_denial_is_unknown(cli, serve):
+    for reply in (
+        Reply(b'{"hit":1,"hit":2}'),
+        Reply(b'{"hit":NaN}'),
+        answer({"hit": 9}, 401),
+        answer({"hit": 9}, 403),
+    ):
+        arrange(cli, serve, reply, answer({"hit": 9}))
+        assert cli.run()[0] == 1
+        assert cli.receipt()["result"] == UNKNOWN
+        check_request(cli.receipt(), "search", UNKNOWN, UNKNOWN, [])
+
+
+def test_standin_duplicate_field_or_nan_names_root_difference(cli, serve):
+    for reply in (Reply(b'{"hit":1,"hit":2}'), Reply(b'{"hit":NaN}')):
+        arrange(cli, serve, answer({"hit": 9}), reply)
+        assert cli.run()[0] == 1
+        assert cli.receipt()["result"] == WRONG
+        check_request(cli.receipt(), "search", WRONG, DIFFERS, ["$"])
+
+
+def test_standin_without_question_or_without_entry_keeps_row_unknown(cli, serve):
+    real, _ = serve({SEARCH: answer({"hit": 9})})
+    standin, _ = serve({SEARCH: answer({"hit": 7})})
+    cli.write([question(real)], search=standin, picture=standin)
+    assert cli.run()[0] == 1
+    receipt = cli.receipt()
+    assert receipt["result"] == UNKNOWN
+    check_request(receipt, "search", RIGHT, RIGHT, [])
+    assert row(receipt, "picture") == {"service": "picture", "result": UNKNOWN, "requests": []}
+
+    cli.write([question(real)])
+    assert cli.run()[0] == 1
+    assert cli.receipt()["result"] == UNKNOWN
+    check_request(cli.receipt(), "search", UNKNOWN, UNKNOWN, [])
+
+
+def test_standin_origin_that_is_real_service_or_non_origin_refuses_and_clears_old_green(cli, serve):
+    arrange(cli, serve, answer({"hit": 9}), answer({"hit": 7}))
+    assert cli.run()[0] == 0
+    assert cli.receipt()["result"] == RIGHT
+
+    real, real_seen = serve({SEARCH: answer({"hit": 9})})
+    for bad in (
+        real,
+        f"{real}/extra",
+        f"{real}?q=1",
+        f"{real}#frag",
+        f"http://plan-one@{LOOPBACK}:9",
+        f"ftp://{LOOPBACK}:9",
+    ):
+        cli.write([question(real)], search=bad)
+        assert cli.run()[0] == 2
+        assert cli.receipt()["result"] == UNKNOWN
+    assert not real_seen
+
+
+def test_redirects_are_not_followed_and_unexpected_equal_status_is_not_green(cli, serve):
+    other, other_seen = serve({SEARCH: answer({"hit": 9})})
+    redirect = Reply(b'{"hit":9}', 302, headers=(("Location", other + SEARCH),))
+    real, real_seen = serve({SEARCH: redirect})
+    standin, standin_seen = serve({SEARCH: redirect})
+    cli.write([question(real)], search=standin)
+    assert cli.run()[0] == 1
+    assert not other_seen
+    assert real_seen == standin_seen == [("GET", SEARCH, None)]
+    assert cli.receipt()["result"] == WRONG
+    check_request(cli.receipt(), "search", WRONG, UNKNOWN, [])
+
+
+def test_field_names_carrying_secrets_addresses_or_sent_values_are_hidden(cli, serve, tmp_path):
+    secret_key = "token=mock-secret-canary"
+    address_key = "https://alpha.example.invalid/p"
+    query_key = "mock_query_key"
+    body_key = "mock_body_key"
+    path = f"{SEARCH}?filter={query_key}"
+    payload = {"items": [body_key]}
+    real, _ = serve(
+        {
+            path: answer(
+                {
+                    secret_key: 1,
+                    address_key: 2,
+                    query_key: 3,
+                    body_key: 4,
+                    "title": "mock-real-canary",
+                }
+            )
+        }
+    )
+    standin, _ = serve({path: answer({"title": "Moss"})})
+    cli.write([question(real, path, method="POST", body=payload)], search=standin)
+    code, stdout, stderr = cli.run()
+    assert code == 1
+    receipt = cli.receipt()
+    check_request(receipt, "search", WRONG, DIFFERS, ["?"])
+    artifacts = [
+        file.read_bytes() for file in tmp_path.rglob("*") if file.is_file() and file != cli.plan
+    ]
+    for leaked in (
+        secret_key.encode(),
+        address_key.encode(),
+        query_key.encode(),
+        body_key.encode(),
+        b"alpha.example.invalid",
+        b"mock-real-canary",
+    ):
+        assert all(leaked not in blob for blob in (stdout, stderr, *artifacts))
+
+
+def test_network_error_or_bad_plan_discloses_no_secret_or_address(cli, tmp_path):
+    with socket.socket() as real_reserved, socket.socket() as standin_reserved:
+        real_reserved.bind((LOOPBACK, 0))
+        standin_reserved.bind((LOOPBACK, 0))
+        bad_url = f"http://{LOOPBACK}:{real_reserved.getsockname()[1]}/lookup?token=mock-net-canary"
+        bad_standin = f"http://{LOOPBACK}:{standin_reserved.getsockname()[1]}"
+        cli.write(
+            [question(bad_url[: bad_url.index("/lookup")], "/lookup?token=mock-net-canary")],
+            search=bad_standin,
+        )
+        code, stdout, stderr = cli.run()
+    assert code == 1
+    cli.plan.write_text('{"secret":"mock-plan-canary","url":"https://alpha.example.invalid"}')
+    code_bad, stdout_bad, stderr_bad = cli.run()
+    assert code_bad == 2
+    artifacts = [
+        file.read_bytes() for file in tmp_path.rglob("*") if file.is_file() and file != cli.plan
+    ]
+    for leaked in (
+        b"mock-net-canary",
+        b"mock-plan-canary",
+        b"alpha.example.invalid",
+        LOOPBACK.encode(),
+    ):
+        assert all(
+            leaked not in blob for blob in (stdout, stderr, stdout_bad, stderr_bad, *artifacts)
+        )
+
+
+def test_repeated_flags_unknown_flags_or_output_matching_plan_refuse(cli, serve):
+    real_seen, standin_seen = arrange(cli, serve, answer({"hit": 9}), answer({"hit": 7}))
+    plan_before = cli.plan.read_bytes()
+    for extra in (
+        ("--service", "search", "--service", "picture"),
+        ("--plan", str(cli.plan)),
+        ("--output", str(cli.output)),
+        ("--serv", "search"),
+        ("--unknown",),
+    ):
+        assert cli.run(*extra)[0] == 2
+    code = subprocess.run(
+        [sys.executable, str(SCRIPT), "--plan", str(cli.plan), "--output", str(cli.plan)],
+        capture_output=True,
+        timeout=DEADLINE,
+    ).returncode
+    assert code == 2
+    assert cli.plan.read_bytes() == plan_before
+    assert not real_seen and not standin_seen
+
+
+def test_publish_failure_removes_old_green_and_leaves_no_green(cli, serve):
+    arrange(cli, serve, answer({"hit": 9}), answer({"hit": 7}))
+    assert cli.run()[0] == 0
+    assert cli.receipt()["result"] == RIGHT
+
+    code = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+        "import real_services, standin_compare\n"
+        "def fail(*_args):\n"
+        "    raise OSError('disk full canary')\n"
+        "real_services.publish = fail\n"
+        f"sys.argv = ['standin_compare.py', '--plan', {str(cli.plan)!r}, '--output', {str(cli.output)!r}]\n"
+        "sys.exit(standin_compare.main())\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        timeout=DEADLINE,
+        env={k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")},
+    )
+    assert proc.returncode == 2
+    assert b"canary" not in proc.stdout and b"canary" not in proc.stderr
+    assert not cli.output.exists()
+
+
+def test_clock_set_back_keeps_service_and_receipt_unknown(cli, serve):
+    arrange(cli, serve, answer({"hit": 9}), answer({"hit": 7}))
+    code = (
+        "import pathlib, sys, time\n"
+        f"sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+        "import standin_compare\n"
+        "times = iter([200.0, 199.0])\n"
+        "standin_compare.time.time = lambda: next(times, 199.0)\n"
+        f"sys.argv = ['standin_compare.py', '--plan', {str(cli.plan)!r}, '--output', {str(cli.output)!r}]\n"
+        "sys.exit(standin_compare.main())\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        timeout=DEADLINE,
+        env={k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")},
+    )
+    assert proc.returncode == 1
+    receipt = cli.receipt()
+    assert receipt["result"] == UNKNOWN
+    assert row(receipt, "search")["result"] == UNKNOWN
