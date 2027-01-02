@@ -369,7 +369,7 @@ fn sidecars() {
 /// the machine, and the folder that moves holds a link to this running program.
 #[cfg(not(windows))]
 mod settling {
-    use ragon_launcher::node_update::{Outcome, RECORD, refuse_busy_node, swap};
+    use ragon_launcher::node_update::{Outcome, RECORD, recover_swap, refuse_busy_node, swap};
 
     use super::*;
 
@@ -422,9 +422,14 @@ mod settling {
         broken_tree(&install.current());
         std::fs::write(install.root.join(".node-swap"), format!("{:032x}\nfalse\n", 1)).unwrap();
 
+        refuse_busy_node(&install).unwrap();
+        assert!(calls(&install).is_empty(), "preflight ran a node command");
+        assert!(install.root.join(".node-swap").is_file(), "preflight settled the swap");
+
         // Nobody can remove the rules: the old version is not started, and all that a retry needs stays.
+        let host = CommandHost { install: &install, wait_s: 1 };
         unsafe { std::env::set_var(REFUSE, "sidecar firewall") };
-        let error = format!("{:#}", refuse_busy_node(&install).unwrap_err());
+        let error = format!("{:#}", recover_swap(&install, &host).unwrap_err());
         assert!(error.contains("could not run") && error.contains("the service refused"), "both causes: {error}");
         assert!(!calls(&install).iter().any(|call| call.starts_with("server start ")), "{:?}", calls(&install));
         for kept in ["failed/bin/ragon.exe", "sidecars-none/policy.json", ".node-swap"] {
@@ -433,7 +438,7 @@ mod settling {
 
         // The next update finishes it from there.
         unsafe { std::env::remove_var(REFUSE) };
-        refuse_busy_node(&install).unwrap();
+        recover_swap(&install, &host).unwrap();
         assert_settled(&install);
         clean();
     }
