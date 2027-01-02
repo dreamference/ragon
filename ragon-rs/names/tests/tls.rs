@@ -422,7 +422,7 @@ fn the_state_is_in_the_one_home_folder() {
         let root = tmp(&format!("one-home-{name}"));
         let mut command = Command::new(env!("CARGO_BIN_EXE_ragon-name"));
         command
-            .args(["--airgapped", "off", "claim", name, "--address", "8.8.8.8", "--service", &base])
+            .args(["--airgapped", "off", "claim", name, "--address", TARGETS[0], "--service", &base])
             .env_remove(first)
             .env(second, root.join("second"))
             .env_remove("RAGON_NAME_SERVICE");
