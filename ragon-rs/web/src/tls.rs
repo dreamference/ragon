@@ -734,4 +734,36 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn listener_certificate_accepts_only_the_published_generation_link() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let generation = Path::new("generations/0123456789abcdef0123456789abcdef");
+        std::fs::create_dir_all(dir.join(generation)).unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let published = dir.join(generation).join(SERVER_CERT);
+        std::fs::write(&published, cert.pem()).unwrap();
+        symlink(generation, dir.join("current")).unwrap();
+        symlink("current/server.pem", dir.join(SERVER_CERT)).unwrap();
+        assert!(matches!(
+            read_listener_certificate(dir),
+            ListenerCertificate::Available { chain_len: 1, .. }
+        ));
+
+        std::fs::remove_file(dir.join(SERVER_CERT)).unwrap();
+        symlink(&published, dir.join(SERVER_CERT)).unwrap();
+        assert_eq!(read_listener_certificate(dir), ListenerCertificate::Invalid);
+        std::fs::remove_file(dir.join(SERVER_CERT)).unwrap();
+        symlink("current/server.pem", dir.join(SERVER_CERT)).unwrap();
+        std::fs::write(dir.join("other.pem"), cert.pem()).unwrap();
+        std::fs::remove_file(&published).unwrap();
+        symlink("../../other.pem", &published).unwrap();
+        assert_eq!(read_listener_certificate(dir), ListenerCertificate::Invalid);
+    }
 }
