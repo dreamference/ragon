@@ -4277,7 +4277,6 @@
 /runs/7303-surfaces.sh @dreamference/security @dreamference/web
 /runs/6235.ps1 @dreamference/agent
 
-/tests/test_code_index_session_built.py @dreamference/code-index
 /runs/7233.sh @dreamference/code-index
 
 /tests/test_release_build_order.py @dreamference/release
@@ -4285,3 +4284,5 @@
 /tests/test_suite_parts.py @dreamference/release
 /tests/test_suite_parts_workflow.py @dreamference/release
 /runs/7274-wave-a1.sh @dreamference/release
+/tests/test_run_1723_count.py @dreamference/quality
+/runs/7320.sh @dreamference/quality

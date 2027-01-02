@@ -58,7 +58,7 @@ pub fn change(home: &Path, memory_gb: Option<u32>, on: bool) -> Result<(), Strin
 fn write(home: &Path, on: bool) -> io::Result<()> {
     let path = home.join(SETTINGS);
     fs::create_dir_all(path.parent().expect("settings have a parent directory"))?;
-    let lock = OpenOptions::new().create(true).append(true).open(path.with_extension("lock"))?;
+    let lock = OpenOptions::new().create(true).read(true).append(true).open(path.with_extension("lock"))?;
     lock.lock()?;
     let mut settings = settings(&path)?;
     settings.insert(KEY.into(), Value::Bool(on));

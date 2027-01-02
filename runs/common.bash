@@ -270,8 +270,11 @@ prepare_run_python() {
 }
 
 run_pytest() {
-    local expected=$1
-    shift
+    local expected=""
+    if [[ ${1:-} =~ ^[0-9]+$ ]]; then
+        expected=$1
+        shift
+    fi
     export PYTHONPATH="$PWD"
     "${RUN_PYTHON:-python3}" -m pytest -q -p no:cacheprovider --basetemp="$fixture/pytest" \
         --junitxml="$RUN_EVIDENCE/pytest.xml" "$@" 2>&1 | tee "$RUN_EVIDENCE/pytest.log" || return 1
@@ -280,7 +283,10 @@ import sys
 import xml.etree.ElementTree as ET
 
 cases = ET.parse(sys.argv[1]).findall(".//testcase")
-assert len(cases) == int(sys.argv[2]), f"Ran {len(cases)} cases, expected {sys.argv[2]}"
+if sys.argv[2]:
+    assert len(cases) == int(sys.argv[2]), f"Ran {len(cases)} cases, expected {sys.argv[2]}"
+else:
+    assert cases, "Ran 0 cases"
 assert not any(
     case.find(tag) is not None for case in cases for tag in ("error", "failure", "skipped")
 ), "Every selected case must pass"
