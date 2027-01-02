@@ -2373,7 +2373,7 @@ class NodePairing:
         previous = cls.stored(node)
         keep_pin = (
             bool(cls._pinned_host_keys(hosts, node))
-            if previous is None
+            if previous is None or cls._imported_placeholder(previous, node)
             else previous.get("keep_host_pin") is True
         )
         if keep_pin:
