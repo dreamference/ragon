@@ -162,7 +162,7 @@ fn a_pair_stays_silent_as_before() {
 #[cfg(target_os = "linux")]
 fn git_stops_at_a_pipe(dir: &Path, released: Duration) {
     let run = |program: &str, args: &[&str]| assert!(std::process::Command::new(program).args(args).current_dir(dir).status().unwrap().success());
-    run("git", &["init", "--quiet"]);
+    run("git", &["init", "--quiet", "--template="]);
     std::fs::write(dir.join("tracked.txt"), "one\n").unwrap();
     run("git", &["add", "--", "tracked.txt"]);
     std::fs::write(dir.join("tracked.txt"), "two\n").unwrap();

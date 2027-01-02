@@ -2003,7 +2003,7 @@ fn short_context_tight_budget_retains_the_evidence_or_returns_an_error() {
 /// `released` git can go on: a git that nobody ends then fails the test instead of hanging it.
 #[cfg(target_os = "linux")]
 fn git_stops_at_a_pipe(dir: &Path, released: Duration) -> PathBuf {
-    git(dir, &["init", "--quiet"]);
+    git(dir, &["init", "--quiet", "--template="]);
     let path = dir.join("tracked.txt");
     std::fs::write(&path, "original\n").unwrap();
     git(dir, &["add", "--", "tracked.txt"]);
@@ -2287,7 +2287,7 @@ fn session_starts(b: &Box_, source: &str) {
 
 /// A checkout with `edited.txt` changed, `docs/gone.txt` deleted and `data.bin` changed, none of it committed.
 fn inherited_changes(dir: &Path) {
-    git(dir, &["init", "--quiet"]);
+    git(dir, &["init", "--quiet", "--template="]);
     std::fs::create_dir(dir.join("docs")).unwrap();
     for (name, bytes) in [("edited.txt", &b"original\n"[..]), ("docs/gone.txt", b"old\n"), ("data.bin", b"\0one"), ("same.txt", b"same\n")] {
         std::fs::write(dir.join(name), bytes).unwrap();
