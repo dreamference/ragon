@@ -387,11 +387,45 @@ def test_second_answer_of_a_recovery_is_no_proof(lab):  # noqa: F811
     lab.interrupted()
     lab.probe(11)
     calls = lab.host.load()["calls"]
-    for run in (11, 10):
-        assert lab.probe(run, code=2) == {"outcome": "missing", "cause": "recovered"}
+    for run, cause in ((11, "cleanup"), (10, "recovered")):
+        assert lab.probe(run, code=2) == {"outcome": "missing", "cause": cause}
     assert lab.host.load()["calls"] == calls
     lab.probe(12)
     assert lab.writes() == [*ONCE, ["POST", "/releases"], ["DELETE", "/releases/2"]]
+
+
+@pytest.mark.parametrize("case", ["died", "refused", "still-listed"])
+def test_cleanup_that_stopped_is_not_repeated(lab, monkeypatch, case):  # noqa: F811
+    """The pass of run 11 sent its removal; called again it may neither remove nor create."""
+    lab.interrupted()
+    if case == "died":
+        stopped(lab, monkeypatch, STOP_BEFORE_PHASE.replace("PHASE", "recovered"), 11)
+    else:
+        status = 403 if case == "refused" else 204
+        with monkeypatch.context() as patch:
+            answer(
+                lab,
+                patch,
+                lambda _s, m, _r, _q: (status, None, "", False) if m == "DELETE" else None,
+            )
+            assert lab.probe(11, code=2)["cause"] == "unfinished"
+    assert lab.writes() == ONCE
+    lab.host.update(completed=[10, 11])
+    calls = lab.host.load()["calls"]
+    for _ in range(2):
+        assert lab.probe(11, code=2)["cause"] == "cleanup"
+    assert lab.host.load()["calls"] == calls
+    lab.probe(12, code=2 if case == "died" else 0)
+    assert len(lab.writes()) == (2 if case == "died" else 3)
+    assert not lab.host.load()["releases"]
+
+
+def test_finished_try_is_not_tried_without_the_setting(lab):  # noqa: F811
+    lab.probe()
+    calls = lab.host.load()["calls"]
+    lab.env[SETTING] = ""
+    assert lab.probe(code=2)["cause"] == "not-tried"
+    assert lab.host.load()["calls"] == calls
 
 
 @pytest.mark.parametrize("settled", [False, True])
@@ -406,6 +440,7 @@ def test_create_that_arrives_late_is_still_known(lab, monkeypatch, settled):  # 
         args = ("--state-dir", str(lab.root / "state"), "--run-id", "10", "--attempt")
         assert lab.result(lab.command("settle", *args, "2"), 2)["cause"] == "record"
         assert lab.result(lab.command("settle", *args, "1"), 0) == {"outcome": "settled"}
+        assert lab.result(lab.command("settle", *args, "1"), 2)["cause"] == "record"
         assert lab.probe(10, code=2)["cause"] == "settled"
         lab.probe(11)
         assert len(lab.writes()) == 3
