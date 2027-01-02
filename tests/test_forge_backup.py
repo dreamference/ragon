@@ -1083,6 +1083,18 @@ def test_a_backup_takes_a_shallow_repository(tmp_path, monkeypatch):
     assert (repository / "shallow").read_text().strip() == commit
 
 
+def test_restore_check_refuses_repository_with_empty_objects(tmp_path, capsys):
+    repos, _ = _build_repositories(tmp_path)
+    objects = repos / "owner" / "demo.git" / "objects"
+    shutil.rmtree(objects)
+    objects.mkdir()
+    folder = tmp_path / "sets" / NAME
+    make_set(folder, repos)
+
+    assert ForgeBackup.check(folder) == 1
+    assert "unreadable Git objects in owner/demo" in capsys.readouterr().out
+
+
 def _damage_repository_objects(repo: Path, sha: str, fault: str, source: Path) -> None:
     if fault == "borrowed":
         repo.rename(source)
