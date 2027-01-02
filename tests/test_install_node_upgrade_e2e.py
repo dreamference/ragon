@@ -201,6 +201,16 @@ fi
 """
         + sudo,
     )
+    monkeypatch.setitem(
+        harness.FAKE_TOOLS,
+        "python3",
+        (
+            'if [ "$1 $2" = "-m venv" ]; then '
+            'printf "%s|%s\\n" "${XDG_RUNTIME_DIR:-}" "${DBUS_SESSION_BUS_ADDRESS:-}" '
+            '> "$HOME/installer-bus.log"; fi\n'
+        )
+        + harness.FAKE_TOOLS["python3"],
+    )
     result = harness.run_install(
         tmp_path,
         release_server({}),
@@ -209,10 +219,16 @@ fi
         *OPTIONS,
         gpu="NVIDIA GB10",
         piped=True,
-        env_extra={"SUDO_USER": "tester", "SUDO_UID": "1000"},
+        env_extra={
+            "SUDO_USER": "tester",
+            "SUDO_UID": "1000",
+            "XDG_RUNTIME_DIR": "/run/user/0",
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/0/bus",
+        },
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert harness.logged(tmp_path, "installer-account.log").strip() == "tester"
+    assert harness.logged(tmp_path, "installer-bus.log").strip() == "/run/user/1000|"
     assert "certificates schedule" in harness.logged(tmp_path, "admin.log")
 
 

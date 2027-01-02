@@ -350,7 +350,8 @@ esac
 if [ "$ROLE" = node ] && [ "$os" = unknown-linux-gnu ] && [ -n "${SUDO_USER:-}" ] \
     && [ "${SUDO_UID:-0}" != 0 ] && [ "$(id -u)" = 0 ]; then
     {
-        printf '%s\n' 'set -euo pipefail'
+        printf '%s\n' 'set -euo pipefail' 'unset DBUS_SESSION_BUS_ADDRESS' \
+            'export XDG_RUNTIME_DIR="/run/user/$(id -u)"'
         declare -f ragon_install
         printf '%s\n' 'ragon_install "$@"'
     } | sudo -n -u "$SUDO_USER" -H -- bash -s -- "${installer_args[@]}"
