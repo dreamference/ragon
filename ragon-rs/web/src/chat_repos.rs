@@ -2515,7 +2515,9 @@ mod git_job {
     impl Guard {
         /// Start `cmd` suspended, put it in the job and only then let it run, so that nothing it
         /// starts is outside. Fails, and ends the program before it ran, when Windows refuses.
-        pub fn spawn(cmd: &mut tokio::process::Command) -> std::io::Result<(tokio::process::Child, Self)> {
+        pub fn spawn(
+            cmd: &mut tokio::process::Command,
+        ) -> std::io::Result<(tokio::process::Child, Self)> {
             const CREATE_SUSPENDED: u32 = 0x4;
             cmd.creation_flags(CREATE_SUSPENDED);
             let mut child = cmd.spawn()?;
@@ -2593,7 +2595,8 @@ async fn run_git(
     #[cfg(not(windows))]
     let child = cmd.spawn().map_err(|e| format!("failed to run git {subcommand}: {e}"))?;
     #[cfg(windows)]
-    let (child, job) = git_job::Guard::spawn(&mut cmd).map_err(|e| format!("failed to run git {subcommand}: {e}"))?;
+    let (child, job) = git_job::Guard::spawn(&mut cmd)
+        .map_err(|e| format!("failed to run git {subcommand}: {e}"))?;
     match tokio::time::timeout(timeout_dur, child.wait_with_output()).await {
         Ok(Ok(output)) => Ok(output),
         Ok(Err(e)) => Err(format!("failed to run git {subcommand}: {e}")),
@@ -2645,7 +2648,8 @@ async fn run_git_diff_capped(
     #[cfg(not(windows))]
     let mut child = cmd.spawn().map_err(|e| format!("failed to run git {subcommand}: {e}"))?;
     #[cfg(windows)]
-    let (mut child, job) = git_job::Guard::spawn(&mut cmd).map_err(|e| format!("failed to run git {subcommand}: {e}"))?;
+    let (mut child, job) = git_job::Guard::spawn(&mut cmd)
+        .map_err(|e| format!("failed to run git {subcommand}: {e}"))?;
     let mut stdout = child
         .stdout
         .take()
@@ -11021,15 +11025,23 @@ mod tests {
         git_sync(&repo, &["init", "-q"]);
         let marker = s.dir.join("pid");
         // Git's own shell writes the Windows number of the program it leaves running.
-        let slow = format!("!sleep 600 & cat /proc/$!/winpid > '{}'; wait", marker.display().to_string().replace('\\', "/"));
+        let slow = format!(
+            "!sleep 600 & cat /proc/$!/winpid > '{}'; wait",
+            marker.display().to_string().replace('\\', "/")
+        );
         git_sync(&repo, &["config", "alias.slow", &slow]);
         probe.set_git_timeout_ms(20_000);
-        let error = run_git_diff_capped(&server, &repo, &["slow"], false).await.unwrap_err();
+        let error = run_git_diff_capped(&server, &repo, &["slow"], false)
+            .await
+            .unwrap_err();
         assert!(error.contains("timed out"), "{error}");
         let pid = std::fs::read_to_string(&marker).unwrap().trim().to_string();
         let filter = format!("PID eq {pid}");
         let listed = || {
-            let output = std::process::Command::new("tasklist").args(["/nh", "/fo", "csv", "/fi", &filter]).output().unwrap();
+            let output = std::process::Command::new("tasklist")
+                .args(["/nh", "/fo", "csv", "/fi", &filter])
+                .output()
+                .unwrap();
             assert!(output.status.success());
             String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
         };
