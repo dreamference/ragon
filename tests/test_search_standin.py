@@ -150,10 +150,20 @@ def wait_for_worker(pipe):
             chunk = os.read(pipe.fileno(), 4096)
             assert chunk, log.decode(errors="replace")
             log += chunk
+    return log
+
+
+def test_the_node_loads_no_plugin_that_fetches_at_its_start(started):
+    _, settings = started()
+    # SearXNG starts every plugin that is listed, whatever its `active` says. Without a list of
+    # ours it takes the stock one, and that has the tracker rules from three outside hosts.
+    listed = settings.get("plugins", {"searx.plugins.tracker_url_remover.SXNGPlugin": {}})
+    assert not [name for name in listed if "tracker_url_remover" in name or "tor_check" in name]
+    assert "searx.plugins.calculator.SXNGPlugin" in listed, "the other stock plugins stay"
 
 
 @pytest.fixture
-def searxng(tmp_path):
+def searxng_node(tmp_path):
     """Use a local export of the stock image, in the test runner's network namespace."""
     rootfs = os.environ.get("RAGON_SEARCH_STANDIN_ROOTFS")
     if not rootfs:
@@ -211,14 +221,34 @@ def searxng(tmp_path):
     ) as node:
         try:
             assert node.stdout is not None
-            wait_for_worker(node.stdout)
+            os.set_blocking(node.stdout.fileno(), False)
+            log = [wait_for_worker(node.stdout)]
             wait_for_port(port)
-            yield f"http://{sc.LOOPBACK}:{port}"
+
+            def read_log():
+                log.append(node.stdout.read() or b"")
+                return b"".join(log).decode(errors="replace")
+
+            yield f"http://{sc.LOOPBACK}:{port}", read_log
+            sys.stderr.write(read_log())
         finally:
             node.terminate()
             node.wait(timeout=10)
-            os.set_blocking(node.stdout.fileno(), False)
-            sys.stderr.write((node.stdout.read() or b"").decode(errors="replace"))
+
+
+@pytest.fixture
+def searxng(searxng_node):
+    return searxng_node[0]
+
+
+def test_node_names_no_host_outside_the_machine(searxng_node):
+    """Run without a network (`runs/7274-wave-a2.sh`): a request to the outside then fails loudly."""
+    address, read_log = searxng_node
+    for case in sc.load()["sidecars"]["search"]["cases"]:
+        sc.request_full(address, case)
+    log = read_log()
+    assert "Started worker-" in log
+    assert foreign_hosts(log) == []
 
 
 def test_node_search_uses_the_recorded_engines(searxng):
