@@ -920,13 +920,10 @@ mod tests {
 
     #[test]
     async fn the_switched_off_hint_names_the_file_the_primary_reads_and_the_restart() {
-        let (base, seen) = stand_in_for(vec![
-            ("200 OK", PRIMARY_INFO),
-            ("404 Not Found", r#"{"detail":"Not Found"}"#),
-            ("404 Not Found", r#"{"detail":"Not Found"}"#),
-            ("404 Not Found", r#"{"detail":"Not Found"}"#),
-        ]);
-        let list_err = list_from(Some(base.clone()), None, |_| panic!("the gate is the primary"))
+        // The front says it is the primary; each of the three commands reaches the gate behind it once.
+        let (base, seen) = stand_in_for(vec![("404 Not Found", r#"{"detail":"Not Found"}"#); 3]);
+        let front = front(&base);
+        let list_err = list_signed_in(&front.ca_pem, Some(front.gate), None, |_| panic!("the gate is the primary"))
             .await
             .unwrap_err();
         let claim_err = execute(&Request::Claim("ABCD-1234".into()), &base, "k")
@@ -935,7 +932,7 @@ mod tests {
         let revoke_err = execute(&Request::Revoke("srv-1".into()), &base, "k")
             .await
             .unwrap_err();
-        for _ in 0..4 {
+        for _ in 0..3 {
             assert!(seen.recv_timeout(Duration::from_secs(5)).is_ok());
         }
         for error in [&list_err, &claim_err, &revoke_err] {
