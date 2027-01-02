@@ -103,7 +103,10 @@ fn only_the_selected_primary_counts() {
         let mut auth: Value = serde_json::from_slice(&read(home, AUTH)).unwrap();
         match change {
             "mismatched-org" => auth["entries"]["primary"] = auth["entries"]["other"].clone(),
-            "bad-id" => auth["active"] = json!("../other"),
+            "bad-id" => {
+                auth["active"] = json!("../other");
+                auth["entries"]["../other"] = auth["entries"]["other"].clone();
+            }
             _ => auth = json!({"OPENAI_API_KEY": "fixture-key"}),
         }
         write_json(home, AUTH, &auth);
@@ -395,4 +398,271 @@ fn interrupted_writes_recover_the_old_state_and_can_adopt_again() {
             Some(AdoptionOutcome::Adopted)
         );
     }
+}
+
+#[cfg(unix)]
+fn mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bound_home_is_not_judged_by_the_rules_of_an_adoption() {
+    for (loose, to) in [("", 0o777), (AUTH, 0o666), (RECORD, 0o666)] {
+        let dir = fixture("0.9.12-account");
+        mode(&dir.path().join(loose), to);
+        snapshot_sign_in_update(dir.path(), RELEASE, None).unwrap();
+        let result = adopt_sign_in_update(dir.path(), RELEASE, None, unexpected);
+        assert!(
+            matches!(result, Ok(AdoptionOutcome::AlreadyBound)),
+            "{loose}: {result:?}"
+        );
+        assert!(!dir.path().join(UPDATE).exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_home_without_a_credential_has_no_sign_in_whoever_can_write_it() {
+    let dir = tempfile::tempdir().unwrap();
+    mode(dir.path(), 0o777);
+    assert_eq!(adopt(dir.path(), unexpected), AdoptionOutcome::NoSignIn);
+    assert!(!dir.path().join(UPDATE).exists());
+}
+
+#[test]
+fn a_home_with_no_active_entry_has_no_sign_in() {
+    let others = json!({"other": {"OPENAI_API_KEY": "fixture-key"}});
+    for auth in [
+        json!({"version": 2, "active": "primary", "entries": {}}),
+        json!({"version": 2, "active": null, "entries": {}}),
+        // What the sign-out of 0.9.11.1 leaves while another primary's entry stays.
+        json!({"version": 2, "active": null, "entries": others}),
+        json!({"version": 2, "entries": others}),
+        json!({"version": 2, "active": "primary", "entries": others}),
+        json!({"version": 2, "active": "primary", "entries": {"primary": null}}),
+        json!({"version": 2, "active": "primary"}),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        write_json(home, AUTH, &auth);
+        let before = read(home, AUTH);
+        snapshot_sign_in_update(home, RELEASE, None).unwrap();
+        assert!(!home.join(UPDATE).exists(), "{auth}");
+        assert_eq!(adopt(home, unexpected), AdoptionOutcome::NoSignIn, "{auth}");
+        assert!(!home.join(UPDATE).exists() && !home.join(RECORD).exists());
+        assert!(read(home, AUTH) == before);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_home_that_others_can_write_is_refused_for_good() {
+    let dir = fixture("0.9.11.1-two");
+    let home = dir.path();
+    let before = read(home, AUTH);
+    mode(home, 0o777);
+    // A pin writer that runs next must find the evidence taken before it.
+    snapshot_sign_in_update(home, RELEASE, None).unwrap();
+    assert!(home.join(UPDATE).exists());
+    assert_eq!(adopt(home, unexpected), AdoptionOutcome::Refused);
+    // Somebody else may have written the file while that was possible.
+    mode(home, 0o700);
+    assert_eq!(adopt(home, unexpected), AdoptionOutcome::Refused);
+    assert!(read(home, AUTH) == before && !home.join(RECORD).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_home_opened_to_others_during_the_proof_is_not_adopted() {
+    let dir = fixture("0.9.11.1-two");
+    let home = dir.path();
+    assert_eq!(
+        adopt(home, |request| {
+            mode(home, 0o777);
+            local(request)
+        }),
+        AdoptionOutcome::Superseded
+    );
+    assert!(!home.join(RECORD).exists());
+}
+
+/// Gives a user that is not this one `perm` on `path`; false where the file system has no such lists.
+#[cfg(target_os = "linux")]
+fn give_another_user(path: &Path, perm: u16) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let mut list = 2u32.to_le_bytes().to_vec();
+    // The owner, a named user, the owning group, the mask and everybody else.
+    for (tag, perm, id) in [
+        (0x01u16, 7u16, u32::MAX),
+        (0x02, perm, 4_000_000),
+        (0x04, 5, u32::MAX),
+        (0x10, 7, u32::MAX),
+        (0x20, 0, u32::MAX),
+    ] {
+        list.extend(tag.to_le_bytes());
+        list.extend(perm.to_le_bytes());
+        list.extend(id.to_le_bytes());
+    }
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: two NUL-terminated names and a buffer of the length stated.
+    let set = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            c"system.posix_acl_access".as_ptr(),
+            list.as_ptr().cast(),
+            list.len(),
+            0,
+        )
+    };
+    let error = io::Error::last_os_error();
+    assert!(
+        set == 0 || error.raw_os_error() == Some(libc::ENOTSUP),
+        "{error}"
+    );
+    set == 0
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn another_user_may_read_the_home_but_not_write_it() {
+    for (perm, expected) in [(5, AdoptionOutcome::Adopted), (7, AdoptionOutcome::Refused)] {
+        let dir = fixture("0.9.11.1-two");
+        if !give_another_user(dir.path(), perm) {
+            return;
+        }
+        assert_eq!(adopt(dir.path(), local), expected, "{perm}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn another_group_may_read_the_home_but_not_write_it() {
+    let inherit = "file_inherit,directory_inherit";
+    for (rights, expected) in [
+        (
+            "list,search,readattr,readextattr,readsecurity",
+            AdoptionOutcome::Adopted,
+        ),
+        ("add_file", AdoptionOutcome::Refused),
+        ("add_subdirectory", AdoptionOutcome::Refused),
+        ("delete", AdoptionOutcome::Refused),
+        ("delete_child", AdoptionOutcome::Refused),
+        ("writeattr", AdoptionOutcome::Refused),
+        ("writeextattr", AdoptionOutcome::Refused),
+        ("writesecurity", AdoptionOutcome::Refused),
+        ("chown", AdoptionOutcome::Refused),
+    ] {
+        let dir = fixture("0.9.11.1-two");
+        let entry = format!("group:staff allow {rights},{inherit}");
+        let set = std::process::Command::new("/bin/chmod")
+            .args(["+a", &entry])
+            .arg(dir.path())
+            .status()
+            .unwrap();
+        assert!(set.success());
+        assert_eq!(adopt(dir.path(), local), expected, "{rights}");
+    }
+}
+
+/// The installer's sandbox gives its group an inherited read entry on the whole home.
+#[cfg(windows)]
+#[test]
+fn another_group_may_read_the_home_but_not_write_it() {
+    for (rights, expected) in [
+        ("RX", AdoptionOutcome::Adopted),
+        ("M", AdoptionOutcome::Refused),
+        ("WD", AdoptionOutcome::Refused),
+        ("AD", AdoptionOutcome::Refused),
+        ("DE", AdoptionOutcome::Refused),
+        ("DC", AdoptionOutcome::Refused),
+        ("WDAC", AdoptionOutcome::Refused),
+        ("WO", AdoptionOutcome::Refused),
+    ] {
+        let dir = fixture("0.9.11.1-two");
+        pin(dir.path());
+        // S-1-5-32-546 is the guests' group; the entry reaches the files that are there already.
+        let set = std::process::Command::new("icacls")
+            .arg(dir.path())
+            .args(["/grant", &format!("*S-1-5-32-546:(OI)(CI)({rights})")])
+            .output()
+            .unwrap();
+        assert!(set.status.success());
+        assert_eq!(adopt(dir.path(), local), expected, "{rights}");
+    }
+}
+
+#[test]
+fn a_sign_out_deletes_the_archive_and_the_result() {
+    let dir = fixture("0.9.11.1-two");
+    let home = dir.path();
+    assert_eq!(adopt(home, local), AdoptionOutcome::Adopted);
+    let stored = ragon_primary_store::primary(home).unwrap().unwrap();
+    assert!(ragon_primary_store::sign_out(home, &stored).unwrap());
+    for file in [AUTH, RECORD, UPDATE, ARCHIVE] {
+        assert!(!home.join(file).exists(), "{file}");
+    }
+}
+
+/// A stop between the two would leave a credential that nothing binds, which an adoption takes up.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sign_out_removes_the_credential_before_its_record() {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let dir = fixture("0.9.12-account");
+    let home = dir.path();
+    let stored = ragon_primary_store::primary(home).unwrap().unwrap();
+    let path = std::ffi::CString::new(home.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a new descriptor that the file owns from here on, and a NUL-terminated name.
+    let mut watch = unsafe {
+        let watch = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+        assert!(watch >= 0);
+        let watch = fs::File::from_raw_fd(watch);
+        assert!(libc::inotify_add_watch(watch.as_raw_fd(), path.as_ptr(), libc::IN_DELETE) >= 0);
+        watch
+    };
+    assert!(ragon_primary_store::sign_out(home, &stored).unwrap());
+    let mut events = [0u8; 4096];
+    let len = io::Read::read(&mut watch, &mut events).unwrap();
+    let at = |name: &str| {
+        events[..len]
+            .windows(name.len())
+            .position(|w| w == name.as_bytes())
+    };
+    assert!(at(AUTH).unwrap() < at(RECORD).unwrap());
+}
+
+#[test]
+fn a_record_without_its_credential_is_no_sign_in() {
+    let dir = fixture("0.9.12-account");
+    fs::remove_file(dir.path().join(AUTH)).unwrap();
+    assert_eq!(adopt(dir.path(), unexpected), AdoptionOutcome::NoSignIn);
+}
+
+#[test]
+fn a_late_versioned_write_keeps_the_links_that_wait() {
+    let dir = fixture("0.9.11.1-two");
+    let home = dir.path();
+    let legacy = read(home, AUTH);
+    assert_eq!(adopt(home, local), AdoptionOutcome::Adopted);
+    let waiting = home.join(".sign-in-kept/sync/device.toml");
+    fs::create_dir_all(waiting.parent().unwrap()).unwrap();
+    fs::write(&waiting, "device = \"fixture\"\nsecret = \"fixture\"\n").unwrap();
+    fs::copy(home.join(RECORD), home.join(".sign-in-kept/primary.json")).unwrap();
+    fs::write(home.join(AUTH), legacy).unwrap();
+    assert_eq!(adopt(home, local), AdoptionOutcome::Adopted);
+    assert!(waiting.exists());
+}
+
+#[test]
+fn the_old_programs_lock_holds_the_commit_back() {
+    let dir = fixture("0.9.11.1-two");
+    let home = dir.path();
+    let before = read(home, AUTH);
+    fs::write(home.join("auth.json.lock"), b"").unwrap();
+    let result = adopt_sign_in_update(home, RELEASE, None, local);
+    assert!(result.is_err_and(|e| e.kind() == io::ErrorKind::TimedOut));
+    assert!(read(home, AUTH) == before && !home.join(RECORD).exists());
 }
