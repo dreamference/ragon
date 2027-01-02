@@ -123,6 +123,22 @@ impl InputDirectory {
         }
     }
 
+    pub(crate) fn subdirectory(&self, name: &str) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{openat, Mode, OFlags};
+            let dir = openat(
+                &self.dir,
+                name,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?;
+            Ok(Self { dir: dir.into() })
+        }
+        #[cfg(windows)]
+        Self::open(&self.path.join(name))
+    }
+
     pub(crate) fn regular(&self, name: &str, private: bool) -> io::Result<std::fs::File> {
         #[cfg(unix)]
         let file: std::fs::File = {

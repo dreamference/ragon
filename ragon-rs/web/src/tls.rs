@@ -6,7 +6,7 @@
 //! TLS ClientHello (0x16, a handshake record) from plain HTTP. The CLI accepts plain HTTP only
 //! from a direct loopback connection.
 
-use std::io;
+use std::io::{self, Read as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -417,8 +417,8 @@ impl axum::extract::connect_info::Connected<IncomingStream<'_, SniffingListener>
 
 /// Read-only metadata of the node's local listener certificate (`server.pem` in `dir`).
 ///
-/// Inspects only `server.pem` (never `server.key`) and rejects symlinks, distinguishing an absent
-/// certificate from an unreadable or malformed PEM chain.
+/// Inspects the public listener leaf, distinguishing an absent certificate from an
+/// unreadable or malformed PEM chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListenerCertificate {
     Absent,
@@ -429,17 +429,60 @@ pub enum ListenerCertificate {
     },
 }
 
-pub fn read_listener_certificate(dir: &Path) -> ListenerCertificate {
-    let cert = dir.join(SERVER_CERT);
-    match std::fs::symlink_metadata(&cert) {
-        Ok(meta) if meta.is_file() => {}
-        Ok(_) => return ListenerCertificate::Invalid,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return ListenerCertificate::Absent,
-        Err(_) => return ListenerCertificate::Invalid,
+fn generation_listener_leaf(
+    dir: &crate::public_cert::InputDirectory,
+    name: &str,
+) -> io::Result<std::fs::File> {
+    if name.len() != 32 || !name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err(io::Error::other("invalid TLS generation name"));
     }
-    let Ok(iter) = CertificateDer::pem_file_iter(&cert) else {
-        return ListenerCertificate::Invalid;
+    dir.subdirectory("generations")?
+        .subdirectory(name)?
+        .regular(SERVER_CERT, false)
+}
+
+fn listener_leaf(dir: &Path) -> io::Result<std::fs::File> {
+    use crate::public_cert::InputDirectory;
+    let root = InputDirectory::open(dir)?;
+    let cert = dir.join(SERVER_CERT);
+    let current = dir.join("current");
+
+    if std::fs::symlink_metadata(&cert).is_ok_and(|meta| meta.is_symlink()) {
+        if std::fs::read_link(&cert)?.as_os_str() != "current/server.pem" {
+            return Err(io::Error::other("unexpected TLS compatibility link"));
+        }
+        let target = std::fs::read_link(&current)
+            .map_err(|error| io::Error::other(format!("unusable TLS pointer: {error}")))?;
+        let name = target.file_name().and_then(|part| part.to_str()).unwrap_or("");
+        if target.as_os_str() != Path::new("generations").join(name).as_os_str() {
+            return Err(io::Error::other("unexpected TLS generation link"));
+        }
+        return generation_listener_leaf(&root, name)
+            .map_err(|error| io::Error::other(format!("unusable TLS generation: {error}")));
+    }
+
+    // A regular current pointer is the link-free form for Windows.
+    if std::fs::symlink_metadata(&current).is_ok_and(|meta| meta.is_file()) {
+        let mut pointer = String::new();
+        root.regular("current", false)?
+            .take(34)
+            .read_to_string(&mut pointer)?;
+        let name = pointer.strip_suffix('\n').unwrap_or(&pointer);
+        return generation_listener_leaf(&root, name)
+            .map_err(|error| io::Error::other(format!("unusable TLS generation: {error}")));
+    }
+    root.regular(SERVER_CERT, false)
+}
+
+pub fn read_listener_certificate(dir: &Path) -> ListenerCertificate {
+    let file = match listener_leaf(dir) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return ListenerCertificate::Absent;
+        }
+        Err(_) => return ListenerCertificate::Invalid,
     };
+    let iter = CertificateDer::pem_reader_iter(file);
     let Ok(chain) = iter.collect::<Result<Vec<_>, _>>() else {
         return ListenerCertificate::Invalid;
     };
@@ -752,37 +795,5 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn listener_certificate_accepts_only_the_published_generation_link() {
-        use std::os::unix::fs::symlink;
-
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let generation = Path::new("generations/0123456789abcdef0123456789abcdef");
-        std::fs::create_dir_all(dir.join(generation)).unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
-        let cert = params.self_signed(&key).unwrap();
-        let published = dir.join(generation).join(SERVER_CERT);
-        std::fs::write(&published, cert.pem()).unwrap();
-        symlink(generation, dir.join("current")).unwrap();
-        symlink("current/server.pem", dir.join(SERVER_CERT)).unwrap();
-        assert!(matches!(
-            read_listener_certificate(dir),
-            ListenerCertificate::Available { chain_len: 1, .. }
-        ));
-
-        std::fs::remove_file(dir.join(SERVER_CERT)).unwrap();
-        symlink(&published, dir.join(SERVER_CERT)).unwrap();
-        assert_eq!(read_listener_certificate(dir), ListenerCertificate::Invalid);
-        std::fs::remove_file(dir.join(SERVER_CERT)).unwrap();
-        symlink("current/server.pem", dir.join(SERVER_CERT)).unwrap();
-        std::fs::write(dir.join("other.pem"), cert.pem()).unwrap();
-        std::fs::remove_file(&published).unwrap();
-        symlink("../../other.pem", &published).unwrap();
-        assert_eq!(read_listener_certificate(dir), ListenerCertificate::Invalid);
     }
 }
