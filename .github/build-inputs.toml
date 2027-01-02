@@ -3,7 +3,9 @@
 form = 1
 shown_id = true
 paths = [
+    ".gitattributes",
     ".gitmodules",
+    "tests/desk/.gitattributes",
     "codex",
     "codex-patches",
     "ragon-rs",
