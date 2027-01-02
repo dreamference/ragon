@@ -45,7 +45,7 @@ have() {
 }
 
 pytests() { (cd "$tree" && PYTHONPATH=$tree "$python" -m pytest -q -rA -p no:cacheprovider --basetemp "$work/pytest" "$@"); }
-packages() { (cd "$tree/desktop/$1" && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund); }
+packages() { (cd "$tree/desktop/$1" && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund); }
 # The time limit is for a build host under load: the git tests take longer than the usual 5 s there.
 vitests() { (cd "$tree/$1" && shift && NO_COLOR=1 npx --no-install vitest run --reporter=verbose --testTimeout=60000 --hookTimeout=60000 "$@"); }
 types() { (cd "$tree/$1" && npm run typecheck); }

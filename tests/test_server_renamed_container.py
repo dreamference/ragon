@@ -125,8 +125,9 @@ def test_adapter_recovery_keeps_the_list_of_an_extant_server(monkeypatch, rename
     path.parent.mkdir(parents=True, exist_ok=True)
     listing = b'{"adapters":{}}'
     path.write_bytes(listing)
-    with AdapterIntents.begin(path, AdapterLists.stamp(path)):
-        pass  # The interrupted start released its lock and left the intent.
+    # The interrupted start released its lock and left the intent.
+    with AdapterIntents.hold(path, 0, lambda: None) as intent:
+        AdapterIntents.note(intent, AdapterLists.stamp(path))
 
     assert VLLMServerManager().stop_server(8000) is not renamed
     assert path.is_file(), "recovery withdrew the adapter list of a container that still exists"
