@@ -321,13 +321,13 @@ A cluster made with 0.9.12 has an authority that ends ten years after it was mad
 | **B. Issue it again at the update, same key** | After the update every cluster has 30 years | A client that is not yet updated asks once whether to trust the primary. Tools outside Ragon notice nothing until the old date, then need the new file |
 | **C. New key at the update** | Old authority replaced, all nodes get new certificates | Every client asks, every tool outside Ragon stops until it has the new file, and a node that is off during the change has no link until the primary reaches it again. This is the rotation the owner ruled out |
 
-**Recommendation: A.** It needs no extra code, asks nobody anything, and by the time it happens every supported client compares keys. B buys nothing for seven years and costs a question on each client that has not been updated. The owner decides.
+**Recommendation: A.** It needs no extra code, asks nobody anything, and by the time it happens every supported client compares keys. B buys nothing for seven years and costs a question on each client that has not been updated. Answered: A (§7, Q-1).
 
 Both A and B have one limit: the authority is made by a helper that belongs to root. An existing machine gets the 30-year number only when its helper is updated, and that is `sudo ragon-admin host root-helper install` (`dreamference/node/cluster_authority.py:25`). Without it the next one is for ten years again, which is safe but not 30. A client or tool that holds an ended copy does not take part in "same key, nobody notices" by itself: Ragon's own clients catch up as CR-17 says, all others need the new file.
 
 ## 7. For the owner
 
-Only Q-2 is resolved here. Each other one has a recommendation where there is one. Where a ruling already answers a part, the row says so, and only the rest is asked.
+Q-1, Q-2 and Q-11 are answered. Each other one has a recommendation where there is one. Where a ruling already answers a part, the row says so, and only the rest is asked.
 
 ### 7.1 Questions
 
