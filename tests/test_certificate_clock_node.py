@@ -365,12 +365,12 @@ def test_installed_timer_recovers_after_backward_and_forward_clock_changes(sched
     assert (staged / "server.pem").read_bytes() == old.read_bytes()
     assert verify(clock, staged).returncode == 0
 
-    clock.set(initial + timedelta(days=1165))
+    clock.set(initial + timedelta(days=1630))
     assert verify(clock, staged).returncode != 0
     assert _admin(*arguments) == 0
     assert verify(clock, staged).returncode == 0
 
-    clock.set(initial + timedelta(days=834))
+    clock.set(initial + timedelta(days=1265))
     assert verify(clock, staged).returncode != 0
     assert _admin(*arguments) == 0
     assert verify(clock, staged).returncode == 0
