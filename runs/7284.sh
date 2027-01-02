@@ -35,7 +35,9 @@ start_run 7284 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 cd "$RUN_REPO"
 if [[ -z ${RUN_PYTHON:-} ]]; then prepare_run_python; fi
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$fixture/target"}
-manifest=ragon-rs/node-monitor/Cargo.toml
+copy_source ragon-rs/node-monitor ragon-rs/log ragon-rs/monitor ragon-rs/node-locator \
+    ragon-rs/safegit ragon-rs/telemetry-store ragon-rs/vectors
+manifest="$fixture/source/ragon-rs/node-monitor/Cargo.toml"
 tests=(
     host::tests::command_drains_large_stdout
     host::tests::command_reports_output_limit_before_deadline
