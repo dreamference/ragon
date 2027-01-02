@@ -184,7 +184,7 @@ describe("the TUI's /ide link against a running extension (IE-8)", () => {
       .digest("hex").slice(0, 16);
   };
 
-  it.fails("the_remaining_window_takes_over_a_shared_root (#5898)", async () => {
+  it("the_remaining_window_takes_over_a_shared_root (#5898)", async () => {
     const file = endpoint();
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-shared-"));
     dirs.push(scratch);
@@ -222,7 +222,7 @@ describe("the TUI's /ide link against a running extension (IE-8)", () => {
     }
   });
 
-  it.fails("the workspace endpoint of a long home is the same whatever the temp directory (#5898)", () => {
+  it("the workspace endpoint of a long home is the same whatever the temp directory (#5898)", () => {
     // 91 bytes for the unscoped socket: it fits on Linux, and the workspace's longer name does not.
     const home = `/${"h".repeat(91 - 1 - "/ipc/ipc.sock".length)}`;
     const uid = process.getuid?.() ?? 0;

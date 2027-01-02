@@ -34,6 +34,8 @@ export const MAX_OUTBOUND_BYTES = 256 * 1024;
 /** A lockfile older than this is taken as left by a crashed start, even if its pid number was reused. */
 export const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 5_000;
+/** How often a window asks again for an endpoint another window has. */
+const TAKEOVER_MS = 1_000;
 
 export interface IpcRequest {
   type: "request";
@@ -220,7 +222,10 @@ export function defaultSocketPath(
     return primary;
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  const leaf = uid === 0 ? `ipc${workspaceSuffix}.sock` : `ipc-${uid}${workspaceSuffix}.sock`;
+  // The terminal can have another TMPDIR than the editor, so a workspace's endpoint does not depend on it
+  // (codex-patches/0104 `scoped_fallback_path`).
+  if (workspaceSuffix !== "") return `/tmp/codex-ipc-${uid}/ipc${workspaceSuffix}.sock`;
+  const leaf = uid === 0 ? "ipc.sock" : `ipc-${uid}.sock`;
   const baseTmp = tmpDir ?? os.tmpdir();
   const fallback = path.join(baseTmp, "codex-ipc", leaf);
   if (Buffer.byteLength(fallback) <= limit) return fallback;
@@ -242,6 +247,7 @@ export interface ContextSocketOptions {
 export class ContextSocket {
   private server: net.Server | null = null;
   private disposed = false;
+  private retry: NodeJS.Timeout | null = null;
   /** Connected peers, destroyed on dispose: a Windows pipe server's close() waits for them otherwise. */
   private readonly peers = new Set<net.Socket>();
   /** Inode of the socket file this instance created, so `dispose` never removes another instance's file. */
@@ -258,6 +264,16 @@ export class ContextSocket {
       !isPipePath(socketPath) && Buffer.byteLength(socketPath) > maxUnixSocketBytes()
         ? shortenDarwinPrivatePrefix(socketPath)
         : socketPath;
+  }
+
+  /** Starts, and asks again until it listens or is disposed: the window that has the endpoint can close first. */
+  startWhenFree(): void {
+    this.retry = null;
+    this.start().catch(() => {
+      if (this.disposed) return;
+      this.retry = setTimeout(() => this.startWhenFree(), TAKEOVER_MS);
+      this.retry.unref();
+    });
   }
 
   async start(): Promise<void> {
@@ -415,6 +431,8 @@ export class ContextSocket {
   /** Closes the listener. Node unlinks the listening path on close, so a file that is no longer ours is moved aside meanwhile. */
   dispose(): void {
     this.disposed = true;
+    if (this.retry) clearTimeout(this.retry);
+    this.retry = null;
     const ino = this.ino;
     this.ino = null;
     let aside: string | null = null;
@@ -465,7 +483,7 @@ export function startContextSocket(
   const provide: ContextProvider = (root) => root === undefined ? null : collectContext(full, root, false);
   const listen = (endpoint: string, allowed: () => readonly string[]) => {
     const socket = new ContextSocket(endpoint, provide, { ...options, roots: allowed });
-    socket.start().catch(() => undefined);
+    socket.startWhenFree();
     return socket;
   };
   const legacy = listen(options.socketPath ?? defaultSocketPath(), roots);
