@@ -32,11 +32,11 @@ def serve(responses):
         def log_message(self, *_args):
             pass
 
-    with ThreadingHTTPServer(("localhost", 0), Handler) as server:
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
-            yield f"http://localhost:{server.server_port}"
+            yield f"http://127.0.0.1:{server.server_port}"
         finally:
             server.shutdown()
             thread.join()
@@ -180,10 +180,10 @@ def test_interrupted_night_and_competing_writer(tmp_path):
 def test_timeout_needs_an_independent_failed_plain_request(tmp_path, probe, expected):
     from scripts import real_services as night
 
-    source = plan(tmp_path, "http://localhost", "one")
+    source = plan(tmp_path, "http://127.0.0.1", "one")
     config = json.loads(source.read_text())
     if probe is not None:
-        config["questions"][0]["plain_url"] = "http://localhost/plain"
+        config["questions"][0]["plain_url"] = "http://127.0.0.1/plain"
     source.write_text(json.dumps(config))
 
     def send(url, *_args):
@@ -273,7 +273,7 @@ def test_the_command_tells_a_closed_service_from_our_own_fault(tmp_path, plain_a
 def test_a_limit_on_a_nonrepeatable_question_is_not_retried(tmp_path):
     from scripts import real_services as night
 
-    source = plan(tmp_path, "http://localhost", "once")
+    source = plan(tmp_path, "http://127.0.0.1", "once")
     config = json.loads(source.read_text())
     config["questions"][0]["method"] = "POST"
     source.write_text(json.dumps(config))
@@ -301,7 +301,7 @@ def test_a_limit_on_a_nonrepeatable_question_is_not_retried(tmp_path):
     ],
 )
 def test_bad_plan_cannot_leave_an_old_green_receipt(tmp_path, bad_plan):
-    source = plan(tmp_path, "http://localhost", "one")
+    source = plan(tmp_path, "http://127.0.0.1", "one")
     config = json.loads(source.read_text())
     question = config["questions"][0]
     changes = {

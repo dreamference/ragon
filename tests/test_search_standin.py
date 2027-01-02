@@ -177,7 +177,7 @@ def searxng_node(tmp_path):
     if not rootfs:
         pytest.skip("set RAGON_SEARCH_STANDIN_ROOTFS to an exported stock SearXNG image")
     with socket.socket() as sock:
-        sock.bind(("localhost", 0))
+        sock.bind((sc.LOOPBACK, 0))
         port = sock.getsockname()[1]
     command = [
         "bwrap",
