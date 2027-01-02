@@ -799,6 +799,7 @@ def _holds_containers(request) -> bool:
         NIGHT_SYSTEMD_CONTAINER_MARK: NIGHT_SYSTEMD_CONTAINER_ENV,
         SSHD_CONTAINER_MARK: SSHD_CONTAINER_ENV,
         REMOTE_CONTAINER_MARK: REMOTE_CONTAINER_ENV,
+        PUBLIC_DOOR_MARK: "RAGON_PUBLIC_DOOR_RIG",
     }
     return any(
         request.node.get_closest_marker(mark) and os.environ.get(env) not in (None, "", "0")
