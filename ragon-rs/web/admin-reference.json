@@ -15799,6 +15799,24 @@
  ],
  "cli": [
   {
+   "path": "certificates",
+   "help": "Check and renew this node's own certificates",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "certificates renew",
+   "help": "Check the certificates and renew what is due",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "certificates schedule",
+   "help": "Set up the daily renewal timer on Linux",
+   "options": [],
+   "action": null
+  },
+  {
    "path": "init",
    "help": "First run: write the config, index the workspace, then check the install, download the model, start the server and run ragon once",
    "options": [
@@ -16169,6 +16187,12 @@
      "help": "Only say where Signal runs now, for these units that were just disabled"
     }
    ],
+   "action": null
+  },
+  {
+   "path": "server status",
+   "help": "Show the model gate and its certificate status",
+   "options": [],
    "action": null
   },
   {

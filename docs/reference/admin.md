@@ -20,6 +20,18 @@ The tables follow the command-line parser. Run `ragon-admin <command> --help` fo
 
 ## Commands
 
+### `ragon-admin certificates`
+
+Check and renew this node's own certificates.
+
+#### `ragon-admin certificates renew`
+
+Check the certificates and renew what is due.
+
+#### `ragon-admin certificates schedule`
+
+Set up the daily renewal timer on Linux.
+
 ### `ragon-admin init`
 
 First run: write the config, index the workspace, then check the install, download the model, start the server and run ragon once.
@@ -177,6 +189,10 @@ Stop the phone bridges left on at a secondary (run by `node provision`).
 | Option | Description |
 |---|---|
 | `--signal-stopped` | Only say where Signal runs now, for these units that were just disabled. |
+
+#### `ragon-admin server status`
+
+Show the model gate and its certificate status.
 
 #### `ragon-admin server guard`
 
