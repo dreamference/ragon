@@ -495,7 +495,17 @@ CONDITIONAL = re.compile(
 )
 SWITCH = re.compile(r"(!?)inputs\.([\w-]+)")
 LOCAL = re.compile(r"\./\.github/workflows/([\w.-]+\.ya?ml)")
-HANDED_IN = re.compile(r"\$\{\{ fromJSON\(inputs\.([\w-]+) \|\| '([^']*)'\) \}\}")
+# What an expression that makes a list of runs is made of, and the references that it may have.
+PIECE = re.compile(r"\s*('(?:[^']|'')*'|&&|\|\||==|!=|[!(),]|[A-Za-z_][\w.-]*)")
+GIVEN = re.compile(r"inputs\.([\w-]+)")
+HANDED_ON = re.compile(r"\$\{\{\s*inputs\.([\w-]+)\s*\}\}", re.I)
+PLACEHOLDER = re.compile(r"\{\{|\}\}|\{(\d+)\}|[{}]")
+BRACES = {"{{": "{", "}}": "}"}
+UNSET = {"string": "", "boolean": False}
+YES, NO = "true", "false"
+EQUAL, UNEQUAL = "==", "!="
+EVENT = "github.event_name"
+INCLUDE, EXCLUDE = "include", "exclude"
 LOCAL_ACTION = re.compile(r"\.(?:/(?!\.\.?(?:/|$))[\w.-]+)+")
 # What may be left of an expression in a local action: the names that are read as such anyway.
 READABLE = re.compile(r"github\.token|(?:secrets|vars)\.[\w-]+", re.I)
@@ -526,22 +536,53 @@ runs:
 """
 }
 
-# Two matrices that no reading of the files can work out, because their lists hang on the version or
-# the runner. Each text was read by hand for the most runs it can make; another text is refused.
-MOST_RUNS = {
+
+class Open(NamedTuple):
+    """An input that only the run knows, as the expression that hands it in."""
+
+    text: str
+
+
+class Chosen(NamedTuple):
+    """What a list hangs on that no input settles, and what it reads as there."""
+
+    call: dict  # the inputs as the call writes them
+    inputs: dict  # the same inputs, and the defaults, as they arrive through all the callers
+    job: str  # the job of the entry that makes the value
+    made_by: str  # the SHA-256 of that job's outputs and of its steps with an id
+    reads: dict  # a value of the kind that job makes
+
+
+# The one list of runs that hangs on what an earlier job says: the Windows desktop app is built for
+# Arm except in the version 0.9.12, and the dry run's job ``gate`` makes the version, always with a
+# development suffix. It counts only with this matrix, this call and this ``gate``; a change of any
+# of them is refused. The number of runs is not written here: it follows from the matrix.
+CHOSEN = {
     (
+        "windows.yml",
         "${{ fromJSON(inputs.version == '0.9.12' && "
         """'[{"runner":"windows-latest","target":"x86_64-pc-windows-msvc","arch":"x64"}]' || """
         """'[{"runner":"windows-11-arm","target":"aarch64-pc-windows-msvc","arch":"arm64"}, """
-        """{"runner":"windows-latest","target":"x86_64-pc-windows-msvc","arch":"x64"}]') }}"""
-    ): 2,
-    (
-        """${{ fromJSON(format('[{{"arch":"{0}","runner":"{1}","binaries":"ragon-binaries"}}{2}]', """
-        "endsWith(inputs.desktop_runner, '-arm') && 'arm64' || 'amd64', inputs.desktop_runner, "
-        "(inputs.build_clients && endsWith(inputs.desktop_runner, '-arm')) && "
-        """',{"arch":"amd64","runner":"ubuntu-24.04","""
-        """"binaries":"ragon-client-x86_64-unknown-linux-gnu"}' || '')) }}"""
-    ): 2,
+        """{"runner":"windows-latest","target":"x86_64-pc-windows-msvc","arch":"x64"}]') }}""",
+    ): Chosen(
+        call={
+            "display_version": "${{ inputs.display_version }}",
+            "sign": "${{ inputs.sign }}",
+            "version": "${{ inputs.version }}",
+            "windows_x64_runner": "${{ inputs.windows_x64_runner }}",
+            "windows_engine_runner": "${{ inputs.windows_engine_runner }}",
+        },
+        inputs={
+            "display_version": "",
+            "sign": False,
+            "version": Open("${{ needs.gate.outputs.version }}"),
+            "windows_x64_runner": Open("${{ inputs.windows_x64_runner || 'box' }}"),
+            "windows_engine_runner": "",
+        },
+        job="gate",
+        made_by="881c141d272eee9ea999738e06d80c0ee0284a64cd627cb4fd07e30b315640f2",
+        reads={"version": "0.9.12-dev.1"},
+    ),
 }
 # The names that two jobs of one release workflow share today, with the files they stand in. The
 # run time refuses them all; one more is an issue of the list, so that it is seen before a release.
@@ -725,23 +766,232 @@ def _fixed(value):
     return value if plain and not EXPRESSION.search(str(value)) else None
 
 
-def _written_out(matrix, lookup):
+def _truth(value):
+    return value is not None and value is not False and value != "" and value != 0
+
+
+def _same(left, right):
+    """Compare as the run does, which ignores case; two kinds are not compared."""
+    if type(left) is not type(right) or not isinstance(left, (str, bool)):
+        raise RefusalError("unresolved-workflow")
+    return left.lower() == right.lower() if isinstance(left, str) else left is right
+
+
+def _format(pattern, *values):
+    def put(match):
+        if match[0] in BRACES:
+            return BRACES[match[0]]
+        if match[1] is None or int(match[1]) >= len(values):
+            raise RefusalError("unresolved-workflow")
+        return values[int(match[1])]
+
+    return PLACEHOLDER.sub(put, pattern)
+
+
+def _from_json(text):
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        raise RefusalError("unresolved-workflow") from None
+
+
+# Each function with the numbers of arguments it takes; an argument is a text.
+FUNCTIONS = {
+    "fromjson": (_from_json, range(1, 2)),
+    "format": (_format, range(1, 100)),
+    "startswith": (lambda text, part: text.lower().startswith(part.lower()), range(2, 3)),
+    "endswith": (lambda text, part: text.lower().endswith(part.lower()), range(2, 3)),
+}
+
+
+class Expression:
+    """Work out an expression from the inputs and the event; what they do not settle is refused.
+
+    Each rule returns a function, so the side of ``&&`` or ``||`` that the run does not look at is
+    read but not asked for.
+    """
+
+    def __init__(self, text, inputs, event):
+        """Take the text between the braces, the inputs by name, and the event or None."""
+        self.tokens = []
+        self.inputs = inputs
+        self.event = event
+        at, text = 0, text.rstrip()
+        while at < len(text):
+            if not (match := PIECE.match(text, at)):
+                raise RefusalError("unresolved-workflow")
+            self.tokens.append(match[1])
+            at = match.end()
+        self.tokens.reverse()
+
+    def value(self):
+        """Return the value of the whole text."""
+        try:
+            found = self._either()
+            if self.tokens:
+                raise RefusalError("unresolved-workflow")
+            return found()
+        except RecursionError:
+            raise RefusalError("unresolved-workflow") from None
+
+    def _takes(self, *wanted):
+        return self.tokens.pop() if self.tokens and self.tokens[-1] in wanted else None
+
+    def _needs(self, wanted):
+        if not self._takes(wanted):
+            raise RefusalError("unresolved-workflow")
+
+    def _either(self):
+        left = self._both()
+        while self._takes("||"):
+            left = self._choice(left, self._both(), ends=True)
+        return left
+
+    def _both(self):
+        left = self._equal()
+        while self._takes("&&"):
+            left = self._choice(left, self._equal(), ends=False)
+        return left
+
+    @staticmethod
+    def _choice(left, right, *, ends):
+        def choose():
+            value = left()
+            return value if _truth(value) is ends else right()
+
+        return choose
+
+    def _equal(self):
+        left = self._one()
+        while sign := self._takes(EQUAL, UNEQUAL):
+            left = self._compared(left, self._one(), equal=sign == EQUAL)
+        return left
+
+    @staticmethod
+    def _compared(left, right, *, equal):
+        return lambda: _same(left(), right()) is equal
+
+    def _one(self):
+        if self._takes("!"):
+            inner = self._one()
+            return lambda: not _truth(inner())
+        if self._takes("("):
+            inner = self._either()
+            self._needs(")")
+            return inner
+        token = self.tokens.pop() if self.tokens else ""
+        if token.startswith("'"):
+            return lambda: token[1:-1].replace("''", "'")
+        name = token.lower()
+        if self._takes("("):
+            return self._call(name)
+        if name in {YES, NO}:
+            return lambda: name == YES
+        return lambda: self._read(name)
+
+    def _call(self, name):
+        arguments = [self._either()]
+        while self._takes(","):
+            arguments.append(self._either())
+        self._needs(")")
+        function, numbers = FUNCTIONS.get(name, (None, ()))
+        if len(arguments) not in numbers:
+            raise RefusalError("unresolved-workflow")
+
+        def run():
+            values = [argument() for argument in arguments]
+            if not all(isinstance(value, str) for value in values):
+                raise RefusalError("unresolved-workflow")
+            return function(*values)
+
+        return run
+
+    def _read(self, name):
+        match = GIVEN.fullmatch(name)
+        value = self.inputs.get(match[1]) if match else None
+        if name == EVENT:
+            value = self.event
+        if value is None or isinstance(value, Open):
+            raise RefusalError("unresolved-workflow")
+        return value
+
+
+class Handed(NamedTuple):
+    """What the calls down to a workflow hand in, for the lists of runs."""
+
+    file: str
+    entry: dict  # the workflow that starts it all
+    event: str | None  # the event, where the entry has only one
+    call: dict  # the inputs as the last call writes them
+    inputs: dict  # each input by its name in small letters: its value, or ``Open``
+
+    def value(self, text, **instead):
+        """Work out a text that is one whole expression, or has none."""
+        if not EXPRESSION.search(text):
+            return text
+        match = EXPRESSION.fullmatch(text)
+        if not match:
+            raise RefusalError("unresolved-workflow")
+        return Expression(match[1], {**self.inputs, **instead}, self.event).value()
+
+    def into(self, file, call, declared):
+        """Return what a call of this workflow hands on, with the declared defaults."""
+        given = {name.lower(): value for name, value in call.items()}
+        known = {name.lower(): form or {} for name, form in declared.items()}
+        # Two spellings of one name, or a name that is not declared, have no one meaning.
+        if len(given) < len(call) or len(known) < len(declared) or not given.keys() <= known.keys():
+            raise RefusalError("unresolved-workflow")
+        inputs = {}
+        for name, form in known.items():
+            kind = form.get("type")
+            value = given[name] if name in given else form.get("default", UNSET.get(kind))
+            inputs[name] = self._arrives(value, kind)
+        return Handed(file, self.entry, self.event, call, inputs)
+
+    def _arrives(self, value, kind):
+        text = str(value)
+        if isinstance(value, str):
+            # An input that is only handed on stays open as what it was at its source.
+            whole = HANDED_ON.fullmatch(value)
+            passed = self.inputs.get(whole[1].lower()) if whole else None
+            if isinstance(passed, Open):
+                return passed
+            try:
+                value = self.value(value)
+            except RefusalError:
+                return Open(text)
+        # A value of another type is turned into the declared one by rules that are not read here.
+        return value if type(value) is {"string": str, "boolean": bool}.get(kind) else Open(text)
+
+    def runs(self, text):
+        """Return the list that an expression in a matrix makes."""
+        try:
+            return self.value(text)
+        except RefusalError:
+            chosen = CHOSEN.get((self.file, text))
+            if not chosen or (chosen.call, chosen.inputs) != (self.call, self.inputs):
+                raise
+            maker = self.entry["jobs"].get(chosen.job) or {}
+            # Only a step with an id can say something that the outputs of its job take up.
+            speaking = [step for step in maker.get(STEPS) or [] if step.get("id")]
+            made_by = json.dumps([maker.get("outputs"), speaking], sort_keys=True, default=str)
+            if hashlib.sha256(made_by.encode()).hexdigest() != chosen.made_by:
+                raise
+            return self.value(text, **chosen.reads)
+
+
+def _written_out(matrix, handed):
     """Return a matrix whose runs can be counted; one that cannot be worked out is refused."""
     if isinstance(matrix, str):
         raise RefusalError("unresolved-workflow")
     lists = {}
     for key, value in matrix.items():
-        text = " ".join(value.split()) if isinstance(value, str) else ""
-        if text in MOST_RUNS:
-            value = [{}] * MOST_RUNS[text]
-        elif text:
-            match = HANDED_IN.fullmatch(text)
-            given = lookup(match[1]) if match else None
-            try:
-                value = json.loads(match[2] if given in EMPTY else given)
-            except (ValueError, TypeError):
-                value = None
-        if not isinstance(value, list):
+        if isinstance(value, str):
+            value = handed.runs(value)
+        # An empty list starts nothing or fails the run, so it is no number of runs.
+        if not isinstance(value, list) or not (value or key == EXCLUDE):
+            raise RefusalError("unresolved-workflow")
+        if key in {INCLUDE, EXCLUDE} and not all(isinstance(entry, dict) for entry in value):
             raise RefusalError("unresolved-workflow")
         lists[key] = value
     axes = {key: value for key, value in lists.items() if key not in {"include", "exclude"}}
@@ -756,14 +1006,14 @@ def _written_out(matrix, lookup):
     return lists
 
 
-def _variants(strategy, lookup=None):
-    """Yield a lookup of ``matrix.X`` for each variant; with ``lookup`` every run must be known."""
+def _variants(strategy, handed=None):
+    """Yield a lookup of ``matrix.X`` for each variant; with ``handed`` every run must be known."""
     matrix = (strategy or {}).get("matrix") or {}
     if isinstance(matrix, str):
         matrix = {"include": matrix}
     open_ended = any(isinstance(value, str) for value in matrix.values())
-    if lookup:
-        matrix = _written_out(matrix, lookup)
+    if handed:
+        matrix = _written_out(matrix, handed)
     axes = {key: value for key, value in matrix.items() if key not in {"include", "exclude"}}
     lists = [[None] if isinstance(v, str) else [_fixed(item) for item in v] for v in axes.values()]
     found = [dict(zip(axes, values, strict=True)) for values in itertools.product(*lists)]
@@ -894,9 +1144,13 @@ class Walk:
 
     def jobs(self):
         """Yield each variant of each effective job of the entry."""
-        yield from self._expand(self.entry, (), (self.entry,), None, ANY, lambda _: None)
+        document, events, _ = self.workflows[self.entry]
+        events = events - {RUNNABLE}
+        event = next(iter(events)) if len(events) == 1 else None
+        handed = Handed(self.entry, document, event, {}, {}) if self.counted else None
+        yield from self._expand(self.entry, (), (self.entry,), None, ANY, lambda _: None, handed)
 
-    def _expand(self, name, prefix, chain, secrets, ceiling, lookup):
+    def _expand(self, name, prefix, chain, secrets, ceiling, lookup, handed):  # noqa: PLR0913
         document = self.workflows[name][0]
         for key, body in document["jobs"].items():
             if _never_runs(body.get("if"), lookup):
@@ -906,7 +1160,7 @@ class Walk:
             place = {"workflow": self.entry, "path": "/".join(path), "file": name, "key": key}
             with _at(workflow=name, job=key):
                 grants = _permissions(body, document, ceiling)
-                variants = list(_variants(body.get("strategy"), lookup if self.counted else None))
+                variants = list(_variants(body.get("strategy"), handed))
                 if USES not in body:
                     inherited = document, secrets, grants, lookup
                     yield from self._alternatives(place, body, variants, *inherited)
@@ -920,6 +1174,8 @@ class Walk:
                 run = next(self.runs)
                 yield Job(**place, body=own, shared={}, secrets=secrets, run=run, **OUTER)
                 call = (own["with"].get("with") or {}, declared)
+                with _at(workflow=name, job=key):
+                    below = handed and handed.into(called, *call)
                 yield from self._expand(
                     called,
                     path,
@@ -927,6 +1183,7 @@ class Walk:
                     passed,
                     grants,
                     lambda item, call=call, up=lookup: _input(item, call, up),
+                    below,
                 )
 
     def _alternatives(self, place, body, variants, document, secrets, grants, lookup):  # noqa: PLR0913
