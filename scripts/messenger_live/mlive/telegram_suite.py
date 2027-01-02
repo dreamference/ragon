@@ -669,7 +669,9 @@ class TelegramSuite:
         for index, ((_, words), messages) in enumerate(zip(TOPIC_PROMPTS, answers, strict=True)):
             text = answer_text(messages).lower()
             other = TOPIC_PROMPTS[1 - index][1]
-            has_answer = any(word in text.split() or word in text for word in words)
+            has_answer = checks.answer_arrived([m.text for m in messages]) and any(
+                word in text.split() or word in text for word in words
+            )
             crossed = sum(word in text.split() for word in other if len(word) > 3) >= 2
             topic_label = f"topic {index + 1}"
             if not has_answer:
