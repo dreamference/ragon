@@ -12,6 +12,7 @@ import contextlib
 import functools
 import json
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -53,6 +54,12 @@ CONTENT_TYPE_LOWER: Final[str] = "content-type"
 # the service, and a gate whose info says `accounts` must have it behind its sign-in routes.
 UNIT: Final[str] = "ragon-accounts.service"
 SYSTEMCTL_TIMEOUT_S: Final[float] = 30.0
+# What systemd calls a unit without a process; a unit on its way down or up still has requests.
+ENDED: Final[frozenset[str]] = frozenset({"inactive", "failed"})
+SWITCHED_OFF: Final[str] = "disabled"
+CGROUP: Final[Path] = Path("/proc/self/cgroup")
+# Longer than the two seconds Windows takes to say that nobody listens.
+ANSWER_TIMEOUT_S: Final[float] = 5.0
 # A secondary whose primary is not advertised looks again after this long, then twice as long each
 # time, at most this long (tracker #1555: exiting instead made systemd restart it without end).
 PRIMARY_FIRST_PAUSE_S: Final[float] = 5.0
@@ -281,6 +288,95 @@ class AccountsService:
         if not started:
             print(f"⚠️  The accounts service did not start: systemctl --user status {UNIT}")  # noqa: T201
         return started
+
+    @classmethod
+    def end_older(cls, note: Path) -> None:
+        """Ends the service of an older release, with every request in it, before its store changes.
+
+        The caller holds the lock of the store's change and has seen that it is not made yet, so
+        what runs is older: this release's service makes the change before it answers anybody.
+
+        Args:
+            note: The file that says it is stopped, made before the stop: it outlives a killed
+                command, and `start_again` goes by it.
+
+        Raises:
+            AccountsError: When it did not end; the store must stay as it is.
+            OSError: When the note cannot be written; nothing was stopped.
+        """
+        if cls._has_unit() and not cls._in_unit():
+            state = cls._asked("show", "--property=ActiveState", "--value", UNIT)
+            if state and state not in ENDED:
+                note.touch()
+                if cls.systemctl("stop", UNIT) != 0:
+                    raise AccountsError(
+                        "The accounts service of the older release did not stop, so the accounts"
+                        f" stay as they are. Run `systemctl --user stop {UNIT}`, then try again."
+                    )
+        # One that was run by hand, or that systemd does not tell of.
+        if cls._answers():
+            raise AccountsError(
+                f"An accounts service of an older release still answers on port {ACCOUNTS_PORT},"
+                " so the accounts stay as they are. End that program, then try again."
+            )
+
+    @classmethod
+    def start_again(cls, note: Path) -> None:
+        """Starts the service that `end_older` stopped, unless `server stop` switched it off since.
+
+        A failed start keeps the note, so the next open of the store tries again.
+        """
+        if not note.exists():  # it did not run, or not under systemd
+            return
+        if (
+            cls._has_unit()
+            and not cls._in_unit()
+            and cls._asked("is-enabled", UNIT) != SWITCHED_OFF
+            and cls.systemctl("start", UNIT) != 0
+        ):
+            cls.log(f"The accounts service did not start: systemctl --user status {UNIT}")
+            return
+        with contextlib.suppress(OSError):
+            note.unlink()
+
+    @classmethod
+    def _has_unit(cls) -> bool:
+        """Whether systemd runs the service on this machine."""
+        return shutil.which("systemctl") is not None and (cls.unit_dir() / UNIT).is_file()
+
+    @staticmethod
+    def _in_unit() -> bool:
+        """Whether this process is the unit's own, or a child of it: it must not end itself."""
+        try:
+            return UNIT in CGROUP.read_text()
+        except OSError:
+            return False
+
+    @staticmethod
+    def _asked(*args: str) -> str:
+        """What `systemctl --user` prints, whatever its exit status; empty when it could not run."""
+        try:
+            done = subprocess.run(
+                ["systemctl", "--user", *args],
+                capture_output=True,
+                text=True,
+                timeout=SYSTEMCTL_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return done.stdout.strip()
+
+    @staticmethod
+    def _answers() -> bool:
+        """Whether a program listens on the service's port; only a refusal says that none does."""
+        try:
+            socket.create_connection((LISTEN_HOST, ACCOUNTS_PORT), ANSWER_TIMEOUT_S).close()
+        except ConnectionRefusedError:
+            return False
+        except OSError:
+            pass
+        return True
 
     @classmethod
     def stop(cls) -> bool:

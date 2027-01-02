@@ -270,13 +270,15 @@ class ClusterUpgrade:
 
     @staticmethod
     def _become_primary() -> None:
+        from dreamference.accounts.accounts_error import AccountsError
         from dreamference.accounts.accounts_migrate import AccountsMigrate
         from dreamference.accounts.accounts_store import AccountsStore
         from dreamference.node.node_identity import NodeIdentity
 
         try:
             store = AccountsStore()
-        except sqlite3.Error as error:  # Taken since they were read.
+        # Taken since they were read, or an older service that does not end.
+        except (AccountsError, sqlite3.Error) as error:
             raise AccountsUnreadError(str(error)) from error
         AccountsMigrate.migrate(store, NodeIdentity.ensure(), [])
 

@@ -10,12 +10,17 @@ older program opens the store again. This release reads `users` and writes `peop
 that is not made by `AccountsStore` is admitted with `admit`. Triggers that call the same function
 guard the changes of who an account is a second time. A copy of the database carries the fence.
 
+A request of the older service that has asked its last question would still read the groups file by
+name. On this node's own store the service therefore ends first, with every request in it, and runs
+again after the last step. One that does not end leaves everything as it is.
+
 Before the fence the two files are copied as they are, together, to `before-0.9.13`: with both put
 back, and only then, release 0.9.12 works again. The next erasure of an account removes that copy.
 
-The steps are in this order, and each open does what is missing: the pair, the fence (one
-transaction), the groups file. A stop between two of them loses nothing and gives nobody a setting:
-the old file is read the same way before and after its conversion, and by this release only.
+The steps are in this order, and each open does what is missing: the end of the older service, the
+pair, the fence (one transaction), the groups file, the start of the service. A stop between two of
+them loses nothing and gives nobody a setting: the old file is read the same way before and after
+its conversion, and by this release only.
 """
 
 import os
@@ -34,6 +39,8 @@ if TYPE_CHECKING:
     from dreamference.accounts.accounts_store import AccountsStore
 
 PAIR_DIR: Final[str] = "before-0.9.13"
+# Beside the store for as long as the service is stopped for the change.
+STOPPED_NOTE: Final[str] = ".accounts-service-stopped"
 # A running older program shows this name in its error: "no such function: ...".
 ADMISSION: Final[str] = "this_accounts_store_needs_ragon_0_9_13"
 # What `users` is behind the fence.
@@ -74,8 +81,27 @@ class AccountsCutover:
         """Keeps older programs out of the store, or makes an empty one; before its other tables."""
         if cls.fenced(store.db):
             return
+        from dreamference.accounts.accounts_service import AccountsService
+        from dreamference.accounts.primary_writer import PrimaryWriter
+
         groups = store.path.with_name(GROUPS_FILE)
-        with exclusive(groups), store.db as db:
+        note = store.path.with_name(STOPPED_NOTE)
+        # Under the lock: a second open waits here, and then finds the fence.
+        with exclusive(groups):
+            if cls.fenced(store.db):
+                return
+            try:
+                if cls._kind(store.db) is not None and PrimaryWriter.local_store(store.path):
+                    AccountsService.end_older(note)
+                cls._make_fence(store, groups)
+            except Exception:  # the store is as it was
+                AccountsService.start_again(note)
+                raise
+
+    @classmethod
+    def _make_fence(cls, store: "AccountsStore", groups: Path) -> None:
+        """The pair and the fence, in one transaction."""
+        with store.db as db:
             db.execute("BEGIN IMMEDIATE")
             if cls.fenced(db):
                 return
@@ -88,7 +114,7 @@ class AccountsCutover:
 
     @staticmethod
     def finish(store: "AccountsStore") -> None:
-        """The second guard, and the groups file beside the store in this release's form."""
+        """The second guard, the groups file in this release's form, and the service again."""
         for name, change in FENCED.items():
             store.db.execute(
                 f"CREATE TRIGGER IF NOT EXISTS {name} BEFORE {change}"
@@ -97,6 +123,11 @@ class AccountsCutover:
         # A damaged file, or one that cannot be written, stays: reading it fails closed.
         with suppress(OSError, AccountsError):
             AccountsGroups(store.path.with_name(GROUPS_FILE)).convert()
+        note = store.path.with_name(STOPPED_NOTE)
+        if note.exists():
+            from dreamference.accounts.accounts_service import AccountsService
+
+            AccountsService.start_again(note)
 
     @staticmethod
     def _kind(db: sqlite3.Connection) -> str | None:
