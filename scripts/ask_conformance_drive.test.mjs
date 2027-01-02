@@ -646,3 +646,33 @@ test("row 69: the node's name is said only when the box asked which one first", 
   assert.deepEqual(said, [], "no name supplied unasked");
   assert.deepEqual(await clarifyFirst({ id: "12" }, "first", { kindOf: async () => "answer", reviewsOf: async () => 0, say }), { turn: "first", clarified: undefined });
 });
+
+test("the driver signs in afresh for a row that asks for it", async () => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const modules = await mkdtemp(join(tmpdir(), "askconf-stub-"));
+  await mkdir(join(modules, "node_modules", "playwright"), { recursive: true });
+  // A browser that stops at the first storage write and reports the token the page would hold.
+  await writeFile(join(modules, "node_modules", "playwright", "index.js"), `
+    const page = { setDefaultTimeout() {}, addInitScript: async (_, token) => { throw new Error("page token " + token); } };
+    exports.chromium = { launch: async () => ({ close: async () => {},
+      newContext: async () => ({ close: async () => {}, newPage: async () => page }) }) };`);
+  const server = createServer((request, response) => {
+    response.end(JSON.stringify(request.url === "/api/auth/login"
+      ? { access_token: "fresh-token" } : { items: [{ name: "askconf-a" }] }));
+  });
+  await new Promise(listening => server.listen(0, "127.0.0.1", listening));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const env = { ...process.env, RAGON_ASK_TOKEN: "shared-token", RAGON_ASK_ADMIN: "askconf-admin", RAGON_ASK_PASSWORD: "pw" };
+  const child = spawn(process.execPath, [driver, "--modules", modules, "--url", url], { stdio: ["pipe", "pipe", "inherit"], env });
+  let out = "";
+  child.stdout.on("data", chunk => { out += chunk; });
+  child.stdin.end('{"id":"43","page":"forge"}\n{"id":"44","page":"dashboard","fresh_session":true}\n');
+  await new Promise(done => child.on("close", done));
+  server.close();
+  await rm(modules, { recursive: true, force: true });
+  const [shared, fresh] = out.trim().split("\n").map(line => JSON.stringify(JSON.parse(line).driver_error));
+  assert.match(shared, /page token shared-token/);
+  assert.match(fresh, /page token fresh-token/);
+});
