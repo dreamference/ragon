@@ -884,11 +884,14 @@ def test_a_link_to_programs_is_not_packed(store, stale, end):  # noqa: F811
     store.skip(programs=f"{alias}{end}")
 
 
-@pytest.mark.parametrize("kind", ["link", "folder", "changed"])
+@pytest.mark.parametrize("kind", ["link", "folder", "changed", "in-place"])
 def test_programs_swapped_before_they_are_packed_are_not_stored(store, stale, kind):  # noqa: F811
     def swap():
         if kind == "changed":
             (stale / "ragon").replace(store.programs / "ragon")
+            return
+        if kind == "in-place":
+            (store.programs / "ragon").write_bytes((stale / "ragon").read_bytes())
             return
         store.programs.rename(store.path / "aside")
         if kind == "link":
@@ -901,7 +904,7 @@ def test_programs_swapped_before_they_are_packed_are_not_stored(store, stale, ki
 
 
 @pytest.mark.parametrize("back", [True, False], ids=["and-back", "for-good"])
-@pytest.mark.parametrize("kind", ["link", "folder"])
+@pytest.mark.parametrize("kind", ["link", "folder", "folder-above"])
 def test_programs_swapped_while_they_are_packed_are_not_stored(
     store,  # noqa: F811
     stale,
@@ -909,12 +912,20 @@ def test_programs_swapped_while_they_are_packed_are_not_stored(
     back,
 ):
     """The swap is made in the command itself, at the moment it opens the first program."""
+    place, aside = store.programs, store.path / "aside"
+    if kind == "folder-above":
+        # The folder of the programs itself is not touched then, only the way to it.
+        for name, folder in (("job", store.programs), ("other", stale)):
+            (store.path / name).mkdir()
+            folder.rename(store.path / name / "programs")
+        place, stale = store.path / "job", store.path / "other"
+        store.programs = place / "programs"
     hook = store.path / "hook"
     hook.mkdir()
     (hook / "sitecustomize.py").write_text(
         f"""
 import os, sys
-programs, stale, aside = {str(store.programs)!r}, {str(stale)!r}, {str(store.path / "aside")!r}
+programs, stale, aside = {str(place)!r}, {str(stale)!r}, {str(aside)!r}
 opened = []
 
 def watch(event, args):
@@ -934,4 +945,4 @@ sys.addaudithook(watch)
     )
     store.env["PYTHONPATH"] = str(hook)
     store.skip()
-    assert (store.path / "aside").exists() or back
+    assert aside.exists() is not back
