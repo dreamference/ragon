@@ -94,10 +94,12 @@ def missing_assets(
         is accepted under its PEP 440 form (``.whl``, ``.tar.gz``) and its deb form (``.deb``).
     """
     have = set(new_names)
+    # The signed JetBrains plugin is approved for each release separately, so a release may omit it.
+    optional = f"ragon-jetbrains-{previous_version}-signed.zip"
     missing = {
         name.replace(previous_version, version)
         for name in previous_names
-        if name and not _spellings(name, previous_version, version) & have
+        if name and name != optional and not _spellings(name, previous_version, version) & have
     }
     return sorted(missing)
 
