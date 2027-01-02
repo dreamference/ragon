@@ -197,7 +197,7 @@ class ReleaseOnGreen:
         Raises:
             SkipError: A rule says not now; the message is the reason.
         """
-        if (switch or "").strip().lower() != SWITCH_ON:
+        if switch != SWITCH_ON:
             raise SkipError("RELEASE_ON_GREEN is not true")
         runs = self.workflow_runs(RELEASE_WORKFLOW)
         busy = [r for r in runs if r["status"] in ACTIVE]
