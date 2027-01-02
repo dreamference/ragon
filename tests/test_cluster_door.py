@@ -61,6 +61,7 @@ from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
+from tests.test_absent_tools import programs
 from tests.test_cluster_certificates import Authority, authority, primary, pytestmark  # noqa: F401
 
 pwd = pytest.importorskip("pwd")  # else Windows collects no test at all (tracker #2669)
@@ -1472,6 +1473,7 @@ def test_a_join_and_a_leave_between_two_looks_leave_the_door_its_own_authority(
     monkeypatch,
     tmp_path,
 ):
+    monkeypatch.setenv("PATH", programs(tmp_path / "no-docker", ("docker",)))
     monkeypatch.setattr("dreamference.node.cluster_door.RETRY_S", 0.02)
     looks, asked = [], []
     look = threading.Lock()  # Held here, it keeps the door from looking at its role.

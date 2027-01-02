@@ -26,6 +26,7 @@ from types import SimpleNamespace
 import pytest
 from cryptography import x509
 
+from dreamference.chat import searxng_sidecar
 from dreamference.node import node_certificate
 from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
 from dreamference.node.cluster_certificate_timer import TIMER_UNIT, ClusterCertificateTimer
@@ -121,6 +122,12 @@ def primary(authority, tmp_path, monkeypatch):
     NodeIdentity.ensure()
     NodeSettings.set_self_primary()
     monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate-state")
+
+    def inspect(command, **_kwargs):
+        assert command[:3] == ["docker", "inspect", searxng_sidecar.SEARXNG_CONTAINER_NAME]
+        return subprocess.CompletedProcess(command, 1, "", "No such container")
+
+    monkeypatch.setattr(searxng_sidecar, "subprocess", SimpleNamespace(run=inspect))
     calls = []
 
     def systemctl(*arguments):
