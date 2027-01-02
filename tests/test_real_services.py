@@ -1,12 +1,15 @@
 """Offline checks for the nightly real-service question runner."""
 
+import errno
 import json
+import socket
 import subprocess
 import sys
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import URLError
 
 import pytest
 
@@ -190,6 +193,80 @@ def test_timeout_needs_an_independent_failed_plain_request(tmp_path, probe, expe
 
     output = tmp_path / "receipt.json"
     night.run(source, output, send=send)
+    assert json.loads(output.read_text())["requests"][0]["kind"] == expected
+
+
+@pytest.mark.parametrize(
+    ("probe", "expected"),
+    [(None, "unknown"), (200, "unknown"), (404, "unknown"), (503, "outage"), (-1, "outage")],
+)
+@pytest.mark.parametrize(
+    "failure",
+    [
+        socket.gaierror(socket.EAI_NONAME, "no name"),
+        socket.gaierror(socket.EAI_AGAIN, "no answer about the name"),
+        ConnectionRefusedError(errno.ECONNREFUSED, "refused"),
+    ],
+    ids=["no-name", "no-name-server", "refused"],
+)
+def test_no_name_and_a_refusal_need_an_independent_failed_plain_request(
+    tmp_path, failure, probe, expected
+):
+    from scripts import real_services as night
+
+    source = plan(tmp_path, "http://service.invalid", "one")
+    config = json.loads(source.read_text())
+    if probe is not None:
+        config["questions"][0]["plain_url"] = "http://service.invalid/plain"
+    source.write_text(json.dumps(config))
+
+    def send(url, *_args):
+        if url.endswith("/plain") and probe != -1:
+            return probe, "", b""
+        raise URLError(failure)
+
+    output = tmp_path / "receipt.json"
+    night.run(source, output, send=send)
+    assert json.loads(output.read_text())["requests"][0]["kind"] == expected
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ConnectionResetError(),
+        OSError(errno.ENETUNREACH, "no route to the network"),
+        OSError(errno.EHOSTUNREACH, "no route to the host"),
+    ],
+    ids=["reset", "no-network", "no-host"],
+)
+def test_another_connection_failure_stays_unknown(tmp_path, failure):
+    from scripts import real_services as night
+
+    source = plan(tmp_path, "http://service.invalid", "one")
+    config = json.loads(source.read_text())
+    config["questions"][0]["plain_url"] = "http://service.invalid/plain"
+    source.write_text(json.dumps(config))
+
+    def send(*_args):
+        raise URLError(failure)
+
+    output = tmp_path / "receipt.json"
+    assert night.run(source, output, send=send) == "wrong answer"
+    assert json.loads(output.read_text())["requests"][0]["kind"] == "unknown"
+
+
+@pytest.mark.parametrize(("plain_answers", "expected"), [(False, "outage"), (True, "unknown")])
+def test_the_command_tells_a_closed_service_from_our_own_fault(tmp_path, plain_answers, expected):
+    with socket.socket() as closed, serve({"/plain": reply()}) as open_base:
+        closed.bind(("127.0.0.1", 0))  # bound and not listening: a connection is refused
+        refused = f"http://127.0.0.1:{closed.getsockname()[1]}"
+        source = plan(tmp_path, refused, "one")
+        config = json.loads(source.read_text())
+        config["questions"][0]["plain_url"] = f"{open_base if plain_answers else refused}/plain"
+        source.write_text(json.dumps(config))
+        output = tmp_path / "receipt.json"
+        completed = subprocess.run(command(source, output), capture_output=True, timeout=10)
+    assert completed.returncode == 1
     assert json.loads(output.read_text())["requests"][0]["kind"] == expected
 
 
