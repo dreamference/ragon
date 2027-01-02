@@ -21,6 +21,7 @@ from cryptography import x509
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
+from dreamference.node.cluster_generations import ClusterGenerations
 from dreamference.node.cluster_tls import (
     DAY_S,
     NODE_SUFFIX,
@@ -407,14 +408,13 @@ class NodeCertificate:
         """
         from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
 
-        if clock := ClusterCertificateTimer.look():
-            folder = ClusterTls.directory()
+        folder = ClusterTls.directory()
+        clock = ClusterCertificateTimer.look()
+        ClusterGenerations.recover(folder)
+        if clock:
             if not all((folder / name).is_file() for name in (PRIMARY_FILE, TRUST_FILE)):
                 raise ClusterTlsError(clock)
-            trust = (folder / TRUST_FILE).read_text(encoding="ascii")
-            with ClusterCertificateTimer.locked():
-                NodeCertificateReceiver.put_back(folder / PRIMARY_FILE, trust)
-            return trust
+            return (folder / TRUST_FILE).read_text(encoding="ascii")
         trust = ClusterAuthority.ensure()
         ClusterCertificateTimer.keep_warning(ClusterAuthority.warning)
         cls._sign_primary(names, trust, replace=False)
@@ -432,8 +432,6 @@ class NodeCertificate:
         cls, names: Sequence[str] | None, trust: str, *, replace: bool
     ) -> None:
         path = ClusterTls.directory() / PRIMARY_FILE
-        with contextlib.suppress(OSError, ValueError):
-            NodeCertificateReceiver.put_back(path, trust)
         authority, revoked = NodeCertificateReceiver.parse_trust(trust)
         held: list[str] = []
         good = False
@@ -453,12 +451,11 @@ class NodeCertificate:
         own = NodeIdentity.read()
         wanted = [*(door or DEFAULT_NAMES), *([ClusterTls.node_name(own)] if own else [])]
         if good and not replace and wanted == held:
+            ClusterGenerations.publish(path.parent, trust)
             return
         key = NodeCertificateReceiver.new_key()
         signed = ClusterAuthority.sign_primary(wanted, NodeCertificateReceiver.request_for(key))
-        if not replace:  # A copied key is not kept.
-            NodeCertificateReceiver.keep(path)
-        ClusterTls.write(path, key + signed.encode("ascii"))
+        ClusterGenerations.publish(path.parent, trust, PRIMARY_FILE, key + signed.encode("ascii"))
 
     @classmethod
     def replace_primary(cls, *, nodes_too: bool = False) -> list[str]:
@@ -525,7 +522,7 @@ class NodeCertificate:
     @classmethod
     def works(cls) -> bool:
         """Tells whether the primary's certificate and its authority are valid at this moment."""
-        folder = ClusterTls.directory()
+        folder = ClusterTls.folder(ClusterTls.directory())
         try:
             authority = NodeCertificateReceiver.parse_trust((folder / TRUST_FILE).read_text())[0]
             leaf = x509.load_pem_x509_certificate((folder / PRIMARY_FILE).read_bytes())

@@ -441,9 +441,10 @@ ca_due() {
 ca_crl() {
     # Its end is far away on purpose: an outdated list would refuse every connection, and a new
     # one is pushed at each revocation, not fetched.
-    # It starts a day ago, like all the authority issues: a node's clock may be behind.
+    # It starts long ago: the newest list also serves a machine whose clock was ahead when this
+    # was made, and a clock that is behind. Its number tells which list is the later one.
     ca_openssl ca -config "$work/conf" -gencrl -out "$work/crl.pem" \
-        -crl_lastupdate "$(date -u -d '1 day ago' +%Y%m%d%H%M%SZ)" \
+        -crl_lastupdate 20200101000000Z \
         -crl_nextupdate "$(date -u -d '36500 days' +%Y%m%d%H%M%SZ)"
     cp "$work/crl.pem" crl.new
     mv -f crl.new crl.pem

@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import Final, TextIO
 
+from dreamference.node.cluster_generations import ClusterGenerations
 from dreamference.node.cluster_tls import (
     NODE_FILE,
     PAIRED_FILE,
@@ -84,6 +85,7 @@ class NodeLeave:
                 primary = ""
         for path in cls.files(primary):
             path.unlink(missing_ok=True)
+        ClusterGenerations.prune(ClusterTls.directory())
 
     @classmethod
     def end_for_primary(cls, pin: Path, former: str = "", *, revoke_keys: bool = True) -> None:
@@ -216,6 +218,10 @@ class NodeLeave:
                     faults.append(path.name)
             except OSError as error:
                 faults.append(f"{path.name} ({error})")
+        try:
+            ClusterGenerations.prune(ClusterTls.directory())
+        except OSError as error:
+            faults.append(f"generations ({error})")
         return faults
 
     @classmethod

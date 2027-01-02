@@ -1221,6 +1221,7 @@
 /tests/test_e2e_node_request.py                 @dreamference/nodes
 /tests/test_secondary_pairing_native.py         @dreamference/nodes
 /dreamference/node/cluster_authority_error.py    @dreamference/nodes
+/dreamference/node/cluster_generations.py        @dreamference/nodes
 /dreamference/node/node_certificate_record.py    @dreamference/nodes
 /dreamference/node/cluster_tls.py                @dreamference/nodes
 /dreamference/node/cluster_authority.py          @dreamference/nodes

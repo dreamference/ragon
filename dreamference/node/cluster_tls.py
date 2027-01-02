@@ -2,7 +2,8 @@
 
 The primary's authority signs both ends. Its key is root's alone and is used only through the
 root helper (`ClusterAuthority`); this module only reads what it issued. Each side holds two
-files, each replaced in one rename, so a reader never sees half of a change:
+files, which one rename replaces together (`ClusterGenerations`), so a reader never sees half of a
+change:
 
 - `node.pem` on a node, `primary.pem` on the primary: the side's own key and certificate.
 - `trust.pem` on both: the authority's certificate and its revocation list.
@@ -17,6 +18,7 @@ this one file beside `model_gate_tls.py`.
 
 import contextlib
 import os
+import re
 import ssl
 import time
 from collections.abc import Callable
@@ -37,6 +39,12 @@ TRUST_FILE: Final[str] = "trust.pem"
 # Beside the certificate from the moment a pairing closed this machine until it leaves its cluster:
 # a certificate or a setting that is lost opens no port (`NodePrimaryOnly`).
 PAIRED_FILE: Final[str] = "paired"
+# The generations of the files above (`ClusterGenerations`): the link to the one in use, and in each
+# when it is good (two numbers) and the one before it.
+GENERATIONS: Final[str] = "generations"
+CURRENT: Final[str] = "current"
+VALIDITY: Final[str] = "validity"
+PREVIOUS: Final[str] = "previous"
 # The model port's own certificate (`ModelGateTls`) and the name it is shown for at the door.
 GATE_CERTIFICATE: Final[str] = "server.pem"
 GATE_KEY: Final[str] = "server.key"
@@ -77,6 +85,47 @@ class ClusterTls:
         return Path(DIRECTORY).expanduser()
 
     @classmethod
+    def chain(cls, home: Path) -> list[Path]:
+        """Returns the generations in a folder, the current one first, then each one's earlier one.
+
+        It is the folder itself when its files are no links: nothing was renewed since an older
+        version wrote them.
+        """
+        found: list[Path] = []
+        names = [home / name for name in (NODE_FILE, PRIMARY_FILE, TRUST_FILE)]
+        if all(path.is_symlink() for path in names if path.exists()):
+            with contextlib.suppress(OSError, ValueError):
+                name = (home / CURRENT).readlink().name
+                while re.fullmatch("[0-9a-f]{32}", name):
+                    folder = home / GENERATIONS / name
+                    if folder in found or not (folder / TRUST_FILE).is_file():
+                        break
+                    found.append(folder)
+                    name = (folder / PREVIOUS).read_text("ascii").strip()
+        return found or [home]
+
+    @classmethod
+    def folder(cls, home: Path) -> Path:
+        """Returns where the files to use now are: the latest generation that is good at this moment.
+
+        After a wrong clock that is an earlier one than the current (CR-14), before anything was
+        looked at or renewed. Without a good one it is the current one.
+        """
+        chain = cls.chain(home)
+        for folder in chain:
+            with contextlib.suppress(OSError, ValueError):
+                start, end = map(int, (folder / VALIDITY).read_text("ascii").split())
+                if start <= time.time() < end:
+                    return folder
+        return chain[0]
+
+    @classmethod
+    def _paths(cls, folder: Path | None, name: str) -> tuple[Path, Path]:
+        home = folder or cls.directory()
+        used = cls.folder(home) if (home / name).exists() else home
+        return used / name, used / TRUST_FILE
+
+    @classmethod
     def has_node_files(cls, folder: Path | None = None) -> bool:
         """Whether this machine has a node's certificate, so opens a port for its primary."""
         home = folder or cls.directory()
@@ -112,8 +161,7 @@ class ClusterTls:
         Raises:
             ClusterTlsError: When a file is missing or unusable.
         """
-        home = folder or cls.directory()
-        paths = (home / NODE_FILE, home / TRUST_FILE)
+        paths = cls._paths(folder, NODE_FILE)
         generation = cls._generation(paths)
         current = cls._context(True, *paths)
 
@@ -122,6 +170,7 @@ class ClusterTls:
         ) -> int | None:
             nonlocal current, generation
             try:
+                paths = cls._paths(folder, NODE_FILE)
                 found = cls._generation(paths)
                 if found != generation:
                     current = cls._context(True, *paths)
@@ -148,8 +197,7 @@ class ClusterTls:
         Raises:
             ClusterTlsError: When a file is missing or unusable.
         """
-        home = folder or cls.directory()
-        return cls._context(False, home / PRIMARY_FILE, home / TRUST_FILE)
+        return cls._context(False, *cls._paths(folder, PRIMARY_FILE))
 
     @classmethod
     def door_server_context(
@@ -175,8 +223,7 @@ class ClusterTls:
             vpn_name: Says this machine's name on the VPN, asked when a client names a machine
                 there; None while it has none.
         """
-        path = (folder or cls.directory()) / PRIMARY_FILE
-        held: dict[Path, tuple[Generation, ssl.SSLContext]] = {}
+        held: dict[str, tuple[Generation, ssl.SSLContext]] = {}
 
         def fresh() -> ssl.SSLContext:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -187,11 +234,12 @@ class ClusterTls:
 
         def live(certificate: Path, key: Path | None = None) -> ssl.SSLContext:
             found = cls._generation((certificate, key or certificate))
-            if certificate not in held or held[certificate][0] != found:
+            name = certificate.name
+            if name not in held or held[name][0] != found:
                 loaded = fresh()
                 loaded.load_cert_chain(certificate, key)
-                held[certificate] = found, loaded
-            return held[certificate][1]
+                held[name] = found, loaded
+            return held[name][1]
 
         def select(
             connection: ssl.SSLObject | ssl.SSLSocket, name: str | None, _context: ssl.SSLContext
@@ -201,7 +249,7 @@ class ClusterTls:
                     connection.context = live(gate / GATE_CERTIFICATE, gate / GATE_KEY)
                     return None
             try:
-                connection.context = live(path)
+                connection.context = live(cls._paths(folder, PRIMARY_FILE)[0])
             except (ClusterTlsError, OSError):
                 return ssl.ALERT_DESCRIPTION_INTERNAL_ERROR
             return None
@@ -218,7 +266,7 @@ class ClusterTls:
             ClusterTlsError: When this machine has none.
         """
         try:
-            text = ((folder or cls.directory()) / TRUST_FILE).read_text("ascii")
+            text = cls._paths(folder, TRUST_FILE)[1].read_text("ascii")
             start = text.index(ssl.PEM_HEADER)
             return text[start : text.index(ssl.PEM_FOOTER, start) + len(ssl.PEM_FOOTER)] + "\n"
         except (OSError, ValueError) as error:
@@ -231,8 +279,7 @@ class ClusterTls:
         Raises:
             ClusterTlsError: When a file is missing.
         """
-        home = folder or cls.directory()
-        return cls._generation((home / PRIMARY_FILE, home / TRUST_FILE))
+        return cls._generation(cls._paths(folder, PRIMARY_FILE))
 
     @staticmethod
     def _generation(paths: tuple[Path, ...]) -> Generation:
@@ -276,13 +323,13 @@ class ClusterTls:
         home = folder or cls.directory()
         clock = time.time() if now is None else now
         rows = [
-            cls._row(role, home / name, clock)
+            cls._row(role, cls._paths(home, name)[0], clock)
             for role, name in (("node", NODE_FILE), ("primary", PRIMARY_FILE))
             if (home / name).exists()
         ]
         if not rows:
             return [{"role": "link", "state": MISSING, "days_left": None}]
-        return [*rows, cls._row("authority", home / TRUST_FILE, clock)]
+        return [*rows, cls._row("authority", cls._paths(home, TRUST_FILE)[1], clock)]
 
     @classmethod
     def _row(cls, role: str, path: Path, clock: float) -> CertificateStatus:

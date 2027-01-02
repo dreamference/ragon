@@ -14,7 +14,8 @@ from typing import ClassVar, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.cluster_authority_error import ClusterAuthorityError
-from dreamference.node.cluster_tls import TRUST_FILE, ClusterTls
+from dreamference.node.cluster_generations import ClusterGenerations
+from dreamference.node.cluster_tls import PRIMARY_FILE, TRUST_FILE, ClusterTls
 from dreamference.vllm_server.host_root_helper import HELPER_PATH
 
 VERB: Final[str] = "cluster-ca"
@@ -142,9 +143,12 @@ class ClusterAuthority:
             with path.with_suffix(".lock").open("a+b") as lock:
                 FileLock.lock(lock)
                 trust = cls._ask(*arguments, request=request)
-                data = trust.encode("ascii")
-                if not path.is_file() or path.read_bytes() != data:
-                    ClusterTls.write(path, data)
+                # Beside a certificate of another authority or a revoked one it would stop the
+                # primary: `NodeCertificate` then writes it together with the new certificate.
+                if arguments[0] == "revoke-node" or ClusterGenerations.serves(
+                    path.parent, PRIMARY_FILE, trust
+                ):
+                    ClusterGenerations.publish(path.parent, trust)
         except OSError as error:
             raise ClusterAuthorityError(f"could not write {path.name}: {error}") from error
         return trust
