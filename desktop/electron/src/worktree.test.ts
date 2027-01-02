@@ -1161,7 +1161,7 @@ describe("managed worktrees", () => {
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
     fs.writeFileSync(path.join(checkout, "src", "main.py"), "print('agent work')\n");
     run(checkout, "add", "--", "src/main.py");
-    const admin = run(checkout, "rev-parse", "--absolute-git-dir");
+    const admin = path.resolve(run(checkout, "rev-parse", "--absolute-git-dir"));
     const realRename = fsp.rename;
     const moves = vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
       if (from === admin) throw Object.assign(new Error("EBUSY: simulated"), { code: "EBUSY" });

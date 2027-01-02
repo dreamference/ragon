@@ -524,7 +524,9 @@ async function removeLocked(sourceRoot: string, checkout: string, admin: string,
     await requireIdle(home, aside);
     await beginDeletion();
     // Inside the rollback: what an interrupted deletion leaves goes back to its place, where removing it can be tried again.
-    await deleteLocked(aside, admin, sourceCommon, [...links].map((link) => path.join(aside, path.relative(checkout, link))));
+    // Those in the Git directory did not move with the checkout, and go with that directory.
+    const inCheckout = [...links].filter((link) => isWithin(checkout, link)).map((link) => path.join(aside, path.relative(checkout, link)));
+    await deleteLocked(aside, admin, sourceCommon, inCheckout);
   } catch (error) {
     if (moved && (await userFs.present(aside)) !== false) {
       try {
@@ -604,11 +606,13 @@ interface Removal {
 
 const historyEnv = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: devNull, GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" };
 
+function isWithin(root: string, place: string): boolean {
+  const rel = path.relative(root, place);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
 function disappears(place: string, removal: Removal): boolean {
-  return removal.paths.some((root) => {
-    const rel = path.relative(root, place);
-    return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-  });
+  return removal.paths.some((root) => isWithin(root, place));
 }
 
 const commonDir = async (cwd: string, env: Record<string, string>) =>
@@ -846,6 +850,12 @@ async function saveAndCheck(sourceRoot: string, checkout: string, name: string |
 async function deleteLocked(checkout: string, admin: string, sourceCommon: string, links: string[]): Promise<void> {
   if (!(await userFs.samePath(path.dirname(admin), path.join(sourceCommon, "worktrees")))) throw new GitError(`cannot verify the Git directory of ${checkout}: it is not removed`);
   // Git for Windows leaves junctions.
+  const real = links.length ? await userFs.realPath(checkout) : checkout;
+  for (const link of links) {
+    if (!isWithin(real, await userFs.realPath(path.dirname(link))) || !(await userFs.lstatOrNull(link))?.isSymbolicLink()) {
+      throw new GitError(`cannot verify that ${link} is a link in the worktree: it is not removed`);
+    }
+  }
   for (const link of links) await userFs.removeLink(link);
   const retired = path.join(sourceCommon, `ragon-removed-${crypto.randomUUID()}`);
   // With an index that does not exist every file is an untracked one.
