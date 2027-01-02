@@ -2,6 +2,7 @@ import { createHash, generateKeyPairSync, sign, X509Certificate } from "node:cry
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import files from "node:fs/promises";
+import type { RequestListener } from "node:http";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -562,7 +563,7 @@ it("sends no automation write when a sign-out overtakes the sign-in to the local
   const f = fixture();
   const calls = await stubLocalWeb(f, newAutomation.path, { ok: true });
   signedOutAfterLogout(f);
-  const [serve] = localWeb!.listeners("request") as http.RequestListener[];
+  const [serve] = localWeb!.listeners("request") as RequestListener[];
   let release: (() => void) | undefined;
   localWeb!.removeAllListeners("request");
   localWeb!.on("request", (req, res) => {

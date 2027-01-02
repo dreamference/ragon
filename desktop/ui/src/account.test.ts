@@ -105,7 +105,7 @@ describe("the one rule of the account gate (#4314)", () => {
     expect([
       { ...bare, reachable: false },
       { ...bare, error: "refused" },
-      { ...bare, replaced: { name: "model.example", certificate: "0f" } },
+      { ...bare, replaced: { name: "model.example", id: "model", certificate: "0f" } },
       { ...bare, accounts: true },
       { ...bare, accounts: true, setup: true },
       { ...bare, signedIn: true, user: "member" },
