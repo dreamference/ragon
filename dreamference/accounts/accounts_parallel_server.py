@@ -5,11 +5,12 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Final
 
 from dreamference.accounts.accounts_enterprise_provider import PROVIDER_IO_SCOPE
 from dreamference.accounts.lifecycle import WIPE_IO_SCOPE
+from dreamference.numeric_http_server import NumericHTTPServer
 
 Request = socket.socket | tuple[bytes, socket.socket]
 MAX_CONNECTIONS: Final[int] = 8
@@ -17,7 +18,7 @@ MAX_CONNECTIONS: Final[int] = 8
 MAX_CALLBACKS: Final[int] = 4
 
 
-class AccountsParallelServer(ThreadingHTTPServer):
+class AccountsParallelServer(NumericHTTPServer):
     """Keep account operations serial while callbacks take turns waiting on their provider."""
 
     def __init__(

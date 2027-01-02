@@ -25,6 +25,3 @@
 7167 desktop/electron/src/knowledge.test.ts::names a collection of its own for each long id (bug #7167, D16)
 7167 desktop/ui/src/knowledge.test.ts::is told to search its own collection, not that of a long id which begins the same (bug #7167, D16)
 5489 ragon-rs/src/worktree.rs::discard_of_a_locked_worktree_says_what_stays
-7094 tests/test_port_claim.py::test_accounts_bind_without_reverse_dns
-7094 tests/test_port_claim.py::test_audit_preview_binds_without_reverse_dns
-7094 tests/test_port_claim.py::test_diffusion_binds_without_reverse_dns

@@ -24,8 +24,10 @@ import sys
 import threading
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import TYPE_CHECKING, Any, Final, Protocol
+
+from dreamference.numeric_http_server import NumericHTTPServer
 
 if TYPE_CHECKING:
     import torch
@@ -489,7 +491,7 @@ def main() -> None:  # pragma: no cover - the container entrypoint
     runner = DiffusionModelRunner(model_id)
     # The port first: without it nothing is loaded.
     try:
-        server = ThreadingHTTPServer((BIND_ADDRESS, port), build_handler(runner))
+        server = NumericHTTPServer((BIND_ADDRESS, port), build_handler(runner))
     except OSError as error:
         if error.errno == errno.EADDRINUSE:
             target = f"port {port} is already in use" if port else "no free port is left"

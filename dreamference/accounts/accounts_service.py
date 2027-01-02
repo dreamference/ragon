@@ -38,6 +38,7 @@ from dreamference.config.dreamference_config import DreamferenceConfig
 from dreamference.config.port_claim import PortClaim
 from dreamference.config.ports import ACCOUNTS_PORT, DEFAULT_MODEL_PORT
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.numeric_serial_http_server import NumericSerialHTTPServer
 
 LISTEN_HOST: Final[str] = "127.0.0.1"
 MAX_BODY: Final[int] = 64 * 1024
@@ -463,7 +464,7 @@ class AccountsService:
         with PortClaim.named(port):
             if isinstance(oauth, AccountsOauth):
                 return AccountsParallelServer((LISTEN_HOST, port), handler)
-            return HTTPServer((LISTEN_HOST, port), handler)
+            return NumericSerialHTTPServer((LISTEN_HOST, port), handler)
 
     @classmethod
     def _sweep_removed(cls, life: AccountLifecycle) -> None:

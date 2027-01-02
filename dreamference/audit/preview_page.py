@@ -15,8 +15,10 @@ loopback port it adds to the allowlist.
 
 import json
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Final
+
+from dreamference.numeric_http_server import NumericHTTPServer
 
 # The path the page's own script asks for; its arrival marks the page as loaded.
 SEEN_PATH: Final[str] = "/seen"
@@ -142,7 +144,7 @@ class PreviewPage:
             def log_message(self, *args: object) -> None:
                 return
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = NumericHTTPServer(("127.0.0.1", 0), Handler)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 
     @property

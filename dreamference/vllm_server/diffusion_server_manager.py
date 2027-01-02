@@ -219,6 +219,9 @@ class DiffusionServerManager:
             *ModelDownloader.container_volume_args(),
             "-v",
             f"{self.service_script_path()}:{CONTAINER_SERVICE_PATH}:ro",
+            "-v",
+            f"{self.service_script_path().parents[1] / 'numeric_http_server.py'}:"
+            "/opt/dreamference/dreamference/numeric_http_server.py:ro",
             "-e",
             f"DREAMFERENCE_DIFFUSION_MODEL_ID={hf_repo}",
             "-e",

@@ -1,7 +1,15 @@
-"""A threaded HTTP listener with a numeric bound server name."""
+"""HTTP listeners with a numeric bound server name."""
 
-from http.server import ThreadingHTTPServer
+from http.server import HTTPServer, ThreadingHTTPServer
 from socketserver import TCPServer
+
+
+def bind_numeric_http_server(server: HTTPServer) -> None:
+    """Bind an HTTP listener and publish its numeric address and actual port."""
+    TCPServer.server_bind(server)
+    host, port = server.server_address[:2]
+    server.server_name = str(host)
+    server.server_port = int(port)
 
 
 class NumericHTTPServer(ThreadingHTTPServer):
@@ -9,7 +17,4 @@ class NumericHTTPServer(ThreadingHTTPServer):
 
     def server_bind(self) -> None:
         """Bind the socket and publish its numeric address and actual port."""
-        TCPServer.server_bind(self)
-        host, port = self.server_address[:2]
-        self.server_name = str(host)
-        self.server_port = int(port)
+        bind_numeric_http_server(self)

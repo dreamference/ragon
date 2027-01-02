@@ -23,8 +23,8 @@ from dreamference.advisor import advisor_link_server
 from dreamference.advisor.advisor_http_server import AdvisorHttpServer
 from dreamference.advisor.advisor_link_server import AdvisorLinkServer
 from dreamference.advisor.state import AdvisorState
-from dreamference.chat.siglip_onnx_server import StubSiglipBackend, serve
 from dreamference.audit.preview_page import PreviewPage
+from dreamference.chat.siglip_onnx_server import StubSiglipBackend, serve
 from dreamference.config.port_claim import PortClaim
 from dreamference.config.port_taken_error import PortTakenError
 from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
@@ -285,7 +285,6 @@ def test_siglip_binds_without_reverse_dns(no_reverse_dns, host):
         assert server.server_port == server.server_address[1] > 0
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7094: accounts bind calls reverse DNS")
 @pytest.mark.parametrize("role", ["primary", "secondary"])
 def test_accounts_bind_without_reverse_dns(no_reverse_dns, tmp_path, role):
     if role == "primary":
@@ -299,13 +298,11 @@ def test_accounts_bind_without_reverse_dns(no_reverse_dns, tmp_path, role):
         assert accepting(server.server_port)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7094: audit preview bind calls reverse DNS")
 def test_audit_preview_binds_without_reverse_dns(no_reverse_dns):
     with PreviewPage() as preview:
         assert accepting(preview.port)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7094: diffusion bind calls reverse DNS")
 def test_diffusion_binds_without_reverse_dns(no_reverse_dns, monkeypatch):
     def after_bind(server):
         with server:
