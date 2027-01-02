@@ -686,7 +686,7 @@ def test_the_patches_stay_small():
         ("0100-exec-rejected-image.patch", 1_596),
         ("0102-sandbox-notice-to-clients.patch", 645),
         ("0103-sandbox-on-older-macos.patch", 440),
-        ("0111-ide-context-workspace-sockets.patch", 6_350),
+        ("0111-ide-context-workspace-sockets.patch", 6_356),
         ("0112-project-doc-utf16.patch", 1_436),
         ("0113-hooks-json-bom.patch", 655),
         ("0114-profile-without-a-file.patch", 2_514),

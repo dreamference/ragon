@@ -8,7 +8,7 @@ diff --git a/codex-rs/tui/src/ide_context/ipc.rs b/codex-rs/tui/src/ide_context/
 +#[cfg(any(unix, windows))]
 +use sha2::Digest;
  use thiserror::Error;
-
+ 
  use super::IdeContext;
 @@ -144,15 +146,15 @@
      codex_home: &Path,
@@ -32,7 +32,7 @@ diff --git a/codex-rs/tui/src/ide_context/ipc.rs b/codex-rs/tui/src/ide_context/
 +    let first = paths.remove(0);
 +    fetch_ide_context_from_unix_socket_paths(first, paths, workspace_root, deadline)
  }
-
+ 
  #[cfg(windows)]
 @@ -160,11 +162,19 @@
      workspace_root: &Path,
@@ -57,12 +57,12 @@ diff --git a/codex-rs/tui/src/ide_context/ipc.rs b/codex-rs/tui/src/ide_context/
 +    let mut stream = connect_stream(default, deadline)?;
 +    fetch_ide_context_from_stream(&mut stream, workspace_root, deadline)
  }
-
+ 
  #[cfg(not(any(unix, windows)))]
 @@ -200,15 +210,37 @@
      PathBuf::new()
  }
-
+ 
 -#[cfg(windows)]
 -fn fetch_ide_context_from_socket(
 -    socket_path: PathBuf,
@@ -104,12 +104,12 @@ diff --git a/codex-rs/tui/src/ide_context/ipc.rs b/codex-rs/tui/src/ide_context/
 +fn scoped_fallback_path(uid: libc::uid_t, suffix: &str) -> PathBuf {
 +    PathBuf::from(format!("/tmp/codex-ipc-{uid}/ipc{suffix}.sock"))
  }
-
+ 
  #[cfg(unix)]
 @@ -968,6 +1000,55 @@
          );
      }
-
+ 
 +    #[test]
 +    fn fetch_ide_context_prefers_the_requested_workspace() {
 +        use std::os::unix::fs::DirBuilderExt;
