@@ -201,7 +201,7 @@ fn refresh_known_pin(home: &Path, file: &Path, presented: &str) -> anyhow::Resul
     Ok(())
 }
 
-pub(super) fn refresh_known(home: &Path, id: &str, file: &Path, presented: &str) -> anyhow::Result<()> {
+pub(crate) fn refresh_known(home: &Path, id: &str, file: &Path, presented: &str) -> anyhow::Result<()> {
     refresh_known_pin(home, file, presented)?;
     let name = if is_of_door(file) { format!("{id}-door") } else { id.to_string() };
     refresh_copies(home, &[&name], presented);
