@@ -80,7 +80,7 @@ class Listener:
         self.path = path
         self.clock = clock
         self.end = clock.now + timedelta(days=22)
-        self.ca = cert("fixture CA", 1, datetime(2060, 1, 1, tzinfo=UTC))
+        self.ca = cert("Stand-in CA", 1, datetime(2060, 1, 1, tzinfo=UTC))
         self.old = cert("localhost", 2, self.end, self.ca)
         self.new = cert("localhost", 3, datetime(2051, 1, 1, tzinfo=UTC), self.ca)
         self.chain = path / "chain.pem"
@@ -108,7 +108,11 @@ class Listener:
 
     @contextmanager
     def running(
-        self, *, isolated_path: bool = False, path_entry: str | None = None
+        self,
+        *,
+        isolated_path: bool = False,
+        path_entry: str | None = None,
+        settings: dict[str, str] | None = None,
     ) -> Iterator[None]:
         assert BINARY and FAKETIME
         env = self.clock.process_env(Path(FAKETIME))
@@ -121,6 +125,8 @@ class Listener:
             PATH=first if isolated_path else os.pathsep.join((first, env["PATH"])),
             NAMES_LEGO_CALLED=str(self.path / "lego-called"),
         )
+
+        env.update(settings or {})
 
         def ready() -> bool:
             assert child.poll() is None, self.text()

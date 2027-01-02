@@ -4008,6 +4008,7 @@
 /tests/test_certificate_clock_public.py           @dreamference/quality
 /tests/test_certificate_remote_run.py             @dreamference/quality
 /tests/test_certificate_live_reload.py            @dreamference/quality
+/tests/test_names_renewal.py                      @dreamference/quality
 /tests/test_certificate_after_2049.py              @dreamference/quality
 /tests/test_certificate_clock_cluster.py          @dreamference/quality
 /tests/test_certificate_two_at_once.py             @dreamference/quality
