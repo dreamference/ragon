@@ -4552,6 +4552,46 @@ for line in sys.stdin:
         }
     }
 
+    /// A full disk: the record of the last look cannot be written. A pair that still holds is served
+    /// all the same, and the next look writes the record.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_good_certificate_is_served_although_the_last_look_cannot_be_recorded() {
+        use crate::node_tls::tests::SharedTime;
+
+        // In the middle of its time, in its last month, and past its end.
+        for (days, holds) in [(1, true), (800, true), (900, false)] {
+            let fixture = tempfile::tempdir().unwrap();
+            let (dir, time) = (fixture.path(), SharedTime::new());
+            let names = crate::node_tls::names("fixture", None);
+            crate::node_tls::ensure_at(dir, "fixture", &|| names.clone(), &time.clock()).unwrap();
+            let record = || std::fs::read_to_string(dir.join("last-look")).unwrap();
+            let first = record();
+            time.advance(time::Duration::days(days));
+            let blocked = dir.join(".last-look.new");
+            std::fs::create_dir(&blocked).unwrap();
+            std::fs::write(blocked.join("file"), "").unwrap();
+            let wanted = names.clone();
+            let opened = open_listeners(0, true, true, dir, "fixture", move || wanted.clone(), &time.clock()).await;
+            assert_eq!(record(), first, "day {days}");
+            if !holds {
+                assert!(opened.is_err_and(|why| why.contains("could not be made or renewed")), "day {days}");
+                continue;
+            }
+            let opened = opened.unwrap_or_else(|why| panic!("day {days}: {why}"));
+            assert!(opened.tls.is_some() && !opened.listeners.is_empty(), "day {days}");
+
+            std::fs::remove_dir_all(&blocked).unwrap();
+            time.advance(time::Duration::hours(12));
+            let due = format!("{} 0\n", time.now().unix_timestamp());
+            let written = async {
+                while record() != due {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(20), written).await.expect("the next look left no record");
+        }
+    }
+
     #[test]
     fn the_computers_earlier_name_is_not_kept_as_an_overlay_name() {
         let home = scratch("earlier-name");

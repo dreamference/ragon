@@ -820,6 +820,89 @@ mod tests {
         echoed(b"after the end of the old one").await;
     }
 
+    /// CT-5: the first full handshake after the switch shows the new pair, however short before it
+    /// another one saw the old pair.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_first_handshake_after_the_switch_shows_the_new_pair() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let served = Served::start().await;
+        let dir = served.folder.path();
+        let mut stream = served.connect().await.unwrap();
+        // A whole new generation is ready, so that only the switch lies between the two handshakes.
+        let elsewhere = tempfile::tempdir().unwrap();
+        crate::node_tls::tests::copy_folder(dir, elsewhere.path());
+        let mut names = crate::node_tls::certified_names(dir);
+        names.push("second.local".to_owned());
+        crate::node_tls::ensure_at(elsewhere.path(), "pc", &|| names.clone(), &served.time.clock()).unwrap();
+        let new = CertificateDer::from_pem_file(elsewhere.path().join(SERVER_CERT)).unwrap();
+        let generation = std::fs::read_link(elsewhere.path().join("current")).unwrap();
+        crate::node_tls::tests::copy_folder(&elsewhere.path().join(&generation), &dir.join(&generation));
+        let next = dir.join("next");
+        std::os::unix::fs::symlink(&generation, &next).unwrap();
+
+        let before = leaf_of(&served.connect().await.unwrap());
+        assert_eq!(before, leaf_of(&stream));
+        std::fs::rename(&next, dir.join("current")).unwrap();
+        let after = leaf_of(&served.connect().await.unwrap());
+        assert_ne!(new, before);
+        assert_eq!(after, new, "the first handshake after the switch shows the old pair");
+
+        stream.write_all(b"still open").await.unwrap();
+        stream.flush().await.unwrap();
+        let mut back = [0; 10];
+        stream.read_exact(&mut back).await.unwrap();
+        assert_eq!(&back, b"still open");
+    }
+
+    /// A half-restored folder: the current generation has this node's authority, but the leaf and key
+    /// of another node with the same names. No client of this node would take it.
+    #[cfg(unix)]
+    #[test]
+    fn a_generation_whose_leaf_another_authority_signed_is_not_served() {
+        let names = ["first.local".to_owned(), "second.local".to_owned()];
+        let stranger = tempfile::tempdir().unwrap();
+        crate::node_tls::ensure(stranger.path(), "first", &names).unwrap();
+        for windows in [false, true] {
+            crate::node_tls::tests::WINDOWS_FORM.set(windows);
+            let fixture = tempfile::tempdir().unwrap();
+            let dir = fixture.path();
+            let shown = |certificate: &NodeCertificate| certificate.current().cert[0].clone();
+            crate::node_tls::ensure(dir, "first", &names[..1]).unwrap();
+            let running = NodeCertificate::open(dir, &Clock::machine()).unwrap().unwrap();
+            let old = shown(&running);
+
+            assert!(crate::node_tls::ensure(dir, "first", &names).unwrap());
+            let current = crate::node_tls::current_snapshot(dir).unwrap();
+            let own = PAIR.map(|name| std::fs::read(current.join(name)).unwrap());
+            for name in PAIR {
+                std::fs::copy(stranger.path().join(name), current.join(name)).unwrap();
+            }
+            until_the_next_look();
+            assert_eq!(shown(&running), old, "windows form: {windows}, running");
+            let started = NodeCertificate::open(dir, &Clock::machine()).unwrap().unwrap();
+            assert_eq!(shown(&started), old, "windows form: {windows}, started");
+
+            // The renewal as it was made, by the same authority, is taken.
+            for (name, data) in PAIR.iter().zip(&own) {
+                std::fs::write(current.join(name), data).unwrap();
+            }
+            until_the_next_look();
+            let new = CertificateDer::from_pem_slice(&own[0]).unwrap();
+            assert_ne!(new, old);
+            assert_eq!([shown(&running), shown(&started)], [new.clone(), new], "windows form: {windows}");
+
+            // With no generation before it there is nothing to serve.
+            std::fs::remove_file(current.join("previous")).unwrap();
+            for name in PAIR {
+                std::fs::copy(stranger.path().join(name), current.join(name)).unwrap();
+            }
+            assert!(NodeCertificate::open(dir, &Clock::machine()).is_err(), "windows form: {windows}");
+        }
+        crate::node_tls::tests::WINDOWS_FORM.set(false);
+    }
+
     /// Certificate and key come from the generation that is current at the look, in both forms of the
     /// folder; links of somebody else's making that appear in place of the files lead nowhere.
     #[cfg(unix)]

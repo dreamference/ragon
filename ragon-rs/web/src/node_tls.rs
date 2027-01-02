@@ -1194,7 +1194,7 @@ pub(crate) mod tests {
     }
 
     /// The folder with its links as they are.
-    fn copy_folder(from: &Path, to: &Path) {
+    pub(crate) fn copy_folder(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
         for entry in std::fs::read_dir(from).unwrap().flatten() {
             let target = to.join(entry.file_name());
@@ -1467,6 +1467,9 @@ pub(crate) mod tests {
         for generation in std::fs::read_dir(dir.join("generations")).unwrap().flatten() {
             std::fs::remove_file(generation.path().join(CA_KEY)).unwrap();
         }
+        if windows_form() {
+            std::fs::remove_file(dir.join(CA_KEY)).unwrap();
+        }
         let (ca, leaf) = (text(dir.join(CA_CERT)), text(dir.join(SERVER_CERT)));
         time.advance(days(800));
         assert!(look_at(&dir, &time, &names_of(HOST)).is_err());
@@ -1488,14 +1491,15 @@ pub(crate) mod tests {
         let before = FILES.map(|name| text(dir.join(name)));
         assert_eq!(look_at(&dir, &time, &names_of(HOST)), renewed(None, true));
         assert_eq!(FILES.map(|name| text(dir.join(name))), before);
-        assert_eq!(FILES.map(|name| text(dir.join("current").join(name))), before);
+        let current = current_snapshot(&dir).unwrap();
+        assert_eq!(FILES.map(|name| text(current.join(name))), before);
         assert_eq!(look_at(&dir, &time, &names_of(HOST)), renewed(None, false));
         // A 0.9.12 program that wrote over them afterwards is heard as well.
         flatten(&dir);
         time.advance(days(800));
         assert_eq!(look_at(&dir, &time, &names_of(HOST)), renewed(None, true));
         assert_eq!(text(dir.join(CA_KEY)), before[0]);
-        let previous = text(dir.join("current/previous"));
+        let previous = text(current_snapshot(&dir).unwrap().join("previous"));
         assert_eq!(text(dir.join("generations").join(previous.trim_end()).join(SERVER_CERT)), before[3]);
     }
 
