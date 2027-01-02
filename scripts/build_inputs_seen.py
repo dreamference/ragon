@@ -1,10 +1,12 @@
 """Audit the dependency evidence of one finished Cargo build before storing its products."""
 
 import argparse
+import hashlib
 import os
 import re
 import stat
 import sys
+import tarfile
 import tomllib
 from collections import defaultdict
 from collections.abc import Iterator
@@ -28,11 +30,13 @@ class Incomplete(Exception):
 
 
 def need(condition, label):
+    """Refuse incomplete evidence using only its public diagnostic label."""
     if not condition:
         raise Incomplete(label)
 
 
 def table(file):
+    """Read TOML without disclosing malformed input lines."""
     with file.open("rb") as stream:
         try:
             return tomllib.load(stream)
@@ -41,6 +45,7 @@ def table(file):
 
 
 def keys(obj, required, optional=()):
+    """Require the exact table shape defined by the manifest."""
     need(isinstance(obj, dict), MANIFEST)
     wrong = (required - obj.keys()) | (obj.keys() - required - set(optional))
     if wrong:
@@ -48,11 +53,13 @@ def keys(obj, required, optional=()):
 
 
 def strings(items, key):
+    """Check that a manifest field contains only nonempty strings."""
     need(isinstance(items, list) and all(isinstance(s, str) and s for s in items), key)
     return items
 
 
 def declarations(repo, target):
+    """Validate the manifest and select common and target-specific inputs."""
     data = table(repo / MANIFEST)
     keys(data, {"form", "shown_id", "paths", "environment", "targets"})
     need(type(data["form"]) is int and data["form"] == 1, "form")
@@ -88,6 +95,7 @@ def declarations(repo, target):
 
 
 def text_file(path):
+    """Read UTF-8 evidence, naming the file on a decoding error."""
     try:
         return path.read_text(encoding="utf-8")
     except UnicodeError:
@@ -95,6 +103,7 @@ def text_file(path):
 
 
 def words(line):
+    """Split make-rule words while preserving escaped separators."""
     # Rust escapes whitespace. Keep ordinary backslashes in Windows paths.
     return [
         re.sub(r"\\([\s\\#:])", r"\1", token) for token in re.findall(r"(?:\\.|[^\s\\])+", line)
@@ -117,6 +126,7 @@ def logical_lines(data: str, path: Path) -> Iterator[str]:
 
 
 def evidence(path, compiler):
+    """Collect products, source paths and environment names from one dep-info file."""
     data = text_file(path)
     need(data.endswith("\n"), path)
     products, inputs, closing, names = set(), {}, set(), set()
@@ -144,8 +154,34 @@ def evidence(path, compiler):
     return products, inputs, names
 
 
+@cache
+def archive_files(archive, checksum):
+    """Index the regular members only after checking Cargo's cached download."""
+    members = {}
+    with archive.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
+            return members
+        stream.seek(0)
+        try:
+            with tarfile.open(fileobj=stream, mode="r|gz") as crate:
+                for member in crate:
+                    if member.isfile():
+                        need(member.name not in members, archive)
+                        with crate.extractfile(member) as content:
+                            digest = hashlib.sha256()
+                            for block in iter(lambda: content.read(65536), b""):
+                                digest.update(block)
+                            members[member.name] = digest.hexdigest()
+        except (tarfile.TarError, EOFError):
+            raise Incomplete(archive) from None
+    return members
+
+
 class Audit:
+    """Validate the evidence from one Cargo invocation and its host-side helpers."""
+
     def __init__(self, args):
+        """Read the declarations and lock before walking the build directory."""
         self.repo = args.repo.resolve(strict=True)
         self.target = args.target_dir.resolve(strict=True)
         self.lock = args.lock.resolve(strict=True)
@@ -174,7 +210,7 @@ class Audit:
             if source.startswith("registry+"):
                 self.registry["-".join(ident)] = (
                     ident,
-                    bool(re.fullmatch("[0-9a-f]{64}", pkg.get("checksum", ""))),
+                    pkg.get("checksum", ""),
                 )
             if source.startswith("git+"):
                 rev = source.rpartition("#")[2]
@@ -207,14 +243,24 @@ class Audit:
         self.scripts = set()
 
     def fresh(self, path):
+        """Require an artifact timestamp strictly after the build marker."""
         need(path.stat().st_mtime_ns > self.start, path)
 
     @cache
     def external(self, path):
+        """Identify a registry or revision-pinned Git checkout by path components."""
         if path.is_relative_to(self.cargo):
             parts = path.relative_to(self.cargo).parts
             if len(parts) >= 4 and parts[:2] == ("registry", "src"):
-                ident, valid = self.registry.get(parts[3], (None, False))
+                ident, checksum = self.registry.get(parts[3], (None, ""))
+                valid = bool(re.fullmatch("[0-9a-f]{64}", checksum))
+                archive = self.cargo / "registry/cache" / parts[2] / (parts[3] + ".crate")
+                if valid and os.path.lexists(archive):
+                    expected = archive_files(archive, checksum).get("/".join(parts[3:]))
+                    valid = False
+                    if expected and path.is_file():
+                        with path.open("rb") as stream:
+                            valid = expected == hashlib.file_digest(stream, "sha256").hexdigest()
                 return ident, self.cargo.joinpath(*parts[:4]), valid
             if len(parts) >= 4 and parts[:2] == ("git", "checkouts"):
                 for rev, ident, repository in self.git:
@@ -228,6 +274,7 @@ class Audit:
 
     @cache
     def owner(self, source):
+        """Identify the package containing the compilation unit's first source."""
         external, root, _ = self.external(source)
         if external:
             return external, root
@@ -248,6 +295,7 @@ class Audit:
         return None, None
 
     def allowed(self, path):
+        """Check the path against declared and build-owned roots."""
         return (
             any(p in self.roots for p in (path, *path.parents))
             or path.is_relative_to(self.target)
@@ -256,24 +304,37 @@ class Audit:
         )
 
     @cache
+    def undeclared_link(self, path):
+        """Find an undeclared link anywhere along the route to a permitted input."""
+        # resolve(strict=True) already checked the complete path for cycles.
+        for link in (path, *path.parents):
+            if link.is_symlink():
+                place = link.parent.resolve(strict=True) / link.name
+                if not self.allowed(place):
+                    return place
+                nested = self.undeclared_link(place.parent / link.readlink())
+                if nested is not None:
+                    return nested
+        return None
+
+    @cache
     def read(self, path):
+        """Classify an observed source by its resolved path and record any violation."""
         actual = path.resolve(strict=True)
         if actual.is_relative_to(self.target):
             self.fresh(actual)
         named = actual
         if self.allowed(actual):
-            # A link itself has to be present in the restricted build checkout.
-            for link in (path, *path.parents):
-                if link.is_symlink() and not self.allowed(Path(os.path.abspath(link))):
-                    named = link
-                    break
-            else:
+            link = self.undeclared_link(path)
+            if link is None:
                 return actual
+            named = link
         shown = named.relative_to(self.repo) if named.is_relative_to(self.repo) else named
         self.problems.add(f"undeclared file: {shown.as_posix()}")
         return actual
 
     def dep(self, path, profile):
+        """Verify products and associate compiler observations with a package and profile."""
         self.fresh(path)
         location = path.relative_to(profile).parts
         compiler = len(location) > 1
@@ -308,6 +369,7 @@ class Audit:
         self.env_reads.append((names, (profile, None if is_script else ident), False))
 
     def script(self, folder, profile):
+        """Interpret a build script relative to its package directory."""
         path = folder / "output"
         need(not path.is_symlink(), path)
         self.fresh(path)
@@ -347,6 +409,7 @@ class Audit:
             self.read(root)
 
     def run(self):
+        """Collect all evidence before returning any undeclared inputs."""
         profiles, triples, outputs = set(), set(), []
         count = 0
 
@@ -398,6 +461,7 @@ class Audit:
 
 
 def main(argv):
+    """Run the read-only postcompile check and return its status."""
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for key in (
         "repo",
