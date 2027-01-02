@@ -1123,7 +1123,7 @@ describe("managed worktrees", () => {
   it("leaves no index to stage in once its lock goes (bug #5949)", async () => {
     const { source, root } = repo();
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
-    const admin = run(checkout, "rev-parse", "--absolute-git-dir");
+    const admin = path.resolve(run(checkout, "rev-parse", "--absolute-git-dir"));
     const text = path.join(path.dirname(source), "late.txt");
     fs.writeFileSync(text, "late\n");
     const blob = run(source, "hash-object", "-w", text);
