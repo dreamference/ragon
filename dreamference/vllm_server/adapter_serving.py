@@ -1106,7 +1106,7 @@ class AdapterServing:
             raise SystemExit(
                 f"❌ The start file of port {port} cannot be locked: {AdapterIntents.path_for(path)}"
                 f" ({error}).\n   This start ended before it changed anything on that port, for"
-                " another one may be running there.\n"
+                " another one may be running there. The engine was not replaced.\n"
                 "   Make sure that you can write to that file and its folder, then run it again."
             ) from error
         try:
