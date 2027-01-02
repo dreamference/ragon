@@ -28,6 +28,7 @@ HEADER: Final[str] = "# Written by `ragon-admin node certificates` (FRONTDOOR R3
 RECORD: Final[str] = "renewal.json"
 # No right clock reads an earlier time than this release was made: 2027-01-02, 00:00 UTC.
 BUILT: Final[float] = 1798848000.0
+YEAR_3000: Final[float] = 32503680000.0  # A later look is a damaged record.
 # A clock that is set right by less than this was not wrong.
 SLACK_S: Final[int] = 3600
 # Looks closer together than this are one: a start and the daily run beside it.
@@ -196,7 +197,9 @@ class ClusterCertificateTimer:
             found = None
         fields = found if isinstance(found, dict) else {}
         times = {
-            name: float(at) if type(at := fields.get(name)) in (int, float) else None
+            name: float(at)
+            if isinstance(at := fields.get(name), int | float) and 0 <= at < YEAR_3000
+            else None
             for name in ("look", "held")
         }
         texts = {
