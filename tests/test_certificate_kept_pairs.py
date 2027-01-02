@@ -60,7 +60,7 @@ def test_what_runs_goes_back_with_its_clock_before_any_look(house, jump, monkeyp
     """Neither the door nor the node's port may wait for a look, or for the other machine."""
 
     async def no_look(_):
-        await asyncio.Event().wait()
+        await asyncio.sleep(3600)  # a timer: nothing else would keep the door's task alive
 
     monkeypatch.setattr(ClusterDoor, "keep_certificate", no_look)
     here, there = house.trust(), house.kept(NODE)[1]
@@ -186,7 +186,7 @@ def test_a_node_that_stops_while_its_authority_changes_has_a_working_pair(
     """Key, certificate and trust of two authorities are never mixed."""
     house.pair(NODE)
     node = house.nodes[NODE]
-    other = Authority(tmp_path / "another")
+    other = Authority(tmp_path / "another", edit=house.clock.helper_copy)
     trust = other.run("init").stdout
     monkeypatch.setenv("HOME", str(node.home))
     monkeypatch.setattr(NodeCertificateReceiver, "_close_if_paired", lambda *_: None)
