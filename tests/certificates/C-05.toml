@@ -7,7 +7,7 @@ renewed_by = "Daily run on Linux and the web certificate look in Rust"
 at = "dreamference/vllm_server/model_gate_tls.py::ModelGateTls.create_server_certificate"
 call = "x509.builder"
 role = "Python node leaf"
-owed = "step 8"
+clock_test = "tests/test_certificate_clock_node.py::test_boot_timer_renews_before_gate_binds"
 
 [[maker]]
 at = "ragon-rs/web/src/node_tls.rs::create_server_certificate"

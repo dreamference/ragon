@@ -2656,7 +2656,7 @@ def test_opt_outs_are_said_as_such_and_need_no_root(tmp_path, release_server):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert logged(home, "sudo.log") == "" and logged(home, "apt.log") == ""
-    assert logged(home, "admin.log").splitlines() == ["node id"]
+    assert logged(home, "admin.log").splitlines() == ["node id", "certificates schedule"]
     assert "skipped" not in result.stdout.lower()
 
 
@@ -2743,7 +2743,7 @@ def test_a_node_installs_the_file_index_and_what_it_loads(tmp_path, release_serv
         "--no-model",
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert logged(home, "admin.log").splitlines() == ["node id"]
+    assert logged(home, "admin.log").splitlines() == ["node id", "certificates schedule"]
     assert "⚪ local file index: --no-model" in result.stdout
 
 
