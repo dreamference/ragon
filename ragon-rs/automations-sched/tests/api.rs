@@ -2650,6 +2650,12 @@ async fn local_automation_survives_first_node_identity() {
     let run_now = ask(&api, "POST", "/api/automations/local-before-id/run", Value::Null);
     let patched = ask(&api, "PATCH", "/api/automations/local-before-id", json!({"name": "Adopted local"}));
     let old_run = ask(&api, "POST", "/api/automations/runs/run-before-id/pin", Value::Null);
+    // A definition stays while its run is active (#5654): end the timer's run before the delete.
+    let store = AutomationStore::new(&codex_home);
+    for mut run in store.list_runs(Some("local-before-id"), None).unwrap() {
+        run.state = RunState::Done;
+        store.save_run(&run).unwrap();
+    }
     let deleted = ask(&api, "DELETE", "/api/automations/local-before-id", Value::Null);
 
     assert_eq!(
