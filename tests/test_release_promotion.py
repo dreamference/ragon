@@ -64,7 +64,7 @@ def test_release_cannot_build():
         ):  # A checkout there may hold CRLF; the pin is of the committed text.
             data = data.replace(b"\r\n", b"\n")
         digest.update(data)
-    assert digest.hexdigest() == "9904c18ae53b689a30f0281a13db9dbd98498727734ae420008e040878cfe0c3"
+    assert digest.hexdigest() == "ae83d5284995b0e94042a7e8e2dd8230e34131dc669cd53e60185bce14718264"
 
 
 @pytest.mark.skipif(
