@@ -324,7 +324,7 @@ def test_profile_skips_probes_whose_request_or_counters_fail(monkeypatch) -> Non
     seq = iter([None, "ok", "ok", "ok"])
     calls = {"n": 0}
 
-    def fake_counters(cls, host):
+    def fake_counters(cls, host, session=None):
         calls["n"] += 1
         if calls["n"] == 1:
             return None  # first probe: no counters before

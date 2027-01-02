@@ -4,9 +4,16 @@ They run on stand-ins for the server's metrics and log, so no test here reaches 
 container.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from dreamference.cli.model_deep_inspector import WORKLOAD_PROBES, ModelDeepInspector
+from dreamference.node.service_key import KEY_PREFIX, ServiceKey
 
 
 def test_a_metrics_read_that_fails_midway_keeps_the_workloads_already_measured():
@@ -14,7 +21,7 @@ def test_a_metrics_read_that_fails_midway_keeps_the_workloads_already_measured()
     counters = {"drafts": 0.0, "drafted": 0.0, "accepted": 0.0, "per_pos": [0.0, 0.0]}
     reads = []
 
-    def spec_counters(cls, host):
+    def spec_counters(cls, host, session=None):
         reads.append(host)
         if len(reads) == 3:
             return None
@@ -26,7 +33,7 @@ def test_a_metrics_read_that_fails_midway_keeps_the_workloads_already_measured()
 
     with (
         patch.object(ModelDeepInspector, "_spec_counters", classmethod(spec_counters)),
-        patch("requests.post"),
+        patch("requests.post", return_value=SimpleNamespace(status_code=HTTPStatus.OK)),
     ):
         rows = ModelDeepInspector.profile_acceptance_by_workload("h", "http://h/v1", "m")
     assert len(WORKLOAD_PROBES) >= 2
@@ -57,3 +64,83 @@ def test_an_fp8_e5m2_kv_cache_is_counted_at_one_byte_a_value():
     ):
         rows = ModelDeepInspector.kv_geometry("m", "c", "fp8_e5m2")
     assert rows["KV per token"].startswith("2.0 KiB") and "x 1B x" in rows["KV per token"]
+
+
+REMOTE = "remote"
+REFUSED = "refused"
+
+
+@pytest.mark.parametrize("case", ["loopback", REFUSED, "redirect", REMOTE])
+def test_workload_probe_protects_the_service_key(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """Check real requests through a loopback service and an ambient HTTP proxy."""
+    key = KEY_PREFIX + "fixture-canary"
+    ServiceKey.write(key)
+    posts: list[tuple[str, bool, bool]] = []
+    proxy_requests: list[str] = []
+
+    class Gate(BaseHTTPRequestHandler):
+        def log_message(self, message: str, *args: object) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            if self.path.startswith("http:"):
+                proxy_requests.append(self.path)
+            self.send_response(HTTPStatus.OK)
+            self.end_headers()
+            count = len(posts)
+            body = (
+                f"vllm:spec_decode_num_drafts_total{{}} {count}\n"
+                f"vllm:spec_decode_num_draft_tokens_total{{}} {count * 2}\n"
+                f"vllm:spec_decode_num_accepted_tokens_total{{}} {count}\n"
+            )
+            self.wfile.write(body.encode())
+
+        def do_POST(self) -> None:
+            value = self.headers.get("Authorization")
+            posts.append((self.path, value is not None, value == f"Bearer {key}"))
+            self.rfile.read(int(self.headers["Content-Length"]))
+            status = {
+                "refused": HTTPStatus.UNAUTHORIZED,
+                "redirect": HTTPStatus.TEMPORARY_REDIRECT,
+            }.get(case, HTTPStatus.OK)
+            if self.path.endswith("/redirected"):
+                status = HTTPStatus.OK
+            self.send_response(status)
+            if status == HTTPStatus.TEMPORARY_REDIRECT:
+                self.send_header("Location", "/redirected")
+            self.end_headers()
+            # A server can echo an Authorization value in a failed response.
+            self.wfile.write((value or "").encode())
+
+    with HTTPServer(("localhost", 0), Gate) as gate, ThreadPoolExecutor(max_workers=1) as pool:
+        address = f"http://localhost:{gate.server_port}"
+        monkeypatch.setenv("http_proxy", address)
+        monkeypatch.setenv("no_proxy", "")
+        host = "http://remote.invalid" if case == REMOTE else address
+        pool.submit(gate.serve_forever, 0.01)
+        try:
+            rows = ModelDeepInspector.profile_acceptance_by_workload(
+                host, f"{host}/v1/chat/completions", "fixture"
+            )
+        finally:
+            gate.shutdown()
+
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    if key in output:
+        pytest.fail("probe output included the fixture credential")
+    path = "/v1/chat/completions"
+    if case == REMOTE:
+        assert proxy_requests
+        assert posts == [(f"{host}{path}", False, False)] * len(WORKLOAD_PROBES)
+    else:
+        assert not proxy_requests
+        assert posts == [(path, True, True)] * len(WORKLOAD_PROBES)
+    if case in ("loopback", REMOTE):
+        assert [row["category"] for row in rows] == [category for category, _ in WORKLOAD_PROBES]
+    else:
+        assert rows == []
+        status = HTTPStatus.UNAUTHORIZED if case == REFUSED else HTTPStatus.TEMPORARY_REDIRECT
+        assert f"HTTP {status.value}" in output
