@@ -76,6 +76,7 @@ class FakeRelease:
         self.indent = indent
         self.rate_limited = rate_limited
         self.browser_base = None
+        self.public_location = None
         self.rate_limit_assets = False
         self.assets_gone = False
         self.assets = dict(assets)
@@ -90,6 +91,12 @@ class FakeRelease:
 
             def do_GET(self):
                 release.requests.append((self.path, self.headers.get("Authorization")))
+                if self.path == "/dreamference/ragon/releases/latest" and release.public_location:
+                    self.send_response(302)
+                    self.send_header("Location", release.public_location)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 code, body = release._reply(
                     self.path, self.headers.get("Authorization"), self.server
                 )
@@ -5800,3 +5807,155 @@ def test_anonymous_install_downloads_assets_from_browser_download_url_with_one_a
     assert auth_downloads.requests == []
     assert "ragon-aarch64-unknown-linux-gnu.gz" in auth_api.requested_assets()
     assert all(auth == "Bearer sekret" for _, auth in auth_api.requests)
+
+
+def _public_release(release_server, assets, fault):
+    """Serve GitHub's website separately from a rate-limited API."""
+    tag = "v9.9.8" if fault == "wrong-tag" else "v9.9.9"
+    if fault == "bad-signature":
+        assets["SHA256SUMS.sig"] = b"invalid signature"
+    api = release_server({}, rate_limited=True)
+    public = release_server(assets, tag=tag)
+    public.public_location = f"{public.url}/dreamference/ragon/releases/tag/{tag}"
+    if fault == "wrong-host":
+        public.public_location = f"{api.url}/dreamference/ragon/releases/tag/{tag}"
+    elif fault == "no-redirect":
+        public.public_location = None
+    return api, public
+
+
+PUBLIC_REFUSALS = ["wrong-tag", "wrong-host", "no-redirect", "bad-signature"]
+
+
+def _public_install_sh(home, api, public, *args):
+    installer = home / "install.sh"
+    installer.write_text(
+        KEYS["installer"]
+        .read_text(encoding="utf-8")
+        .replace("https://api.github.com", api.url)
+        .replace("https://github.com", public.url),
+        encoding="utf-8",
+    )
+    return run_install(
+        home,
+        api,
+        *args,
+        installer=installer,
+        env_extra={"RAGON_RELEASE_API": "", "RAGON_RELEASE_REPO": "dreamference/ragon"},
+    )
+
+
+def test_a_public_release_installs_while_the_api_answers_403(tmp_path, release_server):
+    assets = sign(binaries() | {"dreamference-9.9.9-py3-none-any.whl": b"wheel"})
+    api, public = _public_release(release_server, assets, None)
+    result = _public_install_sh(tmp_path, api, public, "--role", "client")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / ".local/bin/ragon").is_file()
+    assert api.requests == []
+    assert public.requests[0][0] == "/dreamference/ragon/releases/latest"
+    assert not any("/releases/tag/" in path for path, _ in public.requests)
+
+
+@pytest.mark.parametrize("fault", PUBLIC_REFUSALS)
+def test_a_refused_public_release_changes_no_node_program(tmp_path, release_server, fault):
+    assets = sign(binaries(node_fit=True) | {"dreamference-9.9.9-py3-none-any.whl": b"wheel"})
+    api, public = _public_release(release_server, assets, fault)
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    program = installed / "ragon"
+    program.write_bytes(b"old release")
+    result = _public_install_sh(tmp_path, api, public, "--role", "node")
+    assert result.returncode != 0
+    assert program.read_bytes() == b"old release"
+    assert not (tmp_path / ".local/bin/ragon").exists()
+    assert "retry" in result.stderr.lower(), result.stdout + result.stderr
+    assert public.requests[0][0] == "/dreamference/ragon/releases/latest"
+    assert not any("/releases/tag/" in path for path, _ in public.requests)
+
+
+@pytest.mark.parametrize("fault", [None, *PUBLIC_REFUSALS])
+def test_admin_names_only_a_verified_public_release(monkeypatch, tmp_path, release_server, fault):
+    from dreamference.admin import update_power_actions as actions
+
+    assets = sign({"dreamference-9.9.9-py3-none-any.whl": b"wheel"})
+    api, public = _public_release(release_server, assets, fault)
+    monkeypatch.setattr(actions, "GITHUB_RELEASES_API", api.url)
+    monkeypatch.setattr(actions, "GITHUB_RELEASES_WEB", public.url, raising=False)
+    monkeypatch.setattr(
+        actions,
+        "RELEASE_KEYS",
+        (KEYS["release"].with_suffix(".pub").read_text(encoding="utf-8"),),
+        raising=False,
+    )
+    for name in ("RAGON_RELEASE_API", "RAGON_RELEASE_REPO", "GH_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    updates = actions.AdminUpdatePowerActions
+    monkeypatch.setattr(updates, "RELEASE_CHECK", None)
+    monkeypatch.setattr(updates, "_installed_version", lambda: "9.9.8")
+    before = sorted(tmp_path.rglob("*"))
+    result = updates.update_check({})
+    assert sorted(tmp_path.rglob("*")) == before
+    if fault:
+        assert not result["ok"] and "retry" in result["summary"].lower(), result
+    else:
+        assert result["ok"], result
+        assert result["fields"]["latestVersion"] == "9.9.9"
+        assert result["fields"]["signed"]
+        assert api.requests == []
+    assert public.requests[0][0] == "/dreamference/ragon/releases/latest"
+    assert not any("/releases/tag/" in path for path, _ in public.requests)
+
+
+@pytest.mark.parametrize("fault", [None, *PUBLIC_REFUSALS])
+def test_powershell_names_only_a_verified_public_release(tmp_path, release_server, fault):
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    if not shell:
+        pytest.skip("PowerShell is required")
+    target = "x86_64-pc-windows-msvc"
+    assets = sign(binaries(target=target) | {"dreamference-9.9.9-py3-none-any.whl": b"wheel"})
+    api, public = _public_release(release_server, assets, fault)
+    installer = tmp_path / "install.ps1"
+    text = INSTALL_SH.with_suffix(".ps1").read_text(encoding="utf-8-sig")
+    public_key = KEYS["release"].with_suffix(".pub").read_text(encoding="utf-8").strip()
+    text = re.sub(r"ssh-ed25519 [A-Za-z0-9+/=]+ ragon-release-[0-9-]+", public_key, text)
+    text = text.replace("https://api.github.com", api.url).replace("https://github.com", public.url)
+    # End at the release announcement, before the Windows registry or installation is touched.
+    marker = '    Say "Installing Ragon $Tag for $Target (preview)"'
+    assert marker in text
+    installer.write_text(text.replace(marker, marker + "\n    return", 1), encoding="utf-8")
+    tool_dir = tmp_path / "tools"
+    tool_dir.mkdir()
+    shutil.copyfile(shutil.which("ssh-keygen"), tool_dir / "ssh-keygen.exe")
+    (tool_dir / "ssh-keygen.exe").chmod(0o755)
+    install_dir = tmp_path / "bin"
+    install_dir.mkdir()
+    original = install_dir / "ragon.exe"
+    original.write_bytes(b"old release")
+    env = os.environ | {
+        "RAGON_INSTALL_DIR": str(install_dir),
+        "RAGON_RELEASE_REPO": "dreamference/ragon",
+        "RAGON_RELEASE_API": "",
+        "GH_TOKEN": "",
+        "GITHUB_TOKEN": "",
+        "PROCESSOR_ARCHITECTURE": "AMD64",
+        "PROCESSOR_ARCHITEW6432": "",
+        "PATH": f"{tool_dir}{os.pathsep}{os.environ['PATH']}",
+    }
+    result = subprocess.run(
+        [shell, "-NoProfile", "-File", str(installer), "-NoApp"],
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert original.read_bytes() == b"old release"
+    assert list(install_dir.iterdir()) == [original]
+    printed = result.stdout + result.stderr
+    if fault:
+        assert result.returncode != 0 and "retry" in printed.lower(), printed
+    else:
+        assert result.returncode == 0 and "Installing Ragon v9.9.9" in printed, printed
+        assert api.requests == []
+    assert public.requests[0][0] == "/dreamference/ragon/releases/latest"
+    assert not any("/releases/tag/" in path for path, _ in public.requests)
