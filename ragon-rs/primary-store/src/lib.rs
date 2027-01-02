@@ -238,7 +238,9 @@ impl Before {
         let current_auth = bytes_if_present(&auth)?;
         let restore_auth =
             self.adopted_credential.is_none() || current_auth == self.adopted_credential;
-        if restore_auth && current_auth != self.credential {
+        // Adoption restores the credential atomically. A second stop must leave the adopted
+        // bytes available to distinguish our write from another writer's change.
+        if self.adopted_credential.is_none() && current_auth != self.credential {
             remove(&auth)?;
         }
         restore(&home.join("primary.json"), self.record.as_deref())?;
