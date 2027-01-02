@@ -17,8 +17,8 @@ say that nothing can get out. Not seen are: what a suite with administrator righ
 a service socket that the machine makes at a new place during the suite; what an allowed service, or
 one of the machine that the call names, asks in its turn.
 
-Ports of the machine's loopback are open to a suite only if the call names them: with `--allow-local`
-those alone, else `localhost:PORT`, a URL with a port, or `localhost PORT` in the command. For a
+Ports of the machine itself, on its loopback or at its own address in an allowed network, are open to
+a suite only if the call names them: with `--allow-local` those alone, else `localhost:PORT`, a URL with a port, or `localhost PORT` in the command. For a
 command that says only `localhost`, the first port that it asks is open, and told as not declared.
 
 `report` and a plain `down` change nothing that they cannot read; `down --force` is the way out then.
@@ -643,18 +643,19 @@ class Recorder:
         return self._first(number, packet, machine=machine)
 
     def _may_go(self, packet: Packet, *, machine: bool) -> bool:
-        if not machine:
-            return self.record.judge(packet.target[0])
         address, port = packet.target
+        if not machine and not (port and _is_own(address)):
+            return self.record.judge(address)
         if port == DNS_PORT:  # the machine's own resolver would ask in the suite's place
             self.record.outside.add(str(address))
             return not self.record.refusing
         name = f"{address}:{port}" if address.version == IPV4 else f"[{address}]:{port}"
-        if self.record.ports is None and 0 < port == self.record.first:
-            self.record.undeclared.add(name)
-            return True
-        if port in (self.record.ports or ()):
-            self.record.local.add(name)
+        alone = self.record.ports is None and 0 < port == self.record.first
+        if alone or port in (self.record.ports or ()):
+            # An address of the machine in a network must be allowed as that as well.
+            if not machine and not self.record.judge(address):
+                return False
+            (self.record.undeclared if alone else self.record.local).add(name)
             return True
         self.record.outside.add(name)  # a service of the machine may ask in its place as well
         return not self.record.refusing
@@ -839,6 +840,15 @@ def _as_listed(packed: bytes) -> str:
 
 
 MAPPED: Final = _as_listed(bytes(10) + b"\xff\xff")  # before an IPv4 address in an IPv6 table
+
+
+def _is_own(address: Address) -> bool:
+    """Say whether an address is the machine's own: then the kernel would speak to it as itself."""
+    with socket.socket(FAMILIES[address.version], socket.SOCK_DGRAM) as asking:
+        with contextlib.suppress(OSError):  # no way leads there
+            asking.connect((str(address), DNS_PORT))  # nothing is sent
+            return ipaddress.ip_address(asking.getsockname()[0]) == address
+    return False
 
 
 def _heard(packet: Packet) -> bool:
@@ -1684,7 +1694,7 @@ def _parser() -> argparse.ArgumentParser:
         text = "a mark of your own for this run; `report` with it refuses any other run"
         action.add_argument("--run", type=_suite_id, metavar="MARK", help=text)
         if name == RUN:
-            text = "let the suite use this port of the machine's loopback, and no other; it is told"
+            text = "let the suite use this port of the machine itself, and no other; it is told"
             action.add_argument(
                 "--allow-local", type=_port, action="append", default=[], metavar="PORT", help=text
             )
