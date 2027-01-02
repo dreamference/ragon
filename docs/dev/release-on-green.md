@@ -25,7 +25,7 @@ and the full build and test pass on main is the nightly **Release dry run** (02:
 a node's `ragon-release-dry-run.timer`). Green is therefore: no run on main's head commit failed, was cancelled or is still
 going (Release and Release on green runs excluded), **and** a Release dry run succeeded on that same
 commit. Every page of the commit's runs is read; a list that cannot be read in full (GitHub answers
-no more than 1,000 runs for one commit) is not green, and nothing is released. Consequence: a merge reaches a release after the next dry run (nightly), or sooner after a
+no more than 1,000 runs for one commit, or their total changes between two pages) is not green, and nothing is released. Consequence: a merge reaches a release after the next dry run (nightly), or sooner after a
 hand-dispatched dry run on main. `release.yml` still runs the tests itself (`run_tests`).
 
 ## The rules, in order
