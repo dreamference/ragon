@@ -40,7 +40,7 @@ if head != CODEX_LOCKFILE_COMMIT:
 export = fixture / "src"
 if not CodexBrandedBuilder.prepare_source(str(export)):
     sys.exit("Could not prepare the launcher workspace")
-tests = checkout / "codex-tests" / "patches" / "0104-tests-windows-pipe-text.patch"
+tests = checkout / "codex-tests" / "patches" / "0106-tests-windows-pipe-text.patch"
 CodexBrandedBuilder.git_apply(str(export), str(tests)).check_returncode()
 v8 = CodexBrandedBuilder.fetch_rusty_v8(str(export))
 if not v8:
