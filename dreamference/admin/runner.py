@@ -2986,7 +2986,7 @@ class AdminRunner:
             return {"summary": summary, "fields": fields}
         try:
             status = subprocess.run(
-                [binary, "status", "--json", "--port", str(port)],
+                [binary, "status", "--json", "--server", "--port", str(port)],
                 capture_output=True,
                 text=True,
                 check=True,

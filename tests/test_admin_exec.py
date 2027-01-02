@@ -2316,7 +2316,7 @@ def test_server_status_projects_aggregate_monitor_fields_only(monkeypatch):
 
     def monitor(argv, **kwargs):
         if argv[1] == "status":
-            assert argv == ["sample-monitor", "status", "--json", "--port", "9123"]
+            assert argv == ["sample-monitor", "status", "--json", "--server", "--port", "9123"]
             payload = {
                 "items": [
                     {"name": "engine_health", "state": "ok"},
