@@ -137,6 +137,36 @@ sources = {row["part"]: row["attempt"] for row in json.loads(text)}
 assert sources == {part: 2 if part in ran else 1 for part in every | {"job:live-sidecars"}}
 ran, exits, code, text = attempt(3, None, b"another candidate")
 assert (ran, exits, code) == (every, [0, 0, 0], 0), (ran, exits, text)
+
+
+def listed(change):
+    """`list` on the copy with a changed workflow."""
+    data = yaml.safe_load(workflow.read_text())
+    change(data["jobs"])
+    (copy / workflow).write_text(yaml.safe_dump(data))
+    return subprocess.run(
+        [sys.executable, "scripts/suite_parts.py", "list"], cwd=copy, text=True, capture_output=True
+    )
+
+
+def page(jobs):
+    return next(s for s in jobs["suites"]["steps"] if "--only web-candidate" in s.get("run", ""))
+
+
+assert listed(lambda jobs: None).returncode == 0
+for named, change in {
+    "A new check": lambda jobs: jobs["suites"]["steps"].append({"name": "A new check", "run": "true"}),
+    "new-job": lambda jobs: jobs.update({"new-job": {"runs-on": "x", "steps": [{"run": "true"}]}}),
+    "no-such-suite": lambda jobs: page(jobs).update(
+        run="python3 scripts/release_check_suites.py --only no-such-suite"
+    ),
+    "live-sidecars": lambda jobs: jobs["live-sidecars"].update(
+        strategy={"matrix": "${{ fromJSON(vars.X) }}"}
+    ),
+    "duplicate part": lambda jobs: jobs["suites"]["steps"].append(dict(page(jobs))),
+}.items():
+    done = listed(change)
+    assert done.returncode == 1 and not done.stdout and named in done.stderr, (named, done)
 print("two attempts through the workflow's own steps: only the pending parts ran, and the join holds")
 PY
 then
