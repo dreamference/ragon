@@ -878,7 +878,7 @@ describe.runIf(process.platform === "win32")("the time limit of a call to a real
   it("gives a .cmd its arguments as they are", async () => {
     dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon 100% %OS% é-")));
     const ragon = nodeScript(dir, "ragon", "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n");
-    const args = ["%OS%", "100%", "%", "%%", "a %PATH% b", "%OS", "%cd%", "%cd:~,%", 'say "%OS%"', "^&|<>", "plain", ""];
+    const args = ["C:\\my work\\", "C:\\my work\\\\", "%OS%", "100%", "%", "%%", "a %PATH% b", "%OS", "%cd%", "%cd:~,%", 'say "%OS%"', "^&|<>", "plain", ""];
     const run = command(ragon, args);
     expect(run.shell).toBe(true);
     const said = await new Promise<unknown[]>((resolve) =>
