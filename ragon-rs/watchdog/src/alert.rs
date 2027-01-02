@@ -322,7 +322,17 @@ pub struct Sender<T> {
     /// The record in memory is not on disk: it is written before anything else is done.
     unsaved: bool,
     /// The lock that makes this sender the one that keeps the record, held for as long as it lives.
-    owned: Option<File>,
+    owned: Option<OwnedLock>,
+}
+
+/// Closing the file is not enough: a child process started at that moment still has it open until
+/// its exec, and the lock would outlive its sender.
+struct OwnedLock(File);
+
+impl Drop for OwnedLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 impl<T: Transport> Sender<T> {
@@ -538,7 +548,7 @@ impl<T: Transport> Sender<T> {
     /// A second descriptor of the lock, as a child process has between its fork and its exec.
     #[cfg(test)]
     pub(crate) fn lock_copy(&self) -> Option<File> {
-        self.owned.as_ref().and_then(|lock| lock.try_clone().ok())
+        self.owned.as_ref().and_then(|lock| lock.0.try_clone().ok())
     }
 
     /// The status port does not keep two watchdogs apart: one that came up while it was not the
@@ -558,7 +568,7 @@ impl<T: Transport> Sender<T> {
             TryLockError::WouldBlock => Held::OtherSender,
             TryLockError::Error(_) => Held::JournalUnavailable,
         })?;
-        self.owned = Some(file);
+        self.owned = Some(OwnedLock(file));
         Ok(())
     }
 
