@@ -1209,6 +1209,63 @@ describe("managed worktrees", () => {
     expect(fs.existsSync(admin)).toBe(false);
   }, 45_000);
 
+  /**
+   * Junctions named `linked` in the checkout and in its Git folder, and the place that the second one has as seen from
+   * the moved checkout. Elsewhere than on Windows a link stands in, and only the check that lists junctions sees Windows.
+   */
+  async function removeWithJunctions(other: boolean) {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const admin = run(checkout, "rev-parse", "--absolute-git-dir");
+    const outside = path.join(path.dirname(source), "outside");
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, "work.py"), "print(1)\n");
+    fs.mkdirSync(path.join(checkout, "build"), { recursive: true });
+    for (const folder of [admin, path.join(checkout, "build")]) fs.symlinkSync(outside, path.join(folder, "linked"), "junction");
+    // The checkout is moved one folder deeper before it is deleted.
+    const mapped = path.resolve(path.dirname(checkout), "moved", path.basename(checkout), path.relative(checkout, path.join(admin, "linked")));
+    if (other) {
+      fs.mkdirSync(path.dirname(mapped), { recursive: true });
+      fs.symlinkSync(outside, mapped, "junction");
+    }
+
+    const platformNow = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const realReaddir = userFs.readdir;
+    const reads = vi.spyOn(userFs, "readdir").mockImplementation(async (folder) => {
+      const entries = await realReaddir(folder);
+      const link = entries.find((entry) => entry.name === "linked");
+      if (link && process.platform !== "win32") {
+        link.isSymbolicLink = () => {
+          Object.defineProperty(process, "platform", { ...platformNow, value: "win32" });
+          setImmediate(() => Object.defineProperty(process, "platform", platformNow));
+          return true;
+        };
+      }
+      return entries;
+    });
+    const unlinked: string[] = [];
+    const realRemoveLink = userFs.removeLink;
+    const links = vi.spyOn(userFs, "removeLink").mockImplementation(async (place) => {
+      unlinked.push(path.basename(path.dirname(place)));
+      await realRemoveLink(place);
+    });
+    try {
+      expect(await worktree.remove(source, checkout, root, "linked-thread", agentHome)).toMatch(/^[0-9a-f]{40}$/);
+    } finally {
+      reads.mockRestore();
+      links.mockRestore();
+      Object.defineProperty(process, "platform", platformNow);
+    }
+    expect(unlinked).toEqual(["build"]);
+    expect({ admin: fs.existsSync(admin), checkout: fs.existsSync(checkout) }).toEqual({ admin: false, checkout: false });
+    expect(fs.readdirSync(path.join(source, ".git")).filter((name) => name.startsWith("ragon-"))).toEqual([]);
+    expect(fs.readFileSync(path.join(outside, "work.py"), "utf8")).toBe("print(1)\n");
+    if (other) expect(fs.lstatSync(mapped).isSymbolicLink()).toBe(true);
+  }
+
+  it("removes a worktree with a junction in its Git folder (bug #5949)", () => removeWithJunctions(false), 45_000);
+  it("unlinks no junction outside the worktree that is removed (bug #5949)", () => removeWithJunctions(true), 45_000);
+
   describe("with another git repository inside (#4773)", () => {
     /** A worktree of `app`, with the submodule `lib` checked out by `git submodule update --init` when `submodule` says which of its commits `app` names. */
     async function nested(submodule: "tip" | "older" | "tagged" | null, ...update: string[]): Promise<{ source: string; root: string; checkout: string; lib: string }> {
