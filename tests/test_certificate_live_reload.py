@@ -107,17 +107,18 @@ class Listener:
         )
 
     @contextmanager
-    def running(self, *, isolated_path: bool = False) -> Iterator[None]:
+    def running(
+        self, *, isolated_path: bool = False, path_entry: str | None = None
+    ) -> Iterator[None]:
         assert BINARY and FAKETIME
         env = self.clock.process_env(Path(FAKETIME))
         # A provider must never be invoked without opt-in, even if a lego is available.
         lego = self.path / "lego"
         lego.write_text('#!/bin/sh\ntouch "$NAMES_LEGO_CALLED"\nexit 1\n', encoding="ascii")
         lego.chmod(0o700)
+        first = str(self.path) if path_entry is None else path_entry
         env.update(
-            PATH=str(self.path)
-            if isolated_path
-            else os.pathsep.join((str(self.path), env["PATH"])),
+            PATH=first if isolated_path else os.pathsep.join((first, env["PATH"])),
             NAMES_LEGO_CALLED=str(self.path / "lego-called"),
         )
 
@@ -298,6 +299,21 @@ def test_ct5_names_accepts_combined_pem(listener: Listener) -> None:
     listener.key = listener.chain
     with listener.running():
         assert listener.peer().serial_number == 2
+
+
+def test_ct5_names_does_not_run_working_folder_openssl(
+    listener: Listener, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(listener.path)
+    shim = listener.path / "openssl"
+    called = listener.path / "openssl-called"
+    shim.write_text("#!/bin/sh\n: > openssl-called\nexit 1\n", encoding="ascii")
+    shim.chmod(0o700)
+
+    with listener.running(path_entry="."):
+        assert listener.peer().serial_number == 2
+        assert not called.exists()
+        assert listener.state()["serial"] == "02"
 
 
 def test_ct5_names_starts_without_openssl(listener: Listener) -> None:
