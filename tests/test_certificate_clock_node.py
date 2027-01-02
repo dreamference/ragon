@@ -1,6 +1,11 @@
 """Exercise the node issuer and OpenSSL at the same moving instant."""
 
+import asyncio
+import os
+import re
+import shlex
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -140,3 +145,198 @@ def test_future_authority_is_reissued_with_its_existing_key(tmp_path, issuer_clo
     ca = x509.load_pem_x509_certificate((folder / "ca.pem").read_bytes())
     assert ca.not_valid_before_utc == start - timedelta(days=1)
     assert (folder / "ca.key").read_bytes() == key
+
+
+def _admin(*words):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    with pytest.raises(SystemExit) as result:
+        DreamferenceCLIController.run_cli(list(words))
+    return result.value.code
+
+
+def _installed_timer(monkeypatch, home):
+    from dreamference.node.node_monitor_service import NodeMonitorService
+
+    calls = []
+
+    def systemctl(*arguments):
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 0)
+
+    monkeypatch.setattr(NodeMonitorService, "systemctl", systemctl)
+    assert _admin("certificates", "schedule") == 0
+    units = home / ".config/systemd/user"
+    timer = units / "ragon-certificates.timer"
+    assert ("enable", "--now", timer.name) in calls
+    text = timer.read_text()
+    service = next(
+        (line.removeprefix("Unit=") for line in text.splitlines() if line.startswith("Unit=")),
+        timer.with_suffix(".service").name,
+    )
+    command = next(
+        line.removeprefix("ExecStart=")
+        for line in (units / service).read_text().splitlines()
+        if line.startswith("ExecStart=")
+    )
+    executable, *arguments = shlex.split(command)
+    # The uninstaller recognizes the installed admin and takes the same-stem timer with it.
+    assert executable == "%h/.local/bin/ragon-admin"
+    assert service == timer.with_suffix(".service").name
+    return text, arguments
+
+
+def _calendar_tick(timer, clock, delta):
+    calendar = next(
+        line.removeprefix("OnCalendar=")
+        for line in timer.splitlines()
+        if line.startswith("OnCalendar=")
+    )
+    base = clock.now + delta
+    result = subprocess.run(
+        [
+            "systemd-analyze",
+            "calendar",
+            f"--base-time={base:%Y-%m-%d %H:%M:%S} UTC",
+            calendar,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+    )
+    match = re.search(r"Next elapse: \S+ (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC", result.stdout)
+    assert match, result.stdout
+    clock.set(datetime.fromisoformat(match[1]).replace(tzinfo=UTC))
+    assert base < clock.now <= base + timedelta(days=1)
+
+
+@pytest.fixture
+def scheduled_node(tmp_path, issuer_clock, monkeypatch):
+    folder = ModelGateTls.directory()
+    gate = tmp_path / "gate"
+    gate.mkdir()
+    monkeypatch.setattr("dreamference.vllm_server.model_gate.GATE_DIR", gate)
+    ModelGateTls.stage(ModelGateTls.ensure(), gate)
+    staged = gate / "tls"
+    old = tmp_path / "old.pem"
+    old.write_bytes((staged / "server.pem").read_bytes())
+    timer, arguments = _installed_timer(monkeypatch, folder.parents[3])
+    return issuer_clock, folder, gate, staged, old, timer, arguments
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd timer on Linux")
+@pytest.mark.parametrize(
+    ("days", "old_valid"),
+    [(800, True), (826, False), (31 * 366, False)],
+    ids=["before-expiry", "leaf-expired", "authority-expired"],
+)
+def test_installed_timer_replaces_node_chain(scheduled_node, days, old_valid):
+    clock, _folder, _gate, staged, old, timer, arguments = scheduled_node
+    old_ca = (staged / "ca.pem").read_bytes()
+    _calendar_tick(timer, clock, timedelta(days=days))
+    assert (verify(clock, staged, leaf=old).returncode == 0) is old_valid
+    assert _admin(*arguments) == 0
+    assert (staged / "server.pem").read_bytes() != old.read_bytes()
+    assert ((staged / "ca.pem").read_bytes() != old_ca) is (days > 30 * 365)
+    result = verify(clock, staged)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd timer on Linux")
+def test_boot_timer_renews_before_gate_binds(scheduled_node, monkeypatch):
+    from dreamference.vllm_server.model_gate_service import ModelGateService
+
+    clock, _folder, gate, staged, old, timer, arguments = scheduled_node
+    assert "Persistent=true" in timer
+    assert "OnBootSec=1s" in timer
+    assert _admin(*arguments) == 0
+    monkeypatch.setattr(model_gate_tls, "BOOT_ID_PATH", gate.parent / "new-boot-id")
+    model_gate_tls.BOOT_ID_PATH.write_text("6ae6bad4-0b22-4272-98ff-3b37384110b2\n")
+    clock.advance(timedelta(days=826))
+    assert verify(clock, staged, leaf=old).returncode != 0
+
+    async def open_gate():
+        service = ModelGateService(
+            ("127.0.0.1", 0), ("127.0.0.1", 1), str(gate), tls_dir=str(staged)
+        )
+        opening = asyncio.create_task(service.start())
+        try:
+            completed, _ = await asyncio.wait({opening}, timeout=0.1)
+            assert not completed
+            assert service.server is None
+            assert _admin(*arguments) == 0
+            assert await asyncio.wait_for(opening, timeout=3) > 0
+            assert service.tls_context is not None
+            result = verify(clock, staged)
+            assert result.returncode == 0, result.stderr
+        finally:
+            opening.cancel()
+            await asyncio.gather(opening, return_exceptions=True)
+            if service.following is not None:
+                service.following.cancel()
+            if service.server is not None:
+                service.server.close()
+                await service.server.wait_closed()
+
+    asyncio.run(open_gate())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd timer on Linux")
+def test_admin_reports_fresh_node_leaf_without_replacing_it(scheduled_node, capsys):
+    _clock, folder, _gate, staged, old, _timer, _arguments = scheduled_node
+    pointer = (folder / "current").readlink()
+    assert _admin("certificates", "renew") == 0
+    assert (folder / "current").readlink() == pointer
+    assert (staged / "server.pem").read_bytes() == old.read_bytes()
+    assert "Node HTTPS certificate: current" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd timer on Linux")
+def test_run_reports_failure_after_trying_remaining_entries(scheduled_node, monkeypatch, capsys):
+    from dreamference.node import certificate_run
+
+    def broken():
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(
+        certificate_run,
+        "CERTIFICATES",
+        (("Another certificate", broken), *certificate_run.CERTIFICATES),
+    )
+    clock, _folder, _gate, staged, old, _timer, arguments = scheduled_node
+    clock.advance(timedelta(days=826))
+    assert verify(clock, staged, leaf=old).returncode != 0
+    assert _admin(*arguments) == 1
+    output = capsys.readouterr()
+    assert "Another certificate: disk unavailable" in output.err
+    assert "Node HTTPS certificate: renewed" in output.out
+    assert verify(clock, staged).returncode == 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd timer on Linux")
+def test_installed_timer_recovers_after_backward_and_forward_clock_changes(scheduled_node):
+    clock, _folder, _gate, staged, old, timer, arguments = scheduled_node
+    initial = clock.now
+    _calendar_tick(timer, clock, timedelta(days=800))
+    assert _admin(*arguments) == 0
+    due = (staged / "server.pem").read_bytes()
+    assert due != old.read_bytes()
+
+    clock.set(initial + timedelta(days=435))
+    assert verify(clock, staged).returncode != 0
+    assert _admin(*arguments) == 0
+    assert (staged / "server.pem").read_bytes() == old.read_bytes()
+    assert verify(clock, staged).returncode == 0
+
+    clock.set(initial + timedelta(days=1165))
+    assert verify(clock, staged).returncode != 0
+    assert _admin(*arguments) == 0
+    assert verify(clock, staged).returncode == 0
+
+    clock.set(initial + timedelta(days=834))
+    assert verify(clock, staged).returncode != 0
+    assert _admin(*arguments) == 0
+    assert verify(clock, staged).returncode == 0
+    assert _admin(*arguments) == 0
+    assert verify(clock, staged).returncode == 0
