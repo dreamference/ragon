@@ -4014,6 +4014,7 @@
 
 # Certificate registry, clock and the certificate build's new files (#7206).
 /tests/certificates/                              @dreamference/quality
+/tests/certificates/pairing_authorities.json       @dreamference/quality
 /tests/certificate_clock.py                       @dreamference/quality
 /tests/test_certificate_registry.py               @dreamference/quality
 /tests/test_certificate_authority_life.py         @dreamference/quality
