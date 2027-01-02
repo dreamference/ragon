@@ -4294,3 +4294,4 @@
 /tests/outside_wall_lab.py @dreamference/quality
 /scripts/outside_wall.py @dreamference/quality
 /runs/7275-f28.sh @dreamference/quality
+/docs/dev/rust-style.md @dreamference/quality

@@ -159,6 +159,7 @@ Outside the package:
 - `typing.Final` annotations on module constants.
 - User-facing output goes through `rich` console or emoji-prefixed `print` (`✅ ⚠️ ❌ 🚀 💡`). Match the existing voice in CLI paths.
 - The standard is [specs/DREAMFERENCE_PYTHON_QUALITY.md](specs/DREAMFERENCE_PYTHON_QUALITY.md), checked by the ratchet above (`.venv/bin/python -m pytest tests/test_code_quality.py tests/test_typing.py -q`). Where today's code and the rules differ, new code follows the rules: `str | None`, not `Optional[str]`; a docstring's summary on its first line.
+- Rust in our own crates, new code: owned types (no `'a`), indices (no `Rc<RefCell>`), `anyhow`/`thiserror`: [docs/dev/rust-style.md](docs/dev/rust-style.md).
 
 ## Searching this codebase
 
