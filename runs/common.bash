@@ -154,8 +154,9 @@ expect_playwright_passes() {
 
 copy_source() {
     mkdir -p "$fixture/source" || return 1
+    # Cargo can reuse a target from a different checkout with newer build timestamps.
     (cd "$RUN_REPO" && tar --exclude=node_modules --exclude=target -cf - "$@") |
-        tar -xf - -C "$fixture/source" || return 1
+        tar -xmf - -C "$fixture/source" || return 1
     chmod -R u+rwX "$fixture/source"
 }
 
