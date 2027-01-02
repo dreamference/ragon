@@ -3225,7 +3225,7 @@ describe("native IDE diffs and undo", () => {
         expect(diffs()).toHaveLength(1);
         await run(UNDO_TURN_COMMAND);
         expect(editors.map(({ document }) => document.getText())).toEqual(["before\n", "after\n"]);
-      }), 20_000);
+      }));
 
     test.each([
       "D:src\\a.txt", "C:\\other\\a.txt", "\\src\\a.txt", "..\\ws\\src\\a.txt", ".\\src\\a.txt", "\\\\files\\team\\a.txt", "\\\\files@SSL\\team\\a.txt",

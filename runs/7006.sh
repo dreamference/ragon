@@ -11,7 +11,7 @@ cd "$fixture/source/ide/vscode"
 npm ci --ignore-scripts --no-audit --no-fund >"$RUN_EVIDENCE/npm.log" 2>&1
 pattern="writeAirgappedDefault|container request and applied diff cross the session transport|\.cmd through the system's shell"
 ./node_modules/.bin/vitest run src/airgap-cli.test.ts src/extension.test.ts src/node.test.ts src/session.test.ts \
-    --maxWorkers=2 -t "$pattern" --reporter=json --outputFile="$RUN_EVIDENCE/vitest.json" \
+    --maxWorkers=2 --testTimeout=5000 --retry=0 -t "$pattern" --reporter=json --outputFile="$RUN_EVIDENCE/vitest.json" \
     >"$RUN_EVIDENCE/vitest.log" 2>&1
 expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 10 "$pattern"
 finish_run
