@@ -3515,7 +3515,7 @@ mod tests {
 
     /// Git cannot move HEAD, after the index was put in place: the old index is back.
     #[test]
-    fn a_discard_from_inside_puts_the_index_back_when_the_checkout_fails() {
+    fn a_discard_from_inside_puts_the_index_back_when_head_cannot_move() {
         let fixture = Fixture::new("head-not-moved");
         let (session, state) = session_with_work(&fixture);
         run_git(&session.checkout, &["add", "new.py"]);
@@ -3526,10 +3526,27 @@ mod tests {
         let (lines, code) = command(&fixture.home(), &session.checkout, "discard", true);
         std::fs::remove_file(admin.join("HEAD.lock")).unwrap();
         assert_eq!(code, 1, "{lines:?}");
-        assert_eq!(state()[..2], before[..2], "{lines:?}");
+        assert_eq!(state(), before, "{lines:?}");
         assert_eq!(run_git(&session.checkout, &["ls-files", "-s"]), staged, "{lines:?}");
         let left = admin.read_dir().unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
         assert_eq!(left.filter(|name| name.starts_with(INDEX_LOCK) || name == "index.lock").count(), 0);
+        assert_reset_failed_and_can_be_retried(&fixture, &session, &lines);
+    }
+
+    /// Git cannot move the branch, with the files at the base already: the next discard is not refused for
+    /// what was staged, and the work is in the refs that the answer names.
+    #[test]
+    fn a_discard_from_inside_can_be_repeated_when_the_branch_cannot_move() {
+        let fixture = Fixture::new("branch-not-moved");
+        let (session, state) = session_with_work(&fixture);
+        run_git(&session.checkout, &["add", "new.py"]);
+        let tip = state()[0].clone();
+        let lock = fixture.repo().join(".git/refs/heads").join(format!("{}.lock", session.branch));
+        std::fs::write(&lock, "").unwrap();
+        let (lines, code) = command(&fixture.home(), &session.checkout, "discard", true);
+        std::fs::remove_file(lock).unwrap();
+        assert_eq!(code, 1, "{lines:?}");
+        assert_eq!(run_git(&fixture.repo(), &["rev-parse", &session.branch]), tip, "{lines:?}");
         assert_reset_failed_and_can_be_retried(&fixture, &session, &lines);
     }
 
