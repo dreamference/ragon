@@ -209,7 +209,7 @@ diff --git a/codex-rs/app-server/tests/suite/v2/thread_resume.rs b/codex-rs/app-
 +            .await?;
 +        let resumed: ThreadResumeResponse =
 +            timeout(DEFAULT_READ_TIMEOUT, reopened.read_response(request)).await??;
-+        assert_eq!(resumed.history_mode, history_mode);
++        assert_eq!(resumed.thread.history_mode, history_mode);
 +        let next = reopened
 +            .start_turn_and_wait_for_completion(TurnStartParams {
 +                thread_id: thread.id,
