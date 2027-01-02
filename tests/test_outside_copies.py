@@ -625,3 +625,31 @@ def test_refusals_use_release_cause(store, server):
         response = run(store, "check", directory, *selection)
         refused(response, "invalid copy record")
         assert response.stderr.startswith(prefix + ":")
+
+
+def test_other_pinned_release_downloads_are_listed():
+    listed = listed_copies()
+    files = {row["source"]: row for row in listed if row["kind"] == "file"}
+    pins = ROOT / "ragon-rs/desk-env/pins"
+    for runtime in ("node", "cpython"):
+        data = json.loads((pins / f"{runtime}.json").read_text())
+        for archive in data["archives"].values():
+            assert files[archive["url"]]["sha256"] == archive["sha256"]
+    wheels = {(row["source"], row["platform"], row["sha256"]) for row in listed
+              if row["kind"] == "pypi-wheel"}
+    for lock in pins.glob("python-*.txt"):
+        platform = lock.stem.removeprefix("python-")
+        for line in lock.read_text().splitlines():
+            if line and not line.startswith("#"):
+                package, version, digest = re.fullmatch(
+                    r"(\S+)==(\S+) --hash=sha256:([a-f0-9]{64}) # license: .+", line
+                ).groups()
+                assert (f"https://pypi.org/pypi/{package}/{version}/json", platform, digest) in wheels
+    for path, pattern in (
+        (".github/workflows/windows.yml", r'Invoke-WebRequest -Uri "(https://[^"]+/nsis-bundle-[^"]+)"'),
+        (".github/workflows/unrun-tests.yml", r"VSCODE_URL: (https://\S+)"),
+        ("ide/jetbrains/signer.lock", r"SIGNER_URL=(https://\S+)"),
+    ):
+        text = (ROOT / path).read_text()
+        match = re.search(pattern, text)
+        assert files[match[1]]["sha256"] == re.search(r"[a-f0-9]{64}", text[match.end():])[0]
