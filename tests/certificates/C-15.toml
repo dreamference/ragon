@@ -1,6 +1,11 @@
 id = "C-15"
 name = "Subdomain name service"
 ends = true
-renewed_by = "Operator replacement; automatic renewal via the Q-11 provider is owed"
-source = "The operator supplies the certificate and key."
-owed = "step 14"
+renewed_by = "Name service with opt-in Cloudflare DNS; otherwise the operator supplies a replacement"
+source = "The operator supplies the bootstrap certificate and key."
+
+[[maker]]
+at = "ragon-rs/names/src/renewal.rs::order"
+call = "lego.run"
+role = "Name service ACME order"
+clock_test = "tests/test_names_renewal.py::test_ct5_names_renews_through_dns_and_authority_failures"
