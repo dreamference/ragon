@@ -1,6 +1,6 @@
 """More of the F10 command: several entries of a name, hostile archives, stops and the token."""
 
-import errno
+import contextlib
 import io
 import json
 import os
@@ -97,13 +97,14 @@ def archive(world, extra=(), *, files=PROGRAMS, sums=None, patch=None):
 
 def more(world, number, files=PROGRAMS, **changes):
     """Give another upload of the same name, made by its own run."""
-    kept = world.record.copy()
+    kept, upload = world.record.copy(), world.host.answers[DOWNLOAD]
     archive(world, files=files)
-    data = world.host.answers[DOWNLOAD]
+    made = world.host.answers[DOWNLOAD]
+    world.host.answers[DOWNLOAD] = upload
     record = world.record | {"id": number, "run": number} | changes
     world.record.clear()
     world.record.update(kept)
-    world.answer(f"/artifacts/{number}/zip", data[1])
+    world.answer(f"/artifacts/{number}/zip", made[1])
     world.answer(f"/runs/{number}", world.producer.copy())
     world.answer(f"/runs/{number}/attempts/2/jobs/11", world.job.copy())
     return record
@@ -243,14 +244,15 @@ def start_and_hold(world):
         world.args("lookup"), env=world.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     end = time.monotonic() + 10
-    while True:
-        try:
-            return process, os.open(world.clock, os.O_WRONLY | os.O_NONBLOCK)
-        except OSError as error:
-            if error.errno not in {errno.ENXIO, errno.ENOENT} or time.monotonic() > end:
-                process.kill()
-                raise
-            time.sleep(0.01)
+    while time.monotonic() < end:
+        # Before the download the clock is a plain file; the FIFO opens only once it has a reader.
+        with contextlib.suppress(OSError):
+            if stat.S_ISFIFO(world.clock.stat().st_mode):
+                return process, os.open(world.clock, os.O_WRONLY | os.O_NONBLOCK)
+        time.sleep(0.01)
+    process.kill()
+    process.communicate(timeout=10)
+    raise AssertionError("the look-up did not reach its last check")
 
 
 def test_a_stop_before_the_end_leaves_no_output_and_the_next_run_clears_its_own(store):  # noqa: F811
