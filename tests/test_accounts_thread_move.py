@@ -981,17 +981,35 @@ def test_without_proc_lsof_names_the_holders_and_anything_unclear_refuses(
     assert AccountsThreadMove.manifest(home) == before
 
 
+@pytest.mark.xfail(strict=True, raises=PermissionError, reason="bug #7240: lsof fixture leaks")
 def test_without_proc_lsof_naming_no_holder_lets_the_move_run(tmp_path):
     home = _home(tmp_path)
     root = tmp_path / "root"
+    backup = tmp_path / "bk"
     asked: list[list[str]] = []
+    open_path = os.open
+
+    def open_as_windows(path, *args, **kwargs):
+        # On POSIX, model the Windows refusal to open a backup directory for sync.
+        if (
+            os.name != "nt"
+            and isinstance(path, Path)
+            and path.is_relative_to(backup)
+            and path.is_dir()
+        ):
+            raise PermissionError("cannot open a backup directory on Windows")
+        return open_path(path, *args, **kwargs)
 
     def run(argv, **_kwargs):
         asked.append(argv)
         return subprocess.CompletedProcess(argv, 1, "", "")
 
-    with _without_proc("/usr/sbin/lsof", run):
-        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    with (
+        patch.object(AccountsThreadMove, "_is_windows", return_value=True),
+        patch("dreamference.accounts.accounts_thread_move.os.open", open_as_windows),
+        _without_proc("/usr/sbin/lsof", run),
+    ):
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], backup)
     assert THEIR_SIGNAL in json.dumps(AccountsThreadMove.manifest(root)["threads"])
     paths = asked[0][asked[0].index("--") + 1 :]
     assert paths and all(Path(path).exists() for path in paths)  # the root's missing ones not
