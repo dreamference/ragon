@@ -57,13 +57,16 @@ def platform(request):
 
 @pytest.mark.parametrize(("sidecar", "case"), CASES, ids=[f"{n}-{c['name']}" for n, c in CASES])
 def test_c1_recorded_request_gets_the_recorded_shape(platform, sidecar, case):
-    pacer = sc.SearchPacer(interval=0, live=False) if platform.name == "stand-in" else sc.LIVE_PACER
-    try:
-        status, body, got = sc.paced_request(
-            pacer, platform.base(sidecar), case, platform.headers(case)
-        )
-    except sc.LiveStoppedError as why:
-        pytest.skip(str(why))
+    base, headers = platform.base(sidecar), platform.headers(case)
+    if platform.name == "stand-in":
+        status, body, got = sc.request_full(base, case, headers)
+    elif sidecar in sc.SEARCH_SIDECARS and sc.search_mode() == sc.RECORDED_SEARCH:
+        status, body, got = sc.recorded_search_request(base, sidecar, case, headers)
+    else:
+        try:
+            status, body, got = sc.paced_request(sc.LIVE_PACER, base, case, headers)
+        except sc.LiveStoppedError as why:
+            pytest.skip(str(why))
     assert sc.case_errors(case, status, body, got) == []
 
 
