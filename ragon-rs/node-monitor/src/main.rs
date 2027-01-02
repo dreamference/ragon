@@ -6,10 +6,11 @@ use ragon_node_monitor::{
     health::{Reporter, enabled_on},
     health_pull,
     host::RealHost,
-    instruments, metrics,
+    instruments, memory, metrics,
     repair::{Ledger, ServiceKey},
     repair_run,
     sampler::Sampler,
+    server,
     status_json, status_text,
     store::Store,
 };
@@ -22,7 +23,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 const USAGE: &str =
-    "usage: ragon-node-monitor status [--json] [--port N] [--engine-port N] [--root DIR]
+    "usage: ragon-node-monitor status [--json] [--server] [--port N] [--engine-port N] [--root DIR]
        ragon-node-monitor history [--db FILE] [--hours N]
        ragon-node-monitor history [--window 30m|6h|2d] [--item NAME] [--db FILE]
        ragon-node-monitor metrics [--days N] [--db FILE]
@@ -74,12 +75,14 @@ fn run(args: Vec<String>) -> i32 {
     let mut config = Config::default();
     let mut engine_given = false;
     let mut json = false;
+    let mut server_only = false;
     let mut root = PathBuf::from("/");
     let mut rest = args.into_iter().skip(1);
     while let Some(arg) = rest.next() {
         let number = |value: Option<String>| value.and_then(|v| v.parse::<u16>().ok());
         match arg.as_str() {
             "--json" => json = true,
+            "--server" => server_only = true,
             "--port" => match number(rest.next()) {
                 Some(port) => config.public_port = port,
                 None => return usage(),
@@ -102,8 +105,14 @@ fn run(args: Vec<String>) -> i32 {
         config.engine_port = Config::engine_port_for(config.public_port);
     }
     let host = RealHost::new(root);
-    let mut items = collect(&host, &config);
-    if host.root == std::path::Path::new("/")
+    let mut items = if server_only {
+        let [health, counters] = server::readings(&host, &config);
+        vec![health, counters, memory::available(&host)]
+    } else {
+        collect(&host, &config)
+    };
+    if !server_only
+        && host.root == std::path::Path::new("/")
         && enabled_on(&host)
         && let Some(ledger) = repair_ledger(&host)
     {

@@ -21,6 +21,14 @@ pub fn probe(host: &dyn Host, config: &Config) -> Vec<Item> {
     ]
 }
 
+/// The server readings used by Admin, independent of the gate's model list and hardware probes.
+pub fn readings(host: &dyn Host, config: &Config) -> [Item; 2] {
+    [
+        engine_health(host, config.engine_port),
+        counters(host, config.engine_port),
+    ]
+}
+
 fn engine_health(host: &dyn Host, port: u16) -> Item {
     let name = "engine_health";
     match host.http_get(port, "/health", HEALTH_TIMEOUT) {

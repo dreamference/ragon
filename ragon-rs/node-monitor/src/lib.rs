@@ -6,6 +6,7 @@
 pub mod alerts;
 pub mod backup;
 pub mod child_probe;
+mod command_pipe;
 #[cfg(target_os = "linux")]
 pub mod containers;
 pub mod disk;

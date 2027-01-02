@@ -85,6 +85,7 @@
 /runs/7206-token.sh @dreamference/release
 /runs/7206/ @dreamference/release
 /runs/7260.sh @dreamference/web
+/runs/7284.sh @dreamference/nodes
 /runs/7256.sh @dreamference/web
 /runs/7226.sh @dreamference/release
 /runs/7227.sh @dreamference/release
@@ -1390,6 +1391,7 @@
 /ragon-rs/node-monitor/tests/telemetry_hold.c     @dreamference/nodes
 /ragon-rs/node-monitor/tests/telemetry_switch.rs  @dreamference/nodes
 /ragon-rs/node-monitor/src/child_probe.rs         @dreamference/nodes
+/ragon-rs/node-monitor/src/command_pipe.rs       @dreamference/nodes
 /ragon-rs/node-monitor/src/fleet.rs              @dreamference/nodes
 /ragon-rs/node-monitor/src/paired_probe.rs       @dreamference/nodes
 /ragon-rs/node-monitor/tests/child_probe.rs       @dreamference/nodes

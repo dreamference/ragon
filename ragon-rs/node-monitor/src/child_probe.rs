@@ -2,6 +2,8 @@
 //! sleep, so it keeps its mount slot until reaped.
 
 use crate::backup::{MountEntry, Source, item_name, probe_group};
+#[cfg(windows)]
+use crate::command_pipe::CommandPipe;
 use crate::host::{Host, RealHost};
 use crate::{Item, State, Weight};
 use std::collections::{BTreeMap, VecDeque};
@@ -12,8 +14,6 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-#[cfg(not(unix))]
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const DEADLINE: Duration = Duration::from_secs(20);
@@ -33,13 +33,16 @@ pub trait ProbeChild {
 }
 
 #[cfg(unix)]
+type ProbeOutput = UnixStream;
+#[cfg(windows)]
+type ProbeOutput = CommandPipe<std::process::ChildStdout>;
+
 struct Process {
     child: Child,
-    output: UnixStream,
+    output: ProbeOutput,
     reply: Vec<u8>,
 }
 
-#[cfg(unix)]
 impl ProbeChild for Process {
     fn try_result(&mut self) -> io::Result<Option<Vec<Item>>> {
         let status = self.child.try_wait()?;
@@ -73,62 +76,6 @@ impl ProbeChild for Process {
 
     fn try_reap(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(Some(_)))
-    }
-}
-
-#[cfg(not(unix))]
-#[derive(Default)]
-struct PipeBuffer {
-    reply: Vec<u8>,
-    error: Option<io::Error>,
-}
-
-#[cfg(not(unix))]
-struct Process {
-    child: Child,
-    buffer: Arc<Mutex<PipeBuffer>>,
-    reader: Option<std::thread::JoinHandle<()>>,
-}
-
-#[cfg(not(unix))]
-impl ProbeChild for Process {
-    fn try_result(&mut self) -> io::Result<Option<Vec<Item>>> {
-        let status = self.child.try_wait()?;
-        if status.is_some()
-            && let Some(reader) = self.reader.take()
-        {
-            let _ = reader.join();
-        }
-        let mut guard = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(err) = guard.error.take() {
-            return Err(err);
-        }
-        if guard.reply.len() > MAX_REPLY_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "mount reply too large",
-            ));
-        }
-        match status {
-            Some(status) if status.success() => Ok(Some(serde_json::from_slice(&guard.reply)?)),
-            Some(_) => Err(io::Error::other("mount probe exited unsuccessfully")),
-            None => Ok(None),
-        }
-    }
-
-    fn kill(&mut self) {
-        let _ = self.child.kill();
-        if let Ok(mut guard) = self.buffer.lock() {
-            guard.reply = Vec::new();
-        }
-    }
-
-    fn try_reap(&mut self) -> bool {
-        let reaped = matches!(self.child.try_wait(), Ok(Some(_)));
-        if reaped && let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
-        reaped
     }
 }
 
@@ -184,34 +131,11 @@ pub(crate) fn spawn(
             let _ = stdin.write_all(&payload);
         });
     }
-    let mut stdout = child.stdout.take().expect("worker stdout is piped");
-    let buffer = Arc::new(Mutex::new(PipeBuffer::default()));
-    let shared = Arc::clone(&buffer);
-    let reader = std::thread::spawn(move || {
-        let mut chunk = [0u8; 8192];
-        loop {
-            match stdout.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.reply.len() <= MAX_REPLY_BYTES {
-                        let keep = n.min(MAX_REPLY_BYTES + 1 - guard.reply.len());
-                        guard.reply.extend_from_slice(&chunk[..keep]);
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => {
-                    let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.error = Some(e);
-                    break;
-                }
-            }
-        }
-    });
+    let stdout = child.stdout.take().expect("worker stdout is piped");
     Ok(Box::new(Process {
         child,
-        buffer,
-        reader: Some(reader),
+        output: CommandPipe::new(stdout)?,
+        reply: Vec::new(),
     }))
 }
 

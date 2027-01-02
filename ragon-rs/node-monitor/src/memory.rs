@@ -15,18 +15,29 @@ pub fn probe(host: &dyn Host) -> Vec<Item> {
             items.push(swap(&text));
         }
         Err(e) => {
-            for name in ["mem_available", "swap"] {
-                items.push(Item::new(
-                    name,
-                    State::Unknown,
-                    Weight::Node,
-                    format!("/proc/meminfo: {}", e.kind()),
-                ));
-            }
+            items.push(unavailable("mem_available", &e));
+            items.push(unavailable("swap", &e));
         }
     }
     items.push(oom_kills(host));
     items
+}
+
+/// Read just the available-memory item for the Server page.
+pub fn available(host: &dyn Host) -> Item {
+    match host.read_file("/proc/meminfo") {
+        Ok(text) => mem_available(&text),
+        Err(error) => unavailable("mem_available", &error),
+    }
+}
+
+fn unavailable(name: &str, error: &std::io::Error) -> Item {
+    Item::new(
+        name,
+        State::Unknown,
+        Weight::Node,
+        format!("/proc/meminfo: {}", error.kind()),
+    )
 }
 
 /// `(some_avg10, some_avg60, full_avg10, full_avg60)` from /proc/pressure/memory.

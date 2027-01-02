@@ -3,6 +3,7 @@
 
 use crate::backup::Source;
 use crate::child_probe::{self, ProbeChild};
+use crate::command_pipe::CommandPipe;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -11,7 +12,7 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -276,142 +277,18 @@ impl RealHost {
 }
 
 impl RealHost {
-    #[cfg(unix)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn run_model_resolver(
         &self,
         program: &str,
         args: &[&str],
         timeout: Duration,
     ) -> io::Result<CmdOutput> {
-        use std::os::fd::AsRawFd;
-
-        const MAX_OUTPUT: usize = 16 * 1024;
-        let deadline = Instant::now() + timeout;
-        let mut child = ragon_safegit::programs::given(program)?
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut stdout = child.stdout.take().expect("resolver stdout is piped");
-        let result = (|| {
-            // Drain while the resolver is running, even if its answer exceeds the pipe buffer.
-            let fd = stdout.as_raw_fd();
-            if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            let mut raw = Vec::new();
-            let mut buffer = [0; 4096];
-            loop {
-                let left = time_left(deadline)?;
-                match stdout.read(&mut buffer) {
-                    Ok(0) => {
-                        if let Some(status) = child.try_wait()? {
-                            return Ok(CmdOutput {
-                                success: status.success(),
-                                stdout: String::from_utf8(raw).map_err(io::Error::other)?,
-                            });
-                        }
-                    }
-                    Ok(read) if raw.len() + read <= MAX_OUTPUT => {
-                        raw.extend_from_slice(&buffer[..read]);
-                        continue;
-                    }
-                    Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
-                    Err(error) => return Err(error),
-                }
-                std::thread::sleep(left.min(Duration::from_millis(10)));
-            }
-        })();
-        if result.is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        result
-    }
-
-    #[cfg(not(unix))]
-    #[allow(dead_code)]
-    pub(crate) fn run_model_resolver(
-        &self,
-        program: &str,
-        args: &[&str],
-        timeout: Duration,
-    ) -> io::Result<CmdOutput> {
-        use std::sync::{Arc, Mutex};
-
-        const MAX_OUTPUT: usize = 16 * 1024;
-        let deadline = Instant::now() + timeout;
-        let mut child = ragon_safegit::programs::given(program)?
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut stdout = child.stdout.take().expect("resolver stdout is piped");
-        let shared: Arc<Mutex<(Vec<u8>, Option<io::Error>)>> =
-            Arc::new(Mutex::new((Vec::new(), None)));
-        let writer = Arc::clone(&shared);
-        let reader = std::thread::spawn(move || {
-            let mut buffer = [0u8; 4096];
-            loop {
-                match stdout.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(read) => {
-                        let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard.0.len() <= MAX_OUTPUT {
-                            let keep = read.min(MAX_OUTPUT + 1 - guard.0.len());
-                            guard.0.extend_from_slice(&buffer[..keep]);
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) => {
-                        writer.lock().unwrap_or_else(|p| p.into_inner()).1 = Some(e);
-                        break;
-                    }
-                }
-            }
-        });
-        let result = (|| {
-            loop {
-                let left = time_left(deadline)?;
-                {
-                    let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(err) = guard.1.take() {
-                        return Err(err);
-                    }
-                    if guard.0.len() > MAX_OUTPUT {
-                        return Err(io::ErrorKind::InvalidData.into());
-                    }
-                }
-                if let Some(status) = child.try_wait()? {
-                    let _ = reader.join();
-                    let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(err) = guard.1.take() {
-                        return Err(err);
-                    }
-                    if guard.0.len() > MAX_OUTPUT {
-                        return Err(io::ErrorKind::InvalidData.into());
-                    }
-                    let raw = std::mem::take(&mut guard.0);
-                    return Ok(CmdOutput {
-                        success: status.success(),
-                        stdout: String::from_utf8(raw).map_err(io::Error::other)?,
-                    });
-                }
-                std::thread::sleep(left.min(Duration::from_millis(10)));
-            }
-        })();
-        if result.is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        result
+        let (status, raw) = run_bounded(program, args, timeout, 16 * 1024)?;
+        Ok(CmdOutput {
+            success: status.success(),
+            stdout: String::from_utf8(raw).map_err(io::Error::other)?,
+        })
     }
 
     pub(crate) fn model_get(
@@ -453,11 +330,7 @@ impl RealHost {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn connect_model(
-        &self,
-        address: SocketAddr,
-        deadline: Instant,
-    ) -> io::Result<TcpStream> {
+    pub(crate) fn connect_model(&self, address: SocketAddr, deadline: Instant) -> io::Result<TcpStream> {
         let ip = address.ip().to_string();
         let interface = scope_interface(address)?;
         let mut args = vec!["-j", "route", "get", "fibmatch", &ip];
@@ -503,12 +376,75 @@ impl RealHost {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub(crate) fn connect_model(
-        &self,
-        _address: SocketAddr,
-        _deadline: Instant,
-    ) -> io::Result<TcpStream> {
+    pub(crate) fn connect_model(&self, _address: SocketAddr, _deadline: Instant) -> io::Result<TcpStream> {
         Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+fn run_bounded(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    max_bytes: usize,
+) -> io::Result<(ExitStatus, Vec<u8>)> {
+    let deadline = Instant::now() + timeout;
+    let mut child = ragon_safegit::programs::given(program)?
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let result = capture_stdout(&mut child, deadline, max_bytes);
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+fn capture_stdout(
+    child: &mut Child,
+    deadline: Instant,
+    max_bytes: usize,
+) -> io::Result<(ExitStatus, Vec<u8>)> {
+    let pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing stdout pipe"))?;
+    let mut stdout = CommandPipe::new(pipe)?;
+    let mut raw = Vec::new();
+    let mut buffer = [0; 8192];
+    let mut eof = false;
+    loop {
+        let left = time_left(deadline)
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "command timed out"))?;
+        if !eof {
+            // Read at most one byte beyond the limit to distinguish EOF from oversized output.
+            let room = buffer.len().min(max_bytes - raw.len() + 1);
+            match stdout.read(&mut buffer[..room]) {
+                Ok(0) => eof = true,
+                Ok(n) if raw.len() + n <= max_bytes => {
+                    raw.extend_from_slice(&buffer[..n]);
+                    continue;
+                }
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("command output limit exceeded ({max_bytes} bytes)"),
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    stdout.wait_readable(left)?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if eof && let Some(status) = child.try_wait()? {
+            return Ok((status, raw));
+        }
+        std::thread::sleep(left.min(Duration::from_millis(10)));
     }
 }
 
@@ -558,10 +494,7 @@ impl Host for RealHost {
             File::open(&target)?
         };
         let metadata = file.metadata()?;
-        if metadata.file_type().is_symlink()
-            || !metadata.is_file()
-            || metadata.len() > max_bytes as u64
-        {
+        if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > max_bytes as u64 {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut contents = String::new();
@@ -574,31 +507,16 @@ impl Host for RealHost {
     }
 
     fn run(&self, program: &str, args: &[&str], timeout: Duration) -> io::Result<CmdOutput> {
-        let mut child = ragon_safegit::programs::given(program)?
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let start = Instant::now();
-        loop {
-            if let Some(status) = child.try_wait()? {
-                let mut stdout = String::new();
-                if let Some(mut pipe) = child.stdout.take() {
-                    pipe.read_to_string(&mut stdout)?;
-                }
-                return Ok(CmdOutput {
-                    success: status.success(),
-                    stdout,
-                });
-            }
-            if start.elapsed() >= timeout {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "command timed out"));
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let (status, raw) = run_bounded(program, args, timeout, 16 * 1024 * 1024)?;
+        Ok(CmdOutput {
+            success: status.success(),
+            stdout: String::from_utf8(raw).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "stream did not contain valid UTF-8",
+                )
+            })?,
+        })
     }
 
     fn http_get(&self, port: u16, path: &str, timeout: Duration) -> io::Result<HttpResponse> {
@@ -638,42 +556,32 @@ impl Host for RealHost {
             .stderr(Stdio::null())
             .spawn()?;
         let deadline = Instant::now() + DISK_PROBE_TIMEOUT;
-        let error = loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => {
-                    let output = child
-                        .stdout
-                        .take()
-                        .ok_or_else(|| io::Error::other("missing disk probe output"))?;
-                    // The worker writes one small reply and never starts any descendants.
-                    let result: Result<FsStat, i32> = serde_json::from_reader(output.take(256))?;
-                    return result.map_err(|code| {
-                        if code == 0 {
-                            io::Error::other("disk probe failed")
-                        } else {
-                            io::Error::from_raw_os_error(code)
-                        }
-                    });
+        let (status, output) = match capture_stdout(&mut child, deadline, 256) {
+            Ok(answer) => answer,
+            Err(error) => {
+                // A task stuck in a filesystem syscall can outlive a kill. Keep its slot until reaped.
+                let _ = child.kill();
+                if !matches!(child.try_wait(), Ok(Some(_))) {
+                    blocked.push((path.to_owned(), child));
                 }
-                Ok(Some(_)) => return Err(io::Error::other("disk probe exited unsuccessfully")),
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10))
-                }
-                Ok(None) => break io::ErrorKind::TimedOut.into(),
-                Err(error) => break error,
+                return Err(error);
             }
         };
-        // A task stuck in a filesystem syscall may survive even a kill until the mount responds.
-        let _ = child.kill();
-        blocked.push((path.to_owned(), child));
-        Err(error)
+        if !status.success() {
+            return Err(io::Error::other("disk probe exited unsuccessfully"));
+        }
+        let result: Result<FsStat, i32> = serde_json::from_slice(&output)?;
+        result.map_err(|code| {
+            if code == 0 {
+                io::Error::other("disk probe failed")
+            } else {
+                io::Error::from_raw_os_error(code)
+            }
+        })
     }
 
     fn home(&self) -> Option<String> {
-        ragon_node_locator::home_dir()?
-            .into_os_string()
-            .into_string()
-            .ok()
+        ragon_node_locator::home_dir()?.into_os_string().into_string().ok()
     }
 
     fn env(&self, name: &str) -> Option<String> {
@@ -1031,10 +939,7 @@ esac
         let started = Instant::now();
         let err = resolver(&["-c", "sleep 30"], 200).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "the child must be killed, not awaited"
-        );
+        assert!(started.elapsed() < Duration::from_secs(10), "the child must be killed, not awaited");
         let missing = RealHost::new(PathBuf::from("/"))
             .run_model_resolver("/nonexistent/resolver", &[], Duration::from_secs(1))
             .unwrap_err();
@@ -1051,18 +956,9 @@ esac
         std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
         let host = RealHost::new(dir.clone());
         assert_eq!(host.read_regular_file("/real", 5).unwrap(), "12345");
-        assert!(
-            host.read_regular_file("/real", 4).is_err(),
-            "one byte over the cap"
-        );
-        assert!(
-            host.read_regular_file("/link", 100).is_err(),
-            "a symlink is never followed"
-        );
-        assert!(
-            host.read_regular_file("/", 100).is_err(),
-            "a directory is not a regular file"
-        );
+        assert!(host.read_regular_file("/real", 4).is_err(), "one byte over the cap");
+        assert!(host.read_regular_file("/link", 100).is_err(), "a symlink is never followed");
+        assert!(host.read_regular_file("/", 100).is_err(), "a directory is not a regular file");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -1283,8 +1179,14 @@ fn windows_statvfs(path: &Path) -> io::Result<FsStat> {
     let mut avail = 0u64;
     let mut total = 0u64;
     // SAFETY: `wide` is NUL-terminated UTF-16 and the out-pointers are valid u64s.
-    if unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, std::ptr::null_mut()) }
-        == 0
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut avail,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    } == 0
     {
         return Err(io::Error::last_os_error());
     }
