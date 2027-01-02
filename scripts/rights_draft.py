@@ -29,7 +29,7 @@ TIMEOUT = 20
 ABSENCE_READS = 3
 CONFLICT, UNKNOWN = 1, 2
 POST, DELETE = "POST", "DELETE"
-TRY, PRELUDE, RECHECK = "try", "prelude", "recheck"
+TRY, SETTLE, PRELUDE, RECHECK = "try", "settle", "prelude", "recheck"
 LATEST, COMMIT, ENDED = "latest", "commit", "completed"
 RELATION, NEXT = 'rel="', 'rel="next"'
 # The host's fixed sentence for a token without the permission. It is compared, never shown.
@@ -44,31 +44,59 @@ LOGIN = r"[A-Za-z0-9][A-Za-z0-9-]{0,99}(\[bot\])?"
 NAME = "[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}"
 REPO = f"{NAME}/{NAME}"
 
-# A reservation is `reserved` before the create, `created` once its draft was seen, and
-# `deleting` before the removal. Only the last one can prove both rights after an interruption.
-RESERVED, CREATED, DELETING = "reserved", "created", "deleting"
+# The caller sets this to "none" only where it was shown that the host makes and removes a draft
+# without an event, a message or a further publishing step. Anything else means: not tried.
+SIDE_EFFECTS, NONE = "RIGHTS_DRAFT_SIDE_EFFECTS", "none"
+RUNNER = "GITHUB_ACTIONS"
+JOB = {"GITHUB_RUN_ID": NUMBER, "GITHUB_RUN_ATTEMPT": NUMBER, "GITHUB_SHA": SHA}
+
+# Each step is written down before it is taken. `reserved` was never sent. `sending` may be on its
+# way and stays open until its draft was found and removed, or a person settles it. `created` has
+# a draft that was seen. `deleting` may have been sent, `unanswered` was sent without an answer.
+RESERVED, SENDING, CREATED = "reserved", "sending", "created"
+DELETING, UNANSWERED = "deleting", "unanswered"
+# A finished try keeps its word, and only `verified` is a proof: its own create and its own
+# removal, both confirmed.
+VERIFIED, DENIED = "verified", night.DENIED
+RECOVERED, ABSENT, SETTLED = "recovered", "absent", "settled"
+FINISHED = {VERIFIED, DENIED, RECOVERED, ABSENT, SETTLED}
+WITHOUT_DRAFT = {RESERVED, SENDING, DENIED}
+WITH_DRAFT = {CREATED, DELETING, UNANSWERED, VERIFIED}
 RECORD = {
-    "version": int,
-    "repository": str,
-    "ref": str,
-    "run_id": int,
-    "attempt": int,
-    "creator": str,
-    "target": str,
-    "name": str,
-    "nonce": str,
-    "phase": str,
+    "version": (int,),
+    "repository": (str,),
+    "ref": (str,),
+    "run_id": (int,),
+    "attempt": (int,),
+    "creator": (str,),
+    "target": (str,),
+    "name": (str,),
+    "nonce": (str,),
+    "phase": (str,),
     "draft_id": (int, type(None)),
 }
 EVIDENCE = {
-    "version",
-    "repository",
-    "candidate",
-    "way",
-    "latest",
-    "release_id",
-    "version_tag_present",
+    "version": (int,),
+    "repository": (str,),
+    "candidate": (str,),
+    "run_id": (int, type(None)),
+    "attempt": (int, type(None)),
+    "head": (str, type(None)),
+    "way": (str,),
+    "latest": (bool, type(None)),
+    "release_id": (int, type(None)),
+    "version_tag_present": (bool,),
 }
+# Version 1 had one state for "never sent" and "may be on its way", and a receipt without a job.
+VERSION = 2
+LEFTOVER = {"ambiguous", "changed", "record", "run-not-ended", "unfinished", "unsettled"}
+LOOK = (
+    "Open the record of this ref in the state folder. At the host, look for the draft with its "
+    "draft_id, or without one for the title and tag rights-try-RUN-ATTEMPT. It is the leftover "
+    "only if it is still private, has no file, and its text is exactly the run_id, attempt and "
+    "nonce of the record. Remove only that one, then run settle for this run and attempt. Leave "
+    "alone whatever is published, renamed, changed, has a file or stands there twice."
+)
 PROMOTE, DIRECT, RESUME = "promote-draft", "create-direct", "resume-published"
 
 
@@ -98,6 +126,18 @@ def number(value):
     return type(value) is int and value > 0
 
 
+def typed(record, schema):
+    """Compare keys and exact types; isinstance would take a boolean for a number."""
+    return record.keys() == schema.keys() and all(
+        type(record[key]) in kinds for key, kinds in schema.items()
+    )
+
+
+def same(one, other):
+    """Compare two answers with their types: 1, 1.0 and true are three things."""
+    return json.dumps(one, sort_keys=True) == json.dumps(other, sort_keys=True)
+
+
 class Api:
     """The one host, without redirects, proxies or addresses taken from an answer."""
 
@@ -106,6 +146,7 @@ class Api:
         token = os.environ.get("GITHUB_TOKEN", "")
         require(matches("[!-~]+", token), UNKNOWN, "credential")
         self.repo = repo
+        self.sent = False
         self.headers = {
             "Authorization": "Bearer " + token,
             "User-Agent": "release-rights",
@@ -115,6 +156,7 @@ class Api:
 
     def call(self, method, route, body=None):
         """Return status, parsed answer and page links; no answer at all is a stop."""
+        self.sent = False
         try:
             with closing(
                 http.client.HTTPSConnection(HOST, timeout=TIMEOUT, context=image.tls_context())
@@ -122,6 +164,7 @@ class Api:
                 conn.set_debuglevel(0)
                 raw = None if body is None else json.dumps(body).encode()
                 conn.request(method, f"/repos/{self.repo}{route}", body=raw, headers=self.headers)
+                self.sent = True
                 with conn.getresponse() as response:
                     text = response.read(MAX_BYTES + 1)
                     require(len(text) <= MAX_BYTES, UNKNOWN, "unavailable")
@@ -168,7 +211,15 @@ class Api:
     def releases(self):
         """Read every release. A list that moved while it was read shows an id twice."""
         rows = self.pages("/releases")
-        require(all(number(row.get("id")) for row in rows), UNKNOWN, "unavailable")
+        # A row without a readable tag or state could be the one that stands in the way.
+        readable = all(
+            number(row.get("id"))
+            and isinstance(row.get("tag_name"), str)
+            and row["tag_name"]
+            and type(row.get("draft")) is bool
+            for row in rows
+        )
+        require(readable, UNKNOWN, "unavailable")
         require(len({row["id"] for row in rows}) == len(rows), UNKNOWN, "unavailable")
         return rows
 
@@ -188,6 +239,11 @@ class Api:
         query = {"per_page": [str(PER_PAGE)], "page": [str(page + 1)]}
         require(known and parse_qs(url.query) == query, UNKNOWN, "unavailable")
         return True
+
+    def has_commit(self, sha):
+        """Ask the host whether it knows exactly this commit."""
+        answer = self.get("/commits/" + sha, absent=True)
+        return answer is not None and answer.get("sha") == sha
 
     def tag(self, name):
         """Return the commit a tag points to, or None. An annotated tag is not followed."""
@@ -231,8 +287,8 @@ def sync_folder(path):
         os.close(fd)
 
 
-def save(path, record):
-    """Replace a record as a whole, and return only when it is on disk."""
+def save(path, record, *, fresh=False):
+    """Write a record as a whole and return only when it is on disk. Fresh replaces nothing."""
     fd, name = tempfile.mkstemp(dir=path.parent)
     draft = Path(name)
     try:
@@ -240,51 +296,66 @@ def save(path, record):
             json.dump(record, stream, sort_keys=True)
             stream.flush()
             os.fsync(stream.fileno())
-        draft.replace(path)
+        if fresh:
+            path.hardlink_to(draft)
+        else:
+            draft.replace(path)
     finally:
         draft.unlink(missing_ok=True)
     sync_folder(path.parent)
 
 
+@contextmanager
+def locked(path, flags):
+    """Let one process at a time work here; a second one stops at once."""
+    fd = os.open(path, flags | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Stop(UNKNOWN, "busy") from None
+        yield
+    finally:
+        os.close(fd)
+
+
 class Reservation:
-    """The one recorded attempt of this repository and ref."""
+    """The recorded tries of this repository and ref: one file each, at most one of them open."""
 
     def __init__(self, folder, repo, ref):
-        """Name the file by a digest, so no ref can lead out of the folder."""
-        self.repo, self.ref = repo, ref
-        scope = hashlib.sha256(f"{repo}\0{ref}".encode()).hexdigest()
-        self.path = folder / f"{scope}.json"
-        self.guard = folder / f"{scope}.lock"
+        """Name the files by a digest, so no ref can lead out of the folder."""
+        self.repo, self.ref, self.folder = repo, ref, folder
+        self.scope = hashlib.sha256(f"{repo}\0{ref}".encode()).hexdigest()
 
     @contextmanager
     def held(self):
-        """Let one process at a time work on this ref; a second one stops at once."""
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(self.guard, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise Stop(UNKNOWN, "busy") from None
+        """Keep every other process away from the tries of this ref."""
+        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with locked(self.folder / f"{self.scope}.lock", os.O_RDWR | os.O_CREAT):
             yield
-        finally:
-            os.close(fd)
+
+    def path(self, record):
+        """Return the file of one try."""
+        return self.folder / f"{self.scope}-{record['run_id']}-{record['attempt']}.json"
 
     def load(self):
-        """Return the recorded attempt, or None. A doubtful record stays and stops."""
-        raw = read_private(self.path)
-        if raw is None:
-            return None
-        record = parse(raw, "record")
-        # bool passes isinstance(int), so the types are compared as they are.
-        typed = record.keys() == RECORD.keys() and all(
-            type(record[key]) in (kind if isinstance(kind, tuple) else (kind,))
-            for key, kind in RECORD.items()
-        )
-        require(typed, UNKNOWN, "record")
-        seen = record["phase"] in (CREATED, DELETING)
-        require(
-            record["version"] == 1
+        """Return every try, and the open one or None. A doubtful record stays and stops."""
+        records = []
+        for path in sorted(self.folder.glob(f"{self.scope}*.json")):
+            record = parse(read_private(path), "record")
+            require(self.valid(record) and path == self.path(record), UNKNOWN, "record")
+            records.append(record)
+        unfinished = [record for record in records if record["phase"] not in FINISHED]
+        require(len(unfinished) <= 1, UNKNOWN, "record")
+        return records, unfinished[0] if unfinished else None
+
+    def valid(self, record):
+        """Tell whether every field is ours, well formed and fits the phase."""
+        if not typed(record, RECORD):
+            return False
+        phase, draft = record["phase"], record["draft_id"]
+        return (
+            record["version"] == VERSION
             and record["repository"] == self.repo
             and record["ref"] == self.ref
             and number(record["run_id"])
@@ -293,22 +364,21 @@ class Reservation:
             and matches(LOGIN, record["creator"])
             and matches(SHA, record["target"])
             and matches(NONCE, record["nonce"])
-            and (number(record["draft_id"]) if seen else record["draft_id"] is None)
-            and (seen or record["phase"] == RESERVED),
-            UNKNOWN,
-            "record",
+            and phase in FINISHED | WITHOUT_DRAFT | WITH_DRAFT
+            and (draft is None or number(draft))
+            and not (phase in WITHOUT_DRAFT and draft)
+            and not (phase in WITH_DRAFT and not draft)
         )
-        return record
 
     def update(self, record, **fields):
-        """Write the next step down before it is taken."""
+        """Write the next step down before it is taken, or the end once it was seen."""
         record.update(fields)
-        save(self.path, record)
+        save(self.path(record), record)
 
-    def clear(self):
-        """Forget the attempt, once its draft was shown to be gone."""
-        self.path.unlink()
-        sync_folder(self.path.parent)
+    def forget(self, record):
+        """Drop a try that never sent anything."""
+        self.path(record).unlink()
+        sync_folder(self.folder)
 
 
 def reserved_name(run, attempt):
@@ -324,7 +394,7 @@ def marker(record):
 def carries(row, record):
     """Tell whether a body is exactly the marker of this attempt."""
     try:
-        return parse(row.get("body"), "changed") == marker(record)
+        return same(parse(row.get("body"), "changed"), marker(record))
     except Stop:
         return False
 
@@ -357,7 +427,7 @@ def related(rows, record):
 
 
 class Trial:
-    """One pass: clean an earlier attempt, or make one draft and remove exactly that."""
+    """One pass: clean an earlier try, or make one draft and remove exactly that."""
 
     def __init__(self, api, reservation):
         """Keep the host and the recorded attempt together."""
@@ -368,16 +438,24 @@ class Trial:
         """Give way to a real release that runs, waits or cannot be ruled out."""
         require(night.quiet(self.api.repo), UNKNOWN, night.DEFERRED)
 
+    def write(self, method, route, body=None):
+        """Send one write. A lost answer is None and no reason to send it again."""
+        try:
+            status, answer, _ = self.api.call(method, route, body)
+        except Stop:
+            return None, {}
+        return status, answer if isinstance(answer, dict) else {}
+
     def create(self, record):
         """Reserve the attempt, then make its private draft."""
         self.admit()
-        commit = self.api.get("/commits/" + record["target"], absent=True)
-        require(commit and commit.get("sha") == record["target"], UNKNOWN, "target")
+        require(self.api.has_commit(record["target"]), UNKNOWN, "target")
         require(not related(self.api.releases(), record), UNKNOWN, "ambiguous")
         require(self.api.tag(record["name"]) is None, UNKNOWN, "ambiguous")
         self.admit()
         self.reservation.update(record)
-        status, answer, _ = self.api.call(
+        self.reservation.update(record, phase=SENDING)
+        status, answer = self.write(
             POST,
             "/releases",
             {
@@ -389,21 +467,25 @@ class Trial:
                 "prerelease": True,
             },
         )
-        answer = answer if isinstance(answer, dict) else {}
         if status == HTTPStatus.FORBIDDEN and answer.get("message") == NO_PERMISSION:
             require(not related(self.api.releases(), record), UNKNOWN, "ambiguous")
-            self.reservation.clear()
-            raise Stop(CONFLICT, night.DENIED)
+            self.reservation.update(record, phase=DENIED)
+            raise Stop(CONFLICT, DENIED)
         require(status == HTTPStatus.CREATED, UNKNOWN, "unfinished")
         require(owned(answer, record), UNKNOWN, "changed")
         self.reservation.update(record, phase=CREATED, draft_id=answer["id"])
         self.remove(record)
+        self.reservation.update(record, phase=VERIFIED)
 
     def recover(self, record):
         """Clean what an ended run left. This pass never makes a draft of its own."""
+        if record["phase"] == RESERVED:
+            # Nothing was sent, so nothing can be there; the next pass has its own try.
+            self.reservation.forget(record)
+            raise Stop(UNKNOWN, "not-tried")
         run = self.api.get(f"/actions/runs/{record['run_id']}", absent=True)
         require(
-            run and run.get("id") == record["run_id"] and run.get("status") == ENDED,
+            run and same(run.get("id"), record["run_id"]) and run.get("status") == ENDED,
             UNKNOWN,
             "run-not-ended",
         )
@@ -422,13 +504,15 @@ class Trial:
             UNKNOWN,
             "changed",
         )
+        # The create may still be on its way: no number of empty lists says that it never comes.
+        require(record["draft_id"], UNKNOWN, "unsettled")
         # Without write permission the host hides drafts, so an empty list proves nothing.
         require(self.api.writable(), UNKNOWN, "unavailable")
         require(self.gone(record), UNKNOWN, "unfinished")
-        proven = record["phase"] == DELETING
-        self.reservation.clear()
-        # No removal of ours was recorded: nothing is left, and nothing was shown either.
-        require(proven, UNKNOWN, "not-tried")
+        if record["phase"] != UNANSWERED:
+            # Nobody saw a removal of ours leave, so somebody else may have removed it.
+            self.reservation.update(record, phase=ABSENT)
+            raise Stop(UNKNOWN, ABSENT)
 
     def remove(self, record):
         """Remove the recorded draft after a last reading, then confirm that it is gone."""
@@ -440,14 +524,14 @@ class Trial:
         last = self.api.get(route, absent=True)
         require(last and owned(last, record), UNKNOWN, "changed")
         self.reservation.update(record, phase=DELETING)
-        status, _, _ = self.api.call(DELETE, route)
+        status, _ = self.write(DELETE, route)
         if status != HTTPStatus.NO_CONTENT:
             # A refusal is no removal of ours, whoever removes the draft later.
-            self.reservation.update(record, phase=CREATED)
+            lost = status is None and self.api.sent
+            self.reservation.update(record, phase=UNANSWERED if lost else CREATED)
             raise Stop(UNKNOWN, "unfinished")
         for left in reversed(range(ABSENCE_READS)):
             if self.gone(record):
-                self.reservation.clear()
                 return
             if left:
                 time.sleep(1)
@@ -462,42 +546,68 @@ class Trial:
         return not related(self.api.releases(), record)
 
 
-def attempt(args):
-    """Clean an earlier attempt of this ref, or try the right once."""
+def reservation_of(args):
+    """Name the records of this repository and ref, and check which try is meant."""
     ref = os.environ.get("GITHUB_REF", "")
     require(
         matches("refs/heads/[!-~]{1,400}", ref)
         and matches(NUMBER, args.run_id)
-        and matches(NUMBER, args.attempt)
-        and matches(LOGIN, args.creator)
-        and matches(SHA, args.target),
+        and matches(NUMBER, args.attempt),
         UNKNOWN,
         "invalid-input",
     )
-    reservation = Reservation(args.state_dir, args.repo, ref)
-    trial = Trial(Api(args.repo), reservation)
+    return Reservation(args.state_dir, args.repo, ref)
+
+
+def attempt(args):
+    """Answer a finished try from its record, clean an earlier one, or try the right once."""
+    reservation = reservation_of(args)
+    require(matches(LOGIN, args.creator) and matches(SHA, args.target), UNKNOWN, "invalid-input")
+    run, count = int(args.run_id), int(args.attempt)
+    own = {
+        "version": VERSION,
+        "repository": args.repo,
+        "ref": reservation.ref,
+        "run_id": run,
+        "attempt": count,
+        "creator": args.creator,
+        "target": args.target,
+        "name": reserved_name(run, count),
+        "nonce": secrets.token_hex(32),
+        "phase": RESERVED,
+        "draft_id": None,
+    }
     with reservation.held():
-        earlier = reservation.load()
-        if earlier:
-            trial.recover(earlier)
+        records, unfinished = reservation.load()
+        for record in records:
+            if record["name"] == own["name"] and record["phase"] in FINISHED:
+                asked = all(record[key] == own[key] for key in ("creator", "target"))
+                require(asked, UNKNOWN, "record")
+                code = CONFLICT if record["phase"] == DENIED else UNKNOWN
+                require(record["phase"] == VERIFIED, code, record["phase"])
+                return {"outcome": night.GREEN, "cause": VERIFIED}
+        require(os.environ.get(SIDE_EFFECTS) == NONE, UNKNOWN, "not-tried")
+        trial = Trial(Api(args.repo), reservation)
+        if unfinished:
+            trial.recover(unfinished)
+            # This pass had its removal and proves no right: asked again, it says so.
+            if unfinished["name"] != own["name"]:
+                reservation.update(own, phase=RECOVERED)
+            reservation.update(unfinished, phase=RECOVERED)
         else:
-            run, count = int(args.run_id), int(args.attempt)
-            trial.create(
-                {
-                    "version": 1,
-                    "repository": args.repo,
-                    "ref": ref,
-                    "run_id": run,
-                    "attempt": count,
-                    "creator": args.creator,
-                    "target": args.target,
-                    "name": reserved_name(run, count),
-                    "nonce": secrets.token_hex(32),
-                    "phase": RESERVED,
-                    "draft_id": None,
-                }
-            )
-    return {"outcome": night.GREEN, "cause": "verified"}
+            trial.create(own)
+    return {"outcome": night.GREEN, "cause": VERIFIED}
+
+
+def settle(args):
+    """Close the open try of this ref after a person looked; asks and changes no host."""
+    reservation = reservation_of(args)
+    with reservation.held():
+        _, unfinished = reservation.load()
+        meant = reserved_name(args.run_id, args.attempt)
+        require(unfinished and unfinished["name"] == meant, UNKNOWN, "record")
+        reservation.update(unfinished, phase=SETTLED)
+    return {"outcome": SETTLED}
 
 
 def load_candidate(path):
@@ -551,13 +661,13 @@ def choose(api, item):
     direct = item.get("direct", False)
     if not found:
         require(direct, CONFLICT, "no-way")
+        require(api.has_commit(item["target"]), UNKNOWN, "target")
         require(writable, CONFLICT, night.DENIED)
         return DIRECT, None, tagged
     # The list can be older than the release itself.
     release = api.get(f"/releases/{found[0]['id']}")
-    same = ("id", "tag_name", "draft", "target_commitish")
-    require(all(release.get(key) == found[0].get(key) for key in same), CONFLICT, "changed")
-    require(type(release["draft"]) is bool, UNKNOWN, "unavailable")
+    kept = ("id", "tag_name", "draft", "target_commitish")
+    require(all(same(release.get(key), found[0].get(key)) for key in kept), CONFLICT, "changed")
     private = release["draft"]
     require(release["tag_name"] == names[0 if private else 1], CONFLICT, "ambiguous")
     require(release["target_commitish"] == item["target"], CONFLICT, "target-mismatch")
@@ -571,40 +681,74 @@ def choose(api, item):
     return (PROMOTE if private else RESUME), release["id"], tagged
 
 
+def job():
+    """Return the run, attempt and head that ask. Only outside a runner may all be unknown."""
+    values = [os.environ.get(name) for name in JOB]
+    if values == [None] * len(JOB) and RUNNER not in os.environ:
+        return {"run_id": None, "attempt": None, "head": None}
+    known = all(matches(pattern, os.environ.get(name)) for name, pattern in JOB.items())
+    require(known, UNKNOWN, "invalid-input")
+    return {"run_id": int(values[0]), "attempt": int(values[1]), "head": values[2]}
+
+
 def load_evidence(path):
     """Read evidence of an earlier prelude; any other file there is left alone."""
     raw = read_private(path)
     if raw is None:
         return None
     record = parse(raw, "evidence")
-    require(record.keys() == EVIDENCE and record["version"] == 1, UNKNOWN, "evidence")
+    require(typed(record, EVIDENCE) and record["version"] == VERSION, UNKNOWN, "evidence")
     return record
 
 
-def publication(args):
-    """Choose the way, or confirm it directly before the caller's write."""
-    earlier = load_evidence(args.evidence)
-    again = args.command == RECHECK
-    require(earlier or not again, UNKNOWN, "evidence")
-    if earlier and not again:
-        args.evidence.unlink()
+def prelude(args):
+    """Choose the way and record it. Only an earlier receipt of this very run is replaced."""
+    asking = job()
     item, digest = load_candidate(args.candidate)
-    way, release_id, tagged = choose(Api(args.repo), item)
-    record = {
-        "version": 1,
-        "repository": args.repo,
+    with locked(args.evidence.parent, os.O_RDONLY | os.O_DIRECTORY):
+        earlier = load_evidence(args.evidence)
+        if earlier:
+            ours = {"repository": args.repo, "candidate": digest, "run_id": asking["run_id"]}
+            proven = asking["run_id"] and all(earlier[key] == ours[key] for key in ours)
+            require(proven, UNKNOWN, "evidence")
+            args.evidence.unlink()
+        record = publication(args.repo, item, digest, asking)
+        try:
+            save(args.evidence, record, fresh=True)
+        except FileExistsError:
+            raise Stop(UNKNOWN, "evidence") from None
+    return chosen(record)
+
+
+def recheck(args):
+    """Confirm the recorded way directly before the caller's write, for the same job only."""
+    asking = job()
+    earlier = load_evidence(args.evidence)
+    require(earlier, UNKNOWN, "evidence")
+    item, digest = load_candidate(args.candidate)
+    record = publication(args.repo, item, digest, asking)
+    require(same(record, earlier), CONFLICT, "way-changed")
+    return chosen(record)
+
+
+def publication(repo, item, digest, asking):
+    """Read the host and return the receipt of its present state for this job."""
+    way, release_id, tagged = choose(Api(repo), item)
+    return asking | {
+        "version": VERSION,
+        "repository": repo,
         "candidate": digest,
         "way": way,
         "latest": item["latest"] if way == DIRECT else None,
         "release_id": release_id,
         "version_tag_present": tagged is not None,
     }
-    if again:
-        require(record == earlier, CONFLICT, "way-changed")
-    else:
-        save(args.evidence, record)
-    answer = {"outcome": night.GREEN, "way": way}
-    return answer | ({"latest": record["latest"]} if way == DIRECT else {})
+
+
+def chosen(record):
+    """Show the way, and Latest where the caller creates the release."""
+    answer = {"outcome": night.GREEN, "way": record["way"]}
+    return answer | ({"latest": record["latest"]} if record["way"] == DIRECT else {})
 
 
 class Once(argparse.Action):
@@ -631,16 +775,20 @@ def arguments():
     commands = parser.add_subparsers(dest="command", required=True)
     options = {
         TRY: ("state-dir", "run-id", "attempt", "creator", "target"),
+        SETTLE: ("state-dir", "run-id", "attempt"),
         PRELUDE: ("candidate", "evidence"),
         RECHECK: ("candidate", "evidence"),
     }
     helps = {
-        TRY: "make one private draft and remove it, or clean an ended attempt",
+        TRY: "make one private draft and remove it, or clean an ended try; "
+        f"not tried unless {SIDE_EFFECTS} is {NONE}",
+        SETTLE: "for a person: close the open try of GITHUB_REF. " + LOOK,
         PRELUDE: "choose the way of the publication and record it; writes nothing at the host",
         RECHECK: "confirm the recorded way directly before the publication; writes nothing",
     }
     for command, names in options.items():
-        sub = commands.add_parser(command, help=helps[command], allow_abbrev=False)
+        text = helps[command]
+        sub = commands.add_parser(command, help=text, description=text, allow_abbrev=False)
         for name in ("repo", *names):
             kind = Path if name in ("state-dir", "candidate", "evidence") else str
             sub.add_argument(f"--{name}", required=True, action=Once, type=kind)
@@ -654,14 +802,19 @@ def arguments():
 
 
 def main():
-    """Print one fixed answer: 0 is verified, 1 a conflict or denial, 2 not known."""
+    """Print one fixed answer: 0 is done as asked, 1 a conflict or denial, 2 not known."""
+    command = None
     try:
         args = arguments()
-        answer, code = (attempt if args.command == TRY else publication)(args), 0
+        command = args.command
+        run = {TRY: attempt, SETTLE: settle, PRELUDE: prelude, RECHECK: recheck}[command]
+        answer, code = run(args), 0
     except Stop as stop:
         code = stop.code
         outcome = "red" if code == CONFLICT else "missing"
         answer = {"outcome": outcome, "cause": stop.cause}
+        if command == TRY and stop.cause in LEFTOVER:
+            answer["look"] = LOOK
     except Exception:  # noqa: BLE001 - never disclose a private diagnostic
         answer, code = {"outcome": "missing", "cause": "unavailable"}, UNKNOWN
     sys.stdout.write(json.dumps(answer, sort_keys=True) + "\n")
