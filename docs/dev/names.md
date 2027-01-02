@@ -27,9 +27,12 @@ certificate authority.
   line per name, TTL 60). A provider adapter is a later row.
 - **TLS:** `ragon-names-service --tls-cert PEM --tls-key PEM` serves HTTPS only (TLS 1.2 and 1.3). A file
   that cannot be loaded, or one flag alone, stops the start; without both the service listens on a
-  loopback address only. In HTTPS mode the service uses `openssl x509` to read certificate expiry
-  and checks the pair every second. Stage the new certificate chain and key beside their configured
-  paths, then rename each file into place. A partial, unreadable, damaged or mismatched pair leaves
+  loopback address only. In HTTPS mode the service checks the pair every second and uses
+  `openssl x509` to read certificate expiry. If inspection fails at startup, HTTPS starts with
+  the configured pair. The log and `tls-status.json` report that expiry warnings are unavailable,
+  and the service retries inspection. During reload an inspection failure keeps the active pair
+  and the service retries on the next check. Stage the new certificate chain and key beside
+  their configured paths, then rename each file into place. A partial, unreadable, damaged or mismatched pair leaves
   the active certificate serving and records why. After a successful swap the next handshake uses
   the replacement. Existing connections finish normally.
 - **Certificate notices:** The operator supplies replacement files. The service logs a daily warning
