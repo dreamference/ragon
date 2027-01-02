@@ -499,7 +499,10 @@ def test_programs_a_reader_would_refuse_are_not_stored(store, fault):  # noqa: F
     elif fault == "name":
         (store.programs / "a:b").write_bytes(b"a")
     elif fault == "case":
-        (store.programs / "RAGON").write_bytes(b"a")
+        other = store.programs / "RAGON"
+        other.write_bytes(b"a")
+        if other.samefile(store.programs / "ragon"):
+            pytest.skip("RAGON and ragon are one file on this volume")
     elif fault == "empty":
         for file in store.programs.iterdir():
             file.unlink()

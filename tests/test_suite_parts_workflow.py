@@ -187,7 +187,8 @@ class Host:
 
     def build(self, words):
         """The two artifacts of the release build."""
-        target = f"{platform.machine()}-unknown-linux-gnu"
+        arm = platform.machine() in {"aarch64", "arm64"}
+        target = f"{'aarch64' if arm else 'x86_64'}-unknown-linux-gnu"
         folder = self.store / "ragon-binaries"
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir()
@@ -197,7 +198,6 @@ class Host:
         )
         digest = hashlib.sha256(packed.read_bytes()).hexdigest()
         (folder / f"ragon-{target}.sha256sums").write_text(f"{digest}  {packed.name}\n")
-        arm = platform.machine() in {"aarch64", "arm64"}
         self.arch = "ARM64" if arm else "X64"
         folder = self.store / f"desktop-bundles-{'arm64' if arm else 'amd64'}" / "deb"
         folder.mkdir(parents=True, exist_ok=True)
@@ -223,6 +223,10 @@ class Host:
 
     def prepare(self, temp, env):
         """What the steps in FETCHING leave on the machine."""
+        if sys.platform == "darwin":
+            pytest.skip(
+                "the suites job is Linux only: $(uname -m)-unknown-linux-gnu and sha256sum --strict"
+            )
         files = {
             "ms-playwright/chromium-1/chrome": self.inputs["browser"],
             "desktop/node_modules/playwright/index.js": self.inputs["package"],
