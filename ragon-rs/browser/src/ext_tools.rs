@@ -730,9 +730,13 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         }
         let url = target.as_str().to_owned();
         let had_window = st.scope_open;
+        let navigated = st.scope_open && !new_tab && st.active.is_some_and(|i| i < st.tabs.len());
         let mut step = self.load(st, thread, new_tab, url.clone());
-        // A refusal that showed the window gone did nothing: the page opens in a new one.
-        if step.is_err() && had_window && !st.scope_open {
+        // A refusal that showed the window or last agent tab gone did nothing: open anew.
+        if step.is_err()
+            && ((had_window && !st.scope_open)
+                || (navigated && st.scope_open && st.tabs.is_empty() && !st.lost))
+        {
             step = self.load(st, thread, new_tab, url);
         }
         let (tab, fresh_scope) = match step {
