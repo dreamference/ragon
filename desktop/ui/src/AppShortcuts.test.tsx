@@ -51,6 +51,9 @@ interface Options {
   prefs?: Record<string, unknown>;
   /** The app-server's answers, by method. */
   answers?: Record<string, Answer>;
+  cwd?: string;
+  environment?: object;
+  execError?: string;
 }
 
 /** The main process as the tests see it: what the window sent it, and what it did about the window. */
@@ -69,13 +72,14 @@ interface Desktop {
  * The main process and, behind `work/send`, the app-server. The preferences are kept as the main process keeps
  * them: each write is answered with all of them. `answers` adds to what the app-server replies.
  */
-function desktop({ prefs = {}, answers = {} }: Options = {}): Desktop {
+function desktop({ prefs = {}, answers = {}, cwd = FOLDER, environment, execError }: Options = {}): Desktop {
+  const thread = { ...THREAD, cwd };
   const sent: Sent[] = [];
   const stored: Record<string, unknown> = { welcomed: true, ...prefs };
   const results: Record<string, Answer> = {
-    "thread/list": { data: [THREAD], nextCursor: null },
-    "thread/resume": { thread: THREAD },
-    "thread/read": { thread: THREAD },
+    "thread/list": { data: [thread], nextCursor: null },
+    "thread/resume": { thread },
+    "thread/read": { thread },
     "permissionProfile/list": { data: [] },
     "model/list": { data: [] },
     "config/read": { config: {} },
@@ -96,7 +100,7 @@ function desktop({ prefs = {}, answers = {} }: Options = {}): Desktop {
       sent.push(message);
       if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
-      if (message.type === "work/target") return { cwd: FOLDER, thread: THREAD.id };
+      if (message.type === "work/target") return { cwd, thread: thread.id };
       if (message.type === "prefs/read") return { ...stored };
       if (message.type === "prefs/write") return Object.assign(stored, message.values);
       if (message.type === "recall/index") return { "older-ask": 1, "archived-ask": 1 };
@@ -104,7 +108,7 @@ function desktop({ prefs = {}, answers = {} }: Options = {}): Desktop {
       if (message.type === "app/quit") return (app.quit = true);
       if (message.type === "window/state") return { self: "window-1", owners: {}, fallback: null };
       if (message.type === "terminal/list") return [];
-      if (message.type === "env/list") return { found: [], problems: [] };
+      if (message.type === "env/list") return { found: environment ? [environment] : [], problems: [] };
       if (message.type === "night/list") return { tasks: [], reports: [] };
       if (message.type === "night/status") return { timer: "off", window: null };
       if (message.type === "git/repos") return [];
@@ -114,9 +118,14 @@ function desktop({ prefs = {}, answers = {} }: Options = {}): Desktop {
         // A notification has no id to answer.
         if (!request || request.id === undefined) return null;
         const answer = results[request.method] ?? {};
-        queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", {
-          data: { channel: "work://message", payload: { id: request.id, result: typeof answer === "function" ? answer(request.params ?? {}) : answer } },
-        })));
+        queueMicrotask(() => {
+          const response = request.method === "command/exec" && execError
+            ? { error: { code: -32600, message: execError } }
+            : { result: typeof answer === "function" ? answer(request.params ?? {}) : answer };
+          window.dispatchEvent(new MessageEvent("message", {
+            data: { channel: "work://message", payload: { id: request.id, ...response } },
+          }));
+        });
       }
       return null;
     },
@@ -331,6 +340,62 @@ describe("the environment action's key", () => {
     expect(host.querySelector(".bottom-panel")).toBeNull();
     await press("D", { metaKey: true, shiftKey: true });
     expect([...host.querySelectorAll(".bottom-panel [role='tab'][aria-selected='true']")].map((tab) => tab.textContent)).toEqual(["Check"]);
+  });
+});
+
+describe("Windows sandbox refusal (#6339)", () => {
+  const cwd = "C:/work/project";
+  const refusal = "streaming command/exec is not supported with windows sandbox";
+  const guidance = "Ragon can’t open a terminal while the Windows sandbox is on, but it can still run commands in chat, and you can use Windows Terminal in this folder.";
+
+  function requests(app: Desktop) {
+    return app.of("work/send").flatMap(({ message }) => message?.method === "command/exec" ? [message.params] : []);
+  }
+
+  async function expectRefusal(app: Desktop, selector: string, message: string, exitCode: number | null, count = 1) {
+    await vi.waitFor(() => expect(app.of("terminal/publish")).toHaveLength(count * 2), { timeout: 2500 });
+    expect(element(selector).textContent).toBe(message);
+    expect(app.of("terminal/publish").at(-1)).toMatchObject({ session: { exitCode } });
+  }
+
+  it("explains why a workspace terminal tab cannot open", async () => {
+    const app = await start({ cwd, execError: refusal, prefs: { terminalPlace: "tabs" } });
+    await press("`", { ctrlKey: true });
+    await expectRefusal(app, '.tab-body[aria-label="Terminal"] .notice', guidance, null);
+    expect(requests(app)).toEqual([expect.objectContaining({ cwd, tty: true })]);
+  });
+
+  it("shows the same guidance in the new tab after closing and reopening", async () => {
+    const app = await start({ cwd, execError: refusal });
+    await press("`", { ctrlKey: true });
+    await vi.waitFor(() => expect(app.of("terminal/publish")).toHaveLength(2), { timeout: 2500 });
+    await act(async () => element<HTMLButtonElement>('.bottom-panel button[aria-label="Close Terminal"]').click());
+    await press("`", { ctrlKey: true });
+    await expectRefusal(app, ".bottom-panel .notice", guidance, null, 2);
+    expect(requests(app)[0]?.processId).not.toBe(requests(app)[1]?.processId);
+    expect(app.of("work/send").some(({ message }) => message?.method === "command/exec/terminate")).toBe(false);
+  });
+
+  it("explains the refusal for an environment action in the chosen language", async () => {
+    localStorage.setItem("ragon.language", "de");
+    const app = await start({
+      cwd,
+      execError: refusal,
+      answers: { "config/read": { config: { features: { desktop_languages: true } } } },
+      environment: { file: "environment.toml", folder: ".", name: "Project", setup: "", actions: [{ name: "Check", icon: "run", script: "Write-Output check" }] },
+    });
+    await vi.waitFor(() => expect(app.of("env/list")).not.toEqual([]));
+    await press("D", { metaKey: true, shiftKey: true });
+    expect(element(".bottom-panel [role='tab'][aria-selected='true']").textContent).toBe("Check");
+    await expectRefusal(app, ".bottom-panel .notice", "Bei aktiviertem Windows-Sandboxmodus kann Ragon kein Terminal öffnen, aber Ragon kann weiterhin Befehle im Chat ausführen und Sie können Windows Terminal in diesem Ordner verwenden.", null);
+    expect(requests(app)[0]).toMatchObject({ cwd, tty: true, command: expect.arrayContaining(["Write-Output check"]) });
+  });
+
+  it("keeps another refusal even if its text contains the sandbox refusal", async () => {
+    const message = `The server rejected the command: ${refusal}`;
+    const app = await start({ cwd, execError: message });
+    await press("`", { ctrlKey: true });
+    await expectRefusal(app, ".bottom-panel .notice", message, -1);
   });
 });
 
