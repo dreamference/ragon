@@ -24,13 +24,13 @@ from tests.test_release_install import (
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="install.sh requires POSIX")
 
 
-def _public_install_sh(home, api, public, *args):
+def _public_install_sh(home, api, public, *args, origin=None):
     installer = home / "install.sh"
     installer.write_text(
         KEYS["installer"]
         .read_text(encoding="utf-8")
         .replace("https://api.github.com", api.url)
-        .replace("https://github.com", public.url),
+        .replace("https://github.com", origin or public.url),
         encoding="utf-8",
     )
     return run_install(
@@ -50,6 +50,24 @@ def test_a_public_release_installs_while_the_api_answers_403(tmp_path, release_s
     assert (tmp_path / ".local/bin/ragon").is_file()
     assert api.requests == []
     assert public.requests[0][0] == "/dreamference/ragon/releases/latest"
+    assert not any("/releases/tag/" in path for path, _ in public.requests)
+
+
+def test_public_install_uses_curlrc_without_following_the_latest_redirect(tmp_path, release_server):
+    assets = sign(binaries() | {"dreamference-9.9.9-py3-none-any.whl": b"wheel"})
+    api, public = _public_release(release_server, assets, None)
+    port = public.url.rsplit(":", 1)[1]
+    origin = f"http://release.invalid:{port}"
+    public.public_location = f"{origin}/dreamference/ragon/releases/tag/v9.9.9"
+    (tmp_path / ".curlrc").write_text(
+        f'location\nresolve = "release.invalid:{port}:127.0.0.1"\n', encoding="utf-8"
+    )
+
+    result = _public_install_sh(tmp_path, api, public, "--role", "client", origin=origin)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / ".local/bin/ragon").is_file()
+    assert api.requests == []
     assert not any("/releases/tag/" in path for path, _ in public.requests)
 
 
