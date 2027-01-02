@@ -203,13 +203,10 @@ fi
     )
     result = harness.run_install(
         tmp_path,
-        release_server(harness.binaries(node_fit=True)),
-        "--role",
-        "node",
-        "--no-model",
-        "--no-advertise",
-        "--no-host-setup",
-        "--no-app",
+        release_server({}),
+        "--from",
+        str(_bundle(tmp_path, NEW)),
+        *OPTIONS,
         gpu="NVIDIA GB10",
         piped=True,
         env_extra={"SUDO_USER": "tester", "SUDO_UID": "1000"},
@@ -229,13 +226,10 @@ def test_root_installer_names_manual_renewal_when_user_units_fail(
     )
     result = harness.run_install(
         tmp_path,
-        release_server(harness.binaries(node_fit=True)),
-        "--role",
-        "node",
-        "--no-model",
-        "--no-advertise",
-        "--no-host-setup",
-        "--no-app",
+        release_server({}),
+        "--from",
+        str(_bundle(tmp_path, NEW)),
+        *OPTIONS,
         gpu="NVIDIA GB10",
         env_extra={"FAKE_ADMIN_FAIL": "certificates schedule"},
     )
