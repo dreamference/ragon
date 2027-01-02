@@ -1087,14 +1087,16 @@ editor uses the launcher), and the desktop app runs `ragon login status --json` 
 1. **Snapshot,** under the store's lock. Crash recovery (`recover`) runs first. Go on only when there is an
    `auth.json` and no `primary.json`: once a record exists, a file that it does not bind is never adopted.
    Write `<home>/sign-in-update.json` (`0600`, no secret): the release, the user id, the primary's id, and the
-   SHA-256 of `auth.json` and of the pin, or "no pin". It is written once. Every 0.9.13 function that writes
+   SHA-256 of `auth.json` and of the pin, or "no pin". These
+   facts are never changed later; only the result is added. Every 0.9.13 function that writes
    a pin makes this snapshot first, so a pin made after the update cannot pass for an older one.
 2. **Which primary.** In a `version: 2` file only the `active` entry counts, and the `org` in its id token must
    equal the id under which the file holds it. An API key has no id token: only such a file names its
    primary. A single entry needs the `org`. No id, a malformed id or two that disagree: refused.
 3. **Who could have written it.** `auth.json`, the pin and every folder from the Ragon home down to them belong
-   to this user, no other user can write them, and none is a link. Otherwise: refused. Write access for
-   the user's own private group is not another user.
+   to this user, no other user can write them, and none is a link. Otherwise: refused. The Ragon home is
+   resolved first, so a home reached through a link is an ordinary home. Write access for the user's own
+   private group is not another user.
 4. **Proof,** with the lock released and no token sent. On the primary's own machine the proof is the machine's
    own id and authority on disk. On any other machine the primary must prove the authority whose pin is in
    the snapshot, for exactly this id and this home. *Waits for the owner's word, default yes:* that
@@ -1102,7 +1104,8 @@ editor uses the launcher), and the desktop app runs `ragon login status --json` 
 5. **One commit.** Take the store's lock again, and the old program's `auth.json.lock`. Compare `auth.json`, the pin
    and the missing record with the snapshot. If one differs, write nothing: a sign-out or a new sign-in
    made meanwhile wins. Else one transaction of the store (`publish`) writes the single entry, its record, the
-   archive and the result. A stop at any point leaves the whole old state or the whole new one.
+   archive and the result. A stop at any point leaves the whole old state or the whole new one. `refused` is
+   written under the same lock after the same comparison, and changes only `sign-in-update.json`.
 6. **The archive,** `auth-other-primaries.json` (`0600`), holds the entries that were not active. Nothing reads or
    sends it. Every sign-out deletes it and `sign-in-update.json` under the same lock, also after a refusal.
 7. **No renewal.** Adoption never sends the refresh token: a spent one presented again ends the session.
@@ -1157,8 +1160,8 @@ has an own Ragon home and an own `ragon web` on its own port, with its own `serv
 | **UC-6** | each surface of UC-1, one by one. Two more homes have no `ragon web`: one starts the desktop app first, the other the editor, with no terminal run before | each makes a real request and the primary books it to the same account as in UC-1, without a sign-in page |
 | **UC-7** | for A and for B: changes a synced file, waits for the automation, attaches the remote session again | all three work under that person's account, and the other's file and session are not visible |
 | **UC-8** | compares with UC-2, the files as the update left them before any service started | from 0.9.12 the files are the same. Each session and key has the same id and owner; a renewal stays in its session. E's session is still ended |
-| **UC-9** | 0.9.11.1 only, a listener that records what it is sent, one home for each case: another authority in the primary's place; a changed id; a pin made after the update; a folder that others can write; a damaged record; a stop at each write of step 5; a sign-out and a new sign-in during step 4 | the listener gets no token in any case. Refused and damaged homes are unchanged. After a stop the next start adopts. After the sign-out nobody is signed in and no archive is left |
-| **UC-10** | after UC-8, on the updated node, for each of the seven bridge kinds: E signs in, is reset, signs in again, signs out | SW-T1 and SW-T3: the "back" line, a right answer, then `sign_in_after_reset`, and `sign_in_ended` after the sign-out |
+| **UC-9** | 0.9.11.1 only, a listener in the primary's place that records what it is sent. First the control: the right authority, an ordinary home. Then one home for each case: another authority; a changed id; a pin made after the update; a folder that others can write; a damaged record; a stop at each write of step 5; a sign-out and a new sign-in during step 4 | in the control the home is adopted and the listener gets the token with the first real request, and no other address does. In every other case it gets no token before an adoption is complete. Refused and damaged homes are unchanged. After a stop the next start adopts. After the sign-out nobody is signed in and no archive is left; after the new sign-in only that one is there |
+| **UC-10** | after UC-8, on the updated node, with stand-ins: E signs in and pairs each of the seven bridge kinds, is reset, signs in again, signs out. The test clock moves one hour between two waits (SW-6) | SW-T1 and SW-T3: the "back" line, a right answer, then `sign_in_after_reset`, and `sign_in_ended` after the sign-out |
 
 - **Stand-ins** replace the messengers' servers and the model, on a hosted machine, for every candidate.
   They cover all steps except the real services and the real model server.
