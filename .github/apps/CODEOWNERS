@@ -4108,3 +4108,4 @@
 /tests/published_release.py @dreamference/release
 /tests/test_node_rollback_with_accounts.py @dreamference/quality
 /runs/6909.sh @dreamference/release
+/ragon-rs/chat/tests/secondary_messengers.rs @dreamference/messengers
