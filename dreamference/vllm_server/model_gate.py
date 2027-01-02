@@ -1557,7 +1557,7 @@ class ModelGate:
                     f"   Run {state['stale']} left a record whose heartbeat stopped; it is ignored."
                 )
         if state.get("certificate_expired") is True:
-            lines.append(CERTIFICATE_EXPIRED)
+            lines.append(f"{CERTIFICATE_EXPIRED} Run `ragon-admin certificates renew`.")
         if live is None and cls.is_stale(host):
             lines.append(
                 f"   A gate from an older install is running at {host}; "
