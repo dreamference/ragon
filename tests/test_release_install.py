@@ -5959,3 +5959,50 @@ def test_powershell_names_only_a_verified_public_release(tmp_path, release_serve
         assert api.requests == []
     assert public.requests[0][0] == "/dreamference/ragon/releases/latest"
     assert not any("/releases/tag/" in path for path, _ in public.requests)
+
+
+def test_spark_downloads_before_asking_for_a_model_server_stop(tmp_path, release_server):
+    assets = {name: body for name, body in node_release().items() if not name.endswith(".whl")}
+    assets = sign(assets | {"dreamference-9.9.9-py3-none-any.whl": b"wheel"})
+    api, public = _public_release(release_server, assets, None)
+    installer = tmp_path / "install.sh"
+    installer.write_text(
+        KEYS["installer"]
+        .read_text(encoding="utf-8")
+        .replace("https://api.github.com", api.url)
+        .replace("https://github.com", public.url),
+        encoding="utf-8",
+    )
+    old = tmp_path / ".local/share/dreamference/ragon/bin/ragon"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"old release")
+    (old.parent.parent / "VERSION").write_text("v9.9.8\n")
+    tools = tmp_path / "fakebin"
+    tools.mkdir()
+    docker = tools / "docker"
+    docker.write_text(
+        '#!/bin/sh\n[ "$1" = ps ] || exit 99\n'
+        '[ ! -f "$HOME/model-stopped" ] && echo dreamference-vllm-fixture\n'
+    )
+    docker.chmod(0o755)
+    options = {
+        "RAGON_RELEASE_API": "",
+        "RAGON_RELEASE_REPO": "dreamference/ragon",
+        "TMPDIR": str(tmp_path),
+        "FAKE_GROUPS": "tester docker",
+    }
+    args = ("--role", "node", "--no-app", "--no-advertise")
+    result = run_install(
+        tmp_path, api, *args, gpu="NVIDIA GB10", env_extra=options, installer=installer
+    )
+    assert result.returncode != 0 and "ragon-admin server stop" in result.stdout, (
+        result.stdout + result.stderr
+    )
+    assert old.read_bytes() == b"old release"
+    assert public.requested_assets().index("dreamference-9.9.9-py3-none-any.whl") > (
+        public.requested_assets().index("SHA256SUMS.sig")
+    )
+    assert "dreamference-9.9.9-py3-none-any.whl" in {
+        item.name for item in tmp_path.glob("tmp.*/dreamference-*.whl")
+    }
+    assert api.requests == []
