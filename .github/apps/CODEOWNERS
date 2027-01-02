@@ -758,6 +758,7 @@
 /ragon-rs/web/vectors/airgap-unconfirmed.json     @dreamference/web
 /ragon-rs/web/static/device-session.js           @dreamference/web
 /ragon-rs/names/                                 @dreamference/web
+/ragon-rs/names/src/renewal.rs                    @dreamference/web
 /ragon-rs/web/tests/phone_page.mjs               @dreamference/web
 /ragon-rs/web/tests/phone_page.rs                @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent

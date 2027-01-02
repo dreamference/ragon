@@ -21,6 +21,10 @@ fn main() {
         eprintln!("cannot create the data folder: {e}");
         std::process::exit(1);
     }
+    let listener = std::net::TcpListener::bind(&listen).unwrap_or_else(|e| {
+        eprintln!("cannot listen on {listen}: {e}. If the port is in use, stop the program that holds it or choose another with --listen.");
+        std::process::exit(1);
+    });
     let tls_config = pair.map(|(cert, key)| {
         tls::watched_server_config(cert.into(), key.into(), &data).unwrap_or_else(|e| {
             eprintln!("TLS: {e}");
@@ -36,10 +40,6 @@ fn main() {
         eprintln!("cannot write the zone: {e}");
         std::process::exit(1);
     }
-    let listener = std::net::TcpListener::bind(&listen).unwrap_or_else(|e| {
-        eprintln!("cannot listen on {listen}: {e}. If the port is in use, stop the program that holds it or choose another with --listen.");
-        std::process::exit(1);
-    });
     let svc = Arc::new(Mutex::new(svc));
     match tls_config {
         Some(config) => http::serve_tls(listener, config, svc),

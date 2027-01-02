@@ -19,7 +19,7 @@ use std::time::Duration;
 
 const DAY: i64 = 86_400;
 const HOUR: i64 = 3_600;
-const PEM_LIMIT: u64 = 1 << 20;
+pub(crate) const PEM_LIMIT: u64 = 1 << 20;
 const UNAVAILABLE_WARNING: &str =
     "Certificate inspection is unavailable; no expiry warning can be given.";
 
@@ -42,20 +42,28 @@ fn read_pem(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 #[derive(PartialEq, Eq)]
-struct Pems {
-    cert: Vec<u8>,
-    key: Vec<u8>,
+pub(crate) struct Pems {
+    pub(crate) cert: Vec<u8>,
+    pub(crate) key: Vec<u8>,
 }
 
 impl Pems {
-    fn read(cert: &Path, key: &Path) -> Result<Self, String> {
+    pub(crate) fn read(cert: &Path, key: &Path) -> Result<Self, String> {
         Ok(Self {
             cert: read_pem(cert).map_err(|e| format!("cannot read the certificate file: {e}"))?,
             key: read_pem(key).map_err(|e| format!("cannot read the key file: {e}"))?,
         })
     }
 
-    fn certified_key(&self) -> Result<CertifiedKey, String> {
+    fn read_bundle(path: &Path) -> Result<Self, String> {
+        let cert = read_pem(path).map_err(|e| format!("cannot read the managed pair: {e}"))?;
+        Ok(Self {
+            key: cert.clone(),
+            cert,
+        })
+    }
+
+    pub(crate) fn certified_key(&self) -> Result<CertifiedKey, String> {
         let certs = CertificateDer::pem_slice_iter(&self.cert)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| "the certificate PEM is damaged")?;
@@ -128,16 +136,16 @@ impl ResolvesServerCert for LivePair {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Leaf {
+pub(crate) struct Leaf {
     serial: String,
     fingerprint: String,
-    starts_at: i64,
-    expires_at: i64,
+    pub(crate) starts_at: i64,
+    pub(crate) expires_at: i64,
     expiry_utc: String,
 }
 
 impl Leaf {
-    fn read(der: &[u8]) -> Result<Self, String> {
+    pub(crate) fn read(der: &[u8]) -> Result<Self, String> {
         let program = find_program("openssl")
             .ok_or("cannot find openssl to inspect the certificate")?;
         let mut child = Command::new(program)
@@ -184,7 +192,7 @@ impl Leaf {
 }
 
 // OpenSSL prints "Jan  1 00:00:00 2051 GMT" for both X.509 time encodings.
-fn openssl_date(text: &str) -> Option<i64> {
+pub(crate) fn openssl_date(text: &str) -> Option<i64> {
     let mut words = text.split_whitespace();
     let month_name = words.next()?;
     let month = [
@@ -250,11 +258,14 @@ impl State {
 struct Watch {
     cert: PathBuf,
     key: PathBuf,
+    generation: Option<PathBuf>,
     path: PathBuf,
     seen: Option<Result<Pems, String>>,
     pending: Option<(CertifiedKey, Leaf)>,
     live: Arc<LivePair>,
     leaf: Option<Leaf>,
+    #[cfg(target_os = "linux")]
+    renewed: Option<Arc<RwLock<Option<Leaf>>>>,
     reload_error: Option<String>,
     published: Option<State>,
     state_write_failed: bool,
@@ -262,7 +273,10 @@ struct Watch {
 
 impl Watch {
     fn refresh(&mut self, now: i64) {
-        let found = Pems::read(&self.cert, &self.key);
+        let found = match self.generation.as_deref().filter(|path| path.exists()) {
+            Some(path) => Pems::read_bundle(path),
+            None => Pems::read(&self.cert, &self.key),
+        };
         if self.seen.as_ref() != Some(&found) {
             self.seen = None;
             self.pending = None;
@@ -300,6 +314,10 @@ impl Watch {
         if self.leaf.is_none() {
             let pair = self.live.0.read().unwrap().clone();
             self.leaf = Leaf::read(&pair.cert[0]).ok();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(renewed) = &self.renewed {
+            *renewed.write().unwrap() = self.leaf.clone();
         }
         self.publish(now);
     }
@@ -390,8 +408,24 @@ pub fn watched_server_config(
     key: PathBuf,
     data: &Path,
 ) -> Result<Arc<ServerConfig>, String> {
-    let pems = Pems::read(&cert, &key)?;
-    let pair = pems.certified_key()?;
+    #[cfg(target_os = "linux")]
+    let renewal = crate::renewal::Renewal::configured(data);
+    #[cfg(target_os = "linux")]
+    let generation = renewal.as_ref().map(crate::renewal::Renewal::generation);
+    #[cfg(not(target_os = "linux"))]
+    let generation: Option<PathBuf> = None;
+    let (pems, pair) = match generation.as_deref().and_then(|path| {
+        let pems = Pems::read_bundle(path).ok()?;
+        let pair = pems.certified_key().ok()?;
+        Some((pems, pair))
+    }) {
+        Some(ready) => ready,
+        None => {
+            let pems = Pems::read(&cert, &key)?;
+            let pair = pems.certified_key()?;
+            (pems, pair)
+        }
+    };
     let leaf = Leaf::read(&pair.cert[0])
         .inspect_err(|error| eprintln!("TLS: {UNAVAILABLE_WARNING} {error}"))
         .ok();
@@ -404,14 +438,21 @@ pub fn watched_server_config(
     let published = File::open(&path)
         .ok()
         .and_then(|file| serde_json::from_reader(file).ok());
+    #[cfg(target_os = "linux")]
+    let renewed = renewal
+        .as_ref()
+        .map(|_| Arc::new(RwLock::new(leaf.clone())));
     let mut watch = Watch {
         cert,
         key,
+        generation,
         path,
         seen: Some(Ok(pems)),
         pending: None,
         live,
         leaf,
+        #[cfg(target_os = "linux")]
+        renewed: renewed.clone(),
         reload_error: None,
         published,
         state_write_failed: false,
@@ -426,6 +467,10 @@ pub fn watched_server_config(
             }
         })
         .map_err(|e| format!("cannot start the certificate watcher: {e}"))?;
+    #[cfg(target_os = "linux")]
+    if let (Some(renewal), Some(renewed)) = (renewal, renewed) {
+        renewal.start(renewed);
+    }
     Ok(Arc::new(config))
 }
 

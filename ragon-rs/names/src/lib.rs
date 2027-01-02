@@ -15,6 +15,8 @@ pub mod client;
 pub mod dns;
 pub mod http;
 pub mod limits;
+#[cfg(target_os = "linux")]
+mod renewal;
 pub mod rules;
 pub mod service;
 pub mod store;
