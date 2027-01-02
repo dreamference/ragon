@@ -1801,6 +1801,7 @@ def test_a_first_machine_shows_nothing_of_a_cluster_but_the_quiet_line(
     assert admin_calls(tmp_path) == [
         "host setup --yes",
         "node id",
+        "certificates schedule",
         "node door --install --yes",
         "node enable --yes",
         "model download",
@@ -1971,6 +1972,7 @@ def test_add_to_my_cluster_requests_pairing_and_serves_nothing(
     assert admin_calls(tmp_path) == [
         "host setup --yes",
         "node id",
+        "certificates schedule",
         "node wait",
         "node enable --yes",
         "node request --installer",
@@ -2379,6 +2381,7 @@ def test_a_fresh_gb10_with_no_terminal_gets_every_step_and_asks_nothing(tmp_path
     assert admin == [
         "host setup --yes",
         "node id",
+        "certificates schedule",
         "node door --install --yes",
         "node enable --yes",
         "model download",
@@ -2707,6 +2710,7 @@ def test_a_node_installs_the_file_index_and_what_it_loads(tmp_path, release_serv
     assert admin == [
         "host setup --yes",
         "node id",
+        "certificates schedule",
         "node door --install --yes",
         "node enable --yes",
         "docs setup",
@@ -2897,8 +2901,15 @@ def _installed_satisfies(metadata, requirement):
         return False
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="install.sh is POSIX")
-def test_a_node_installs_the_real_wheel_and_the_real_ragon_admin_runs(tmp_path, release_server):
+@pytest.mark.skipif(sys.platform != "linux", reason="real wheel and Linux user units")
+def test_a_node_installs_the_real_wheel_and_the_real_ragon_admin_runs(
+    tmp_path, release_server, monkeypatch
+):
+    monkeypatch.setitem(
+        FAKE_TOOLS,
+        "systemctl",
+        '[ "$1" = --user ] || exit 1\nprintf "%s\\n" "$*" >> "$HOME/cert-systemctl.log"',
+    )
     wheel = _real_wheel(tmp_path / "wheel")
     # The venv install.sh would make, made by the real python; a .pth hands it this interpreter's
     # packages as the offline wheelhouse of a release bundle would hand it the dependencies.
@@ -2951,6 +2962,10 @@ def test_a_node_installs_the_real_wheel_and_the_real_ragon_admin_runs(tmp_path, 
         },
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    assert logged(tmp_path, "cert-systemctl.log").splitlines() == [
+        "--user daemon-reload",
+        "--user enable --now ragon-certificates.timer",
+    ]
     admin = tmp_path / ".local/bin/ragon-admin"
     assert admin.is_symlink() and admin.resolve() == (venv / "bin/ragon-admin").resolve()
     env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
