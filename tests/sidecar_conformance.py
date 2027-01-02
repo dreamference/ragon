@@ -1571,6 +1571,8 @@ def run_night_search(source: Path, output: Path, *, clock=time.time, sleep=time.
             night.publish(output, receipt)
 
         def ask(question):
+            if "engine" not in question:
+                return night.ask(question, clock, sleep, night.random.random, send, record), None
             return _night_ask(night, question, clock, sleep, send, record)
 
         refused: dict[tuple[str, str], str] = {}
