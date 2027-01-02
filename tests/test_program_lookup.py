@@ -118,6 +118,7 @@ KNOWN: dict[tuple[str, str], tuple[int, str]] = {
     ("ragon-rs/src/uninstall_mac.rs", "tools.join(words[0])"): (1, TOOLS),
     ("ragon-rs/src/update.rs", "&launcher"): (1, INSTALLED),
     ("ragon-rs/src/update.rs", "delegate"): (1, INSTALLED),
+    ("ragon-rs/src/update.rs", "program"): (1, FOUND),
     ("ragon-rs/src/update.rs", "setup"): (1, DOWNLOAD),
     ("ragon-rs/src/update_rollback.rs", "&program"): (1, INSTALLED),
     ("ragon-rs/src/update_rollback.rs", "&ragon"): (1, INSTALLED),

@@ -244,7 +244,7 @@ def test_a_warning_of_a_successful_update_is_answered_and_kept(
         "#!/bin/sh\n"
         'case "$1" in\n'
         "  --version) echo 'ragon 0.9.10';;\n"
-        "  update) printf '#!/bin/sh\\necho \"ragon 0.9.11\"\\n' > \"$0\"\n"
+        '  update) printf \'#!/bin/sh\\necho "ragon 0.9.11"\\n\' > "$0"\n'
         f"    cat <<'SAID'\n{warning}\nRagon 0.9.11 installed\nSAID\n"
         "    ;;\n"
         "esac\n"
