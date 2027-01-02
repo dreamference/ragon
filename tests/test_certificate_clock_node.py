@@ -376,3 +376,265 @@ def test_installed_timer_recovers_after_backward_and_forward_clock_changes(sched
     assert verify(clock, staged).returncode == 0
     assert _admin(*arguments) == 0
     assert verify(clock, staged).returncode == 0
+
+
+def _open_after_missed_run(scheduled_node, monkeypatch, capsys, *, expired=False):
+    from dreamference.vllm_server import model_gate, model_gate_service
+
+    clock, _folder, gate, staged, old, _timer, _arguments = scheduled_node
+    monkeypatch.setattr(model_gate_service, "CERTIFICATE_CHECK_WAIT_S", 0.18, raising=False)
+    monkeypatch.setattr(model_gate_service, "VALID_CERTIFICATE_CHECK_WAIT_S", 0.05, raising=False)
+    if expired:
+        clock.advance(timedelta(days=826))
+    assert (verify(clock, staged, leaf=old).returncode == 0) is not expired
+
+    async def open_gate():
+        service = model_gate_service.ModelGateService(
+            ("127.0.0.1", 0), ("127.0.0.1", 1), str(gate), tls_dir=str(staged)
+        )
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        port = await asyncio.wait_for(service.start(), timeout=0.8)
+        try:
+            assert service.tls_context is not None
+            assert loop.time() - start >= (0.18 if expired else 0.05)
+            if not expired:
+                assert loop.time() - start < 0.18
+            handshake = await asyncio.to_thread(
+                subprocess.run,
+                [
+                    "openssl",
+                    "s_client",
+                    "-connect",
+                    f"127.0.0.1:{port}",
+                    "-servername",
+                    "localhost",
+                    "-verify_hostname",
+                    "localhost",
+                    "-verify_return_error",
+                    "-CAfile",
+                    str(staged / "ca.pem"),
+                    *clock.verify_time,
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            if expired:
+                assert handshake.returncode != 0
+                assert b"certificate has expired" in handshake.stderr
+            else:
+                assert handshake.returncode == 0, handshake.stderr
+            return await asyncio.to_thread(model_gate.ModelGate.probe, f"http://127.0.0.1:{port}")
+        finally:
+            if service.following is not None:
+                service.following.cancel()
+            service.server.close()
+            await service.server.wait_closed()
+
+    assert asyncio.run(open_gate) is not None
+    warning = capsys.readouterr().err
+    assert warning.count("ragon-admin certificates renew") == 1
+    assert (staged / "server.pem").read_bytes() == old.read_bytes()
+    return warning
+
+
+def test_gate_opens_when_the_certificate_run_never_comes(scheduled_node, monkeypatch, capsys):
+    from dreamference.vllm_server import model_gate_service
+
+    assert _admin("certificates", "renew") == 0
+    model_gate_service.BOOT_ID_PATH.write_text("next boot\n")
+    _open_after_missed_run(scheduled_node, monkeypatch, capsys)
+
+
+def test_failed_schedule_leaves_no_boot_wait(scheduled_node, monkeypatch, capsys):
+    from dreamference.node.node_monitor_service import NodeMonitorService
+    from dreamference.vllm_server import model_gate_service
+
+    _clock, _folder, gate, _staged, _old, _timer, _arguments = scheduled_node
+    marker = gate / model_gate_service.CERTIFICATE_BOOT_FILE
+    marker.unlink()
+    calls = []
+
+    def no_manager(*words):
+        calls.append(words)
+        return subprocess.CompletedProcess(words, 1, "", "Failed to connect to bus")
+
+    monkeypatch.setattr(NodeMonitorService, "systemctl", no_manager)
+    assert _admin("certificates", "schedule") == 1
+    assert calls == [("daemon-reload",)]
+    assert not marker.exists()
+    assert "Failed to connect to bus" in capsys.readouterr().err
+
+    monkeypatch.setattr(
+        NodeMonitorService, "systemctl", lambda *words: subprocess.CompletedProcess(words, 0)
+    )
+    assert _admin("certificates", "schedule") == 0
+    assert marker.is_file()
+
+
+@pytest.mark.parametrize("timer_state", ["disabled", "masked"])
+def test_gate_opens_when_the_timer_is_unavailable(scheduled_node, monkeypatch, capsys, timer_state):
+    from dreamference.vllm_server import model_gate_service
+
+    _clock, folder, _gate, _staged, _old, _timer, _arguments = scheduled_node
+    timer = folder.parents[3] / ".config/systemd/user/ragon-certificates.timer"
+    if timer_state == "masked":
+        timer.unlink()
+        timer.symlink_to(os.devnull)
+    assert not (timer.parent / "timers.target.wants" / timer.name).exists()
+    model_gate_service.BOOT_ID_PATH.write_text("boot without timer\n")
+    _open_after_missed_run(scheduled_node, monkeypatch, capsys)
+
+
+def test_gate_opens_when_no_user_manager_starts_at_boot(scheduled_node, monkeypatch, capsys):
+    from dreamference.vllm_server import model_gate_service
+
+    # No user's manager starts before login when lingering is off. An enabled timer
+    # then leaves its previous boot receipt untouched during an unattended reboot.
+    assert _admin("certificates", "renew") == 0
+    model_gate_service.BOOT_ID_PATH.write_text("boot before login\n")
+    _open_after_missed_run(scheduled_node, monkeypatch, capsys)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux generation lock")
+def test_gate_opens_when_run_is_killed_holding_generation_lock(scheduled_node, monkeypatch, capsys):
+    _clock, folder, _gate, _staged, _old, _timer, _arguments = scheduled_node
+    code = (
+        "import sys, time; from pathlib import Path; "
+        "from dreamference.vllm_server.model_gate_tls import ModelGateTls\n"
+        "with ModelGateTls.generation_lock(Path(sys.argv[1])):\n"
+        "    print('locked', flush=True)\n"
+        "    time.sleep(20)\n"
+    )
+    import select
+
+    with subprocess.Popen(
+        [sys.executable, "-c", code, str(folder)], stdout=subprocess.PIPE, text=True
+    ) as run:
+        try:
+            assert run.stdout is not None
+            assert select.select([run.stdout], [], [], 5)[0]
+            assert run.stdout.readline().strip() == "locked"
+            run.kill()
+            assert run.wait(timeout=5) < 0
+        finally:
+            if run.poll() is None:
+                run.kill()
+    _open_after_missed_run(scheduled_node, monkeypatch, capsys)
+
+
+def test_gate_opens_when_the_boot_receipt_hits_a_full_disk(scheduled_node, monkeypatch, capsys):
+    import errno
+
+    from dreamference.vllm_server import model_gate_service
+
+    _clock, _folder, gate, _staged, _old, _timer, arguments = scheduled_node
+    marker = gate / model_gate_service.CERTIFICATE_BOOT_FILE
+    write = ModelGateTls.write_private
+
+    def full_receipt(path, data):
+        if path == marker:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(path, data)
+
+    monkeypatch.setattr(ModelGateTls, "write_private", full_receipt)
+    assert _admin(*arguments) == 1
+    assert "Could not record the certificate check for this boot" in capsys.readouterr().err
+    _open_after_missed_run(scheduled_node, monkeypatch, capsys)
+
+
+def test_gate_opens_with_expired_tls_and_server_status_says_so(scheduled_node, monkeypatch, capsys):
+    from dreamference.vllm_server import model_gate, model_gate_service
+
+    warning = _open_after_missed_run(scheduled_node, monkeypatch, capsys, expired=True)
+    words = "The staged node HTTPS certificate has expired."
+    assert words in warning
+    service = model_gate_service.ModelGateService(
+        ("127.0.0.1", 0),
+        ("127.0.0.1", 1),
+        str(scheduled_node[2]),
+        tls_dir=str(scheduled_node[3]),
+    )
+    record = service.probe_answer({"gate": model_gate.GATE_NAME, "state": "open"})
+    monkeypatch.setattr(model_gate.ModelGate, "probe", lambda _host: record)
+    assert _admin("server", "status") == 0
+    assert words in capsys.readouterr().out
+
+
+def test_admin_start_wait_exceeds_gate_certificate_wait():
+    from dreamference.vllm_server import model_gate
+
+    assert model_gate.START_WAIT_S > 30
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux effective UID")
+def test_root_schedules_and_renews_its_own_node(scheduled_node, monkeypatch, capsys):
+    from pathlib import Path
+
+    _clock, folder, _gate, _staged, _old, _timer, _arguments = scheduled_node
+    home = folder.parents[3]
+    lstat = Path.lstat
+
+    def root_owned(path):
+        result = lstat(path)
+        fields = list(result)
+        fields[4] = 0
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "lstat", root_owned)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    _installed_timer(monkeypatch, home)
+    assert _admin("certificates", "renew") == 0
+    assert "Node HTTPS certificate: current" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux effective UID")
+@pytest.mark.parametrize("command", ["schedule", "renew"])
+def test_root_refuses_another_accounts_node(scheduled_node, monkeypatch, capsys, command):
+    import pwd
+    from pathlib import Path
+
+    _clock, folder, _gate, _staged, _old, _timer, _arguments = scheduled_node
+    home = folder.parents[3]
+    lstat = Path.lstat
+
+    def owned_by_other(path):
+        result = lstat(path)
+        fields = list(result)
+        fields[4] = 12345 if path == folder else 0
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "lstat", owned_by_other)
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name=f"node-owner-{uid}"))
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    pointer = folder / "current"
+    before = pointer.readlink()
+    assert _admin("certificates", command) == 1
+    assert pointer.readlink() == before
+    assert "node-owner-12345" in capsys.readouterr().err
+
+
+def test_concurrent_runs_report_one_renewal(scheduled_node, monkeypatch, capsys):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from dreamference.node.certificate_run import CertificateRun
+
+    clock, folder, _gate, _staged, _old, _timer, _arguments = scheduled_node
+    clock.advance(timedelta(days=800))
+    lock = ModelGateTls.generation_lock
+    ready = Barrier(2, timeout=5)
+
+    def synchronized(target):
+        if target == folder:
+            ready.wait()
+        return lock(target)
+
+    monkeypatch.setattr(ModelGateTls, "generation_lock", synchronized)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(lambda _: CertificateRun.renew(), range(2))) == [0, 0]
+    output = capsys.readouterr().out
+    assert output.count("Node HTTPS certificate: renewed") == 1
+    assert output.count("Node HTTPS certificate: current") == 1
