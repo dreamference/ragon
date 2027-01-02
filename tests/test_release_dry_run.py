@@ -1203,12 +1203,28 @@ assert "not installed in the Admin fixture" not in replies.getvalue(), replies.g
 """
 
 
+def _audit_recorder(directory: Path, filename: str) -> Path:
+    directory.mkdir()
+    logger = directory / "logger"
+    logger.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/{filename}"\n', encoding="utf-8")
+    logger.chmod(0o700)
+    return directory
+
+
+class HostAuditAttempt(AssertionError):
+    """The Admin fixture reached the process's host journal command."""
+
+
 @pytest.mark.skipif(
     sys.platform != "linux", reason="the release runs the packaged Admin fixture on Linux"
 )
+@pytest.mark.xfail(strict=True, raises=HostAuditAttempt, reason="bug #7306: uses the host journal")
 def test_packaged_admin_fixture_runs_with_only_the_packages_its_step_installs(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    host_bin = _audit_recorder(tmp_path / "host-bin", "host-audit.log")
+    monkeypatch.setenv("PATH", str(host_bin), prepend=os.pathsep)
     run = next(
         step["run"]
         for step in workflow("release-build.yml")["jobs"]["desktop"]["steps"]
@@ -1232,6 +1248,9 @@ def test_packaged_admin_fixture_runs_with_only_the_packages_its_step_installs(
         timeout=120,
     )
     assert result.returncode == 0, result.stderr[-4000:]
+    host_audit = tmp_path / "host-audit.log"
+    if host_audit.exists():
+        raise HostAuditAttempt(host_audit.read_text(encoding="utf-8"))
 
 
 ACCOUNTS_GATE_PROBE: Final = """
