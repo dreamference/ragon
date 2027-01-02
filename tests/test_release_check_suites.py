@@ -374,6 +374,18 @@ def _workflow_steps() -> list[dict]:
     return data["jobs"]["suites"]["steps"]
 
 
+def test_the_plugin_mirror_suite_uses_the_shipped_archive() -> None:
+    steps = _workflow_steps()
+    suite = next(
+        step for step in steps if step.get("run") == "python3 scripts/release_check_suites.py"
+    )
+    candidate = next(step for step in steps if step.get("with", {}).get("name") == "ragon-binaries")
+    assert steps.index(candidate) < steps.index(suite)
+    assert candidate["with"]["run-id"] == "${{ inputs.run_id || github.run_id }}"
+    archive = suite["env"].get("RAGON_CONFORM_PLUGIN_ARCHIVE")
+    assert archive == candidate["with"]["path"] + "/plugins-mirror.tar.zst"
+
+
 def _github_env_block(run: str) -> str:
     """The lines of the `{ ... } >> "$GITHUB_ENV"` group; fails when the redirect is missing."""
     closing = '} >> "$GITHUB_ENV"'

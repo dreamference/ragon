@@ -358,6 +358,65 @@ def test_install_refuses_unusable_copies_offline(rig: CopyRig, case: str, reason
     rig.offline()
 
 
+def install_for_shipping(
+    rig: CopyRig, out: Path, now: str = NOW
+) -> subprocess.CompletedProcess[str]:
+    receipt = write_json(
+        rig.root / "run.json",
+        {
+            "path": ".github/workflows/plugin-copy.yml",
+            "head_branch": "main",
+            "conclusion": "success",
+            "head_sha": PIN,
+            "status": "completed",
+            "event": "schedule",
+            "repository": {"id": 123},
+            "head_repository": {"id": 123},
+        },
+    )
+    return rig.run("install", "--run-receipt", str(receipt), "--out", str(out), now=now)
+
+
+def test_non_utf8_checksum_reports_own_copy(rig: CopyRig) -> None:
+    succeeded(rig.run("make"))
+    sidecar = rig.directory / SUM
+    sidecar.write_bytes(b"\xff" + sidecar.read_bytes()[1:])
+    out = rig.root / "dist"
+    refused(rig.run("check"), "sum")
+    refused(install_for_shipping(rig, out), "sum")
+    assert not out.exists()
+    rig.offline()
+
+
+def test_install_reports_own_copy_when_the_output_cannot_be_written(rig: CopyRig) -> None:
+    succeeded(rig.run("make"))
+    out = rig.root / "dist"
+    out.write_bytes(b"existing file")
+    refused(install_for_shipping(rig, out), "fileexistserror")
+    assert out.read_bytes() == b"existing file"
+    rig.offline()
+
+
+@pytest.mark.parametrize("field", ["created_at", "schema", "plugins"])
+def test_copy_metadata_must_match_the_archive(rig: CopyRig, field: str) -> None:
+    succeeded(rig.run("make"))
+    metadata = rig.directory / "copy.json"
+    now = NOW
+    if field == "created_at":
+        now = "2001-03-01T12:00:00Z"
+        refused(rig.run("check", now=now), "old")
+        metadata.write_bytes(metadata.read_bytes().replace(b"2001-01-01", b"2001-03-01"))
+    else:
+        contents = json.loads(metadata.read_bytes())
+        del contents[field]
+        write_json(metadata, contents)
+    out = rig.root / "dist"
+    refused(rig.run("check", now=now), "metadata")
+    refused(install_for_shipping(rig, out, now), "metadata")
+    assert not out.exists()
+    rig.offline()
+
+
 @contextmanager
 def paused_maker(rig: CopyRig) -> Iterator[subprocess.Popen[str]]:
     read_fd, write_fd = os.pipe()
