@@ -12,7 +12,7 @@ diff --git a/codex-rs/app-server/tests/suite/v2/application_network.rs b/codex-r
  use codex_config::types::AuthCredentialsStoreMode;
 +use core_test_support::responses;
  use core_test_support::streaming_sse::StreamingSseChunk;
-@@ -109 +112,171 @@ async fn explicit_reloads_apply_local_edits_and_cancel_active_responses() -> Res
+@@ -109 +112,170 @@ async fn explicit_reloads_apply_local_edits_and_cancel_active_responses() -> Res
  }
 +
 +#[derive(PartialEq)]
@@ -113,7 +113,6 @@ diff --git a/codex-rs/app-server/tests/suite/v2/application_network.rs b/codex-r
 +}
 +
 +/// Tracker #6937: the web page hands over the sign-in the app-server already has.
-+#[should_panic(expected = "application network permission was revoked")]
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 +async fn a_turn_goes_on_when_its_own_account_signs_in_again() {
 +    let ended = sign_in_around_a_turn(Turn::WaitsForTheModel, "owner", "").await;

@@ -215,6 +215,8 @@ The cap went from 136,180 to 139,040 bytes, allowed by the coordinator on 2026-1
 
 `0114-profile-without-a-file` (2,514 bytes; tracker #5965) has an allowance of its own too. Codex read a selected profile that has no file like an empty one, so a mistyped `--profile` started with the default settings. The read of the file now refuses it and names the profile and the file, so a file removed just before the read is refused too; the base, system and unnamed settings files stay optional. A profile is made by creating its file, which may be empty.
 
+`0116-same-account-sign-in` (4,406 bytes; tracker #6937) has an allowance of its own too. The app server starts with the stored sign-in, and the first web page hands it the tokens of the same account. Codex takes the other kind of sign-in for a new owner: it ends every request under way and has no network policy until the requirements of that sign-in are loaded, so a turn that was waiting for the model failed with "application network permission was revoked". The turn now waits up to 30 seconds for that policy and sends its request once more under it. Another account, a policy that denies the model, requirements that cannot be loaded and a sign-out still end the turn.
+
 ### V8 is not denoland's
 
 Codex needs V8 built with pointer compression and the sandbox on, which denoland does not publish for aarch64 Linux, so the `v8` crate's own download 404s. `fetch_rusty_v8()` does what the submodule's `.github/actions/setup-rusty-v8` does: it fetches the upstream vendor's `rusty-v8-v<version>` release assets, checks them against `third_party/v8/rusty_v8_*_release_manifests.sha256` from the submodule, and passes them to Cargo as `RUSTY_V8_ARCHIVE` / `RUSTY_V8_SRC_BINDING_PATH`.

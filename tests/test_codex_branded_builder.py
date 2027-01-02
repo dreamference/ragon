@@ -668,6 +668,7 @@ def test_the_patches_stay_small():
     # Tracker #6106: 0104 stores the start of an edit, shows one that was cut, tells the model and
     # keeps the start when a legacy thread is migrated.
     # Its allowance too.
+    # Tracker #6937: 0108 sends a turn's request again when the turn's own account signed in once more.
     for name, allowed in (
         ("0096-no-replay-of-written-patch.patch", 5_480),
         ("0097-patch-context-addition.patch", 834),
@@ -680,6 +681,7 @@ def test_the_patches_stay_small():
         ("0111-ide-context-workspace-sockets.patch", 6_350),
         ("0114-profile-without-a-file.patch", 2_514),
         ("0115-cut-edit.patch", 10_674),
+        ("0116-same-account-sign-in.patch", 4_406),
     ):
         assert sizes.pop(name) <= allowed
     # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before
