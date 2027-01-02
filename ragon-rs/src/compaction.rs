@@ -881,7 +881,7 @@ mod tests {
         words.iter().map(OsString::from).collect()
     }
 
-    #[tokio::test]
+    #[test]
     async fn pool_comes_from_model_status_with_legacy_metrics_still_present() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
