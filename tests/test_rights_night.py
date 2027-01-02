@@ -542,6 +542,15 @@ def test_verify_refuses_an_old_receipt_and_another_head(night):
     assert run("verify")[0] != 0
 
 
+def assert_transition_defers(night, before, after):
+    run, state, _, puts, *_ = night
+    for mode in ("check", "run"):
+        state["moving_run"] = (before, after)
+        status, _, receipt = run(mode)
+        assert status and {row["cause"] for row in receipt["rows"]} == {"deferred"}
+        assert not puts
+
+
 @pytest.mark.parametrize(
     "before,after",
     [
@@ -551,16 +560,8 @@ def test_verify_refuses_an_old_receipt_and_another_head(night):
     ],
 )
 def test_moving_release_defers_before_any_put(night, before, after):
-    run, state, _, puts, *_ = night
-    state["moving_run"] = (("release.yml", before), ("release.yml", after))
-    status, _, receipt = run()
-    assert status and {row["cause"] for row in receipt["rows"]} == {"deferred"}
-    assert not puts
+    assert_transition_defers(night, ("release.yml", before), ("release.yml", after))
 
 
 def test_called_workflow_returning_to_its_caller_defers(night):
-    run, state, _, puts, *_ = night
-    state["moving_run"] = (("release-promote.yml", "requested"), ("release.yml", "pending"))
-    status, _, receipt = run()
-    assert status and {row["cause"] for row in receipt["rows"]} == {"deferred"}
-    assert not puts
+    assert_transition_defers(night, ("release-promote.yml", "requested"), ("release.yml", "pending"))
