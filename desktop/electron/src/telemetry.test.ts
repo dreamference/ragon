@@ -270,14 +270,32 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
     delivered = [];
     server = new AppServer(null, { deliver: (m) => delivered.push(m), busyChanged: () => {} });
   });
-  afterEach(() => {
+  function cleanUp() {
     server.stop();
     for (const [name, value] of saved) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+  afterEach(cleanUp);
+
+  it.fails("waits for the stopped process to close before teardown returns (bug #5216)", async () => {
+    server.start();
+    expect(server.running).toBe(true);
+
+    const stop = vi.spyOn(server, "stop");
+    try {
+      await cleanUp();
+      const pending = Symbol("the process is still closing");
+      expect(await Promise.race([stop.mock.results[0].value, pending])).toBeUndefined();
+      expect(fs.existsSync(dir)).toBe(false);
+    } finally {
+      stop.mockRestore();
+      await server.allStopped();
+    }
   });
+
   const theirs = { traceparent: "00-1234567890abcdef1234567890abcdef-1234567890abcdef-01" };
 
   it("carries one trace from the page to the server, and no text into a record", async () => {
