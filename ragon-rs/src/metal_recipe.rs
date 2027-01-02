@@ -111,7 +111,7 @@ mod tests {
     fn picks_the_64_gb_recipe() {
         let r = fixture();
         let p = r.pick(64).unwrap();
-        assert_eq!((p.sessions, p.max_context, p.vision), (None, 131072, true));
+        assert_eq!((p.sessions, p.max_context, p.vision), (None, 131072, false));
         assert_eq!(r.pick(96).unwrap().memory_gb, 64);
     }
 

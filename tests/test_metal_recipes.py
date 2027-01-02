@@ -73,11 +73,7 @@ class TestRecipeTable:
             assert row["sparse_head_dir"] == METAL_SPARSE_HEAD_DIR
 
     def test_vision_flags(self) -> None:
-        export = MetalRecipes.export()
-        by_size = {row["memory_gb"]: row for row in export["recipes"]}
-        assert by_size[36]["vision"] is False
-        for size in (48, 64, 128, 256):
-            assert by_size[size]["vision"] is True
+        assert all(row["vision"] is False for row in MetalRecipes.export()["recipes"])
 
     def test_gpu_cap_is_under_memory(self) -> None:
         for row in MetalRecipes.export()["recipes"]:

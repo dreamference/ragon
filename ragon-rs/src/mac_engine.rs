@@ -300,17 +300,7 @@ pub async fn served_slower_mode_line(client: &reqwest::Client, host: &str) -> Op
     slower_mode_line(&response.json::<serde_json::Value>().await.ok()?)
 }
 
-/// The machine's memory in GB (GiB, as the recipes count it), from `sysctl -n hw.memsize`.
-pub fn memory_gb() -> Option<u32> {
-    let out = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()?;
-    parse_memsize(&String::from_utf8_lossy(&out.stdout))
-}
-
-/// `hw.memsize` bytes -> GiB.
-pub fn parse_memsize(text: &str) -> Option<u32> {
-    let bytes: u64 = text.trim().parse().ok()?;
-    u32::try_from(bytes >> 30).ok()
-}
+pub use ragon_supervisor::mac_pictures::{memory_gb, parse_memsize};
 
 // Unix paths throughout (the node is a Mac); Windows would join them with `\`.
 #[cfg(all(test, unix))]
@@ -332,6 +322,70 @@ mod tests {
 
     fn value<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
         argv.iter().position(|a| a == flag).map(|i| argv[i + 1].as_str())
+    }
+
+    #[test]
+    fn mac_pictures_reach_the_installed_command_and_follow_the_next_start() {
+        use ragon_supervisor::{core::Engine, mac_pictures, process::ChildEngine};
+        use std::{fs, io::Read, os::unix::fs::PermissionsExt};
+
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path().join("node");
+        let binary = state.join(STATE_ENGINE_DIR).join(ENGINE_BIN);
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::create_dir_all(state.join(MODEL_DIR)).unwrap();
+        fs::create_dir_all(state.join(DRAFTER_DIR).join("sparse-head")).unwrap();
+        let stand_in = |help: &str| {
+            fs::write(&binary, format!(
+                "#!/bin/sh\nif [ \"$1\" = --help ]; then echo '{help}' >&2; exit 0; fi\nprintf '%s\\n' \"$@\"\n"
+            )).unwrap();
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        stand_in("[--vision on|off]");
+        let child = |gb| {
+            let args = s(&["install", "--state-dir", state.to_str().unwrap()]);
+            let added = with_engine(&args, || Some(gb), None, None, |_| false, Path::exists).unwrap();
+            let opts = ragon_supervisor::cli::parse(&added).unwrap();
+            // The plist stores this command. Parsing the saved line simulates a later launchd start.
+            let run = ragon_supervisor::cli::run_args(&opts, false);
+            let engine = ragon_supervisor::cli::parse(&run[1..]).unwrap().engine;
+            let mut child = ChildEngine::new(PathBuf::from(&engine[0]), engine[1..].to_vec(), None).unwrap();
+            child.capture = true;
+            child.mac_pictures = Some((home.path().to_path_buf(), Some(gb)));
+            child
+        };
+        let start = |child: &mut ChildEngine| {
+            child.start().unwrap();
+            let (mut output, _) = child.take_output().unwrap();
+            let mut args = String::new();
+            output.read_to_string(&mut args).unwrap();
+            while child.try_wait().unwrap().is_none() {
+                std::thread::yield_now();
+            }
+            args
+        };
+
+        // Default at each tier, including the fallback used on a 32 GB Mac.
+        assert!(MetalRecipes::bundled().recipes.iter().all(|recipe| !recipe.vision));
+        for gb in [32, 36, 48, 64, 128, 256] {
+            assert!(!start(&mut child(gb)).contains("--vision"));
+        }
+
+        let mut installed = child(64);
+        mac_pictures::cli(home.path(), Some(64), &s(&["on"])).unwrap();
+        assert!(start(&mut installed).ends_with("--vision\non\n"));
+        assert_eq!(
+            mac_pictures::cli(home.path(), Some(32), &s(&["on"])).unwrap_err(),
+            mac_pictures::UNAVAILABLE,
+        );
+        assert!(!start(&mut child(32)).contains("--vision"));
+        mac_pictures::cli(home.path(), Some(64), &s(&["off"])).unwrap();
+        assert!(!start(&mut installed).contains("--vision"));
+
+        // An older binary can occupy the same installed command after an update or rollback.
+        mac_pictures::cli(home.path(), Some(64), &s(&["on"])).unwrap();
+        stand_in("usage: ragon-serve --model DIR");
+        assert!(!start(&mut installed).contains("--vision"));
     }
 
     #[test]

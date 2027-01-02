@@ -468,7 +468,9 @@ fn run_git_with_reader(
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn()?;
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let (mut child, tree) = ragon_safegit::ProcessTree::spawn(&mut cmd)?;
     let mut pipe = child.stdin.take().expect("piped git stdin");
     let writer = std::thread::spawn(move || io::copy(&mut input, &mut pipe));
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
@@ -494,14 +496,18 @@ fn run_git_with_reader(
     );
     let deadline = Instant::now() + timeout;
     let status = loop {
-        if let Some(status) = child.try_wait()? {
+        // A wrapper can exit first. Keep its process group until the pipes have closed.
+        if writer.is_finished()
+            && out_handle.is_finished()
+            && err_handle.is_finished()
+            && let Some(status) = child.try_wait()?
+        {
             break status;
         }
         if Instant::now() >= deadline {
+            tree.kill();
             let _ = child.kill();
             let _ = child.wait();
-            let _ = writer.join();
-            let _ = (out_handle.join(), err_handle.join());
             return Err(UndoError::Git(format!(
                 "git command timed out after {}s",
                 timeout.as_secs()
@@ -1090,4 +1096,78 @@ fn walk_candidate_components<'a>(
         });
     }
     Ok(rel_acc.map(|rel| (rel, cur)))
+}
+
+#[cfg(test)]
+mod git_reader_tests {
+    use super::*;
+
+    #[test]
+    fn git_reader_timeout_ends_the_child_holding_stdout() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("started");
+        #[cfg(unix)]
+        let mut wrapper = {
+            let mut command = Command::new("sh");
+            command.args(["-c", "sleep 4 & echo started > \"$MARKER\"; wait"]);
+            command
+        };
+        #[cfg(windows)]
+        let mut wrapper = {
+            use std::os::windows::process::CommandExt;
+
+            let mut command = Command::new("cmd.exe");
+            command.args(["/d", "/c"]).raw_arg(
+                r#"echo started > "%MARKER%" & powershell.exe -NoProfile -Command Start-Sleep -Seconds 4"#,
+            );
+            command
+        };
+        wrapper.env("MARKER", &marker);
+
+        let start = Instant::now();
+        let error = run_git_with_reader(wrapper, io::empty(), Duration::from_secs(1)).unwrap_err();
+        assert!(fs::read_to_string(marker).unwrap().contains("started"));
+        assert!(error.to_string().contains("timed out"), "{error}");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "Git's child kept its output pipe open for {:?}",
+            start.elapsed()
+        );
+    }
+
+    /// Bug #6235: the program that the wrapper started is gone after the limit, not only the wrapper.
+    #[cfg(windows)]
+    #[test]
+    fn git_reader_timeout_ends_the_descendant_on_windows() {
+        use std::os::windows::process::CommandExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("pid");
+        let mut wrapper = Command::new("cmd.exe");
+        wrapper.args(["/d", "/c"]).raw_arg(
+            r#"powershell.exe -NoProfile -Command "Set-Content -LiteralPath $env:MARKER -Value $PID; Start-Sleep -Seconds 600""#,
+        );
+        wrapper.env("MARKER", &marker);
+
+        let error = run_git_with_reader(wrapper, io::empty(), Duration::from_secs(20)).unwrap_err();
+        assert!(error.to_string().contains("timed out"), "{error}");
+        let pid = fs::read_to_string(marker).unwrap().trim().to_string();
+        let filter = format!("PID eq {pid}");
+        let listed = || {
+            let output = Command::new("tasklist")
+                .args(["/nh", "/fo", "csv", "/fi", &filter])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+        };
+        let give_up = Instant::now() + Duration::from_secs(5);
+        while listed() && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            !listed(),
+            "the program the wrapper started still runs: {pid}"
+        );
+    }
 }

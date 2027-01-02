@@ -18,6 +18,14 @@
 pub fn run_cli(args: &[String]) -> i32 {
     #[cfg(target_os = "macos")]
     {
+        if args.first().is_some_and(|command| command == "pictures") {
+            return mac::pictures(&args[1..]);
+        }
+        if matches!(args, [flag] if flag == "--help" || flag == "-h")
+            && ragon_supervisor::mac_pictures::available(crate::mac_engine::memory_gb())
+        {
+            println!("  ragon server pictures [on|off]  Set picture input for the next engine start.");
+        }
         // `run`, `install` and `start` with no engine after `--` get the node's Metal serve
         // (src/mac_engine.rs); an installed service's `start` runs as installed. What is missing
         // is named; `run` and `install` then stop there.
@@ -143,6 +151,43 @@ mod mac {
     use crate::node_advertise_macos::{Advertisement, Registration};
     use std::path::PathBuf;
 
+    pub(super) fn pictures(args: &[String]) -> i32 {
+        use ragon_supervisor::{mac_pictures, macos_launchd};
+        let memory_gb = mac_pictures::memory_gb();
+        if !mac_pictures::available(memory_gb) {
+            eprintln!("{}", mac_pictures::UNAVAILABLE);
+            return 1;
+        }
+        let result = if macos_launchd::plist_path(macos_launchd::Kind::Daemon, "ragon-node").exists() {
+            let role_uid = std::process::Command::new("/usr/bin/id")
+                .args(["-u", macos_launchd::ROLE_ACCOUNT])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse().ok());
+            mac_pictures::daemon_cli(
+                std::path::Path::new(macos_launchd::NODE_HOME),
+                memory_gb,
+                unsafe { libc::geteuid() },
+                role_uid,
+                args,
+            )
+        } else {
+            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            mac_pictures::cli(&home, memory_gb, args)
+        };
+        match result {
+            Ok(message) => {
+                println!("{message}");
+                0
+            }
+            Err(message) => {
+                eprintln!("{message}");
+                1
+            }
+        }
+    }
+
     /// The Mac node's hooks for `server run`.
     pub struct MacNode {
         home: PathBuf,
@@ -186,6 +231,10 @@ mod mac {
     }
 
     impl ragon_supervisor::cli::NodeHooks for MacNode {
+        fn mac_pictures(&self) -> Option<(PathBuf, Option<u32>)> {
+            Some((self.home.clone(), ragon_supervisor::mac_pictures::memory_gb()))
+        }
+
         fn canary(&self) -> bool {
             true
         }
@@ -234,6 +283,19 @@ mod mac {
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn mac_node_hook_supplies_its_home_and_memory_for_pictures() {
+            use ragon_supervisor::cli::{self, NodeHooks};
+
+            let home = tempfile::tempdir().unwrap();
+            let state = home.path().join("state");
+            let args = ["run", "--state-dir", state.to_str().unwrap(), "--", "/x/ragon-serve"].map(String::from);
+            let opts = cli::parse(&args).unwrap();
+            let node = super::MacNode::at(home.path().to_path_buf(), &opts);
+            let memory = ragon_supervisor::mac_pictures::memory_gb().expect("installed Mac memory");
+            assert_eq!(node.mac_pictures(), Some((home.path().to_path_buf(), Some(memory))));
+        }
+
         /// The pin is where the installed service keeps it, not in its account's home.
         #[test]
         fn an_installed_node_announces_the_primary_it_follows() {

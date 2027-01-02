@@ -1,15 +1,36 @@
 #!/usr/bin/env bash
-# est_minutes=15 needs=none platform=linux scope=shared kit=none hosted=true
-# The dry run must already exist. The local preflight uses the source tree at that same head.
+# est_minutes=1 needs=none platform=linux scope=shared kit=none tools=awk
+# Check the runner configuration in the supplied source. RUN_5089_HOSTED=1 also asks for the green
+# dry run of that same head, which must exist, and runs its preflight (15 minutes, a throwaway guest).
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
-source "$RUN_REPO/runs/ci-result.bash" || exit 1
 start_run 5089 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+
+workflow="$RUN_REPO/.github/workflows/release-dry-run.yml"
+if ! awk '
+    /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { job = ($1 == "codex-tests:"); step = 0 }
+    /^      - / { step = job && $0 == "      - name: Codex\047s tests on the patched tree" }
+    step && /^        run:/ {
+        runs++
+        if ($0 == "        run: ragon-admin codex test --jobs 2 --test-threads 4 --memory-max 14G")
+            matches++
+    }
+    END { exit !(runs == 1 && matches == 1) }
+' "$workflow"; then
+    echo 'The hosted Codex test step must use two build jobs, four test threads and a 14G cap.' >&2
+    exit 1
+fi
+if [[ ${RUN_5089_HOSTED:-0} != 1 ]]; then
+    finish_run
+    exit 0
+fi
+
+source "$RUN_REPO/runs/ci-result.bash" || exit 1
 for tool in git curl python3; do
     command -v "$tool" >/dev/null || block_run "$tool is unavailable"
 done
 
-export CHECK_CI_HEAD="$RUN_HEAD" CHECK_CI_BRANCH=next/0.9.12 CHECK_CI_GREEN=1 CHECK_CI_DISPATCH=0
+export CHECK_CI_HEAD="$RUN_HEAD" CHECK_CI_BRANCH="${CHECK_CI_BRANCH:-next/0.9.12}" CHECK_CI_GREEN=1 CHECK_CI_DISPATCH=0
 check_ci release-dry-run.yml 6209257db053dc9794a5593d91d6d0230417858a \
     'build / test|Install the programs the remote tests run|Test' \
     "codex-tests|Codex's tests on the patched tree" \

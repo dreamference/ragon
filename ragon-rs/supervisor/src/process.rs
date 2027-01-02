@@ -21,6 +21,7 @@ pub struct ChildEngine {
     /// Pipe stdout and stderr to the caller ([`ChildEngine::take_output`]) instead of `log_path`:
     /// a sidecar's log is written by the supervisor, rotated (src/sidecar_log.rs).
     pub capture: bool,
+    pub mac_pictures: Option<(PathBuf, Option<u32>)>,
     /// End every process the program left behind when it exits or is killed (a sidecar: a launcher
     /// whose children would keep its port and memory). Windows: its Job Object is terminated; Unix:
     /// it leads a process group, and the group is killed.
@@ -48,6 +49,7 @@ impl ChildEngine {
             log_path,
             env: Vec::new(),
             capture: false,
+            mac_pictures: None,
             reap_tree: false,
             output: None,
             sizes: None,
@@ -110,6 +112,11 @@ impl Engine for ChildEngine {
         let (out, err) = self.output(self.capture || sizes.is_some())?;
         let mut command = Command::new(&self.program);
         command.args(&self.args).envs(self.env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(out).stderr(err);
+        if let Some((home, memory_gb)) = &self.mac_pictures
+            && let Some(message) = crate::mac_pictures::apply(&mut command, &self.program, &self.args, home, *memory_gb)
+        {
+            eprintln!("server run: {message}");
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

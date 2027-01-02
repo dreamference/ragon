@@ -16,7 +16,10 @@ static IMAGE_INPUT: Mutex<Option<bool>> = Mutex::new(None);
 
 /// `has_image_understanding` from a `/model_info` answer.
 pub fn image_input_from_info(body: &serde_json::Value) -> Option<bool> {
-    body.get("has_image_understanding").and_then(serde_json::Value::as_bool)
+    body.get("has_image_understanding")
+        .and_then(serde_json::Value::as_bool)
+        // The Metal engine omits the field when the tower is off, including older builds.
+        .or_else(|| (body["backend"].as_str() == Some("metal")).then_some(false))
 }
 
 /// Asks the server at `host`; None when neither endpoint answers with the field.
@@ -120,6 +123,17 @@ mod tests {
     }
 
     #[test]
+    fn a_metal_node_only_advertises_images_when_the_engine_says_yes() {
+        for (info, expected) in [
+            (json!({"backend": "metal"}), json!(["text"])),
+            (json!({"backend": "metal", "has_image_understanding": false}), json!(["text"])),
+            (json!({"backend": "metal", "has_image_understanding": true}), json!(["text", "image"])),
+        ] {
+            assert_eq!(input_modalities(image_input_from_info(&info)), Some(expected));
+        }
+    }
+
+    #[test]
     fn the_image_tool_goes_off_only_when_the_server_has_no_vision() {
         assert_eq!(features_after("", Some(false)).1, Some(false));
         assert_eq!(features_after("", Some(true)).1, None);
@@ -182,7 +196,7 @@ mod tests {
         assert_eq!(input_modalities(None), None);
     }
 
-    #[test]
+    #[tokio::test]
     async fn the_launcher_asks_model_info_then_its_older_name() {
         use std::io::BufRead;
         use std::io::BufReader;

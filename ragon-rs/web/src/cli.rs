@@ -160,10 +160,17 @@ fn mac_node_shares_web(daemons: &Path) -> Option<bool> {
     // The daemon's HOME is the folder that holds its state folder (`macos_launchd::NODE_HOME`).
     let home = node.state.parent()?;
     let settings = home.join(".config/dreamference");
-    let file = std::fs::symlink_metadata(settings.join("node-advertise.json"));
-    let unset = file.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    let path = settings.join("node-advertise.json");
+    let unset = std::fs::symlink_metadata(&path)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
     if !unset && !advertised_web(home) {
-        return Some(false);
+        // A first picture-input write carries no advertisement choice.
+        let pictures_only = std::fs::read_to_string(path).ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Map<String, Value>>(&text).ok())
+            .is_some_and(|values| values.len() == 1 && values.get("picture_input").is_some_and(Value::is_boolean));
+        if !pictures_only {
+            return Some(false);
+        }
     }
     std::fs::read_to_string(settings.join("node-id")).is_ok_and(|id| !id.trim().is_empty()).then_some(true)
 }
@@ -2673,6 +2680,7 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
 
         let file = settings.join("node-advertise.json");
         for (text, passes) in [
+            (r#"{"picture_input": true}"#, true),
             (r#"{"advertise": true, "web": true}"#, true),
             (r#"{"advertise": true, "web": false}"#, false),
             (r#"{"advertise": false}"#, false),

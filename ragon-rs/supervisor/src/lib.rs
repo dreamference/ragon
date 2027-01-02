@@ -40,6 +40,7 @@ pub mod json;
 pub mod kept_rights;
 pub mod line_word;
 pub mod mac_chip;
+pub mod mac_pictures;
 #[cfg(target_os = "macos")]
 pub mod macos_guard;
 pub mod macos_launchd;

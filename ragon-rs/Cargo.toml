@@ -128,6 +128,7 @@ tokio-rustls = { workspace = true }
 tokio-tungstenite = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
+tracing = { workspace = true }
 
 # `ragon server`: the node's model server under a supervisor, as a Windows service with the engine
 # in a Job Object (src/supervisor_windows.rs) or a macOS LaunchDaemon with the engine in a guarded
@@ -230,7 +231,6 @@ codex-sandboxing = { workspace = true }
 tar = { workspace = true }
 # tests/codex_log_store.rs: Codex's log store as the terminal app and the app-server open it.
 codex-state = { workspace = true }
-tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 # tests/overlay_session.rs: a fake node, a squatter and a relay on loopback, under test CAs.
 tokio-rustls = { workspace = true }

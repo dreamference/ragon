@@ -36,7 +36,27 @@ pub fn write_public(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace(folder, name, bytes, create_public)
 }
 
-fn replace(folder: &Path, name: &OsStr, bytes: &[u8], create: fn(&Path) -> io::Result<fs::File>) -> io::Result<()> {
+/// Replaces a Unix node advertisement. A new one is readable by other accounts;
+/// existing files and their folders keep their permissions.
+#[cfg(unix)]
+pub fn write_settings(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file's path"));
+    };
+    let mode = match fs::metadata(path) {
+        Ok(meta) => meta.permissions().mode() & 0o777,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => 0o644,
+        Err(error) => return Err(error),
+    };
+    replace(folder, name, bytes, |staging| {
+        let file = create(staging)?;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        Ok(file)
+    })
+}
+
+fn replace(folder: &Path, name: &OsStr, bytes: &[u8], create: impl FnOnce(&Path) -> io::Result<fs::File>) -> io::Result<()> {
     let path = folder.join(name);
     let count = STAGED.fetch_add(1, Ordering::Relaxed);
     let staging = folder.join(format!(".{}.{}.{count}.tmp", name.to_string_lossy(), std::process::id()));

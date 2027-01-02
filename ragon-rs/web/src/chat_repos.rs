@@ -2509,9 +2509,36 @@ mod git_job {
 
     // SAFETY: Win32 job object handles are process-wide kernel handles safe to close from any thread.
     unsafe impl Send for Guard {}
+    // SAFETY: the same, for the calls on a shared reference: the request's future holds one.
+    unsafe impl Sync for Guard {}
 
     impl Guard {
-        pub fn attach(child: &tokio::process::Child) -> Option<Self> {
+        /// Start `cmd` suspended, put it in the job and only then let it run, so that nothing it
+        /// starts is outside. Fails, and ends the program before it ran, when Windows refuses.
+        pub fn spawn(
+            cmd: &mut tokio::process::Command,
+        ) -> std::io::Result<(tokio::process::Child, Self)> {
+            const CREATE_SUSPENDED: u32 = 0x4;
+            cmd.creation_flags(CREATE_SUSPENDED);
+            let mut child = cmd.spawn()?;
+            let started = match Self::attach(&child) {
+                Some(job) => child
+                    .id()
+                    .ok_or_else(|| std::io::Error::other("git ended before it could run"))
+                    .and_then(ragon_safegit::resume)
+                    .map(|()| job),
+                None => Err(std::io::Error::other("git could not be put in a job")),
+            };
+            match started {
+                Ok(job) => Ok((child, job)),
+                Err(error) => {
+                    let _ = child.start_kill();
+                    Err(error)
+                }
+            }
+        }
+
+        fn attach(child: &tokio::process::Child) -> Option<Self> {
             let process = child.raw_handle()?;
             // SAFETY: null security attributes and unnamed job object; handle checked before use.
             unsafe {
@@ -2565,17 +2592,17 @@ async fn run_git(
     let subcommand = git_subcommand_name(args);
     let timeout_dur = server.chat_repos.probe().git_timeout(subcommand);
     let mut cmd = build_git_command(server, cwd, args, with_askpass)?;
+    #[cfg(not(windows))]
     let child = cmd.spawn().map_err(|e| format!("failed to run git {subcommand}: {e}"))?;
     #[cfg(windows)]
-    let job = git_job::Guard::attach(&child);
+    let (child, job) = git_job::Guard::spawn(&mut cmd)
+        .map_err(|e| format!("failed to run git {subcommand}: {e}"))?;
     match tokio::time::timeout(timeout_dur, child.wait_with_output()).await {
         Ok(Ok(output)) => Ok(output),
         Ok(Err(e)) => Err(format!("failed to run git {subcommand}: {e}")),
         Err(_) => {
             #[cfg(windows)]
-            if let Some(ref guard) = job {
-                guard.terminate();
-            }
+            job.terminate();
             Err(format!("git {subcommand} timed out after {}s", timeout_dur.as_secs()))
         }
     }
@@ -2618,7 +2645,11 @@ async fn run_git_diff_capped(
     let subcommand = git_subcommand_name(args);
     let timeout_dur = server.chat_repos.probe().git_timeout(subcommand);
     let mut cmd = build_git_command(server, Some(cwd), args, false)?;
+    #[cfg(not(windows))]
     let mut child = cmd.spawn().map_err(|e| format!("failed to run git {subcommand}: {e}"))?;
+    #[cfg(windows)]
+    let (mut child, job) = git_job::Guard::spawn(&mut cmd)
+        .map_err(|e| format!("failed to run git {subcommand}: {e}"))?;
     let mut stdout = child
         .stdout
         .take()
@@ -2643,6 +2674,8 @@ async fn run_git_diff_capped(
             .await
             .map_err(|e| format!("failed to read git {subcommand} output: {e}"))?;
         if buf.len() > MAX_DIFF_OUTPUT_BYTES {
+            #[cfg(windows)]
+            job.terminate();
             let _ = child.kill().await;
             let _ = child.wait().await;
             buf.truncate(MAX_DIFF_OUTPUT_BYTES);
@@ -2686,6 +2719,8 @@ async fn run_git_diff_capped(
     match read_res {
         Ok(res) => res,
         Err(_) => {
+            #[cfg(windows)]
+            job.terminate();
             let _ = child.kill().await;
             Err(format!("git {subcommand} timed out after {}s", timeout_dur.as_secs()))
         }
@@ -10977,6 +11012,46 @@ mod tests {
         let diff = run_git_diff_capped(&server, &s.dir, &["diff", "--no-index", "--", "/dev/null", "big.txt"], false).await.unwrap();
         assert!(diff.ends_with(DIFF_CUT_SUFFIX), "the diff was cut");
         assert!(diff.len() > MAX_DIFF_OUTPUT_BYTES - 8, "only the split character is dropped: {} bytes", diff.len());
+    }
+
+    /// Bug #6235: at the limit the chat diff ends what Git started too.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_timed_out_diff_ends_the_program_git_started() {
+        let s = scratch("diff-tree");
+        let (server, probe) = test_server(&s.dir, None, false);
+        let repo = s.dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_sync(&repo, &["init", "-q"]);
+        let marker = s.dir.join("pid");
+        // Git's own shell writes the Windows number of the program it leaves running.
+        let slow = format!(
+            "!sleep 600 & cat /proc/$!/winpid > '{}'; wait",
+            marker.display().to_string().replace('\\', "/")
+        );
+        git_sync(&repo, &["config", "alias.slow", &slow]);
+        probe.set_git_timeout_ms(20_000);
+        let error = run_git_diff_capped(&server, &repo, &["slow"], false)
+            .await
+            .unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+        let pid = std::fs::read_to_string(&marker).unwrap().trim().to_string();
+        let filter = format!("PID eq {pid}");
+        let listed = || {
+            let output = std::process::Command::new("tasklist")
+                .args(["/nh", "/fo", "csv", "/fi", &filter])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+        };
+        for _ in 0..100 {
+            if !listed() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the program that Git started still runs: {pid}");
     }
 
     #[tokio::test]

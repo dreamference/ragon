@@ -606,7 +606,7 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it("saves locally when the Web record is missing and its default port is busy (bug #7064)", async () => {
+  it("uses the local store policy when the Web record is missing and its default port is busy (bug #7064)", async () => {
     const { home, codexHome, cleanup } = tempHome();
     const webDir = privateWebDir(codexHome);
     fs.writeFileSync(path.join(webDir, "token"), "fixture-token\n");
@@ -617,9 +617,15 @@ describe("desktop automations bridge", () => {
     });
     try {
       const daily = { id: "after-stop", kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
-      const save = await automationsRequest(codexHome, home, "POST", "/api/automations", daily, undefined, "linux");
-      expect(save).not.toHaveProperty("not_run_here");
-      expect(fs.existsSync(path.join(codexHome, "automations", daily.id, "automation.toml"))).toBe(true);
+      const save = automationsRequest(codexHome, home, "POST", "/api/automations", daily, undefined, "linux");
+      const saved = path.join(codexHome, "automations", daily.id, "automation.toml");
+      if (isWindows) {
+        await expect(save).rejects.toMatchObject(windowsLockRefusal);
+        expect(fs.existsSync(saved)).toBe(false);
+      } else {
+        expect(await save).not.toHaveProperty("not_run_here");
+        expect(fs.existsSync(saved)).toBe(true);
+      }
       expect(probe).not.toHaveBeenCalled();
       expect(fs.existsSync(path.join(webDir, "app-logins"))).toBe(false);
     } finally {
