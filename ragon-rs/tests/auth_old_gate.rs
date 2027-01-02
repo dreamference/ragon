@@ -89,6 +89,14 @@ fn the_setup_document_says_whether_the_first_account_is_open_and_who_may_make_it
 }
 
 #[test]
+fn setup_disables_creation_explicitly_or_for_an_older_primary_awaiting_its_first_account() {
+    let required = auth::parse_setup(r#"{"setup":false,"local":true,"create_account":false}"#).unwrap();
+    let older = auth::parse_setup(r#"{"setup":true,"local":false}"#).unwrap();
+    assert!(!required.create_account);
+    assert!(!older.create_account);
+}
+
+#[test]
 fn only_an_interactive_start_on_a_node_with_no_account_is_asked_about_its_first() {
     use auth::FirstRun;
     let open_here = auth::Setup { open: true, local: true, company: false, password_login: true, create_account: true };

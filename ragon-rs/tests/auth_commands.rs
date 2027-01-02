@@ -66,7 +66,17 @@ fn stub_with_setup(taken: &'static [&'static str], first_open: bool, local: bool
 }
 
 /// The primary `id`, whose fingerprint this process confirms at a first contact.
-fn stub_of(id: &'static str, taken: &'static [&'static str], mut first_open: bool, local: bool) -> Stub {
+fn stub_of(id: &'static str, taken: &'static [&'static str], first_open: bool, local: bool) -> Stub {
+    stub_with_capabilities(id, taken, first_open, local, json!({}))
+}
+
+fn stub_with_capabilities(
+    id: &'static str,
+    taken: &'static [&'static str],
+    mut first_open: bool,
+    local: bool,
+    capabilities: Value,
+) -> Stub {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let gate = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -123,7 +133,13 @@ fn stub_of(id: &'static str, taken: &'static [&'static str], mut first_open: boo
                     first_open = false;
                     (200, json!({"id_token": jwt(id, user, "admin"), "access_token": "at", "refresh_token": "rt"}))
                 }
-                ("GET", "/ragon/v1/setup") => (200, json!({"setup": first_open, "local": local, "node": "main-box"})),
+                ("GET", "/ragon/v1/setup") => {
+                    let mut setup = capabilities.clone();
+                    setup["setup"] = json!(first_open);
+                    setup["local"] = json!(local);
+                    setup["node"] = json!("main-box");
+                    (200, setup)
+                }
                 ("GET", "/ragon/v1/users/me") if auth.ends_with("down") => (401, json!({"error": {"message": "authentication server unreachable", "type": "invalid_request_error", "param": null, "code": "accounts_unavailable"}})),
                 ("GET", me) if me.starts_with("/ragon/v1/users/me") && auth.ends_with("dead") => (401, json!({"error": "invalid_token"})),
                 ("GET", "/ragon/v1/users/me") if auth.contains("sk-ragon-answers-") => (auth.rsplit('-').next().unwrap().parse().unwrap(), json!({})),
@@ -630,11 +646,62 @@ async fn login_prompts_for_credentials_on_a_client_with_pairing_v2_enabled() {
     assert_no_client_enrolment(&stub);
 }
 
+#[test]
+async fn client_login_with_no_name_opens_other_sign_in_methods() {
+    let (stub, home) = (stub_with_setup(&[], false, false), tempdir("client-empty-name"));
+    write_pairing_switch(true);
+    let (outcome, out) = run("login", &[], &stub, &home, "\n1\nann\nright\n").await;
+    assert!(out.contains("Choose 1-4: "), "{out}");
+    assert_eq!(outcome.code, 0, "{out}");
+    assert!(out.contains("Signed in as ann (user) at box"), "{out}");
+}
+
+#[test]
+async fn plain_client_login_offers_company_and_hides_creation_when_required() {
+    let stub = stub_with_capabilities(
+        "p1",
+        &[],
+        false,
+        false,
+        json!({"company": true, "create_account": false}),
+    );
+    let home = tempdir("client-company-prompt");
+    write_pairing_switch(true);
+    let (outcome, out) = run("login", &[], &stub, &home, "\x1b\n2\n").await;
+    assert!(out.contains("  5. Sign in with company account"), "{out}");
+    assert!(out.contains("Choose 1, 3, 4 or 5: "), "{out}");
+    assert!(!out.contains("Create an account") && !out.contains("Password: "), "{out}");
+    assert_eq!(outcome.code, 1, "{out}");
+    assert_eq!(asked(&stub, "POST /ragon/v1/users "), 0);
+}
+
 fn onboarding_text() -> String {
     let area = Rect::new(0, 0, 100, 20);
     let mut buffer = Buffer::empty(area);
     assert!(screen::render(true, false, area, &mut buffer));
     buffer.content.iter().map(|cell| cell.symbol()).collect()
+}
+
+#[test]
+async fn client_onboarding_hides_creation_when_setup_disables_it() {
+    let stub = stub_with_capabilities(
+        "p1",
+        &[],
+        false,
+        false,
+        json!({"company": true, "create_account": false}),
+    );
+    let home = tempdir("client-company-picker");
+    write_pairing_switch(true);
+    assert!(auth::start(&stub.gate, &home, true).await.unwrap());
+    assert!(onboarding_text().contains("Username:"));
+    assert_eq!(
+        screen::key(true, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), || {}),
+        screen::HANDLED,
+    );
+    let picker = onboarding_text();
+    assert!(picker.contains("Sign in with company account"), "{picker}");
+    assert!(!picker.contains("Create an account"), "{picker}");
 }
 
 #[test]
@@ -669,6 +736,11 @@ async fn a_node_keeps_the_legacy_picker_when_pairing_v2_is_on() {
     let (outcome, out) = run("login", &[], &stub, &home, "1\nann\nright\n").await;
     assert_eq!(outcome.code, 0, "{out}");
     assert!(out.contains("Choose 1-4: "), "{out}");
+
+    let (outcome, out) = run("login", &[], &stub, &home, "1\n\nfixture-wrong\n").await;
+    assert_eq!(outcome.code, 1, "{out}");
+    assert!(out.contains("Choose 1-4: Username: Password: "), "{out}");
+    assert!(out.contains("Wrong username or password."), "{out}");
 }
 
 #[test]
