@@ -6,9 +6,11 @@ import io
 import json
 import os
 import signal
+import socket
 import stat
 import struct
 import subprocess
+import sys
 import threading
 import time
 import zipfile
@@ -366,6 +368,22 @@ def test_a_download_is_not_followed_to_an_open_address_or_in_a_circle(store, tar
     watch(store.host).away[DOWNLOAD] = target
     store.miss(4)
     assert len(store.host.tokens) < 10
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux answers on all of 127.0.0.0/8")
+def test_the_right_bytes_from_an_open_address_are_still_refused(store, other):  # noqa: F811
+    with socket.create_server(("127.0.0.2", 0)) as plain:
+        other.answers["/elsewhere"] = store.host.answers[DOWNLOAD]
+        usual, other.socket = other.socket, plain
+        serve = threading.Thread(target=other.handle_request)
+        other.timeout = 2
+        serve.start()
+        address = f"http://127.0.0.2:{plain.getsockname()[1]}/elsewhere"
+        watch(store.host).away[DOWNLOAD] = address
+        store.miss(4)
+        serve.join(timeout=5)
+        other.socket = usual
+    assert not other.reads
 
 
 def test_no_text_or_address_of_the_host_is_shown(store):  # noqa: F811
