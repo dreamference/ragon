@@ -58,9 +58,8 @@ Disk protocol for the gate and the web writer (spec §5, steps 6 and 7):
   complete generations. Within each group (validity metadata present, then
   missing or damaged) try chain tips before referenced generations and
   order by validity start, end and then ID.
-  A surviving partial authority without a usable rooted or whole snapshot
-  requires repair. Only a genuinely empty authority inventory permits a
-  new key.
+  An interrupted first issue can retry with a new key. A durable authority
+  commit record preserves fail-closed recovery even if pointers and validity are lost.
 * Keep the history, including the previous pair for clock correction, and
   leave unreachable directories in place. There is no automatic pruning in
   this step. With a usable current pointer, unreachable directories are
@@ -116,6 +115,7 @@ PRIVATE_DIR_MODE: Final[int] = 0o700
 HOST_FILES: Final[tuple[str, ...]] = (CA_KEY, *STAGED_FILES)
 GENERATIONS: Final[str] = "generations"
 CURRENT: Final[str] = "current"
+AUTHORITY_COMMIT: Final[str] = "authority-commit"
 GENERATION_NAME_LENGTH: Final[int] = 32
 GENERATION_NAME_CHARS: Final[str] = "0123456789abcdef"
 # Earliest build of this generation protocol.
@@ -418,9 +418,19 @@ class ModelGateTls:
             cls._link(pointer, snapshot.relative_to(pointer.parent))
 
     @classmethod
-    def _switch(cls, folder: Path, snapshot: Path, previous: Path | None) -> None:
+    def _switch(
+        cls, folder: Path, snapshot: Path, files: tuple[str, ...], previous: Path | None
+    ) -> None:
         current = folder / CURRENT
         rollback = folder / ".current.rollback"
+        marker = folder / AUTHORITY_COMMIT
+        if files == HOST_FILES and not os.path.lexists(marker):
+            # Record the checked authority before exposing it through current.
+            # A recovered generation may have been interrupted before its directory flush.
+            cls._flush_directory(snapshot)
+            cls._flush_directory(snapshot.parent)
+            cls._write_durable(marker, b"1\n")
+            cls._flush_directory(folder)
         # A materialized pointer must be moved aside before a file can replace it.
         restored = cls._save_materialized_pointer(current)
         previous = previous or restored
@@ -450,7 +460,7 @@ class ModelGateTls:
             cls._write_durable(snapshot / "previous", f"{previous.name}\n".encode("ascii"))
         cls._flush_directory(snapshot)
         cls._flush_directory(snapshot.parent)
-        cls._switch(folder, snapshot, previous)
+        cls._switch(folder, snapshot, files, previous)
         # A previous release can leave a regular key alongside the links. Leave
         # those files alone until the checked copy has been published.
         cls._aliases(folder, snapshot, files)
@@ -579,7 +589,7 @@ class ModelGateTls:
     @classmethod
     def _restore_pointer(cls, folder: Path, source: Path, files: tuple[str, ...]) -> None:
         if cls._current_snapshot(folder) != source:
-            cls._switch(folder, source, source)
+            cls._switch(folder, source, files, source)
         cls._aliases(folder, source, files)
 
     @classmethod
@@ -594,15 +604,17 @@ class ModelGateTls:
                 except (OSError, TypeError, ValueError):
                     continue
                 return source
-        for source in (folder, *cls._history(folder, current), *cls._generation_dirs(folder)):
-            if any(os.path.lexists(source / name) for name in (CA_CERT, CA_KEY)):
-                # Dangling compatibility links alone do not constitute an authority.
-                if source == folder and all(
-                    (source / name).is_symlink() and not (source / name).exists()
-                    for name in (CA_CERT, CA_KEY)
-                ):
-                    continue
-                raise ValueError(f"{folder}: no usable node TLS authority key and certificate")
+        # Older publications may only have pointers, flat files or generation records.
+        if any(
+            os.path.lexists(folder / name)
+            for name in (AUTHORITY_COMMIT, CURRENT, ".current.rollback", CA_CERT, CA_KEY)
+        ) or any(
+            os.path.lexists(snapshot / record)
+            for snapshot in cls._generation_dirs(folder)
+            if cls._generation_name(snapshot.name)
+            for record in ("validity", "previous")
+        ):
+            raise ValueError(f"{folder}: no usable node TLS authority key and certificate")
         return folder
 
     @classmethod
