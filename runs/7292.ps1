@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/common.ps1"
 Invoke-IssueRun '7292' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
-    $checkout = Copy-RunSource @('tests', 'dreamference', 'install.sh', 'install.ps1', 'pyproject.toml', 'setup.py')
+    $checkout = Copy-RunSource @('tests', 'dreamference', 'contracts', 'install.sh', 'install.ps1', 'pyproject.toml', 'setup.py')
     $python = if ($env:RUN_PYTHON) { $env:RUN_PYTHON } else { 'python' }
     $venv = Join-Path $fixture 'venv'
     Invoke-Logged 'venv.log' $python @('-m', 'venv', $venv)
