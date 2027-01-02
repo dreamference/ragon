@@ -166,6 +166,8 @@ fn git_stops_at_a_pipe(dir: &Path, released: Duration) {
     std::fs::write(dir.join("tracked.txt"), "one\n").unwrap();
     run("git", &["add", "--", "tracked.txt"]);
     std::fs::write(dir.join("tracked.txt"), "two\n").unwrap();
+    // git makes this folder only from its template, and a machine can have a template without it.
+    std::fs::create_dir_all(dir.join(".git/info")).unwrap();
     let pipe = dir.join(".git/info/attributes");
     let _ = std::fs::remove_file(&pipe);
     run("mkfifo", &[pipe.to_str().unwrap()]);

@@ -2008,6 +2008,8 @@ fn git_stops_at_a_pipe(dir: &Path, released: Duration) -> PathBuf {
     std::fs::write(&path, "original\n").unwrap();
     git(dir, &["add", "--", "tracked.txt"]);
     std::fs::write(&path, "changed\n").unwrap();
+    // git makes this folder only from its template, and a machine can have a template without it.
+    std::fs::create_dir_all(dir.join(".git/info")).unwrap();
     let pipe = dir.join(".git/info/attributes");
     let _ = std::fs::remove_file(&pipe);
     assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
@@ -2336,6 +2338,7 @@ fn an_inherited_deletion_is_no_change_to_review_when_its_folder_is_written() {
     inherited_changes(&b.dir);
     git(&b.dir, &["checkout", "--quiet", "--", "edited.txt", "data.bin"]);
     session_starts(&b, "startup");
+    std::fs::create_dir_all(b.dir.join(".git/info")).unwrap();
     std::fs::write(b.dir.join(".git/info/exclude"), "docs/untracked.tmp\n").unwrap();
     std::fs::write(b.dir.join("docs/untracked.tmp"), "").unwrap();
     read_only_turn_ends(&b, written(&b.dir.join("docs")));
