@@ -772,6 +772,55 @@ def test_after_a_lost_attempt_of_the_machine_every_part_runs_again(second):
     assert receipt(code, text)["good"] == 3
 
 
+def rename_chosen(path, name, new):
+    """Another name for one part in a selection, whatever else the file says."""
+    value = json.loads(path.read_text())
+    parts = value["parts"] if isinstance(value, dict) else value
+    parts[parts.index(name)] = new
+    path.write_text(json.dumps(value))
+
+
+def page_lost(host):
+    """Attempt 3 selected the page and its row is gone; attempt 1 has a green of the same files."""
+    page = "web-candidate"
+    edit_rows(host.store, page, result="red", cause="failed")  # so attempt 3 selects it
+    host.attempt(3, "suites")
+    rows = host.store / "suite-parts-3" / "rows.jsonl"
+    (fresh,) = (row for row in map(json.loads, rows.open()) if row["part"] == page)
+    change_rows(
+        host.store / "suite-parts-1" / "rows.jsonl",
+        lambda old: [fresh | {"attempt": 1} if row["part"] == page else row for row in old],
+    )
+    change_rows(rows, lambda new: [row for row in new if row["part"] != page])
+    code, text = host.join(3)
+    assert code == 1 and f"{page}: missing in attempt 3" in text, text
+    return rows.parent / "pending.json"
+
+
+def test_an_older_job_in_the_place_of_the_newest_stops_the_join(second):
+    """The host's list is as long as it says, and holds attempt 2 twice and attempt 3 not at all."""
+    second.attempt(3, "live-sidecars")
+    (second.store / folder_of(SIDECARS, 3) / "rows.jsonl").write_text("")
+
+    def repeat(_):
+        path = second.base / "jobs.json"
+        pages = json.loads(path.read_text())
+        rows, name = pages[0]["jobs"], "suites / live-sidecars / conformance"
+        at = {job["run_attempt"]: n for n, job in enumerate(rows) if job["name"] == name}
+        if 3 in at:
+            rows[at[3]] = dict(rows[at[2]])
+            path.write_text(json.dumps(pages))
+
+    code, text = second.join(3, repeat)
+    assert code == 1 and f"{SIDECARS}:" in text, text
+
+
+def test_an_unknown_name_in_a_selection_does_not_free_the_part_it_replaced(second):
+    rename_chosen(page_lost(second), "web-candidate", "unknown-part")
+    code, text = second.join(3)
+    assert code == 1 and "web-candidate: missing in attempt 3" in text, text
+
+
 # --- refusal 2: the sums at the join, and the whole of the rows -----------------------------------
 
 
