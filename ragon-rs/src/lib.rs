@@ -3205,7 +3205,6 @@ mod tests {
 
     /// Tracker #5965: `--profile` with a name that has no file is an error that names both, not the default settings.
     #[test]
-    #[ignore = "bug #5965"]
     async fn a_profile_without_its_file_is_refused() {
         use codex_config::{LoaderOverrides, NoopThreadConfigLoader, loader::load_config_layers_state};
         use codex_utils_absolute_path::AbsolutePathBuf;

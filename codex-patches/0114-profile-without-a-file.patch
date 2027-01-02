@@ -1,0 +1,24 @@
+diff --git a/codex-rs/config/src/loader/mod.rs b/codex-rs/config/src/loader/mod.rs
+index 615d394..83d4a5a 100644
+--- a/codex-rs/config/src/loader/mod.rs
++++ b/codex-rs/config/src/loader/mod.rs
+@@ -321,6 +321,19 @@ pub async fn load_config_layers_state(
+     layers.push(base_user_layer);
+ 
+     if active_user_file != base_user_file {
++        // A selected profile has to exist: a mistyped name must not start with the default settings.
++        if let Some(profile) = active_user_profile.as_ref()
++            && !ignore_user_config
++            && let Err(err) = fs
++                .get_metadata(&PathUri::from_abs_path(&active_user_file), Default::default(), /*sandbox*/ None)
++                .await
++            && err.kind() == io::ErrorKind::NotFound
++        {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidData,
++                format!("--profile `{profile}`: {} does not exist", active_user_file.as_path().display()),
++            ));
++        }
+         layers.push(
+             load_user_config_layer(
+                 fs,

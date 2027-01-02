@@ -213,6 +213,8 @@ The cap went from 136,180 to 139,040 bytes, allowed by the coordinator on 2026-1
 
 `0117-defaults-of-an-unsaved-config` (1,282 bytes; tracker #6506) has an allowance of its own too. When `config.toml` cannot be written, the launcher's defaults hold for the run only. As `-c` settings they would win over a profile and over a trusted project, and a server learns the project only when a thread names its folder. Codex's config loader now adds them to the user's layer (`ragon-rs/unsaved_defaults.rs`), at start and when a session reads the file again, so they weigh what the same lines in the file would. They never replace a value the file has.
 
+`0105-profile-without-a-file` (1,072 bytes; tracker #5965) has an allowance of its own too. Codex read a selected profile that has no file like an empty one, so a mistyped `--profile` started with the default settings. The loader now refuses it and names the profile and the file. A profile is made by creating its file, which may be empty.
+
 ### V8 is not denoland's
 
 Codex needs V8 built with pointer compression and the sandbox on, which denoland does not publish for aarch64 Linux, so the `v8` crate's own download 404s. `fetch_rusty_v8()` does what the submodule's `.github/actions/setup-rusty-v8` does: it fetches the upstream vendor's `rusty-v8-v<version>` release assets, checks them against `third_party/v8/rusty_v8_*_release_manifests.sha256` from the submodule, and passes them to Cargo as `RUSTY_V8_ARCHIVE` / `RUSTY_V8_SRC_BINDING_PATH`.

@@ -675,6 +675,7 @@ def test_the_patches_stay_small():
         ("0103-sandbox-on-older-macos.patch", 440),
         ("0117-defaults-of-an-unsaved-config.patch", 1_282),
         ("0111-ide-context-workspace-sockets.patch", 6_350),
+        ("0114-profile-without-a-file.patch", 1_072),
     ):
         assert sizes.pop(name) <= allowed
     # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before
