@@ -329,7 +329,7 @@ def test_without_a_named_repository_nothing_leaves_the_box(receipt, variable, tm
 
 WORKFLOWS = ROOT / ".github" / "workflows"
 GATE_STEP = "Require a green messenger result for this commit"
-E2E_TARGET = re.compile(r"\b(real_\w+):(\d+)")
+E2E_TARGET = re.compile(r"\b(real_\w+|wecom):(\d+)")
 
 
 def _workflow(name: str) -> dict:
@@ -426,12 +426,14 @@ def test_the_e2e_job_counts_its_tests_and_starts_on_every_change_it_depends_on()
     assert step["env"].get("RAGON_RELEASE_GATE") == "1"
     assert " passed" in step["run"]
     # real_browser.rs needs the built ragon and a Chromium: the release build runs it by itself.
+    # wecom.rs is the adapter's contract with a stand-in server, so nothing switches it on.
+    tests = ROOT / "ragon-rs" / "chat" / "tests"
     written = {
         path.stem: len(
             re.findall(r"^#\[(?:tokio::)?test\b", path.read_text(encoding="utf-8"), re.MULTILINE)
         )
-        for path in (ROOT / "ragon-rs" / "chat" / "tests").glob("real_*.rs")
-        if "enabled()" in path.read_text(encoding="utf-8")
+        for path in [*tests.glob("real_*.rs"), tests / "wecom.rs"]
+        if path.stem == "wecom" or "enabled()" in path.read_text(encoding="utf-8")
     }
     assert {name: int(n) for name, n in E2E_TARGET.findall(step["run"])} == written
 
