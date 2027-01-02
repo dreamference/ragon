@@ -51,7 +51,7 @@ To give the settings back:
 3. If it belongs to somebody else or to nobody, choose **Drop the settings of** with that name, and set what the account should have.
 4. Check the limits that apply now in the list of accounts.
 
-If sign-in fails right after the update, a program of 0.9.12 is still running: sign-in and the accounts do not answer until every program on the primary runs the new release. Restart the machine.
+If sign-in fails right after the update, a program of 0.9.12 is still running: sign-in and the accounts do not answer until every program on the primary runs the new release. Restart the machine. If you started the accounts service of 0.9.12 by hand on a port other than the default, stop it before you update: the update looks for it only on the default port.
 
 ## Go back to an earlier version
 
