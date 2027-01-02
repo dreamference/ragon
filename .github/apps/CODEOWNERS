@@ -4047,3 +4047,4 @@
 /tests/test_rights_manifest.py @dreamference/release
 /.github/workflows/release-rights.toml @dreamference/release @dreamference/security
 /scripts/rights_manifest.py @dreamference/release @dreamference/security
+/tests/test_rights_image.py @dreamference/release
