@@ -667,28 +667,40 @@ class AccountsOauth:
         if user is None or said:
             refusal = self.oauth_error(400, "invalid_grant", said or SIGNIN_FAILED)
             return self.limits.after(refusal, wait) if wait else refusal
+        return self._finish_password_session(fields, user, client_id, machine, empty=not password)
+
+    def _finish_password_session(
+        self,
+        fields: dict[str, Any],
+        user: dict[str, Any],
+        client_id: str,
+        machine: str,
+        *,
+        empty: bool,
+    ) -> Answer:
+        """Applies the served-account and password-change rules before issuing tokens."""
         enrolling = client_id == RESERVED_CLIENT and BROWSER_HOME in fields
         if enrolling and (
             fields[BROWSER_HOME] != user["user_id"] or self.is_true(fields.get("create"))
         ):
             return self.oauth_error(HTTPStatus.FORBIDDEN, "wrong_account", SIGNIN_FAILED)
-        if not password and (
+        if empty and (
             fields.get("surface") == WEB_SURFACE or SERVED_ACCOUNT in fields or enrolling
         ):
             served = fields.get(SERVED_ACCOUNT, fields.get(BROWSER_HOME))
             if client_id != RESERVED_CLIENT or served != user["user_id"]:
                 return self.oauth_error(HTTPStatus.FORBIDDEN, "wrong_account", SIGNIN_FAILED)
         if user["must_change"]:
-            changed = self.change_required(user, fields.get("new_password"), empty=not password)
+            changed = self.change_required(user, fields.get("new_password"), empty=empty)
             if isinstance(changed, tuple):
                 return changed
             user = changed
-        if not enrolling and password:
+        if not enrolling and not empty:
             return 200, {}, self.new_session(user, client_id, machine)
         session_machine = "Browser" if enrolling else machine
         try:
             refresh, sid = self.store.open_session(
-                username, client_id, session_machine, expected_user_id=user["user_id"]
+                user["username"], client_id, session_machine, expected_user_id=user["user_id"]
             )
         except AccountsError:
             return self.oauth_error(HTTPStatus.FORBIDDEN, "wrong_account", SIGNIN_FAILED)
