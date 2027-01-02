@@ -1426,12 +1426,14 @@ class AccountsOauth:
         return self.api_error(status, code, text)
 
     def change_password(self, user: dict[str, Any], headers: dict[str, str], body: bytes) -> Answer:
-        """`{current, new}`; either may be empty; clears the must-change flag."""
+        """`{current, new}`; an empty current password works only on loopback."""
         fields = self.parse_body(headers, body)
         values = None if fields is None else self.text_fields(fields, "current", "new")
         if values is None:
             return self.api_error(400, "invalid_request", "current and new are required.")
         current, new = values
+        if not current and not self.store.loopback_source(headers.get(":source", LOCAL_SOURCE)):
+            return self.api_error(HTTPStatus.FORBIDDEN, "invalid_password", REMOTE_EMPTY_PASSWORD)
         if not self.step_up.has_credential(user["username"]):
             return self.api_error(403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"])
         if (
@@ -1440,7 +1442,9 @@ class AccountsOauth:
         ):
             return self.api_error(403, "invalid_password", "The current password is wrong.")
         try:
-            self.store.set_password(user["username"], new)
+            self.store.set_password(
+                user["username"], new, empty_user_id=user["user_id"] if not current else None
+            )
         except AccountsError as error:
             return self.api_error(400, "invalid_request", str(error))
         return 200, {}, {"changed": True}
