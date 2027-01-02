@@ -104,6 +104,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/verify_promotion.sh resume candidate
+      - name: Require AMD install proof
+        if: ${{ !(inputs.version == '0.9.12') }}
+        env:
+          VERSION: ${{ inputs.version }}
+          AMD_RECEIPT: ${{ vars.AMD_LINUX_RELEASE_RECEIPT }}
+        run: |
+          if [[ "$AMD_RECEIPT" != "AMD_LINUX_RELEASE_RECEIPT PASS version=$VERSION head=$GITHUB_SHA install=ok" ]]; then
+            echo "::error::Set AMD_LINUX_RELEASE_RECEIPT to the passing install receipt for $VERSION at $GITHUB_SHA."
+            exit 1
+          fi
       - name: Verify the image pins and hash tags
         env:
           GH_TOKEN: ${{ github.token }}
