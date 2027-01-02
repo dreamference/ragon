@@ -668,7 +668,7 @@ def test_a_failing_codex_test_fails_the_dry_run() -> None:
     test = job["steps"][-1]
     # The whole suite: no filter narrows it, and nothing swallows its exit code.
     assert re.fullmatch(
-        r"ragon-admin codex test --jobs 4 --test-threads 4 --memory-max \d+G", test["run"]
+        r"ragon-admin codex test --jobs 2 --test-threads 4 --memory-max \d+G", test["run"]
     )
     for part in (job, *job["steps"]):
         assert "continue-on-error" not in part

@@ -186,9 +186,10 @@ jobs:
             echo "XDG_RUNTIME_DIR=/run/user/$(id -u)"
             echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus"
           } >> "$GITHUB_ENV"
-      # Four cores and 16 GB, where the command's defaults are a node's.
+      # Four cores and 16 GB, where the command's defaults are a node's. Two compile jobs: with four
+      # the test build's linkers went past the memory cap before a test had started (#5089).
       - name: Codex's tests on the patched tree
-        run: ragon-admin codex test --jobs 4 --test-threads 4 --memory-max 14G
+        run: ragon-admin codex test --jobs 2 --test-threads 4 --memory-max 14G
 
   rust-lint:
     needs: gate
