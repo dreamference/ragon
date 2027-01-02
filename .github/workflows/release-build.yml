@@ -1014,16 +1014,6 @@ jobs:
           export RAGON_LINUX_UPDATE_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_LINUX_UPDATE_BIN"
           python -m pytest -q tests/test_linux_node_update.py
-      - name: Test the Linux two-version client update
-        if: ${{ inputs.run_tests }}
-        env:
-          CARGO_PROFILE_RELEASE_DEBUG: none
-          CARGO_PROFILE_RELEASE_STRIP: debuginfo
-        run: |
-          export RUN_REPO="$GITHUB_WORKSPACE" RUN_HEAD="$(git rev-parse HEAD)" RUN_ISSUE=7227 RUN_PLATFORM=linux
-          export RUN_EVIDENCE="$RUNNER_TEMP/7227" RUN_EXPORT="$HOME/.cache/dreamference/ragon-codex/src"
-          export CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target"
-          bash runs/7227.sh
       - name: Test model load stops the code index
         if: ${{ inputs.run_tests }}
         run: |

@@ -10,7 +10,6 @@ import re
 import tomllib
 from pathlib import Path
 
-import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,13 +34,11 @@ def enables(path: Path, seen: set[Path]) -> bool:
     return FEATURE in text or any(enables(ROOT / "runs" / name, seen) for name in named)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7227: the release build runs runs/7227.sh")
 def test_only_the_test_workflow_enables_the_stand_in_switch():
     workflows = sorted((ROOT / ".github").rglob("*.y*ml"))
     assert [path.name for path in workflows if enables(path, set())] == [TEST_ONLY]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #7227: the test-only workflow does not exist yet")
 def test_the_test_workflow_ships_nothing_and_no_workflow_can_call_it():
     path = ROOT / ".github" / "workflows" / TEST_ONLY
     text = path.read_text(encoding="utf-8")
