@@ -4565,16 +4565,14 @@ class ModelGateService:
                 return False
             await self.respond_bad_gateway(writer, method)
             return True
-        if listing is not None:
-            record = GateAdapters.models(body, listing)
+        record = GateAdapters.read_model_list(body)
+        if record is None:
+            models = {"object": "list", "data": []}
+        elif listing is not None:
+            models = GateAdapters.list_adapters(record, listing)
         else:
-            try:
-                record = json.loads(body)
-            except ValueError:
-                record = {}
-        if not isinstance(record, dict):
-            record = {}
-        catalog = GateCompat.models(record, route if detail else target)
+            models = record
+        catalog = GateCompat.models(models, route if detail else target)
         if detail:
             entry = next(
                 (
@@ -4587,7 +4585,7 @@ class ModelGateService:
             if entry is None:
                 return False
             catalog = entry
-        elif catalog.get("models", catalog.get("data")):
+        elif record is not None:
             catalog["ragon_node_status"] = await self.benchmark_node_status()
         await self.respond(
             writer,

@@ -20,7 +20,7 @@ import json
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 LIST_FILE: Final[str] = "adapters.json"
 # `listing()`'s answer while the list is there and cannot be read: every rule holds, none is served.
@@ -508,16 +508,30 @@ class ModelGateAdapters:
         Returns:
             dict[str, object]: The list, with the engine's own adapter entries dropped.
         """
+        record = cls.read_model_list(body)
+        if record is None:
+            return {"object": "list", "data": []}
+        return cls.list_adapters(record, listing)
+
+    @staticmethod
+    def read_model_list(body: bytes) -> dict[str, Any] | None:
+        """Read the engine's model list, distinguishing an empty list from a malformed reply."""
         try:
             record = json.loads(body)
         except ValueError:
-            record = None
-        listed = record.get("data") if isinstance(record, dict) else None
-        if not isinstance(record, dict) or not isinstance(listed, list):
-            return {"object": "list", "data": []}
+            return None
+        if isinstance(record, dict) and isinstance(record.get("data"), list):
+            return record
+        return None
+
+    @classmethod
+    def list_adapters(
+        cls, record: dict[str, Any], listing: dict[str, object]
+    ) -> dict[str, object]:
+        """Replace engine-managed adapter entries with the gate's verified adapters."""
         data = [
             entry
-            for entry in listed
+            for entry in record["data"]
             if isinstance(entry, dict)
             and not entry.get("parent")
             and ADAPTER_SEPARATOR not in str(entry.get("id"))
