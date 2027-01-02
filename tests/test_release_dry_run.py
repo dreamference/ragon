@@ -538,6 +538,129 @@ def test_the_report_opens_updates_and_closes_one_issue() -> None:
     assert '"$GITHUB_REF" == "refs/heads/main"' in run
 
 
+# A stand-in for `gh` that pages issues as GitHub does: newest first, pull requests among them in the
+# REST list, one page unless --paginate, and `issue list` cut at --limit before --jq sees it.
+FAKE_GH: Final = r'''
+import json, os, subprocess, sys
+from urllib.parse import parse_qsl, urlsplit
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_ISSUES"], encoding="utf-8") as handle:
+    issues = json.load(handle)
+
+
+def option(name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def jq(value):
+    out = subprocess.run(
+        ["jq", "-r", option("--jq")], input=json.dumps(value), capture_output=True, text=True, check=True
+    )
+    sys.stdout.write(out.stdout)
+
+
+if args[:2] == ["issue", "list"]:
+    assert "--search" not in args and option("--state") == "open", args
+    plain = [i for i in issues if "pull_request" not in i]
+    jq(plain[: int(option("--limit", "30"))])
+elif args[0] == "api":
+    path = next(a for a in args[1:] if a.startswith("repos/"))
+    url = urlsplit(path)
+    query = dict(parse_qsl(url.query))
+    if url.path.endswith("/jobs"):
+        jq({"jobs": []})
+    elif url.path == "repos/o/r/issues":
+        assert query.get("state", "open") == "open", args
+        size, page = int(query.get("per_page", "30")), 1
+        while True:
+            if page == int(os.environ.get("FAKE_BROKEN_PAGE", "0")):
+                sys.exit("HTTP 502")
+            batch = issues[(page - 1) * size : page * size]
+            jq(batch)
+            if "--paginate" not in args or len(batch) < size:
+                break
+            page += 1
+    else:
+        sys.exit(f"not simulated: {args}")
+elif args[0] == "issue" and args[1] in ("create", "edit", "comment", "close"):
+    with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as log:
+        log.write(" ".join(args[1:3] if args[1] != "create" else args[1:2]) + "\\n")
+else:
+    sys.exit(f"not simulated: {args}")
+'''
+
+
+def _run_report(
+    tmp_path: Path, issues: list[dict[str, Any]], passed: bool, broken_page: int = 0
+) -> tuple[int, list[str]]:
+    """Run the report step's script as Actions does (`bash -e`), against the stand-in `gh`."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(f"#!{sys.executable}\n{FAKE_GH}", encoding="utf-8")
+    (bin_dir / "gh").chmod(0o755)
+    (tmp_path / "issues.json").write_text(json.dumps(issues), encoding="utf-8")
+    step = workflow("release-dry-run.yml")["jobs"]["report"]["steps"][0]
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "FAKE_ISSUES": str(tmp_path / "issues.json"),
+        "FAKE_LOG": str(tmp_path / "log"),
+        "FAKE_BROKEN_PAGE": str(broken_page),
+        "GITHUB_SERVER_URL": "https://github.example",
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_RUN_ID": "1",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_SHA": "a" * 40,
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_REF_NAME": "main",
+        "PASSED": "true" if passed else "false",
+        "TITLE": "Release dry run failing",
+    }
+    result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, check=False)
+    log = tmp_path / "log"
+    return result.returncode, log.read_text().splitlines() if log.exists() else []
+
+
+def _unrelated_issues(count: int) -> list[dict[str, Any]]:
+    return [{"number": 1000 + n, "title": f"Other {n}"} for n in range(count, 0, -1)]
+
+
+_POSIX_JQ: Final = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("jq") is None,
+    reason="runs a step of an Ubuntu job with bash and jq",
+)
+
+
+@_POSIX_JQ
+@pytest.mark.parametrize(
+    ("passed", "status", "done"),
+    [(True, 0, ["close 7"]), (False, 1, ["edit 7", "comment 7"])],
+    ids=["success closes it", "failure updates it"],
+)
+def test_report_finds_old_open_incident(
+    tmp_path: Path, passed: bool, status: int, done: list[str]
+) -> None:
+    issues = [*_unrelated_issues(200), {"number": 7, "title": "Release dry run failing"}]
+    assert _run_report(tmp_path, issues, passed) == (status, done)
+
+
+@_POSIX_JQ
+def test_report_takes_only_the_exact_title_of_an_issue(tmp_path: Path) -> None:
+    issues = [
+        {"number": 9, "title": "Release dry run failing", "pull_request": {}},
+        {"number": 8, "title": "Release dry run failing on Windows"},
+        *_unrelated_issues(200),
+    ]
+    assert _run_report(tmp_path, issues, passed=False) == (1, ["create"])
+
+
+@_POSIX_JQ
+def test_report_writes_nothing_when_the_issues_cannot_be_read_in_full(tmp_path: Path) -> None:
+    issues = [*_unrelated_issues(200), {"number": 7, "title": "Release dry run failing"}]
+    status, done = _run_report(tmp_path, issues, passed=False, broken_page=2)
+    assert status != 0 and done == []
+
+
 def test_a_failing_codex_test_fails_the_dry_run() -> None:
     dry = workflow("release-dry-run.yml")
     job = dry["jobs"]["codex-tests"]
