@@ -97,6 +97,7 @@ import importlib
 import ipaddress
 import logging
 import os
+import re
 import select
 import socket
 import ssl
@@ -139,6 +140,8 @@ SERVER_DAYS: Final[int] = 825
 # A server certificate this close to its end is issued again (by the same CA).
 RENEW_DAYS: Final[int] = 30
 LOOPBACK_NAME: Final[str] = "localhost"
+# The characters of an overlay name, as the web writer takes them.
+OVERLAY_NAME: Final = re.compile(r"[a-z0-9.-]+")
 LOOPBACK_ADDRESSES: Final[tuple[str, ...]] = ("127.0.0.1", "::1")
 CA_NAME: Final[str] = "Ragon node CA"
 # The first byte of a TLS record carrying a handshake (a ClientHello); plain HTTP starts with a
@@ -171,13 +174,45 @@ class ModelGateTls:
         host = socket.gethostname().strip().lower().rstrip(".")
         short = host.split(".", 1)[0]
         wanted = [f"{short}.local", host, LOOPBACK_NAME] if short else [LOOPBACK_NAME]
-        from dreamference.remote.remote_settings import RemoteSettings
-
-        RemoteSettings.read_or_log("The gate's certificate keeps the overlay name it has.")
-        overlay = cls.vpn_name()
+        overlay = cls._recorded_overlay_name()
         if overlay:
             wanted.append(overlay)
         return list(dict.fromkeys(wanted))
+
+    @classmethod
+    def _recorded_overlay_name(cls) -> str | None:
+        """The overlay name for the certificate, by the web writer's rule.
+
+        That is `recorded_overlay_name` and `kept_overlay_name` in cli.rs. A phone knows the
+        recorded name, so a `ragon-` name stays also when this node's id is lost or another one.
+        `vpn_name`, what this node answers to, is stricter.
+        """
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.remote.remote_record_error import RemoteRecordError
+        from dreamference.remote.remote_settings import NODE_PEER_PREFIX, RemoteSettings
+
+        try:
+            record = RemoteSettings.read()
+        except RemoteRecordError as error:
+            _LOG.error(f"❌ {error}. The gate's certificate keeps the overlay name it has.")
+            return cls._certified_overlay_name()
+        if not record or record.get("node_peer") is not True:
+            return None
+        name = str(record.get("overlay_name") or "").strip().lower()
+        node_id = NodeIdentity.read()
+        own = name.startswith(NODE_PEER_PREFIX) or (
+            node_id is not None and name.split(".", 1)[0].endswith(f"-{node_id}")
+        )
+        return name if own and name.count(".") and OVERLAY_NAME.fullmatch(name) else None
+
+    @classmethod
+    def _certified_overlay_name(cls) -> str | None:
+        """The overlay name on the server certificate this node has: both writers put it after loopback."""
+        covered = cls._certified_names()
+        after = covered[covered.index(LOOPBACK_NAME) :] if LOOPBACK_NAME in covered else []
+        return next(
+            (name for name in after if name.count(".") and not name.endswith(".local")), None
+        )
 
     @classmethod
     def vpn_name(cls) -> str | None:
@@ -199,23 +234,31 @@ class ModelGateTls:
     @classmethod
     def _certified_vpn_name(cls, node_id: str | None) -> str | None:
         """The VPN name on the server certificate this node has, or None."""
-        from cryptography import x509
-
         from dreamference.remote.remote_settings import NODE_PEER_PREFIXES
 
         if not node_id:
             return None
+        starts = tuple(f"{prefix}{node_id.lower()}." for prefix in NODE_PEER_PREFIXES)
+        ours = [
+            name
+            for name in cls._certified_names()
+            if name.startswith(starts) and not name.endswith(".local")
+        ]
+        return ours[0] if ours else None
+
+    @classmethod
+    def _certified_names(cls) -> list[str]:
+        """The DNS names on the server certificate this node has; none when it cannot be read."""
+        from cryptography import x509
+
         try:
             folder = next(cls.snapshots(cls.directory()), cls.directory())
             leaf = x509.load_pem_x509_certificate((folder / SERVER_CERT).read_bytes())
-            covered = leaf.extensions.get_extension_for_class(
+            return leaf.extensions.get_extension_for_class(
                 x509.SubjectAlternativeName
             ).value.get_values_for_type(x509.DNSName)
         except (OSError, ValueError, x509.ExtensionNotFound):
-            return None
-        starts = tuple(f"{prefix}{node_id.lower()}." for prefix in NODE_PEER_PREFIXES)
-        ours = [name for name in covered if name.startswith(starts) and not name.endswith(".local")]
-        return ours[0] if ours else None
+            return []
 
     @staticmethod
     @contextlib.contextmanager
