@@ -108,7 +108,7 @@ Each names its test (`CT-n`, §3.8).
 
 ### 3.1 Life and renewal
 
-- **CR-1. Thirty years.** A new authority of ours (C-1, C-4, C-6 and C-9) ends 30 years after it was made. [CT-1]
+- **CR-1. Thirty years.** A new authority of ours (C-1, C-4, C-6 and C-9) ends 30 years after it was made, never earlier. It ends later in one case: a certificate that it signed while the clock was ahead, and that is not revoked, ends later. Then it ends with that certificate. [CT-1]
 - **CR-2. Same key, same name.** An authority that is issued again keeps its key and its name, so everything it signed and everybody who trusts it by key carries on. It is issued again while it still outlives the longest certificate it can sign. [CT-1, CT-2]
 - **CR-3. Nothing outlives its signer.** A certificate never ends later than the authority above it. [CT-1]
 - **CR-4. Something running renews it.** Every certificate that Ragon issues or orders and that has an end in use (C-1 to C-14 and C-22, and R-1) is looked at no less than once a day by something that runs by itself. Start, setup or a command typed by a person do not count. A machine that was off looks as soon as it is on again, before the service opens. The test starts the installed timer or task, not the maker. Notices have a wake-up of their own (CR-20). [CT-3]
@@ -213,6 +213,7 @@ Names are proposals; the registry (§4) holds the real ones.
 ### 3.9 Known limits
 
 - **A backup that is older than a removal does not know it.** Restored on another machine, such a backup brings the removed node back: its certificate is not on the revocation list there. The operator removes the node again; the restore and the user guide say so. On the machine that still has the authority's database the later revocations stay (CR-30).
+- **An authority whose database is lost knows only what the backup knows.** Certificates and removals made after the backup are not in it. The number of the revocation list still does not fall below the one this machine holds. On another machine only the time keeps it above the old numbers, so the clock there has to be right.
 
 ## 4. The law, and the test that holds it
 
