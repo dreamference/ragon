@@ -69,8 +69,8 @@ done
 cd "$fixture/source/desktop/ui"
 install_js > "$RUN_EVIDENCE/ui-deps.log" 2>&1
 cd "$fixture/source/desktop/electron"
-npm ci --no-audit --no-fund > "$RUN_EVIDENCE/electron-deps.log" 2>&1
-node node_modules/electron/install.js
+install_js > "$RUN_EVIDENCE/electron-deps.log" 2>&1
+node scripts/setup-electron.cjs
 for version in "$old" "$new"; do
     cp "$fixture/kit/ragon-$version" "$resources/ragon"
     RAGON_VERSION=$version npm run package > "$RUN_EVIDENCE/package-$version.log" 2>&1
