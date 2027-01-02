@@ -22,7 +22,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -77,6 +77,7 @@ DEVICE_TOUCH_S: Final[int] = 60
 DEVICE_USE_COLUMN: Final[str] = "last_use"
 EMPTY_PASSWORD_REFUSED: Final[str] = "A password cannot be empty."
 ACCOUNT_CHANGED: Final[str] = "The account changed. Start sign-in again."
+SessionEndReason = Literal["reset", "signed_out", "removed", "replaced"]
 
 SCHEMA: Final[str] = """
 CREATE TABLE IF NOT EXISTS users (
@@ -584,13 +585,21 @@ class AccountsStore:
             return PASSWORD_WRONG
         return PASSWORD_OK
 
-    def set_password(self, name: str, password: str, *, empty_user_id: str | None = None) -> None:
+    def set_password(
+        self,
+        name: str,
+        password: str,
+        *,
+        empty_user_id: str | None = None,
+        session_reason: SessionEndReason = "replaced",
+    ) -> None:
         """Sets a new password, clears the must-change flag and ends the internet sessions (PW-31).
 
         Args:
             name: The user.
             password: The replacement password.
             empty_user_id: When replacing a legacy empty password, the account that proved it.
+            session_reason: Why the existing internet sessions end with this password change.
 
         Raises:
             AccountsError: Also for an account with no password credential: only
@@ -615,8 +624,9 @@ class AccountsStore:
             if changed.rowcount != 1:
                 raise AccountsError(ACCOUNT_CHANGED)
             self.db.execute(
-                "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL AND machine = ?",
-                (time.time(), row["user_id"], PUBLIC_WEB_MACHINE),
+                "UPDATE tokens SET revoked = ?, end_reason = ?"
+                " WHERE user_id = ? AND revoked IS NULL AND machine = ?",
+                (time.time(), session_reason, row["user_id"], PUBLIC_WEB_MACHINE),
             )
         self.policy.after_new_password(row["user_id"])
         self.audit("password", row["username"], "user", "ok")
@@ -880,7 +890,7 @@ class AccountsStore:
         if row is None:
             return None
         if revoke:
-            self.revoke_sessions(row["user_id"], row["session_id"], signed_out=True)
+            self.revoke_sessions(row["user_id"], row["session_id"], reason="signed_out")
         elif now - row["last_use"] >= DEVICE_TOUCH_S:
             with self.db:
                 self.db.execute(
@@ -1099,14 +1109,14 @@ class AccountsStore:
         return cursor.rowcount > 0
 
     def revoke_sessions(
-        self, user_id: str, session_id: int | None = None, *, signed_out: bool = False
+        self, user_id: str, session_id: int | None = None, *, reason: SessionEndReason = "replaced"
     ) -> int:
         """Revokes one of the user's sessions, or all of them.
 
         Args:
             user_id: The user.
             session_id: One session, or None for every session.
-            signed_out: The caller explicitly signed out the session.
+            reason: Why the caller ended these sessions.
 
         Returns:
             int: How many sessions were revoked.
@@ -1114,7 +1124,7 @@ class AccountsStore:
         query = (
             "UPDATE tokens SET revoked = ?, end_reason = ? WHERE user_id = ? AND revoked IS NULL"
         )
-        params: tuple[Any, ...] = (time.time(), "signed_out" if signed_out else "replaced", user_id)
+        params: tuple[Any, ...] = (time.time(), reason, user_id)
         if session_id is not None:
             query += " AND rowid = ?"
             params += (session_id,)

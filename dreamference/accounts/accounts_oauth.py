@@ -881,7 +881,7 @@ class AccountsOauth:
         if claims is not None:
             sid = claims.get(RAGON_AUTH_CLAIM, {}).get("sid")
             if isinstance(sid, int):
-                self.store.revoke_sessions(str(claims.get("sub")), sid, signed_out=True)
+                self.store.revoke_sessions(str(claims.get("sub")), sid, reason="signed_out")
         else:
             self.store.revoke_refresh_token(token, rotating=True)
         self.store.audit("revoke", "-", "ragon", "ok")
@@ -1344,14 +1344,14 @@ class AccountsOauth:
 
     def end_session(self, user: dict[str, Any], session_id: int) -> Answer:
         """`DELETE /ragon/v1/users/me/sessions/<id>`: one of the caller's own sessions."""
-        if not self.store.revoke_sessions(user["user_id"], session_id, signed_out=True):
+        if not self.store.revoke_sessions(user["user_id"], session_id, reason="signed_out"):
             return self.api_error(404, "session_not_found", "No such session.")
         self.store.audit("revoke", user["username"], "ragon", "ok")
         return 200, {}, {"revoked": 1}
 
     def end_all_sessions(self, user: dict[str, Any]) -> Answer:
         """`DELETE /ragon/v1/users/me/sessions` (`ragon logout --all`): every session of the caller."""
-        revoked = self.store.revoke_sessions(user["user_id"], signed_out=True)
+        revoked = self.store.revoke_sessions(user["user_id"], reason="signed_out")
         self.store.audit("revoke", user["username"], "ragon", f"all:{revoked}")
         return 200, {}, {"revoked": revoked}
 

@@ -419,7 +419,7 @@ class AccountsInvites:
             }
             via = "hand-over"
         self._end_other_resets(user["user_id"], made["invite_id"])
-        self.store.revoke_sessions(user["user_id"])
+        self.store.revoke_sessions(user["user_id"], reason="reset")
         self.add_notice(user["user_id"], TEXT["notice.reset_issued"])
         self.store.audit(
             f"reset-issue:via={via}:id={made['invite_id']}:by={admin}",
@@ -467,12 +467,12 @@ class AccountsInvites:
             self._give_back(row)
             raise AccountsInviteError(COMPANY, USE_COMPANY)
         try:
-            self.store.set_password(user["username"], password)
+            self.store.set_password(user["username"], password, session_reason="reset")
         except AccountsError as error:
             # Refused (the password policy): no password changed, so the link stays usable.
             self._give_back(row)
             raise AccountsInviteError(self._password_code(), str(error)) from error
-        self.store.revoke_sessions(user["user_id"])
+        self.store.revoke_sessions(user["user_id"], reason="reset")
         hand = bool(row["hand_over"])
         self.add_notice(
             user["user_id"], TEXT["notice.reset_used_hand_over" if hand else "notice.reset_used"]
