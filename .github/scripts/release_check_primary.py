@@ -93,29 +93,7 @@ def primary(kind: str, creds: Path) -> None:
     if kind == ACCOUNTS:
         accounts(creds)
     gate.GATE_DIR.mkdir(parents=True)
-    # What ModelGate.start copies beside the service.
-    sources = (
-        gate.SERVICE_SOURCE,
-        gate.ADAPTERS_SOURCE,
-        gate.GUARD_SOURCE,
-        gate.TLS_SOURCE,
-        gate.LISTENER_SOURCE,
-        gate.DOOR_SOURCE,
-        *gate.PORT_SOURCES,
-        gate.AUTH_SOURCE,
-        gate.COMPAT_SOURCE,
-        gate.PLACEMENT_SOURCE,
-        *gate.CONTROL_SOURCES,
-        gate.PAUSE_SOURCE,
-        gate.MANAGED_SOURCE,
-        *gate.TURNS_SOURCES,
-        gate.CLOUD_SOURCE,
-        *gate.EXEC_REGISTRY_SOURCES,
-        *gate.CLAUDE_SOURCES,
-        *gate.REPORT_SOURCES,
-        *gate.TELEMETRY_SOURCES,
-    )
-    for source in sources:
+    for source in gate.GATE_SOURCES:
         shutil.copyfile(source, gate.GATE_DIR / source.name)
     gate.ModelGate.copy_front_door()
     if not gate.ModelGateTls.stage(gate.ModelGateTls.ensure(), gate.GATE_DIR):
