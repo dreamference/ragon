@@ -15,7 +15,7 @@ copy_source desktop
 cd "$fixture/source/desktop/electron"
 install_js
 npm test -- src/worktree.test.ts -t '#5949' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/vitest.json"
-expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 8 '#5949'
+expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 10 '#5949'
 
 export_codex
 (cd "$fixture/src/codex-rs" &&
@@ -34,7 +34,9 @@ for name in \
     a_discard_from_inside_changes_nothing_when_the_index_cannot_be_replaced \
     a_discard_from_inside_puts_the_index_back_when_head_cannot_move \
     a_discard_from_inside_can_be_repeated_when_the_branch_cannot_move \
-    discard_goes_on_when_the_staged_version_is_kept_elsewhere; do
+    discard_goes_on_when_the_staged_version_is_kept_elsewhere \
+    a_discard_and_a_clean_up_of_the_same_session_both_end \
+    a_discard_without_its_locks_changes_nothing; do
     grep -Fxq "test worktree::tests::$name ... ok" "$RUN_EVIDENCE/terminal.log"
 done
 finish_run
