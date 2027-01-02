@@ -121,15 +121,21 @@ with ragon_stand_in.StandInModel() as model:
         if ($said.Contains('for this run only')) { throw "writable: the file was not written: $said" }
         if ((Get-FileHash -LiteralPath $config).Hash -ceq $before) { throw 'writable: config.toml was not brought up to date' }
 
-        # A home whose sandbox is set up, as `sandbox_setup_is_complete` reads it (setup version 5). The
+        # Use the SETUP_VERSION declaration that the launcher build applies to windows-sandbox-rs.
+        $setupSource = Join-Path $env:RUN_REPO 'codex-patches/0071-sandbox-loopback.patch'
+        $declaration = @(Select-String -LiteralPath $setupSource -CaseSensitive -Pattern '^\+pub const SETUP_VERSION: u32 = ([0-9]+);$')
+        if ($declaration.Count -ne 1) { throw 'Expected one SETUP_VERSION declaration in the launcher source patch' }
+        $setupVersion = [uint32]$declaration[0].Matches[0].Groups[1].Value
+
+        # A home whose sandbox is set up, as sandbox_setup_is_complete reads it. The
         # accounts are stand-ins: no session here runs a command.
         $account = { param($name) @{ username = $name; password = '' } }
         $setup = @{
             '.sandbox/setup_marker.json' = @{
-                version = 5; offline_username = 'stand-in-offline'; online_username = 'stand-in-online'
+                version = $setupVersion; offline_username = 'stand-in-offline'; online_username = 'stand-in-online'
             }
             '.sandbox-secrets/sandbox_users.json' = @{
-                version = 5; offline = (& $account 'stand-in-offline'); online = (& $account 'stand-in-online')
+                version = $setupVersion; offline = (& $account 'stand-in-offline'); online = (& $account 'stand-in-online')
             }
         }
         foreach ($name in $setup.Keys) {
