@@ -335,9 +335,11 @@ def test_remote_empty_password_is_refused_at_the_web_route(world, name):
     status, data, _, _ = remote.call(
         "POST", "/api/admin/v1/access/logins", {"username": name, "password": ""}
     )
-    assert (status, json.loads(data)["error"]) == (
+    error = json.loads(data)["error"]
+    assert (status, error["code"], error["message"]) == (
         400,
-        {"code": "empty_password_local_only", "message": REMOTE_EMPTY},
+        "empty_password_local_only",
+        REMOTE_EMPTY,
     )
 
 
