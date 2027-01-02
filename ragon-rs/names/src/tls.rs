@@ -259,6 +259,7 @@ struct Watch {
     cert: PathBuf,
     key: PathBuf,
     generation: Option<PathBuf>,
+    managed: bool,
     path: PathBuf,
     seen: Option<Result<Pems, String>>,
     pending: Option<(CertifiedKey, Leaf)>,
@@ -273,7 +274,12 @@ struct Watch {
 
 impl Watch {
     fn refresh(&mut self, now: i64) {
-        let found = match self.generation.as_deref().filter(|path| path.exists()) {
+        let generation = self
+            .generation
+            .as_deref()
+            .filter(|path| self.managed || path.exists());
+        let managed = generation.is_some();
+        let found = match generation {
             Some(path) => Pems::read_bundle(path),
             None => Pems::read(&self.cert, &self.key),
         };
@@ -307,6 +313,7 @@ impl Watch {
                 self.reject("the replacement certificate has expired".into());
             } else {
                 *self.live.0.write().unwrap() = Arc::new(pair);
+                self.managed = managed;
                 self.leaf = Some(leaf);
                 self.reload_error = None;
             }
@@ -414,16 +421,16 @@ pub fn watched_server_config(
     let generation = renewal.as_ref().map(crate::renewal::Renewal::generation);
     #[cfg(not(target_os = "linux"))]
     let generation: Option<PathBuf> = None;
-    let (pems, pair) = match generation.as_deref().and_then(|path| {
+    let (pems, pair, managed) = match generation.as_deref().and_then(|path| {
         let pems = Pems::read_bundle(path).ok()?;
         let pair = pems.certified_key().ok()?;
-        Some((pems, pair))
+        Some((pems, pair, true))
     }) {
         Some(ready) => ready,
         None => {
             let pems = Pems::read(&cert, &key)?;
             let pair = pems.certified_key()?;
-            (pems, pair)
+            (pems, pair, false)
         }
     };
     let leaf = Leaf::read(&pair.cert[0])
@@ -446,6 +453,7 @@ pub fn watched_server_config(
         cert,
         key,
         generation,
+        managed,
         path,
         seen: Some(Ok(pems)),
         pending: None,
