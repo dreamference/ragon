@@ -244,8 +244,10 @@ def test_run_sh_stages_every_module_the_gate_imports(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     server = repo / "dreamference" / "vllm_server"
     script = repo / "scripts" / "router_proof" / "run.sh"
-    line = next(x for x in script.read_text().splitlines() if x.startswith("GATE_FILES="))
+    lines = script.read_text().splitlines()
+    line = next(x for x in lines if x.startswith("GATE_FILES="))
     staged = {f"model_gate_{name}" for name in line.split("=", 1)[1].strip('"').split()}
+    support = next(x for x in lines if x.startswith("GATE_SUPPORT_FILES="))
 
     modules = {path.stem for path in server.glob("model_gate_*.py")}
     needed: set[str] = set()
@@ -269,6 +271,8 @@ def test_run_sh_stages_every_module_the_gate_imports(tmp_path):
 
     for name in staged:
         shutil.copy(server / f"{name}.py", tmp_path)
+    for path in support.split("=", 1)[1].strip('"').split():
+        shutil.copy(repo / "dreamference" / path, tmp_path)
     start = subprocess.run(
         [
             sys.executable,
