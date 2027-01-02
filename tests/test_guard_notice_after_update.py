@@ -294,9 +294,11 @@ def old_node(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     env = _installer_environment(tmp_path, home, monkeypatch)
-    for name, text in (("docker", DOCKER.replace("NEW_ID", NEW)), ("systemctl", "#!/bin/sh\n")):
-        (home / "fakebin" / name).write_text(text, encoding="utf-8")
-        (home / "fakebin" / name).chmod(0o755)
+    # `run_install` writes its own stand-ins into fakebin each time; the folder before it on PATH is ours.
+    docker, systemctl = tmp_path / "real-bin/docker", home / "fakebin/systemctl"
+    for program, text in ((docker, DOCKER.replace("NEW_ID", NEW)), (systemctl, "#!/bin/sh\n")):
+        program.write_text(text, encoding="utf-8")
+        program.chmod(0o755)
 
     def install(version, *options, **extra):
         bundle = _node_bundle(tmp_path / version, version)
@@ -340,7 +342,7 @@ def test_an_update_that_leaves_the_old_server_running_says_that_its_guard_is_los
     commands = notice.split("`")[1::2]
     assert commands == [INSPECT.strip("`")]
     checked = subprocess.run(
-        [home / "fakebin" / "docker", *shlex.split(commands[0])[1:]],
+        [home.parent / "real-bin/docker", *shlex.split(commands[0])[1:]],
         capture_output=True,
         text=True,
         check=True,
