@@ -1,0 +1,36 @@
+diff --git a/codex-rs/core/src/agents_md_tests.rs b/codex-rs/core/src/agents_md_tests.rs
+index 353da53..51e5256 100644
+--- a/codex-rs/core/src/agents_md_tests.rs
++++ b/codex-rs/core/src/agents_md_tests.rs
+@@ -663,6 +663,31 @@ async fn project_doc_invalid_utf8_uses_lossy_text() {
+     assert_eq!(res, "project\u{FFFD} doc");
+ }
+ 
++#[tokio::test]
++#[ignore = "bug #6425: a UTF-16 AGENTS.md reaches the model as NULs"]
++async fn project_doc_utf16_bom_preserves_instruction_text() {
++    // What `Set-Content -Encoding Unicode` (and BigEndianUnicode) writes on Windows.
++    const TEXT: &str = "Nested marker silverbrook \u{e9} \u{1f600}\r\n";
++    let encodings: [(&str, fn(u16) -> [u8; 2]); 2] = [
++        ("little endian", u16::to_le_bytes),
++        ("big endian", u16::to_be_bytes),
++    ];
++    for (name, unit) in encodings {
++        let tmp = tempfile::tempdir().expect("tempdir");
++        let data: Vec<u8> = "\u{feff}"
++            .encode_utf16()
++            .chain(TEXT.encode_utf16())
++            .flat_map(unit)
++            .collect();
++        fs::write(tmp.path().join("AGENTS.md"), data).unwrap();
++
++        let config = make_config(&tmp, /*limit*/ 4096, /*instructions*/ None).await;
++        let res = load_agents_md(&config).await.expect("doc expected").text();
++
++        assert_eq!(res, TEXT, "{name}");
++    }
++}
++
+ /// Oversize file is truncated to `project_doc_max_bytes`.
+ #[tokio::test]
+ async fn doc_larger_than_limit_is_truncated() {
