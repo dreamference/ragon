@@ -58,21 +58,32 @@ Disk protocol for the gate and the web writer (spec §5, steps 6 and 7):
   complete generations. Within each group (validity metadata present, then
   missing or damaged) try chain tips before referenced generations and
   order by validity start, end and then ID.
-  An interrupted first issue can retry with a new key. A durable authority
-  commit record preserves fail-closed recovery even if pointers and validity are lost.
+  An interrupted first issue can retry with a new key until its authority
+  is committed. Afterwards a missing authority is an error, never a new key.
+* `authority-commit` in the host directory records that commitment: a
+  regular file, mode 0600 on Unix, whose content is `1\n`. Its presence
+  counts, whatever it holds. The staged directory has none. A writer that
+  finds no such entry when it is about to switch `current` flushes the
+  checked generation directory, then `generations/`. It writes the record
+  via `.authority-commit.new`, flushes the file, renames it and flushes the
+  host directory. Only then does it prepare the rollback pointer and switch
+  `current`. So a cut before the record leaves no committed authority, and
+  a cut after it leaves a whole generation that recovery finds without
+  pointers or `validity`. The record is never rewritten or removed.
 * Keep the history, including the previous pair for clock correction, and
   leave unreachable directories in place. There is no automatic pruning in
   this step. With a usable current pointer, unreachable directories are
   ignored by the normal reader. Keep `generation.lock` out of any future
   cleanup.
-* Windows proposal for step 7: use a regular `current` file containing the
-  ID and a newline, replaced atomically. Use a one-byte exclusive
-  LockFileEx lock at offset zero in `generation.lock`; Python uses the CRT
-  byte-range lock there. The readers recognize the regular pointer as
-  well as the Unix link. The Python writer uses compatibility copies on
-  Windows and skips directory fsync when O_DIRECTORY is unavailable.
-  The Rust writer needs corresponding replace, flush and ACL semantics.
-  Use the same DNS name set in both writers, including the full hostname,
+* Windows form: `current` is a regular file containing the ID and a
+  newline, replaced atomically. The lock is an exclusive LockFileEx lock on
+  `generation.lock` from offset zero: Python locks one byte through the CRT,
+  Rust's File::lock locks the whole range, and the two exclude each other.
+  The readers recognize the regular pointer as well as the Unix link. Both
+  writers use compatibility copies on Windows, skip the directory flush and
+  leave the files the access rules of the folder they are in. This form has
+  not been proven on a Windows computer yet.
+* Use the same DNS name set in both writers, including the full hostname,
   to avoid repeated renewal where both writers run.
 
 The gate's container imports this module without third-party packages.
