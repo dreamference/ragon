@@ -1606,8 +1606,8 @@ def take_down(path: Path, *, force: bool) -> int:
             time.sleep(0.05)
     with state.settled():
         if not force:
-            begun = [f"{STOPPING} is there"] if state.top.has(STOPPING) else []
-            _check_plain([*begun, *state.unread().values()])
+            word = [f"{STOPPING} is there"] if state.top.has(STOPPING) else []
+            _check_plain([*word, *state.unread().values()])
         state.top.remove(POLICY)
         state.forget_cut_runs()
         if force:  # else it is the word of another process, which has begun meanwhile

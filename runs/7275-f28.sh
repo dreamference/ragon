@@ -32,24 +32,39 @@ container() {
         --setenv TEST_WALL_PARENT_NET "$parent" --chdir "$root" "$@"
 }
 
-# Each module in a container of its own, side by side. By number: a case that is gone cannot pass
-# unnoticed, and one that is skipped is no pass.
-declare -A least=([test_outside_wall]=22 [test_outside_wall_more]=122) running=()
-for module in "${!least[@]}"; do
+# The cases in containers of their own, side by side: a part and all that is not in it, so that none
+# is left out. By number: a case that is gone cannot pass unnoticed, and a skipped one is no pass.
+one='cannot_read or cut_off or ordinary'
+two='port or machine or network'
+parts=(
+    "test_outside_wall|"
+    "test_outside_wall_more|$one"
+    "test_outside_wall_more|($two) and not ($one)"
+    "test_outside_wall_more|not ($two) and not ($one)"
+)
+declare -A least=([test_outside_wall]=22 [test_outside_wall_more]=122) passed=()
+running=()
+for at in "${!parts[@]}"; do
     container "$python" -B -m pytest -q -rFEs --tb=short -p no:cacheprovider \
-        "tests/$module.py" >"$scratch/$module.log" 2>&1 &
-    running[$module]=$!
+        "tests/${parts[at]%%|*}.py" -k "${parts[at]#*|}" >"$scratch/$at.log" 2>&1 &
+    running[at]=$!
 done
 good=yes
-for module in "${!least[@]}"; do
-    wait "${running[$module]}" || good=no
-    tail -n 60 "$scratch/$module.log"
-    summary=$(tail -n 1 "$scratch/$module.log")
-    if ! [[ $summary =~ ^([0-9]+)\ passed(,\ [0-9]+\ warnings?)?\ in ]] ||
-        ((BASH_REMATCH[1] < least[$module])); then
-        echo "$module: not every case ran and passed: $summary" >&2
+for at in "${!parts[@]}"; do
+    wait "${running[at]}" || good=no
+    tail -n 60 "$scratch/$at.log"
+    summary=$(tail -n 1 "$scratch/$at.log")
+    if [[ $summary =~ ^([0-9]+)\ passed(,\ [0-9]+\ (deselected|warnings?))*\ in ]]; then
+        module=${parts[at]%%|*}
+        passed[$module]=$((${passed[$module]:-0} + BASH_REMATCH[1]))
+    else
+        echo "${parts[at]}: not every case ran and passed: $summary" >&2
         good=no
     fi
+done
+for module in "${!least[@]}"; do
+    echo "$module: ${passed[$module]:-0} cases passed"
+    ((${passed[$module]:-0} >= least[$module])) || good=no
 done
 [[ $good == yes ]] || exit 1
 result=PASS
