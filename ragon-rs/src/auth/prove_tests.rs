@@ -265,7 +265,8 @@ impl AddressGate {
                 }
                 let grant: serde_json::Value = serde_json::from_slice(&body).unwrap();
                 if grant.get("new_password").and_then(serde_json::Value::as_str) == replacement {
-                    r#"{"access_token":"fixture-access","refresh_token":"fixture-refresh","id_token":"e30.eyJzdWIiOiJ0LWxlZ2FjeSJ9.fixture"}"#
+                    // Claims: {"sub":"t-legacy","https://ragon.dev/auth":{"org":"one"}}
+                    r#"{"access_token":"fixture-access","refresh_token":"fixture-refresh","id_token":"e30.eyJzdWIiOiJ0LWxlZ2FjeSIsImh0dHBzOi8vcmFnb24uZGV2L2F1dGgiOnsib3JnIjoib25lIn19.fixture"}"#
                 } else {
                     status = "400 Bad Request";
                     r#"{"error":"password_change_required"}"#
@@ -717,8 +718,9 @@ fn a_dns_name_accepts_the_confirmed_node() {
 }
 
 #[cfg(target_os = "linux")]
-fn terminal_replacement(name: &str, one_time: bool, stdin: bool) {
+fn terminal_replacement(name: &str, one_time: bool, stdin: bool, recreated: bool) {
     use crate::auth::commands::{Io, Login};
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use std::os::fd::FromRawFd;
     use std::process::{Command, Stdio};
 
@@ -757,6 +759,13 @@ fn terminal_replacement(name: &str, one_time: bool, stdin: bool) {
         std::fs::write(marker, "one\n").unwrap();
     }
     let authority = Authority::new("terminal fixture");
+    if recreated {
+        // The stored sign-in is of an account with the same username that an admin has since made anew.
+        let claims = serde_json::json!({"sub":"former","preferred_username":"t-legacy","https://ragon.dev/auth":{"org":"one"}});
+        let claims = URL_SAFE_NO_PAD.encode(claims.to_string());
+        let former = crate::auth::token_entry(&format!("e30.{claims}.fixture"), "former-access", "former-refresh");
+        crate::auth::test_sign_in::sign_in(home.path(), "one", &authority.pem, Some(&former));
+    }
     let replacement = format!("fixture-{}", std::process::id());
     let gate = AddressGate::start_with_replacement("127.0.0.1:0", &authority, "one", Some(replacement.clone()));
     let url = format!("https://localhost:{}", gate.address.port());
@@ -774,10 +783,12 @@ fn terminal_replacement(name: &str, one_time: bool, stdin: bool) {
     let grants = gate.requests.lock().unwrap().iter().filter(|(path, _, _)| path == "/oauth/token").count();
     assert!(!said.contains(&replacement) && !said.contains("mismatch-fixture") && !said.contains("temporary-fixture"));
     if stdin {
-        assert_eq!((exit, grants), (1, 1));
+        assert_eq!((exit, grants), (1, 1), "{said}");
         assert!(said.contains("terminal without --password-stdin"));
     } else {
-        assert_eq!((exit, grants), (0, 2));
+        assert_eq!((exit, grants), (i32::from(recreated), 2), "{said}");
+        let other = crate::auth::strings::fmt(crate::auth::strings::Key::OtherAccount, &["one"]);
+        assert_eq!(said.contains(&other), recreated, "{said}");
         assert_eq!(said.matches("New password: ").count(), 2);
         assert_eq!(said.matches("Confirm new password: ").count(), 2);
     }
@@ -786,17 +797,23 @@ fn terminal_replacement(name: &str, one_time: bool, stdin: bool) {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_terminal_repeats_mismatched_empty_password_replacements() {
-    terminal_replacement("the_terminal_repeats_mismatched_empty_password_replacements", false, false);
+    terminal_replacement("the_terminal_repeats_mismatched_empty_password_replacements", false, false, false);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn the_terminal_replaces_a_one_time_password() {
-    terminal_replacement("the_terminal_replaces_a_one_time_password", true, false);
+    terminal_replacement("the_terminal_replaces_a_one_time_password", true, false, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_taken_new_password_is_not_called_refused_when_another_account_is_stored() {
+    terminal_replacement("a_taken_new_password_is_not_called_refused_when_another_account_is_stored", true, false, true);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn password_stdin_tells_the_user_how_to_replace_an_empty_password() {
-    terminal_replacement("password_stdin_tells_the_user_how_to_replace_an_empty_password", false, true);
+    terminal_replacement("password_stdin_tells_the_user_how_to_replace_an_empty_password", false, true, false);
 }

@@ -94,7 +94,7 @@ pub(super) async fn submit(primary: &super::commands::Primary, create: bool, use
     };
     match done {
         Err(error) => Err(refusal(UNREACHABLE, format!("{error:#}"))),
-        Ok(Err(TokenRefusal::RefusedInWords(text))) => Err(refusal(REFUSED_IN_WORDS, text)),
+        Ok(Err(TokenRefusal::RefusedInWords(text) | TokenRefusal::NotStored(text))) => Err(refusal(REFUSED_IN_WORDS, text)),
         Ok(Err(TokenRefusal::Other(text))) if text.contains(" answered ") => Err(refusal(UNREACHABLE, text)),
         Ok(Err(TokenRefusal::Other(text))) if create && text == strings::fmt(Key::OtherAccount, &[&primary.primary_name()]) => Err(refusal(REFUSED_IN_WORDS, text)),
         Ok(Err(TokenRefusal::Other(text))) if text == PASSWORD_CHANGE_LINE || text.contains(HTTPS_ONLY_MARK) => Err(refusal(REFUSED_IN_WORDS, text)),

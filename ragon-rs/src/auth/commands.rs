@@ -25,6 +25,8 @@ pub(super) enum TokenRefusal {
     PasswordChangeRequired,
     WrongCredentials,
     RefusedInWords(String),
+    /// The server signed the account in; this computer did not store it.
+    NotStored(String),
     Other(String),
 }
 
@@ -33,7 +35,7 @@ impl TokenRefusal {
         match self {
             Self::PasswordChangeRequired => PASSWORD_CHANGE_LINE.to_string(),
             Self::WrongCredentials => "Wrong username or password.".to_string(),
-            Self::RefusedInWords(text) | Self::Other(text) => text,
+            Self::RefusedInWords(text) | Self::NotStored(text) | Self::Other(text) => text,
         }
     }
 }
@@ -765,7 +767,7 @@ impl Primary {
         Ok(if peer.save(&self.home, self.previous.as_ref(), &entry, self.agreed).await? {
             Ok(())
         } else {
-            Err(TokenRefusal::RefusedInWords(strings::fmt(Key::OtherAccount, &[&self.primary_name()])))
+            Err(TokenRefusal::NotStored(strings::fmt(Key::OtherAccount, &[&self.primary_name()])))
         })
     }
 
