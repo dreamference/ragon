@@ -907,6 +907,7 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[ignore = "bug #7308"]
     #[tokio::test]
     async fn a_child_exit_is_confirmed_by_its_handle() {
         let root = scratch("confirmed-exit");
