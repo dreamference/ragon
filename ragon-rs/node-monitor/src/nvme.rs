@@ -198,6 +198,44 @@ mod tests {
     }
 
     #[test]
+    fn reads_cached_smart_with_empty_options() {
+        // Captured from UDisks2 on an NVMe controller with an empty options dictionary.
+        let reply = r#"{"type": "a{sv}", "data": [{
+        "avail_spare": {"type": "y", "data": 100},
+        "spare_thresh": {"type": "y", "data": 5},
+        "percent_used": {"type": "y", "data": 2},
+        "total_data_read": {"type": "t", "data": 8706635776000},
+        "total_data_written": {"type": "t", "data": 13977712128000},
+        "ctrl_busy_time": {"type": "t", "data": 745},
+        "power_cycles": {"type": "t", "data": 34},
+        "unsafe_shutdowns": {"type": "t", "data": 20},
+        "media_errors": {"type": "t", "data": 0},
+        "num_err_log_entries": {"type": "t", "data": 0},
+        "temp_sensors": {"type": "aq", "data": [317, 0, 0, 0, 0, 0, 0, 0]},
+        "wctemp": {"type": "q", "data": 356},
+        "cctemp": {"type": "q", "data": 358},
+        "warning_temp_time": {"type": "u", "data": 0},
+        "critical_temp_time": {"type": "u", "data": 0}
+    }]}"#;
+        let mut host = host("");
+        host.commands
+            .retain(|line, _| !line.contains("SmartGetAttributes"));
+        let host = host.command(
+            &format!(
+                "busctl --system --json=short call {UDISKS} {PATH} {CONTROLLER} SmartGetAttributes a{{sv}} 0"
+            ),
+            reply,
+        );
+        let items = probe(&host);
+
+        assert_eq!(items[0].state, State::Ok);
+        assert_eq!(items[0].values["available_spare"], 100.0);
+        assert_eq!(items[0].values["spare_threshold"], 5.0);
+        assert_eq!(items[0].values["percent_used"], 2.0);
+        assert_eq!(items[0].values["media_errors"], 0.0);
+    }
+
+    #[test]
     fn thresholds_follow_the_spec() {
         let state = |o: &str| probe(&host(&attrs(o)))[0].state;
         assert_eq!(state(r#"{"crit_warning":1}"#), State::Down);
