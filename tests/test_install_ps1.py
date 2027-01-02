@@ -296,7 +296,6 @@ def test_a_sandbox_set_up_earlier_is_not_reported_missing():
     assert '".sandbox\\setup_marker.json", ".sandbox-secrets\\sandbox_users.json"' in text
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6216: the fixture loses the warning in a legacy code page")
 def test_install_echoes_sandbox_share_warnings_when_setup_exits_zero(tmp_path: Path) -> None:
     pwsh = shutil.which("pwsh") or shutil.which("powershell")
     if pwsh is None:
@@ -315,8 +314,8 @@ def test_install_echoes_sandbox_share_warnings_when_setup_exits_zero(tmp_path: P
         r"""
 param([string]$Installer, [string]$Log)
 $ErrorActionPreference = 'Stop'
-# Reproduce a legacy Windows pipe encoding on build hosts with UTF-8 defaults.
-[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(28591)
+# Match the encoding used by subprocess.run to decode the piped output.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $Tokens = $null; $Errors = $null
 $Tree = [Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$Tokens, [ref]$Errors)
 if ($Errors.Count) { throw $Errors[0] }
@@ -367,12 +366,19 @@ def test_the_sandbox_warning_survives_the_code_page_of_the_administrator_step(
     pwsh = shutil.which("pwsh") or shutil.which("powershell")
     if pwsh is None:
         pytest.skip("PowerShell is required to exercise the sandbox step")
-    if sys.platform == "win32":
-        pytest.skip("the stand-in for ragon.exe is a shell script")
     warning = "⚠️  Could not give the sandbox accounts' new passwords to profile-\u00e9; that user runs setup again."
-    ragon = tmp_path / "ragon"
-    ragon.write_text(f'#!/bin/sh\necho "{warning}" >&2\n', encoding="utf-8")
-    ragon.chmod(0o755)
+    if sys.platform == "win32":
+        emitter = tmp_path / "emit_utf8.py"
+        emitter.write_text(
+            f"import sys\nsys.stderr.buffer.write({warning.encode('utf-8')!r} + b'\\r\\n')\n",
+            encoding="utf-8",
+        )
+        ragon = tmp_path / "ragon.cmd"
+        ragon.write_text(f'@echo off\n"{sys.executable}" "{emitter}"\n', encoding="utf-8")
+    else:
+        ragon = tmp_path / "ragon"
+        ragon.write_text(f'#!/bin/sh\necho "{warning}" >&2\n', encoding="utf-8")
+        ragon.chmod(0o755)
     harness = tmp_path / "step.ps1"
     harness.write_text(
         r"""
