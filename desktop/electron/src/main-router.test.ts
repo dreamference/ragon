@@ -599,6 +599,10 @@ it("does not repeat an automation write after a 401 when a sign-out overtook the
 
 it.skipIf(process.platform === "win32")("writes nothing to the local store when a sign-out overtakes the wait for its lock (#4408)", async () => {
   const f = fixture();
+  // A Mac takes automations only while its scheduler ticks.
+  const sidecars = path.join(f.agent, "ragon-automations");
+  fs.mkdirSync(sidecars, { recursive: true });
+  fs.writeFileSync(path.join(sidecars, "scheduler.json"), JSON.stringify({ last_tick_ms: Date.now(), next_due_ms: {} }));
   signedOutAfterLogout(f);
   const [waiting, go] = [path.join(f.home, "lock-waiting"), path.join(f.home, "lock-go")];
   setStoreLockOptionsForTests({ commands: [["/bin/sh", ["-c", `: > '${waiting}'; while [ ! -e '${go}' ]; do /bin/sleep 0.02; done`]]] });
