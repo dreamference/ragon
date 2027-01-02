@@ -600,6 +600,23 @@ def test_only_a_proxy_setting_that_names_an_endpoint_is_taken(yard: Yard, mode: 
     assert "secret" not in done.stdout + done.stderr
 
 
+@pytest.mark.parametrize("mode", ["refuse", "report"])
+@pytest.mark.parametrize("value", ["secret.test,.local", "secret.test:3128,.local"])
+@pytest.mark.parametrize("name", ["no_proxy", "NO_PROXY", "Build_No_Proxy"])
+def test_a_setting_that_names_what_goes_past_a_proxy_stays(
+    yard: Yard, name: str, value: str, mode: str
+) -> None:
+    yard.up("--mode", mode)
+    code = f"""import os
+print('same', os.environ.get({name!r}) == {value!r}, 'SOCKS_URL_PROXY' in os.environ)"""
+    done = yard.py(code, env={**os.environ, name: value, "SOCKS_URL_PROXY": ENDPOINT})
+    verb = "removed" if mode == "refuse" else "kept"
+    _expect(done, 0, f"same True {mode == 'report'}\n")
+    told = [row for row in done.stdout.splitlines() if "inherited" in row]
+    assert told == [f"inherited proxy setting {verb}: SOCKS_URL_PROXY"], done
+    assert "secret" not in done.stdout + done.stderr
+
+
 @pytest.mark.parametrize("kind", [socket.SOCK_STREAM, socket.SOCK_DGRAM])
 def test_a_service_of_the_machine_that_nobody_named_is_refused(yard: Yard, kind: int) -> None:
     yard.up()
@@ -1057,6 +1074,28 @@ def test_down_removes_nothing_that_it_cannot_read(yard: Yard, harm: str) -> None
     _expect(yard.run("true"), 0)
     assert yard.outside() == []
     _expect(yard.wall("down"), 0)
+
+
+@pytest.mark.parametrize("gone", [("record.lock",), ("wall.lock",), ("record.lock", "wall.lock")])
+def test_only_a_forced_down_makes_a_missing_lock_again(yard: Yard, gone: tuple[str, ...]) -> None:
+    yard.up()
+    _expect(yard.run("true"), 0)
+    for name in gone:
+        (yard.state / name).unlink()
+    before = _tree(yard.state)
+    assert yard.outside() == 2
+    assert _tree(yard.state) == before
+    _expect(yard.wall("down"), 2, *gone, "down --force")
+    assert _tree(yard.state) == before
+    _expect(yard.wall("down", "--force"), 0, *gone)
+    after = _tree(yard.state)
+    assert set(after) - set(before) == set(gone)
+    assert {k: v for k, v in after.items() if k not in gone} == {
+        k: v for k, v in before.items() if k != "wall.json"
+    }
+    yard.up()
+    _expect(yard.run("true"), 0)
+    assert yard.outside() == []
 
 
 @pytest.mark.parametrize("harm", ["policy torn", "generation torn", "wall.lock"])
