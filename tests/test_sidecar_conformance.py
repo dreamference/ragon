@@ -901,6 +901,8 @@ def _run_night(tmp_path, questions, responses, *, offline=None):
 
     from test_real_services import plan, serve
 
+    if os.name == "nt":
+        pytest.skip("the nightly receipt uses a POSIX writer lock")
     output = tmp_path / "real-services.json"
     product = {path: reply for path, reply in responses.items() if not path.startswith("/plain-")}
     direct = {path: reply for path, reply in responses.items() if path.startswith("/plain-")}
@@ -1114,6 +1116,7 @@ def test_night_connection_refused_needs_a_failed_plain_probe(tmp_path, plain_wor
     assert receipt["requests"][-1]["kind"] == "right answer"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the nightly receipt uses a POSIX writer lock")
 @pytest.mark.parametrize(
     ("error", "cause"),
     [
@@ -1153,3 +1156,16 @@ def test_night_connection_name_and_timeout_are_corroborated(tmp_path, error, cau
         [] if plain_works else [cause]
     )
     assert calls == [product, direct]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the nightly receipt uses a POSIX writer lock")
+def test_night_interrupted_receipt_can_be_restarted(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import test_real_services as fixture
+
+    monkeypatch.setenv("no_proxy", sc.LOOPBACK)
+    monkeypatch.setenv("NO_PROXY", sc.LOOPBACK)
+    if os.environ.get("F4_RUNNER") != "scripts/real_services.py":
+        monkeypatch.setattr(fixture, "SCRIPT", Path(sc.__file__))
+    fixture.test_interrupted_night_and_competing_writer(tmp_path)
