@@ -933,6 +933,7 @@ def watch(event, args):
         return
     opened.append(args[0])
     if len(opened) == 1:
+        os.mkdir({str(hook / "swapped")!r})
         os.rename(programs, aside)
         os.symlink(stale, programs) if {kind == "link"} else os.rename(stale, programs)
     elif len(opened) == 2 and {back}:
@@ -945,4 +946,4 @@ sys.addaudithook(watch)
     )
     store.env["PYTHONPATH"] = str(hook)
     store.skip()
-    assert aside.exists() is not back
+    assert (hook / "swapped").exists()
