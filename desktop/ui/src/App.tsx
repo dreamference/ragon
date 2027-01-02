@@ -1016,6 +1016,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [windowsState, setWindowsState] = useState<WindowsState | null>(null);
   const windowsRef = useRef(windowsState);
   windowsRef.current = windowsState;
+  const reconcileSendsRef = useRef<() => void>(() => {});
+  const onWindowsState = useCallback((next: WindowsState | null) => {
+    setWindowsState(next);
+    reconcileSendsRef.current();
+  }, []);
   /** What the main process may ask of this page about windows; set further down, where those handlers are. */
   const windowEvents = useRef<{ command: (command: bridge.WindowCommand) => void }>({ command: () => {} });
   const [front, setFront] = useState<{ id: string; tick: number } | null>(null);
@@ -1257,7 +1262,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (!POPOUT && target?.automationRun !== undefined) linkRef.current(target, front);
       // Several windows (§13): who holds which composer, and every terminal tab of the app.
       if (bridge.windows.available()) {
-        bridge.windows.state().then(setWindowsState).catch(() => {});
+        bridge.windows.state().then(onWindowsState).catch(() => {});
         bridge.terminals.list().then(setTerminals).catch(() => {});
       }
       if (bridge.host() === "web") {
@@ -1376,7 +1381,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         whenSignedIn.current(() => showView(front, next));
       },
       link: (target) => linkRef.current(target, destination.watch()),
-      windows: (next) => setWindowsState(next),
+      windows: onWindowsState,
       terminals: (list) => setTerminals(list),
       command: (command) => windowEvents.current.command(command),
       syncNotice: (sync) => notice(sync.text),
@@ -1617,7 +1622,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const shownThread = selected?.thread.id ?? null;
   useEffect(() => {
     if (!bridge.windows.available() || state.server !== "ready" || (POPOUT && shownThread === null)) return;
-    bridge.windows.showing(view, shownThread).then(setWindowsState).catch(() => {});
+    bridge.windows.showing(view, shownThread).then(onWindowsState).catch(() => {});
   }, [view, shownThread, state.server]);
   useEffect(() => {
     if (!shownThread || state.server !== "ready") return;
@@ -2695,9 +2700,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const files = messages.flatMap((message) => message.files);
       if (words) {
         setDraftFor(key, (current) => {
-          const put = current.trim() && current.trim() !== words ? `${words}\n\n${current}` : words;
-          // What is typed after them meanwhile stays.
-          undo.push(() => setDraftFor(key, (now) => (now === put ? current : put !== words && now.startsWith(`${words}\n\n`) ? now.slice(words.length + 2) : now)));
+          if (current.trim() === words) return current;
+          const empty = !current.trim();
+          const put = empty ? words : `${words}\n\n${current}`;
+          // What is typed after them meanwhile stays; when it cannot be told what was typed, all of it stays.
+          undo.push(() => setDraftFor(key, (now) => (
+            now === put ? current
+              : !empty ? (now.startsWith(put) ? now.slice(words.length + 2) : now)
+              : now.startsWith(`${words}\n\n`) ? now.slice(words.length + 2)
+              : now.startsWith(`${words}\n`) || now.startsWith(`${words} `) ? now.slice(words.length + 1)
+              : now
+          )));
           return put;
         });
       }
@@ -2747,6 +2760,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [sends] = useState<Sends<Outgoing>>(() => appSends ?? new SendQueue<Outgoing>((refused) => giveBackRef.current(refused)));
   // What another window could not send, or this one before the agent ended, comes to the window that has the chat's composer now.
   // Not before it is known who is signed in here: it is somebody's.
+  reconcileSendsRef.current = () => { void appSends?.reconcile(); };
   const takeReturned = () => {
     if (windowsRef.current?.returned && keeping.sure && keeping.heard) void appSends?.take().catch(notice);
   };
@@ -6105,7 +6119,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <span>This chat's composer is in another window. This one follows the chat, read-only.</span>
             <span className="spacer" />
             <button className="link-button" onClick={() => void bridge.windows.showThread(selected.thread.id).catch(notice)}>Go to that window</button>
-            <button className="primary" onClick={() => void bridge.windows.take(selected.thread.id).then(setWindowsState).catch(notice)}>Use the composer here</button>
+            <button className="primary" onClick={() => void bridge.windows.take(selected.thread.id).then(onWindowsState).catch(notice)}>Use the composer here</button>
           </div>
         ) : canCompose && !(view === "work" && !selected && activeCloudTask) ? (
           <Composer key={tenure} away={!known}

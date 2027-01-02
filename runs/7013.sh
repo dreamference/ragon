@@ -13,9 +13,9 @@ copy_source desktop ragon-rs/web/policy.json ragon-rs/web/admin-rest.json
 cd "$fixture/source/desktop/electron"
 install_js
 npm test -- src/send-queue.test.ts src/main-router.test.ts -t '#7013' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/vitest.json"
-expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 21 '#7013'
+expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 22 '#7013'
 cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/appSendWindows.test.tsx -t '#7013' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/windows.json"
-expect_vitest_passes "$RUN_EVIDENCE/windows.json" 14 '#7013'
+expect_vitest_passes "$RUN_EVIDENCE/windows.json" 22 '#7013'
 finish_run

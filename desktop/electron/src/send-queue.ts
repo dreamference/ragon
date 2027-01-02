@@ -108,6 +108,8 @@ export class SendQueues {
   private returned: Back[] = [];
   /** Which window's page has put a message back: it may ask again when it did not hear the answer. */
   private readonly restored = new Map<string, string>();
+  /** Messages settled by a page that is still there, in case it did not hear the answer and asks again. */
+  private readonly settled = new Map<string, { window: string; unsure: boolean }>();
   /** The turn each chat's last message started, until it ends; and the last one that ended, as its answer may come after that. */
   private readonly turns = new Map<string, string>();
   private readonly ended = new Map<string, string>();
@@ -185,9 +187,21 @@ export class SendQueues {
 
   private settle(window: string, id: string, error?: string | null): Settled {
     const entry = this.entries.get(id);
-    if (entry?.window !== window) return { back: [], unsure: false };
+    if (!entry) {
+      const before = this.settled.get(id);
+      if (before?.window !== window) return { back: [], unsure: false };
+      const page = this.pageOf(window);
+      for (const one of this.returned) {
+        if (one.offer?.window === window && one.offer.page === page && !one.offer.restores) one.offer = undefined;
+      }
+      const back = this.ready(window, false).map((one) => this.offer(one, window, one.error));
+      this.tell();
+      return { back, unsure: before.unsure };
+    }
+    if (entry.window !== window) return { back: [], unsure: false };
     // Without the server's answer a failure does not say that the server has not got it.
     const unsure = error !== undefined && (entry.state === "unsure" || entry.state === "asked");
+    if (!entry.left) this.settled.set(id, { window, unsure });
     if (error === undefined || entry.state === "accepted") this.end(entry);
     else this.end(entry, error, unsure);
     const back = this.ready(window, false).map((one) => this.offer(one, window, one.error));
@@ -254,7 +268,10 @@ export class SendQueues {
     for (const back of asked) back.offer = its.includes(back) ? { window, page, restores: true } : undefined;
     if (!done) return its.map((back) => back.message.id);
     this.returned = this.returned.filter((back) => !its.includes(back));
-    for (const back of its) this.restored.set(back.message.id, window);
+    for (const back of its) {
+      this.restored.set(back.message.id, window);
+      this.settled.delete(back.message.id);
+    }
     if (its.length < asked.length) this.tell();
     return page === this.pageOf(window) ? ids.filter((id) => this.restored.get(id) === window) : [];
   }
@@ -383,6 +400,7 @@ export class SendQueues {
   closed(window: string): void {
     this.pages.set(window, this.pageOf(window) + 1);
     for (const [id, by] of this.restored) if (by === window) this.restored.delete(id);
+    for (const [id, by] of this.settled) if (by.window === window) this.settled.delete(id);
     // The last ones first: none of them gets a turn that its window cannot use.
     for (const entry of [...this.entries.values()].reverse()) {
       if (entry.window !== window) continue;
