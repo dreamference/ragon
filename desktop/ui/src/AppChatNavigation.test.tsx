@@ -278,6 +278,17 @@ describe("go to chat 1-9 with a Mac's ABC layout (#5774)", () => {
     expect(picker()).not.toBeNull();
   }, 20_000);
 
+  it.each([
+    ["Option+L", "¬", "KeyL", false],
+    ["Option+Shift+1", "⁄", "Digit1", true],
+    ["Option+Shift+2", "€", "Digit2", true],
+  ])("#7272 takes %s outside a field", async (_name, key, code, shiftKey) => {
+    await start();
+    const event = new window.KeyboardEvent("keydown", { key, code, shiftKey, altKey: true, bubbles: true, cancelable: true });
+    await act(async () => { document.body.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+  }, 20_000);
+
   it("#7272 leaves Option+M to the composer even when empty", async () => {
     await start();
     const composer = host.querySelector<HTMLTextAreaElement>(".composer-card textarea")!;

@@ -7,5 +7,5 @@ copy_source desktop docs/dev/desktop.md specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRO
 cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/keymap.test.ts src/AppChatNavigation.test.tsx -t '#7272' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/shortcuts.json"
-expect_vitest_passes "$RUN_EVIDENCE/shortcuts.json" 7 '#7272'
+expect_vitest_passes "$RUN_EVIDENCE/shortcuts.json" 10 '#7272'
 finish_run
