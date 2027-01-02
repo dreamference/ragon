@@ -27,7 +27,7 @@ Invoke-IssueRun '6506' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
     $env:APPDATA = (New-Item -ItemType Directory -Path (Join-Path $userHome 'Roaming')).FullName
     $project = (New-Item -ItemType Directory -Path (Join-Path $fixture 'project')).FullName
     $config = Join-Path $env:CODEX_HOME 'config.toml'
-    [IO.File]::WriteAllText($config, "# User settings`n")
+    [IO.File]::WriteAllText($config, "# User settings`nmodel_reasoning_effort = `"low`"`n")
     $before = (Get-FileHash -LiteralPath $config).Hash
 
     # A model server on loopback with one answer, which is in no other text of the run.
@@ -75,7 +75,7 @@ with ragon_stand_in.StandInModel() as model:
     function Invoke-Session([string]$Name, [string[]]$Options = @()) {
         $out = Join-Path $evidence "$Name.out"
         $err = Join-Path $evidence "$Name.err"
-        $session = Start-Process -FilePath $ragon -ArgumentList ($Options + @('exec', '--skip-git-repo-check', 'hello')) `
+        $session = Start-Process -FilePath $ragon -ArgumentList ($Options + @('exec', '--ephemeral', '--skip-git-repo-check', '-c', 'features.code_mode=false', 'hello')) `
             -WorkingDirectory $project -PassThru -NoNewWindow `
             -RedirectStandardInput $nothing -RedirectStandardOutput $out -RedirectStandardError $err
         # Windows PowerShell 5.1 keeps the exit code only of a process whose handle was read.
@@ -138,7 +138,7 @@ with ragon_stand_in.StandInModel() as model:
             [IO.File]::WriteAllText($file, (ConvertTo-Json $setup[$name]))
         }
         [IO.File]::WriteAllText((Join-Path $env:CODEX_HOME 'work.config.toml'), "[windows]`nsandbox = `"unelevated`"`n")
-        [IO.File]::WriteAllText($config, "# User settings`n")
+        [IO.File]::WriteAllText($config, "# User settings`nmodel_reasoning_effort = `"low`"`n")
         foreach ($readOnly in $true, $false) {
             $kind = if ($readOnly) { 'read-only' } else { 'writable' }
             Set-ItemProperty -LiteralPath $config -Name IsReadOnly -Value $readOnly
@@ -147,6 +147,7 @@ with ragon_stand_in.StandInModel() as model:
             $sandbox = Get-Sandbox "$kind-profile" @('-p', 'work')
             if ($sandbox -cne 'windows_sandbox') { throw "${kind}: the profile's own sandbox is not used: $sandbox" }
             if ($readOnly -and (Get-FileHash -LiteralPath $config).Hash -cne $before) { throw 'set-up: config.toml was changed' }
+            if ($readOnly -and !(Get-Item -LiteralPath $config).IsReadOnly) { throw 'set-up: config.toml lost its attribute' }
         }
     } finally {
         if (!$model.HasExited) { $model.Kill() }
