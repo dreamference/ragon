@@ -591,3 +591,37 @@ def test_oci_manifest_auth_and_format_refusals(store, server):
         server.routes[path] = (200, {}, body)
         refused(run(store, "take", "archive", directory), reason)
     assert not list(directory.glob("*.copy"))
+
+
+def test_check_requires_every_named_copy(store, server):
+    manifest, directory = store
+    manifest.write_text(entry(server.url, "a") + entry(server.url, "b"))
+    passed(run(store, "take", "a", directory))
+    refused(run(store, "check", directory), "--present-only")
+    result = run(store, "check", directory, "--present-only")
+    passed(result)
+    assert "only present copies" in result.stdout.lower()
+    passed(run(store, "check", directory, "a"))
+    refused(run(store, "check", directory, "a", "--present-only"), "--present-only")
+    for folder, missing in ((directory, ["b", "unknown"]), (directory / "absent", ["a", "b", "unknown"])):
+        result = run(store, "check", folder, "a", "b", "unknown")
+        assert result.returncode == 1
+        assert [line.split(": ")[:2] for line in result.stderr.splitlines()] == [
+            ["own copy missing, old or damaged", name] for name in missing
+        ]
+    assert server.requests == ["/archive"]
+
+
+def test_refusals_use_release_cause(store, server):
+    _, directory = store
+    passed(run(store, "take", "archive", directory))
+    prefix = "own copy missing, old or damaged: archive"
+    server.replies.append((404, None, b"missing"))
+    response = run(store, "take", "archive", directory)
+    refused(response, "404")
+    assert response.stderr.startswith(prefix + ":")
+    (directory / "archive.copy").write_bytes(b"damaged")
+    for selection in (["archive"], ["--present-only"]):
+        response = run(store, "check", directory, *selection)
+        refused(response, "invalid copy record")
+        assert response.stderr.startswith(prefix + ":")
