@@ -8,6 +8,7 @@ Below: no real `docker` command that changes something, no sudo and no systemd u
 
 import atexit
 import contextlib
+import errno
 import functools
 import http.server
 import importlib.abc
@@ -787,7 +788,9 @@ REAL_WHICH = shutil.which
 
 
 def _holds_containers(request) -> bool:
-    """Whether the test has a container mark and its opt-in: a mark alone owns no docker."""
+    """Whether the test opted in to its container fixture."""
+    if _overlay_live_enabled(request) and _active_overlay_lease(request) is not None:
+        return True
     opt_ins = {
         FORGE_CONTAINER_MARK: "RAGON_FORGE_CONTAINER_TESTS",
         UPDATE_CONTAINER_MARK: "RAGON_E2E_NODE_IMAGE",
@@ -796,7 +799,6 @@ def _holds_containers(request) -> bool:
         NIGHT_SYSTEMD_CONTAINER_MARK: NIGHT_SYSTEMD_CONTAINER_ENV,
         SSHD_CONTAINER_MARK: SSHD_CONTAINER_ENV,
         REMOTE_CONTAINER_MARK: REMOTE_CONTAINER_ENV,
-        OVERLAY_CONTAINER_MARK: OVERLAY_LIVE_ENV,
     }
     return any(
         request.node.get_closest_marker(mark) and os.environ.get(env) not in (None, "", "0")
@@ -815,16 +817,21 @@ def _docker_of_the_test(request, path: str) -> bool:
 
 def _reads_the_machines_docker(request, program, argv, env: Mapping[str, str] | None) -> bool:
     """A `docker` command of a test that has no container of its own, and no stand-in for docker."""
-    if Path(str(program)).name not in ("docker", "docker.exe") or _holds_containers(request):
+    program = str(program)
+    if Path(program).name not in ("docker", "docker.exe") or _holds_containers(request):
         return False
     path = (os.environ if env is None else env).get("PATH", os.defpath)
-    found = REAL_WHICH(str(program), path=path)
+    found = REAL_WHICH(program, path=path)
     if found:
         return not _docker_of_the_test(request, found)
     # No docker found: a PATH made of the test's own folders means that the test wants it missing.
     # An empty PATH says nothing of the kind.
     entries = [entry for entry in path.split(os.pathsep) if entry]
-    return not (entries and all(_docker_of_the_test(request, entry) for entry in entries))
+    missing = entries and all(_docker_of_the_test(request, entry) for entry in entries)
+    if missing and sys.platform == "win32" and program in ("docker", "docker.exe"):
+        # CreateProcess can search the parent's PATH even when the child PATH has no Docker.
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), program)
+    return not missing
 
 
 def _with_stand_in_path(request, args, kwargs, argv, env):
