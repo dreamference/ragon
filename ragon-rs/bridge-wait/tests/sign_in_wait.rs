@@ -171,3 +171,20 @@ fn script_then_messenger_then_node_then_english_select_the_lines() {
     assert_eq!(line("", None, Some("C")), line("", None, None));
     assert_eq!(back_line(Some("unsupported")), back_line(None));
 }
+
+#[test]
+fn damage_does_not_reopen_the_hour_for_previously_reserved_conversations() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let store = WaitStore::new(path);
+    for chat in [CHAT, "matrix:43"] {
+        assert!(store.reserve(chat, &pairing(), SignInEnded, START).unwrap(), "seed a reservation");
+    }
+    fs::write(path.join("sign-in-wait.json"), b"[{").unwrap();
+    let recovered = WaitStore::new(path);
+    for chat in [CHAT, "matrix:43"] {
+        assert!(!recovered.reserve(chat, &pairing(), SignInEnded, START + 1).unwrap());
+        assert!(recovered.pending(chat, &pairing()).unwrap().is_some());
+    }
+    assert!(recovered.reserve(CHAT, &pairing(), SignInEnded, START + 3600).unwrap());
+}
