@@ -14,6 +14,7 @@ names=(
     cli::tests::an_installed_mac_node_passes_the_lan_check_of_both_commands
     cli::tests::the_mac_lan_refusal_fits_a_client_and_a_node
     cli::tests::a_mac_users_opt_out_and_the_nodes_denial_hold_and_the_node_needs_its_id
+    cli::tests::mac_lan_denies_unresolved_policy
     cli::tests::start_reports_a_bad_port_before_the_lan_check
 )
 for name in "${names[@]}"; do

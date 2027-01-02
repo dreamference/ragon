@@ -140,20 +140,23 @@ fn shares_web(home: &Path) -> bool {
 /// or a file that is there and cannot be read. Settings that name neither say nothing.
 fn denies_web(home: &Path) -> bool {
     let path = home.join(".config/dreamference/node-advertise.json");
-    let value = match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str::<Value>(&text),
-        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
-    };
-    let Ok(Value::Object(settings)) = value else { return true };
+    if let Err(error) = std::fs::symlink_metadata(&path) {
+        return error.kind() != std::io::ErrorKind::NotFound;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else { return true };
+    let Ok(Value::Object(settings)) = serde_json::from_str(&text) else { return true };
     ["advertise", "web"].iter().any(|key| settings.get(*key).is_some_and(|set| set != &Value::Bool(true)))
 }
 
 /// What this Mac's installed node says of sharing its page: None when there is no node, or it has no id
 /// and its settings do not say no (it advertises nothing then). `install.sh` writes only the node id into
 /// the node's home, and the daemon advertises the node with it; what the settings beside it say, when
-/// there are any, holds.
+/// there are any, holds. Failed discovery denies sharing.
 fn mac_node_shares_web(daemons: &Path) -> Option<bool> {
-    let node = ragon_supervisor::macos_launchd::daemon_node(daemons).ok()??;
+    let node = match ragon_supervisor::macos_launchd::daemon_node(daemons) {
+        Ok(node) => node?,
+        Err(_) => return Some(false),
+    };
     // The daemon's HOME is the folder that holds its state folder (`macos_launchd::NODE_HOME`).
     let home = node.state.parent()?;
     let settings = home.join(".config/dreamference");
@@ -2686,7 +2689,6 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #5610"]
     fn mac_lan_denies_unresolved_policy() {
         let scratch = scratch("mac-lan-unresolved-policy");
         let (home, node, daemons) = (scratch.join("home"), scratch.join("node-home"), scratch.join("daemons"));

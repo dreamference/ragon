@@ -25,4 +25,3 @@
 7167 desktop/electron/src/knowledge.test.ts::names a collection of its own for each long id (bug #7167, D16)
 7167 desktop/ui/src/knowledge.test.ts::is told to search its own collection, not that of a long id which begins the same (bug #7167, D16)
 5489 ragon-rs/src/worktree.rs::discard_of_a_locked_worktree_says_what_stays
-5610 ragon-rs/web/src/cli.rs::mac_lan_denies_unresolved_policy
