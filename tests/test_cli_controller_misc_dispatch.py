@@ -1,6 +1,7 @@
 """`logs mcp`, `desktop`, `gmail`, `run`, `clear` and `status` dispatch through run_cli, mocked."""
 
 import sqlite3
+from pathlib import PurePosixPath, PureWindowsPath
 from unittest.mock import MagicMock
 
 import pytest
@@ -51,6 +52,19 @@ def test_logs_mcp_lists_lifecycle_entries(monkeypatch, tmp_path, capsys):
     assert _go(tmp_path, "logs", "mcp") == 0
     out = capsys.readouterr().out
     assert "alpha" in out and "task cancelled" in out and "gamma" not in out
+
+
+@pytest.mark.parametrize(
+    ("path", "uri"),
+    [
+        (PurePosixPath("/h/a%20b?c#d/l.db"), "file:///h/a%2520b%3Fc%23d/l.db?mode=ro"),
+        (PureWindowsPath(r"C:\Users\a b\l.db"), "file:///C:/Users/a%20b/l.db?mode=ro"),
+        # SQLite refuses a server name in the address, so a network path is all path.
+        (PureWindowsPath(r"\\box\share\l.db"), "file:////box/share/l.db?mode=ro"),
+    ],
+)
+def test_the_log_database_is_opened_read_only_wherever_it_is(path, uri):
+    assert ctl._read_only_database(path) == uri
 
 
 def test_logs_mcp_with_no_entries(monkeypatch, tmp_path, capsys):

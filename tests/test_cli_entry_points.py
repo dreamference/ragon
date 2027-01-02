@@ -631,11 +631,14 @@ def test_init_refuses_an_empty_option(run_init, tmp_path, flag):
 
 
 @pytest.mark.parametrize("model", ["unknown-model", "example/unlisted-model"])
-def test_init_refuses_an_unoffered_model_before_writing(run_init, tmp_path, model):
+def test_init_refuses_an_unoffered_model_before_writing(run_init, tmp_path, monkeypatch, model):
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", INIT_HOST)
     path = tmp_path / "named.toml"
     path.write_text(SETTINGS, encoding="utf-8")
-    with pytest.raises(SystemExit) as stopped:
-        run_init("--config", str(path), "init", "--model", model)
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            run_init("--config", str(path), "init", "--model", model)
+    finally:
+        assert path.read_text(encoding="utf-8") == SETTINGS
+        assert not list(tmp_path.glob("named.toml.bak*"))
     assert "not a model Ragon offers" in str(stopped.value.code)
-    assert path.read_text(encoding="utf-8") == SETTINGS
-    assert not list(tmp_path.glob("named.toml.bak*"))
