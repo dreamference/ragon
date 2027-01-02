@@ -26,7 +26,7 @@ python -m pytest -q --basetemp "$work/pytest" \
 for package in desktop/ui desktop/electron ide/vscode; do
     (
         cd "$package"
-        npm ci --no-audit --no-fund
+        npm ci --ignore-scripts --no-audit --no-fund
         case "$package" in
             desktop/ui) npm test -- src/admin/pages/nodes/pairing/pairing.test.ts src/admin/pages/nodes/nodesControls.test.tsx src/account.test.ts ;;
             desktop/electron) npm test -- src/account.test.ts src/ipc-account.test.ts ;;

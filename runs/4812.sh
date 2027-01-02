@@ -28,7 +28,7 @@ rm -f "$fixture/ragon-rs/Cargo.toml"
 # vitest DIR FILE [NAME-FILTER]
 ui() {
     cd "$fixture/desktop/$1" || fail "no $1"
-    ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund || fail "npm ci in $1"
+    ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund || fail "npm ci in $1"
     NO_COLOR=1 npm test -- "$2" ${3:+-t "$3"} --maxWorkers=2 2>&1 | tee "$fixture/out"
     [ "${PIPESTATUS[0]}" -eq 0 ] || fail "$2 is red"
     grep -Eq '^ +Tests +.*[1-9][0-9]* passed' "$fixture/out" || fail "no test of $2 ran"
