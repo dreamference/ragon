@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # est_minutes=45 needs=none platform=linux,spark scope=shared kit=none tools=python3,cargo,git
 # covers: an edit cut by a crash is in the reopened session with its files and a note, in a thread
-# of the older history mode too, and the model is told that it may be partly applied.
+# of the older history mode too, also once that thread is migrated, and the model is told that it may be partly applied.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6106 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
@@ -27,5 +27,7 @@ check() {
 check codex-core context_manager::history::tests::an_edit_without_an_output_tells_the_model_it_may_be_partly_applied || exit 1
 check codex-thread-store local::thread_history_materialization::tests::an_edit_that_never_completed_is_in_the_reopened_history || exit 1
 check codex-thread-store local::pending_thread_metadata_tests::an_edit_that_never_completed_is_in_the_reopened_legacy_history || exit 1
+check codex-thread-store local::rollout_migration::tests::migration_keeps_an_edit_that_never_completed || exit 1
+check codex-thread-store local::rollout_migration::tests::migration_keeps_a_late_start_of_an_edit_across_a_rollback || exit 1
 check codex-tui chatwidget::tests::history_replay::replayed_edit_that_was_cut_names_its_file_and_says_so || exit 1
 finish_run
