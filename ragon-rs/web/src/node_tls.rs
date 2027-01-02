@@ -37,6 +37,40 @@ pub const LOOPBACK_NAME: &str = "localhost";
 const LOOPBACK_ADDRESSES: [std::net::IpAddr; 2] =
     [std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)];
 
+/// The time the certificate work goes by, and how often a waiting look asks for it. The program
+/// always uses [`Clock::machine`]; only tests build another one, and nothing outside the process
+/// can set it.
+#[derive(Clone)]
+pub struct Clock {
+    now: std::sync::Arc<dyn Fn() -> time::OffsetDateTime + Send + Sync>,
+    wake: std::time::Duration,
+}
+
+impl Clock {
+    pub fn machine() -> Self {
+        Self { now: std::sync::Arc::new(time::OffsetDateTime::now_utc), wake: std::time::Duration::from_secs(60) }
+    }
+
+    pub(crate) fn now(&self) -> time::OffsetDateTime {
+        (self.now)()
+    }
+}
+
+impl std::fmt::Debug for Clock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Clock").field("wake", &self.wake).finish_non_exhaustive()
+    }
+}
+
+/// What one look at the folder did.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Looked {
+    /// Whether the certificates are other ones now.
+    pub changed: bool,
+    /// Why nothing was renewed although the look was made: the clock.
+    pub warning: Option<&'static str>,
+}
+
 /// The names the server certificate covers, as the gate's `ModelGateTls.names`: `<label>.local`,
 /// the label, `localhost`, then the overlay name when the node is a remote-access peer. `label`
 /// is [`crate::cli::host_label`] of the computer's name, the name the node advertises.
@@ -58,8 +92,19 @@ pub fn names(label: &str, overlay: Option<&str>) -> Vec<String> {
 /// Makes the CA once and a server certificate for `names` when there is none that fits.
 /// Returns whether anything was written.
 pub fn ensure(dir: &Path, host_label: &str, names: &[String]) -> Result<bool, String> {
+    Ok(ensure_at(dir, host_label, &|| names.to_vec(), &Clock::machine())?.changed)
+}
+
+/// One look under the generation lock. The names and the time are read after the lock is held:
+/// a writer that waited for another one decides on what is true then.
+pub(crate) fn ensure_at(
+    dir: &Path,
+    host_label: &str,
+    names: &dyn Fn() -> Vec<String>,
+    clock: &Clock,
+) -> Result<Looked, String> {
     let _generation = lock_generation(dir)?;
-    ensure_locked(dir, host_label, names)
+    ensure_locked(dir, host_label, &names(), clock.now())
 }
 
 /// Serializes the web server's certificate writers and readers across processes.
@@ -81,21 +126,29 @@ pub(crate) fn lock_generation(dir: &Path) -> Result<std::fs::File, String> {
 }
 
 /// Renews the certificate under the generation lock, which the caller keeps through loading.
-pub(crate) fn ensure_locked(dir: &Path, host_label: &str, names: &[String]) -> Result<bool, String> {
+pub(crate) fn ensure_locked(dir: &Path, host_label: &str, names: &[String], now: time::OffsetDateTime) -> Result<Looked, String> {
     auth::private_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
     let mut wrote = false;
     if ca_pem(dir).is_none() || KeyPair::from_pem(&std::fs::read_to_string(dir.join(CA_KEY)).unwrap_or_default()).is_err() {
-        create_ca(dir, host_label)?;
+        create_ca(dir, host_label, now)?;
         wrote = true;
     }
-    if needs_server_certificate(dir, names, time::OffsetDateTime::now_utc()) {
-        create_server_certificate(dir, names)?;
+    if needs_server_certificate(dir, names, now) {
+        create_server_certificate(dir, names, now)?;
         wrote = true;
     }
-    Ok(wrote)
+    Ok(Looked { changed: wrote, warning: None })
+}
+
+/// Every write passes here first, so a test can end the process's work at each of them.
+fn step() -> std::io::Result<()> {
+    #[cfg(test)]
+    tests::cut()?;
+    Ok(())
 }
 
 fn write(dir: &Path, name: &str, text: &str) -> Result<(), String> {
+    step().map_err(|err| format!("{}: {err}", dir.join(name).display()))?;
     auth::write_private(&dir.join(name), text).map_err(|err| format!("{}: {err}", dir.join(name).display()))
 }
 
@@ -104,7 +157,7 @@ fn days(n: i64) -> time::Duration {
 }
 
 /// A new CA: an earlier server certificate is removed with it, since nobody could verify it.
-fn create_ca(dir: &Path, host_label: &str) -> Result<(), String> {
+fn create_ca(dir: &Path, host_label: &str, now: time::OffsetDateTime) -> Result<(), String> {
     let key = KeyPair::generate().map_err(|err| err.to_string())?;
     let mut params = CertificateParams::default();
     let mut name = DistinguishedName::new();
@@ -113,7 +166,6 @@ fn create_ca(dir: &Path, host_label: &str) -> Result<(), String> {
     params.distinguished_name = name;
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    let now = time::OffsetDateTime::now_utc();
     params.not_before = now - time::Duration::minutes(5);
     params.not_after = now + days(CA_DAYS);
     let certificate = params.self_signed(&key).map_err(|err| err.to_string())?;
@@ -164,7 +216,7 @@ pub fn certified_names(dir: &Path) -> Vec<String> {
 }
 
 /// The server certificate for `names` (and loopback by address), signed by the CA in `dir`.
-fn create_server_certificate(dir: &Path, names: &[String]) -> Result<(), String> {
+fn create_server_certificate(dir: &Path, names: &[String], now: time::OffsetDateTime) -> Result<(), String> {
     let ca_key_pem = std::fs::read_to_string(dir.join(CA_KEY)).map_err(|err| format!("{CA_KEY}: {err}"))?;
     let ca_pem = std::fs::read_to_string(dir.join(CA_CERT)).map_err(|err| format!("{CA_CERT}: {err}"))?;
     let ca_key = KeyPair::from_pem(&ca_key_pem).map_err(|err| format!("{CA_KEY}: {err}"))?;
@@ -183,7 +235,6 @@ fn create_server_certificate(dir: &Path, names: &[String]) -> Result<(), String>
     alternatives.extend(LOOPBACK_ADDRESSES.iter().map(|address| SanType::IpAddress(*address)));
     params.subject_alt_names = alternatives;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    let now = time::OffsetDateTime::now_utc();
     params.not_before = now - time::Duration::minutes(5);
     params.not_after = now + days(SERVER_DAYS);
     let certificate = params.signed_by(&key, &issuer).map_err(|err| err.to_string())?;
@@ -198,8 +249,25 @@ pub fn ca_pem(dir: &Path) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// How many steps this thread's writer may still take; None for all it wants.
+        static STEPS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Fails at the step where the test ends the writer, and at every later one: it is gone.
+    pub(super) fn cut() -> std::io::Result<()> {
+        match STEPS.get() {
+            None => Ok(()),
+            Some(0) => Err(std::io::Error::other("the writer ended here")),
+            Some(left) => {
+                STEPS.set(Some(left - 1));
+                Ok(())
+            }
+        }
+    }
 
     fn names_of(label: &str) -> Vec<String> {
         names(label, None)

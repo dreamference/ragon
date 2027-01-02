@@ -25,6 +25,7 @@ use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
+use crate::node_tls::Clock;
 use crate::public_cert::{MAX_PEM, Stamp, read_input, stamp};
 
 /// The node's certificate files, under the home directory (`model_gate_tls.py`'s `TLS_DIR`).
@@ -43,22 +44,28 @@ const BACKLOG: usize = 64;
 
 /// The server's TLS configuration from `dir`, or None when the node has no certificate there.
 pub fn load(dir: &Path) -> io::Result<Option<Arc<rustls::ServerConfig>>> {
-    NodeCertificate::open(dir)?.map(serve_with).transpose()
+    load_at(dir, &Clock::machine())
+}
+
+/// [`load`] with the clock the certificate's dates are held against.
+pub(crate) fn load_at(dir: &Path, clock: &Clock) -> io::Result<Option<Arc<rustls::ServerConfig>>> {
+    NodeCertificate::open(dir, clock)?.map(serve_with).transpose()
 }
 
 /// Load the LAN listener and identify its advertised DNS names covered by the current leaf.
 pub(crate) fn load_lan(
     dir: &Path,
     lan_names: &[String],
+    clock: &Clock,
 ) -> io::Result<(Arc<rustls::ServerConfig>, Vec<String>)> {
     use x509_parser::prelude::{FromDer, X509Certificate};
 
-    let mut certificate = NodeCertificate::open(dir)?
+    let mut certificate = NodeCertificate::open(dir, clock)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "certificate or key is missing"))?;
     let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
     let pair = certificate.current();
     let (_, leaf) = X509Certificate::from_der(&pair.cert[0]).map_err(|_| invalid("invalid certificate"))?;
-    if !leaf.validity().is_valid() {
+    if !within(&leaf, clock) {
         return Err(invalid("certificate is expired or not yet valid"));
     }
     let dns_names = dns_names(&leaf)?;
@@ -76,6 +83,12 @@ pub(crate) fn load_lan(
     }
     certificate.advertised = covered.clone();
     Ok((serve_with(certificate)?, covered))
+}
+
+/// Whether the leaf is within its dates now.
+fn within(leaf: &x509_parser::certificate::X509Certificate<'_>, clock: &Clock) -> bool {
+    x509_parser::time::ASN1Time::from_timestamp(clock.now().unix_timestamp())
+        .is_ok_and(|now| leaf.validity().is_valid_at(now))
 }
 
 fn dns_names<'a>(leaf: &'a x509_parser::certificate::X509Certificate<'_>) -> io::Result<Vec<&'a str>> {
@@ -115,6 +128,7 @@ struct NodeCertificate {
     pair: RwLock<Arc<rustls::sign::CertifiedKey>>,
     /// Held by the one handshake that looks at the files; the others do not wait for it.
     look: Mutex<Look>,
+    clock: Clock,
 }
 
 #[derive(Debug)]
@@ -126,7 +140,7 @@ struct Look {
 
 impl NodeCertificate {
     /// None when the certificate or the key is missing.
-    fn open(dir: &Path) -> io::Result<Option<Self>> {
+    fn open(dir: &Path, clock: &Clock) -> io::Result<Option<Self>> {
         let [cert, key] = [SERVER_CERT, SERVER_KEY].map(|name| dir.join(name));
         if !cert.is_file() || !key.is_file() {
             return Ok(None);
@@ -138,6 +152,7 @@ impl NodeCertificate {
             advertised: Vec::new(),
             pair: RwLock::new(Arc::new(pair)),
             look: Mutex::new(Look { seen, at: Instant::now() }),
+            clock: clock.clone(),
         }))
     }
 
@@ -170,7 +185,7 @@ impl NodeCertificate {
         use x509_parser::prelude::{FromDer, X509Certificate};
 
         X509Certificate::from_der(&pair.cert[0]).is_ok_and(|(_, leaf)| {
-            leaf.validity().is_valid()
+            within(&leaf, &self.clock)
                 && (self.advertised.is_empty()
                     || dns_names(&leaf).is_ok_and(|dns_names| {
                         self.advertised.iter().all(|name| dns_names.iter().any(|dns| dns.eq_ignore_ascii_case(name)))
@@ -523,7 +538,7 @@ mod tests {
         let dir = fixture.path();
         let names = ["first.local".to_owned(), "second.local".to_owned()];
         crate::node_tls::ensure(dir, "first", &names[..1]).unwrap();
-        let (config, covered) = load_lan(dir, &names).unwrap();
+        let (config, covered) = load_lan(dir, &names, &Clock::machine()).unwrap();
         assert_eq!(covered, names[..1]);
 
         let tcp = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -598,7 +613,7 @@ mod tests {
     #[test]
     fn the_old_leaf_is_served_while_another_handshake_reads_the_new_files() {
         let (fixture, old) = node_folder();
-        let certificate = Arc::new(NodeCertificate::open(fixture.path()).unwrap().unwrap());
+        let certificate = Arc::new(NodeCertificate::open(fixture.path(), &Clock::machine()).unwrap().unwrap());
         let names = ["first.local".to_owned(), "second.local".to_owned()];
         assert!(crate::node_tls::ensure(fixture.path(), "first", &names).unwrap());
         let new = CertificateDer::from_pem_file(fixture.path().join(SERVER_CERT)).unwrap();
@@ -628,7 +643,7 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
 
         let (fixture, old) = node_folder();
-        let certificate = Arc::new(NodeCertificate::open(fixture.path()).unwrap().unwrap());
+        let certificate = Arc::new(NodeCertificate::open(fixture.path(), &Clock::machine()).unwrap().unwrap());
         let cert = fixture.path().join(SERVER_CERT);
         let pipe = std::ffi::CString::new(cert.as_os_str().as_bytes()).unwrap();
         std::fs::remove_file(&cert).unwrap();
@@ -660,7 +675,7 @@ mod tests {
     fn files_past_the_size_limit_keep_the_old_leaf() {
         for name in [SERVER_CERT, SERVER_KEY] {
             let (fixture, old) = node_folder();
-            let certificate = Arc::new(NodeCertificate::open(fixture.path()).unwrap().unwrap());
+            let certificate = Arc::new(NodeCertificate::open(fixture.path(), &Clock::machine()).unwrap().unwrap());
             let names = ["first.local".to_owned(), "second.local".to_owned()];
             assert!(crate::node_tls::ensure(fixture.path(), "first", &names).unwrap());
             let good = std::fs::read(fixture.path().join(name)).unwrap();
@@ -679,9 +694,9 @@ mod tests {
     async fn a_replaced_leaf_without_the_advertised_names_is_not_taken() {
         let (fixture, old) = node_folder();
         let dir = fixture.path();
-        let (config, covered) = load_lan(dir, &["first.local".to_owned()]).unwrap();
+        let (config, covered) = load_lan(dir, &["first.local".to_owned()], &Clock::machine()).unwrap();
         assert!(covered.contains(&"first.local".to_owned()));
-        let generic = NodeCertificate::open(dir).unwrap().unwrap();
+        let generic = NodeCertificate::open(dir, &Clock::machine()).unwrap().unwrap();
         let tcp = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = tcp.local_addr().unwrap();
         let mut listener = SniffingListener::with_lan_policy(tcp, config, true).unwrap();

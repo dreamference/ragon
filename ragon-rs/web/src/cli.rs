@@ -369,6 +369,11 @@ pub fn node_label() -> String {
     host_label(&name.unwrap_or_default())
 }
 
+/// The name this node's certificate is made for.
+pub fn certificate_host() -> String {
+    node_label()
+}
+
 #[cfg(not(windows))]
 const HOSTNAME_FILE: &str = "/etc/hostname";
 
@@ -1542,35 +1547,38 @@ pub fn app_server_log(state: &Path, supervised: bool) -> PathBuf {
 }
 
 pub struct OpenListeners {
-    listeners: Vec<tokio::net::TcpListener>,
-    tls: Option<std::sync::Arc<rustls::ServerConfig>>,
+    pub(crate) listeners: Vec<tokio::net::TcpListener>,
+    pub(crate) tls: Option<std::sync::Arc<rustls::ServerConfig>>,
     names: Vec<String>,
 }
 
-/// Prepare TLS before binding. An existing Linux node keeps its gate's CA and leaf.
+/// Prepare TLS before binding, with `names` giving what the certificate covers. An existing Linux
+/// node keeps its gate's CA and leaf.
 pub async fn open_listeners(
     port: u16,
     lan: bool,
     own_certificate: bool,
     tls_dir: &Path,
     label: &str,
-    names: &[String],
+    names: impl Fn() -> Vec<String> + Send + Sync + 'static,
+    clock: &crate::node_tls::Clock,
 ) -> Result<OpenListeners, String> {
     let have_dir = tls_dir.exists();
     let generation = (lan || have_dir).then(|| crate::node_tls::lock_generation(tls_dir)).transpose()
         .map_err(|err| format!("Could not lock the node certificate in {} ({err}).", tls_dir.display()))?;
+    let names = names();
     if lan && (own_certificate || !have_dir) {
-        crate::node_tls::ensure_locked(tls_dir, label, names).map_err(|err| {
+        crate::node_tls::ensure_locked(tls_dir, label, &names, clock.now()).map_err(|err| {
             format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} could not be made or renewed ({err}).", tls_dir.display())
         })?;
     }
     let (tls, names) = if lan {
-        let (tls, names) = crate::tls::load_lan(tls_dir, names).map_err(|err| {
+        let (tls, names) = crate::tls::load_lan(tls_dir, &names, clock).map_err(|err| {
             format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} is not usable ({err}).", tls_dir.display())
         })?;
         (Some(tls), names)
     } else {
-        let tls = crate::tls::load(tls_dir).unwrap_or_else(|err| {
+        let tls = crate::tls::load_at(tls_dir, clock).unwrap_or_else(|err| {
             eprintln!("The node's certificate could not be read ({err}); serving plain HTTP only.");
             None
         });
@@ -1777,7 +1785,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let label = node_label();
     let start = start_names(&environment.home, &label, || held_overlay_name(&environment.home));
     let names = start.certificate;
-    let OpenListeners { listeners, tls, names } = match open_listeners(port, lan, makes_own_certificate(std::env::consts::OS, lan), &tls_dir, &label, &names).await {
+    let OpenListeners { listeners, tls, names } = match open_listeners(port, lan, makes_own_certificate(std::env::consts::OS, lan), &tls_dir, &label, move || names.clone(), &crate::node_tls::Clock::machine()).await {
         Ok(opened) => opened,
         Err(why) => {
             eprintln!("{why}");
@@ -2464,6 +2472,14 @@ fn ago(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`open_listeners`] with names that stay the same and the machine's clock.
+    async fn open(
+        port: u16, lan: bool, own_certificate: bool, tls_dir: &Path, label: &str, names: &[String],
+    ) -> Result<OpenListeners, String> {
+        let names = names.to_vec();
+        open_listeners(port, lan, own_certificate, tls_dir, label, move || names.clone(), &crate::node_tls::Clock::machine()).await
+    }
 
     #[test]
     fn windows_lan_names_include_each_interface_when_multicast_uses_loopback() {
@@ -4306,12 +4322,12 @@ for line in sys.stdin:
         let home = tempfile::tempdir().unwrap();
         let tls_dir = home.path().join(crate::tls::TLS_DIR);
         let names = crate::node_tls::names("fixture", None);
-        let OpenListeners { tls, .. } = open_listeners(0, true, false, &tls_dir, "fixture", &names).await.unwrap();
+        let OpenListeners { tls, .. } = open(0, true, false, &tls_dir, "fixture", &names).await.unwrap();
         assert!(tls.is_some(), "an existing LAN configuration must provision TLS");
 
         std::fs::remove_file(tls_dir.join("server.pem")).unwrap();
-        assert!(open_listeners(0, true, false, &tls_dir, "fixture", &names).await.is_err());
-        let OpenListeners { tls, .. } = open_listeners(0, false, false, &tls_dir, "fixture", &names).await.unwrap();
+        assert!(open(0, true, false, &tls_dir, "fixture", &names).await.is_err());
+        let OpenListeners { tls, .. } = open(0, false, false, &tls_dir, "fixture", &names).await.unwrap();
         assert!(tls.is_none(), "direct loopback remains usable without the LAN certificate");
     }
 
@@ -4370,7 +4386,7 @@ for line in sys.stdin:
         let names = crate::node_tls::names("fixture", None);
         crate::node_tls::ensure(&tls_dir, "fixture", &names).unwrap();
         let lan_names = ["fixture.local".into(), "uncertified.local".into()];
-        let opened = open_listeners(0, lan, false, &tls_dir, "fixture", &lan_names).await.unwrap();
+        let opened = open(0, lan, false, &tls_dir, "fixture", &lan_names).await.unwrap();
         let port = opened.listeners[0].local_addr().unwrap().port();
         assert_eq!(https_urls(port, &opened.names), [
             format!("https://fixture.local:{port}/"),
@@ -4434,7 +4450,7 @@ for line in sys.stdin:
             dir.join(crate::node_tls::SERVER_KEY),
         ).unwrap();
 
-        let opened = open_listeners(0, true, true, &dir, "fixture", &names).await
+        let opened = open(0, true, true, &dir, "fixture", &names).await
             .expect("LAN startup repairs its leaf pair");
         assert!(opened.tls.is_some());
         assert_eq!(std::fs::read(dir.join(crate::node_tls::CA_CERT)).unwrap(), original_ca);
@@ -4447,7 +4463,7 @@ for line in sys.stdin:
         let dir = scratch("renewal");
         let names = crate::node_tls::names("node-w3", None);
         // Positive control: made and loaded, the LAN listener opens with TLS.
-        let OpenListeners { listeners, tls, .. } = open_listeners(0, true, true, &dir, "node-w3", &names).await.expect("a good certificate serves");
+        let OpenListeners { listeners, tls, .. } = open(0, true, true, &dir, "node-w3", &names).await.expect("a good certificate serves");
         assert!(tls.is_some() && !listeners.is_empty());
         drop(listeners);
         // The CA becomes unreadable (marker only; its key still valid): renewal fails.
@@ -4456,7 +4472,7 @@ for line in sys.stdin:
         assert!(matches!(crate::tls::load(&dir), Ok(Some(_))), "the old leaf still loads, as before this fix");
         for attempt in 0..8 {
             let port = free_port().await;
-            let refused = open_listeners(port, true, true, &dir, "node-w3", &names).await;
+            let refused = open(port, true, true, &dir, "node-w3", &names).await;
             assert!(refused.as_ref().is_err_and(|why| why.contains("HTTPS only") && why.contains("could not be made or renewed")), "{:?}", refused.as_ref().err());
             match tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await {
                 Ok(probe) => {
@@ -4468,7 +4484,7 @@ for line in sys.stdin:
             }
         }
         // Loopback still accepts an available leaf without trying to renew it.
-        let OpenListeners { listeners, tls, .. } = open_listeners(0, false, false, &dir, "node-w3", &names).await.unwrap();
+        let OpenListeners { listeners, tls, .. } = open(0, false, false, &dir, "node-w3", &names).await.unwrap();
         assert!(tls.is_some() && !listeners.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
