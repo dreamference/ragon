@@ -625,7 +625,7 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 
 - Plan, storage form, packer, download, pins and admission: `dreamference/advisor/windows_pair_{plan,storage,packer,source,pins,box}.py`. The stage service: `ragon-rs/supervisor/src/advisor_stage.rs`.
 - On 2026-12-29 the two PCs loaded one half each and answered over the encrypted link, from branches that have not landed (#4914, #5313). The programs were not an installed package. This shows that the engine works, not the product.
-- **Half-parity pre-screen:** #205 owns the pinned projection and dense KDA/mHC prefill/decode contract, including bounded uploads and no resident 16-bit expansion. The pinned engine `56c8d07cd8a24f55fe6be603b587198612ec76ac` supplies the half-check runner and its reference procedure in `docs/advisor-packed-windows.md`. A passing native #205 receipt for the pinned pack and build is still owed by #205. That engine revision has `runs/4914.ps1 -Step half`, which runs only after `-Step shared` ended with `rule=A` on both boxes.
+- **Half-parity pre-screen:** #205 owns the pinned projection and dense KDA/mHC prefill/decode contract, including bounded uploads and no resident 16-bit expansion. The pinned engine `43373cc6e86300c4b76f1c0810bfbc8b953993a0` supplies the half-check runner and its reference procedure in `docs/advisor-packed-windows.md`. A passing native #205 receipt for the pinned pack and build is still owed by #205. That engine revision has `runs/4914.ps1 -Step half`, which runs only after `-Step shared` ended with `rule=A` on both boxes.
 
 ### 17.2 What is built
 
