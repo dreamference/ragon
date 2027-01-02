@@ -5,7 +5,6 @@ import io
 import json
 import os
 import shutil
-import sqlite3
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -130,7 +129,7 @@ def test_restore_keeps_accounts_inode_so_an_open_connection_sees_restored_rows(w
         inode_before = db.stat().st_ino
         add_row(live, "revoked-admin", "pbkdf2$old")
         live.execute(
-            "update users set password_hash = 'pbkdf2$changed' where username = 'alice-the-admin'"
+            "update people set password_hash = 'pbkdf2$changed' where username = 'alice-the-admin'"
         )
         live.commit()
         assert len(live.execute("select * from users").fetchall()) == 2
@@ -156,7 +155,7 @@ def test_restore_also_works_when_accounts_db_is_missing(world):
     (name,) = backups.backups()
     result = backups.restore(name, None)
     assert result["fields"]["restored"] == ["accounts", "settings"]
-    with contextlib.closing(sqlite3.connect(db)) as conn:
+    with contextlib.closing(open_store(db)) as conn:
         assert conn.execute("select username from users").fetchone() == ("alice-the-admin",)
 
 
@@ -399,11 +398,11 @@ def test_shared_destination_same_second_and_colliding_publication_keep_every_bac
     verifier.set_destination("nas-shared", "verifier third passphrase")
     assert verifier.restore(first_file, pass_a)["fields"]["file"] == first_file
     assert "node-alpha-setting" in verifier.settings_path.read_text(encoding="utf-8")
-    with contextlib.closing(sqlite3.connect(verifier.accounts_path)) as conn:
+    with contextlib.closing(open_store(verifier.accounts_path)) as conn:
         assert conn.execute("select username from users").fetchall() == [("admin-alpha",)]
     assert verifier.restore(second_file, pass_b)["fields"]["file"] == second_file
     assert "node-bravo-setting" in verifier.settings_path.read_text(encoding="utf-8")
-    with contextlib.closing(sqlite3.connect(verifier.accounts_path)) as conn:
+    with contextlib.closing(open_store(verifier.accounts_path)) as conn:
         assert conn.execute("select username from users").fetchall() == [("admin-bravo",)]
     assert verifier.restore(legacy_name, pass_a)["fields"]["file"] == legacy_name
     assert 'legacy = "ok"' in verifier.settings_path.read_text(encoding="utf-8")
@@ -700,13 +699,13 @@ def test_picker_keeps_prior_passphrase_and_large_backups_and_authenticates_befor
         backups.restore(older_file, None)
     with pytest.raises(BackupError, match="wrong"):
         backups.restore(older_file, new_pass)
-    with contextlib.closing(sqlite3.connect(db)) as conn:
+    with contextlib.closing(open_store(db)) as conn:
         assert len(conn.execute("select * from users").fetchall()) == 2
 
     # Restoring with the backup's original passphrase authenticates and applies it.
     restored = backups.restore(older_file, PASS)
     assert restored["fields"]["file"] == older_file
-    with contextlib.closing(sqlite3.connect(db)) as conn:
+    with contextlib.closing(open_store(db)) as conn:
         assert conn.execute("select username from users").fetchall() == [("alice-the-admin",)]
 
     # A backup larger than MAX_LIST_VERIFY_BYTES (and > 16 KiB header scan) but <= MAX_BYTES

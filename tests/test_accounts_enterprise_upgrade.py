@@ -14,6 +14,7 @@ from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsStore
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_enterprise_enforcement import AccountsEnterpriseEnforcement
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
+from tests.accounts_rows import undo_fence
 
 SCHEMA_0910 = Path(__file__).parent / "data" / "accounts-0.9.10-schema.sql"
 PASSWORD = "pw-" + secrets.token_urlsafe(12)
@@ -23,7 +24,8 @@ def schema(db: sqlite3.Connection) -> dict[str, str]:
     rows = db.execute(
         "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'"
     ).fetchall()
-    return {str(name): " ".join(str(sql).split()) for name, sql in rows}
+    # SQLite writes the name of a renamed table in quotes.
+    return {str(name): " ".join(str(sql).replace('"users"', "users").split()) for name, sql in rows}
 
 
 def release_0910() -> dict[str, str]:
@@ -51,6 +53,7 @@ def to_0910(path: Path) -> None:
     """Leaves exactly the 0.9.10 schema: drops what later releases added (none of its rows)."""
     old = release_0910()
     db = sqlite3.connect(path)
+    undo_fence(db)
     for kind in ("trigger", "index", "view", "table"):
         for (name,) in db.execute(
             "SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%'", (kind,)

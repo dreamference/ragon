@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from dreamference.accounts.accounts_cutover import AccountsCutover
+from dreamference.accounts.accounts_cutover import FENCED, AccountsCutover
 from dreamference.accounts.accounts_store import AccountsStore
 
 
@@ -24,6 +24,15 @@ def add_row(
         " VALUES (?, ?, ?, ?, ?, 1)",
         (name.encode().hex().ljust(32, "0")[:32], name, name.lower(), password_hash, role),
     )
+    db.commit()
+
+
+def undo_fence(db: sqlite3.Connection) -> None:
+    """The store as an update finds it: an older release keeps its accounts in the table `users`."""
+    for name in FENCED:
+        db.execute(f"DROP TRIGGER IF EXISTS {name}")
+    db.execute("DROP VIEW users")
+    db.execute("ALTER TABLE people RENAME TO users")
     db.commit()
 
 

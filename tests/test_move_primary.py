@@ -14,7 +14,6 @@ import itertools
 import json
 import os
 import shutil
-import sqlite3
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -299,7 +298,7 @@ def group(tmp_path: Path, signing_keys: dict, monkeypatch: pytest.MonkeyPatch) -
 def read_users(home: Path) -> list[tuple[str, str]]:
     """The users of a node's accounts database."""
     path = home / ".local/share/dreamference/accounts/accounts.db"
-    with contextlib.closing(sqlite3.connect(path)) as db:
+    with contextlib.closing(open_store(path)) as db:
         return db.execute("select username, role from users").fetchall()
 
 
@@ -670,7 +669,7 @@ def test_node_steps_refuse_what_they_do_not_take(tmp_path, monkeypatch):
 
 def users_in(path: Path) -> list[str]:
     """The user names of an accounts database, read through a new connection."""
-    with contextlib.closing(sqlite3.connect(path)) as db:
+    with contextlib.closing(open_store(path)) as db:
         return [row[0] for row in db.execute("select username from users order by username")]
 
 

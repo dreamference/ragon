@@ -36,6 +36,7 @@ from dreamference.admin.runner import AdminRunner
 from dreamference.node.group_endpoint.routing_log import RoutingLog
 from dreamference.node.move_primary import MovePrimary
 from dreamference.vllm_server import model_gate_placement as mgp
+from tests.accounts_rows import undo_fence
 
 NAME = "ana"
 GROUP = "research"
@@ -373,11 +374,7 @@ class Stop(BaseException):
 def as_0_9_12(path: Path) -> None:
     """The store without this release's fence, as an update finds it."""
     with contextlib.closing(sqlite3.connect(path)) as db:
-        for name in accounts_cutover.FENCED:
-            db.execute(f"DROP TRIGGER {name}")
-        db.execute("DROP VIEW users")
-        db.execute("ALTER TABLE people RENAME TO users")
-        db.commit()
+        undo_fence(db)
 
 
 def assert_taken_over(node: Node, old: bytes) -> None:
