@@ -33,6 +33,7 @@ let late: { type: string; given: boolean; wait: Promise<void>; go: () => void } 
 let lost: { type?: string; done?: boolean; handled: boolean; times: number } | null;
 /** A confirmation (`done: true`) held before the app's queue sees it, so the user and another window can act meanwhile. */
 let heldBefore: { reached: boolean; wait: Promise<void>; go: () => void } | null;
+let extraChats: string[];
 
 const say = (channel: string, payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel, payload } }));
 /** What the server says goes through the real routing, to the page if it is for it. */
@@ -48,11 +49,11 @@ const textOf = (request: Request) => (request.params.input as { text?: string }[
 const picturesOf = (request: Request) => (request.params.input as { path?: string }[]).flatMap(({ path: file }) => (file ? [path.posix.basename(file)] : []));
 
 function answer(method: string, params: Record<string, unknown>): unknown {
-  const thread = { id: CHAT, preview: CHAT, cwd: dir, createdAt: 1, updatedAt: 1, name: CHAT, turns: [], status: { type: "idle" }, modelProvider: "ragon", source: "vscode" };
+  const makeThread = (id: string) => ({ id, preview: id, cwd: dir, createdAt: 1, updatedAt: 1, name: id, turns: [], status: { type: "idle" }, modelProvider: "ragon", source: "vscode" });
   switch (method) {
-    case "thread/list": return { data: [thread], nextCursor: null };
+    case "thread/list": return { data: [CHAT, ...extraChats].map(makeThread), nextCursor: null };
     case "thread/read":
-    case "thread/resume": return { thread: { ...thread, id: String(params.threadId) } };
+    case "thread/resume": return { thread: makeThread(String(params.threadId)) };
     case "config/read": return { config: { desktop: { "ragon-worktree-mode": "local" } } };
     case "configRequirements/read": return { requirements: null };
     case "fs/readDirectory": return { entries: [] };
@@ -123,7 +124,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: unknown) => (String(url).endsWith("/ragon/v1/setup")
     ? new Response(JSON.stringify({ accounts: false, local: true })) : new Response("{}", { status: 404 })));
   dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-send-windows-")));
-  [arrived, reservation, up, late, lost, heldBefore] = [[], null, true, null, null, null];
+  [arrived, reservation, up, late, lost, heldBefore, extraChats] = [[], null, true, null, null, null, []];
   installMain(dir, other, first);
   if (hub.sends) hub.sends.changed = tellWindows;
 });
@@ -151,6 +152,15 @@ function close(): void {
   host.remove();
 }
 
+async function showChat(chat: string): Promise<void> {
+  const row = () => [...host.querySelectorAll<HTMLElement>(".project:not(.permanent) .thread-title, .project:not(.permanent) .thread")]
+    .find((element) => element.textContent?.includes(chat));
+  await until(row);
+  await act(async () => row()!.click());
+  await until(() => hub.owner(chat) !== null && (box() || hub.owner(chat) !== page.id));
+  await pause();
+}
+
 /** The page of window `id`, with the chat in front. */
 async function open(id: string): Promise<void> {
   close();
@@ -160,12 +170,7 @@ async function open(id: string): Promise<void> {
   const { App } = await import("./App");
   root = createRoot(host);
   await act(async () => root!.render(<App />));
-  const row = () => [...host.querySelectorAll<HTMLElement>(".project:not(.permanent) .thread-title, .project:not(.permanent) .thread")]
-    .find((element) => element.textContent?.includes(CHAT));
-  await until(row);
-  await act(async () => row()!.click());
-  await until(() => hub.owner(CHAT) !== null && (box() || hub.owner(CHAT) !== id));
-  await pause();
+  await showChat(CHAT);
 }
 
 async function send(words: string, picture?: string): Promise<void> {
@@ -428,6 +433,39 @@ it.each([
     expect(hub.sends.busy).toBe(false);
   },
 );
+
+it("keeps a second chat's rejected message when the first chat's confirmation is still open, and puts both back once (#7013)", async () => {
+  const otherChat = "thread-1";
+  extraChats = [otherChat];
+  await open("1");
+  await send("first", "first.png");
+  lost = { done: true, handled: false, times: 99 };
+  await act(async () => fromServer({ id: arrived[0].id, error: { code: -1, message: "before this message was sent" } }));
+  await until(() => lost!.times <= 96 && box().value === "first");
+  await pause();
+  expect([box().value, chips(), host.textContent!.includes("before this message was sent")]).toEqual(["first", ["first.png"], false]);
+
+  await showChat(otherChat);
+  expect([box().value, chips()]).toEqual(["", []]);
+  await send("second", "second.png");
+  expect(arrived).toHaveLength(2);
+  const beforeSecond = lost!.times;
+  await act(async () => fromServer({ id: arrived[1].id, error: { code: -1, message: "before this message was sent" } }));
+  await until(() => lost!.times <= beforeSecond - 2);
+  await pause();
+  expect([box().value, chips()]).toEqual(["", []]);
+
+  lost = null;
+  await act(async () => tellWindows());
+  await until(() => host.textContent!.includes("before this message was sent"));
+  await pause();
+  expect([box().value, chips()]).toEqual(["second", ["second.png"]]);
+
+  await showChat(CHAT);
+  expect([box().value, chips()]).toEqual(["first", ["first.png"]]);
+  hub.pageGone("1");
+  expect([hub.sends.busy, hub.state("1").returned === true]).toEqual([false, false]);
+});
 
 it.each([
   ["stays", false],
