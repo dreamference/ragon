@@ -48,6 +48,7 @@ import json
 import os
 import re
 import signal
+import ssl
 import sys
 import time
 import urllib.parse
@@ -90,6 +91,10 @@ GateListener = gate_listener.ModelGateListener
 # lives in the gate's read-only state mount, beside the staged certificate.
 BOOT_ID_PATH: Final = Path("/proc/sys/kernel/random/boot_id")
 CERTIFICATE_BOOT_FILE: Final = "certificates-boot"
+CERTIFICATE_CHECK_WAIT_S: Final = 30.0
+VALID_CERTIFICATE_CHECK_WAIT_S: Final = 5.0
+CERTIFICATE_CHECK_POLL_S: Final = 0.25
+CERTIFICATE_EXPIRED: Final = "The staged node HTTPS certificate has expired."
 
 
 # The primary's door in front of the gate, and the port on this machine only, copied the same way.
@@ -509,6 +514,8 @@ class ModelGateService:
         self.adapters = GateAdapters(state_dir, upstream)
         self.init_benchmark_status()
         self.tls_dir = tls_dir
+        self.tls_context: ssl.SSLContext | None = None
+        self.ca_pem: bytes | None = None
         self._load_tls()
         # Plain-HTTP requests served while TLS is on, per UTC day, and who sent them today.
         self.plain_counts: dict[str, int] = {}
@@ -4762,23 +4769,59 @@ class ModelGateService:
         """The probe's answer: the state, and while TLS is on the plain-HTTP counts per day."""
         if self.tls_context is None:
             return state
-        return {**state, "tls": True, "plain_http": dict(self.plain_counts)}
+        answer = {**state, "tls": True, "plain_http": dict(self.plain_counts)}
+        if self.tls_dir and GateTls.staged_validity(self.tls_dir) == gate_tls.TLS_EXPIRED:
+            answer["certificate_expired"] = True
+        return answer
 
     def _load_tls(self) -> None:
-        self.tls_context = GateTls.server_context(self.tls_dir) if self.tls_dir else None
-        self.ca_pem: bytes | None = None
-        if self.tls_context is not None and self.tls_dir:
+        if not self.tls_dir:
+            return
+        context = GateTls.server_context(self.tls_dir)
+        if context is not None:
+            self.tls_context = context
             with contextlib.suppress(OSError):
                 self.ca_pem = (Path(self.tls_dir) / gate_tls.CA_CERT).read_bytes()
 
-    async def _wait_for_certificate_check(self) -> None:
+    @staticmethod
+    def _boot_receipt_matches(marker: Path, boot_id: bytes | None) -> bool:
+        with contextlib.suppress(OSError):
+            return bool(boot_id) and marker.read_bytes() == boot_id
+        return False
+
+    async def _wait_for_certificate_check(self) -> bool:
         marker = Path(self.state_dir) / CERTIFICATE_BOOT_FILE
         if not marker.is_file():
-            return
-        boot_id = BOOT_ID_PATH.read_bytes()
-        while marker.read_bytes() != boot_id:
-            await asyncio.sleep(0.25)
-        self._load_tls()
+            return False
+        clock = asyncio.get_running_loop().time
+        valid = (
+            self.tls_context is not None
+            and GateTls.staged_validity(self.tls_dir) == gate_tls.TLS_VALID
+        )
+        deadline = clock() + (VALID_CERTIFICATE_CHECK_WAIT_S if valid else CERTIFICATE_CHECK_WAIT_S)
+        boot_id = None
+        with contextlib.suppress(OSError):
+            boot_id = BOOT_ID_PATH.read_bytes()
+        while not self._boot_receipt_matches(marker, boot_id):
+            remaining = deadline - clock()
+            if remaining <= 0:
+                return True
+            await asyncio.sleep(min(CERTIFICATE_CHECK_POLL_S, remaining))
+        return False
+
+    def _warn_about_staged_certificate(self, missed: bool) -> None:
+        expired = (
+            self.tls_context is not None
+            and GateTls.staged_validity(self.tls_dir) == gate_tls.TLS_EXPIRED
+        )
+        if missed or expired:
+            details = ["Warning."]
+            if missed:
+                details.append("The daily certificate check did not finish before the gate opened.")
+            if expired:
+                details.append(CERTIFICATE_EXPIRED)
+            details.append("Run ragon-admin certificates renew as the node user.")
+            self.log(" ".join(details))
 
     async def start(self) -> int:
         """Starts serving: HTTPS beside plain HTTP with a TLS context, plain HTTP without one.
@@ -4791,7 +4834,10 @@ class ModelGateService:
         Raises:
             PortTakenError: Another program holds one of them; none is kept.
         """
-        await self._wait_for_certificate_check()
+        missed = await self._wait_for_certificate_check()
+        if (Path(self.state_dir) / CERTIFICATE_BOOT_FILE).is_file():
+            self._load_tls()
+        self._warn_about_staged_certificate(missed)
         with port_claim.PortClaim.named(self.listen[1]):
             if self.tls_context is not None:
                 listener = await GateListener.open(

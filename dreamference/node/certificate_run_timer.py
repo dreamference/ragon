@@ -3,8 +3,10 @@
 import contextlib
 import os
 import sys
+from pathlib import Path
 from typing import Final
 
+from dreamference.node.certificate_run import check_root_node_files
 from dreamference.node.node_monitor_service import NodeMonitorService
 from dreamference.vllm_server import model_gate, model_gate_service
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
@@ -39,32 +41,56 @@ class CertificateRunTimer:
         Returns:
             bool: Whether systemd accepted the units and timer.
         """
-        if sys.platform != LINUX or os.geteuid() == 0:
+        if sys.platform != LINUX:
             print("Schedule certificates as the Ragon node user on Linux.", file=sys.stderr)  # noqa: T201 - command output
             return False
         folder = NodeMonitorService.unit_dir()
         marker = model_gate.GATE_DIR / model_gate_service.CERTIFICATE_BOOT_FILE
         try:
+            check_root_node_files(*(folder / name for name in UNITS))
             folder.mkdir(parents=True, exist_ok=True)
             for name, text in UNITS.items():
                 unit = folder / name
+                if unit.is_symlink():
+                    raise OSError(f"{unit} is a symbolic link. Check whether the unit is masked.")
                 data = text.encode("utf-8")
                 if not unit.is_file() or unit.read_bytes() != data:
                     ModelGateTls.write_private(unit, data)
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            # Arm the startup check before systemd can launch the first renewal. Never
-            # clear an earlier receipt when the installer is rerun in the same boot.
-            with contextlib.suppress(FileExistsError):
-                marker.touch(mode=0o600, exist_ok=False)
-        except OSError as error:
+            if not cls._systemctl("daemon-reload"):
+                return False
+            return cls._activate(marker)
+        except (OSError, RuntimeError) as error:
             print(f"Could not install the certificate renewal timer: {error}", file=sys.stderr)  # noqa: T201 - command output
             return False
-        for command in (("daemon-reload",), ("enable", "--now", TIMER)):
+
+    @classmethod
+    def _activate(cls, marker: Path) -> bool:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            receipt = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            return cls._systemctl("enable", "--now", TIMER)
+        # Keep the inode open through activation. A completed check replaces the receipt.
+        with os.fdopen(receipt, "wb") as file:
+            if cls._systemctl("enable", "--now", TIMER):
+                return True
+            with contextlib.suppress(FileNotFoundError):
+                if os.path.samestat(marker.stat(), os.fstat(file.fileno())):
+                    marker.unlink()
+        return False
+
+    @staticmethod
+    def _systemctl(*command: str) -> bool:
+        if os.geteuid() == 0:
+            # A root shell can inherit another login's bus address. Use root's manager.
+            env = dict(os.environ, XDG_RUNTIME_DIR="/run/user/0")
+            env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+            result = NodeMonitorService.systemctl(*command, env=env)
+        else:
             result = NodeMonitorService.systemctl(*command)
-            if result.returncode:
-                print(  # noqa: T201 - command output
-                    f"Could not start the certificate renewal timer: {(result.stderr or '').strip()}",
-                    file=sys.stderr,
-                )
-                return False
-        return True
+        if result.returncode:
+            print(  # noqa: T201 - command output
+                f"Could not start the certificate renewal timer: {(result.stderr or '').strip()}",
+                file=sys.stderr,
+            )
+        return result.returncode == 0

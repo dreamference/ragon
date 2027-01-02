@@ -1,31 +1,70 @@
 """Look at this node's private certificates, including when it is air-gapped."""
 
 import os
+import stat
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Final
 
 from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.vllm_server import model_gate, model_gate_service
-from dreamference.vllm_server.model_gate_tls import SERVER_CERT, ModelGateTls
+from dreamference.vllm_server.model_gate_tls import STAGED_DIR, ModelGateTls
 
 
 def _node_https() -> str:
-    folder = ModelGateTls.directory()
-    try:
-        old_leaf = (folder / SERVER_CERT).read_bytes()
-    except FileNotFoundError:
-        old_leaf = None
-
-    source = ModelGateTls.ensure()
-    leaf = (source / SERVER_CERT).read_bytes()
+    source, status = ModelGateTls.ensure_with_leaf_change(ModelGateTls.directory())
     if model_gate.GATE_DIR.is_dir() and not ModelGateTls.stage(source, model_gate.GATE_DIR):
         raise OSError("the gate could not load the saved certificate")
-    if source != folder:
-        return "kept the available certificate because the clock needs checking"
-    if old_leaf is None:
-        return "created"
-    return "renewed" if old_leaf != leaf else "current"
+    return status
+
+
+def _check_root_owned(path: Path) -> int | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if info.st_uid != 0:
+        import pwd
+
+        try:
+            owner = pwd.getpwuid(info.st_uid).pw_name
+        except KeyError:
+            owner = f"UID {info.st_uid}"
+        raise PermissionError(f"{path} belongs to {owner}. Run this command as that account.")
+    return info.st_mode
+
+
+def _check_root_tree(tree: Path, path: Path) -> None:
+    mode = _check_root_owned(path)
+    if mode is None:
+        return
+    if stat.S_ISDIR(mode):
+        for child in path.iterdir():
+            _check_root_tree(tree, child)
+    elif stat.S_ISLNK(mode) and not path.resolve().is_relative_to(tree):
+        raise PermissionError(f"{path} points outside this node's certificate files.")
+
+
+def check_root_node_files(*unit_files: Path) -> None:
+    """Require a root-run check to use only root's own certificate files and units."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    gate = model_gate.GATE_DIR
+    trees = (ModelGateTls.directory(), gate / STAGED_DIR)
+    marker = gate / model_gate_service.CERTIFICATE_BOOT_FILE
+    for target in (*trees, marker, *unit_files):
+        # Check parent links before traversing them. Root installations use their own paths.
+        for parent in reversed(target.parents):
+            mode = _check_root_owned(parent)
+            if mode is not None and not stat.S_ISDIR(mode):
+                raise PermissionError(f"{parent} is not a directory owned by root.")
+    for tree in trees:
+        _check_root_tree(tree, tree)
+    for path in (marker, *unit_files):
+        mode = _check_root_owned(path)
+        if mode is not None and not stat.S_ISREG(mode):
+            raise PermissionError(f"{path} is not a regular file owned by root.")
 
 
 CERTIFICATES: Final[tuple[tuple[str, Callable[[], str]], ...]] = (
@@ -43,8 +82,10 @@ class CertificateRun:
         Returns:
             int: Zero after successful checks, one if any check failed.
         """
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            print("Run certificate renewal as the Ragon node user.", file=sys.stderr)  # noqa: T201 - command output
+        try:
+            check_root_node_files()
+        except (OSError, RuntimeError) as error:
+            print(f"Could not renew node certificates: {error}", file=sys.stderr)  # noqa: T201 - command output
             return 1
         if AirgappedResolver.node_is_airgapped():
             print("Air-gapped mode. Checking this node's private certificates locally.")  # noqa: T201 - command output

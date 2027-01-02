@@ -64,11 +64,14 @@ class NodeMonitorService:
         )
 
     @classmethod
-    def systemctl(cls, *arguments: str) -> subprocess.CompletedProcess:
+    def systemctl(
+        cls, *arguments: str, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess:
         """Run `systemctl --user`.
 
         Args:
             *arguments: `systemctl --user`'s arguments.
+            env: Alternative environment when selecting a specific user manager.
 
         Returns:
             subprocess.CompletedProcess: Its result; a failure to run it is a return code 1.
@@ -80,6 +83,7 @@ class NodeMonitorService:
                 text=True,
                 timeout=120,
                 check=False,
+                env=env,
             )
         except (OSError, subprocess.SubprocessError) as error:
             return subprocess.CompletedProcess(arguments, 1, "", str(error))

@@ -102,6 +102,9 @@ _LOG = logging.getLogger(__name__)
 WINDOWS_OS: Final[str] = "nt"
 _WINDOWS: Final[bool] = os.name == WINDOWS_OS
 
+TLS_VALID: Final = "valid"
+TLS_EXPIRED: Final = "expired"
+
 CA_CERT: Final[str] = "ca.pem"
 CA_KEY: Final[str] = "ca.key"
 SERVER_CERT: Final[str] = "server.pem"
@@ -668,6 +671,21 @@ class ModelGateTls:
             )
 
     @classmethod
+    def ensure_with_leaf_change(cls, folder: Path) -> tuple[Path, str]:
+        """Check the node identity and report the change made under the writer lock."""
+        with cls.generation_lock(folder):
+            previous = None
+            with contextlib.suppress(FileNotFoundError):
+                previous = (folder / SERVER_CERT).read_bytes()
+            source = cls._ensure_locked(folder, cls.names(), datetime.datetime.now(datetime.UTC))
+            if source != folder:
+                return source, "kept the available certificate because the clock needs checking"
+            if previous is None:
+                return source, "created"
+            status = "renewed" if previous != (source / SERVER_CERT).read_bytes() else "current"
+            return source, status
+
+    @classmethod
     def write_private(cls, path: Path, data: bytes) -> None:
         """Writes a key file created with mode 0600, never readable by others for a moment.
 
@@ -933,6 +951,33 @@ class ModelGateTls:
                 else:
                     outside_window.append(snapshot)
         yield from outside_window
+
+    @classmethod
+    def staged_validity(cls, folder: str | Path | None) -> str:
+        """Report the time window of the staged TLS pair the gate would select."""
+        if not folder:
+            return "unknown"
+        now = datetime.datetime.now(datetime.UTC).timestamp()
+        for snapshot in cls._tls_candidates(Path(folder)):
+            bounds = cls._validity(snapshot)
+            if bounds is None:
+                # The flat layout from older releases did not record its validity window.
+                try:
+                    chain = [
+                        ssl._ssl._test_decode_cert(str(snapshot / name))
+                        for name in (CA_CERT, SERVER_CERT)
+                    ]
+                    bounds = (
+                        max(ssl.cert_time_to_seconds(cert["notBefore"]) for cert in chain),
+                        min(ssl.cert_time_to_seconds(cert["notAfter"]) for cert in chain),
+                    )
+                except (OSError, KeyError, ValueError):
+                    continue
+            start, end = bounds
+            if now >= end:
+                return TLS_EXPIRED
+            return TLS_VALID if now >= start else "not yet valid"
+        return "unknown"
 
     @classmethod
     def server_context(cls, folder: str | Path) -> ssl.SSLContext | None:

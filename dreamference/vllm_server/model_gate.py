@@ -40,6 +40,8 @@ from dreamference.vllm_server.model_gate_nodes import PACKAGE_DIR
 from dreamference.vllm_server.model_gate_pdf import LIBRARY_NAME
 from dreamference.vllm_server.model_gate_service import (
     APP_SERVER_SOCKET_ENV,
+    CERTIFICATE_CHECK_WAIT_S,
+    CERTIFICATE_EXPIRED,
     NODE_FILE,
     PAUSE_FILE,
     PROBE_PATH,
@@ -215,7 +217,7 @@ OPEN_FILES: Final[str] = "ls -l /proc/[0-9]*/fd 2>/dev/null"
 GATE_CPUS: Final[str] = "2"
 DEFAULT_PAUSE_S: Final[int] = 3600
 # How long a started gate has to answer its probe before the engine serves the port itself.
-START_WAIT_S: Final[float] = 10.0
+START_WAIT_S: Final[float] = CERTIFICATE_CHECK_WAIT_S + 10.0
 
 
 HTTP_NOT_FOUND: Final[int] = 404
@@ -677,8 +679,8 @@ class ModelGate:
                 raise
         # A container that started is not a gate that answers (the port may be held, the copy
         # unreadable): one that crash-looped would leave the engine, on loopback, unreachable.
-        deadline = time.time() + START_WAIT_S
-        while time.time() < deadline:
+        deadline = time.monotonic() + START_WAIT_S
+        while time.monotonic() < deadline:
             if cls.probe(f"http://127.0.0.1:{port}", timeout=1.0) is not None:
                 return True, f"Replaced {cls.container_name(port)}."
             cls.sleep(0.25)
@@ -1554,6 +1556,8 @@ class ModelGate:
                 lines.append(
                     f"   Run {state['stale']} left a record whose heartbeat stopped; it is ignored."
                 )
+        if state.get("certificate_expired") is True:
+            lines.append(CERTIFICATE_EXPIRED)
         if live is None and cls.is_stale(host):
             lines.append(
                 f"   A gate from an older install is running at {host}; "
