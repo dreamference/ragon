@@ -401,7 +401,7 @@ def test_installation_recovers_after_interrupted_download_and_is_idempotent(tmp_
 def test_refresh_is_main_only_pinned_and_least_privilege():
     workflow = read_yaml(WORKFLOW)
     starts = workflow["on"]
-    assert {"schedule", "push"} <= starts.keys() <= {"schedule", "push", "workflow_dispatch"}
+    assert starts.keys() == {"push", "workflow_dispatch"}
     assert starts["push"]["branches"] == ["main"]
     assert INVENTORY in starts["push"]["paths"]
     locks = tomllib.loads((ROOT / INVENTORY).read_text()).get("cargo_lock", [])
@@ -412,11 +412,7 @@ def test_refresh_is_main_only_pinned_and_least_privilege():
     assert "workflow_dispatch" in starts
     assert workflow["concurrency"].get("cancel-in-progress", "false") == "false"
     assert workflow["concurrency"]["group"]
-    assert len(starts["schedule"]) == 1
-    minute, hour, day, month, weekday = starts["schedule"][0]["cron"].split()
-    assert minute.isdecimal() and hour.isdecimal() and (day, month) == ("*", "*")
-    assert 0 <= int(minute) < 60 and 0 <= int(hour) < 24
-    assert re.fullmatch(r"[0-6]|MON|TUE|WED|THU|FRI|SAT|SUN", weekday)
+    assert "schedule" not in starts
     assert workflow.get("permissions", {}) == {"contents": "read", "actions": "read"}
     for job in workflow["jobs"].values():
         assert (
