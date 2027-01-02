@@ -199,6 +199,8 @@ def _machine_service(kind: int) -> Iterator[list[bytes]]:
         def serve() -> None:
             if kind == socket.SOCK_DGRAM:
                 data, client = server.recvfrom(99)
+                if client is None:
+                    raise OSError("the socket was shut")
                 heard.append(data)
                 server.sendto(data + b"!", client)
                 return
@@ -642,7 +644,8 @@ sys.stdin.read()"""
     with subprocess.Popen(command, **pipes) as service:
         assert line(service) == "ready"
         try:
-            _expect(yard.py(CONNECT, path), 0, "111\n")
+            home = {**os.environ, "HOME": "/tmp/test-home"}
+            _expect(yard.py(CONNECT, path, env=home), 0, "111\n")
         finally:
             service.communicate(timeout=5)
             path.unlink()
