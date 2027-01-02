@@ -1683,10 +1683,13 @@ def test_candidate_collects_only_the_approved_signed_plugin(tmp_path, case):
         for i, s in enumerate(candidate["stage"]["steps"])
         if "stage_candidate.sh" in s.get("run", "")
     )
+    (tmp_path / "builds").mkdir()
     program(
         tmp_path,
         "gh",
-        'test "$*" = "api -H Accept:application/octet-stream repos/example/product/releases/assets/17" || exit 3\necho -n plugin',
+        'test "$*" = "api -H Accept:application/octet-stream '
+        'repos/example/product/releases/assets/17" || exit 3\n'
+        "printf plugin",
     )
     version = "0.9.12" if case == "wrong-version" else "0.9.13"
     head = ("a" if case == "wrong-head" else "b") * 40
