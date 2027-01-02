@@ -95,6 +95,18 @@ class EngineCTestProxygenTest(TestCase):
         assert "malformed line" in result.stderr
         assert "host serve_held unknown" in result.stderr
 
+    def _run_fixture_environment(self) -> dict[str, str]:
+        """Keep the caller's source and pin overrides out of the nested proof fixtures."""
+        fixture_inputs = {
+            "RUN_REPO",
+            "RUN_HEAD",
+            "RUN_ENGINE_REPO",
+            "RUN_ENGINE_HEAD",
+            "RUN_ENGINE_URL",
+            "RUN_PRODUCT_URL",
+        }
+        return {key: value for key, value in os.environ.items() if key not in fixture_inputs}
+
     def _build_run_fixture(self, root: Path) -> tuple[Path, Path, Path, str, str]:
         """Build local engine and product repositories plus a read-only clean export."""
         git_ident = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"]
@@ -217,7 +229,7 @@ class EngineCTestProxygenTest(TestCase):
                     ["bash", str(placed)],
                     cwd=work,
                     env={
-                        **os.environ,
+                        **self._run_fixture_environment(),
                         "RUN_REPO": str(export_dir),
                         "RUN_HEAD": head,
                         "RUN_PLATFORM": "linux",
@@ -251,11 +263,7 @@ class EngineCTestProxygenTest(TestCase):
             checkout, _, _, head, _ = self._build_run_fixture(root)
             work = root / "work"
             work.mkdir()
-            env = {
-                k: v
-                for k, v in os.environ.items()
-                if k not in {"RUN_REPO", "RUN_HEAD", "RUN_ENGINE_REPO", "RUN_ENGINE_HEAD"}
-            }
+            env = self._run_fixture_environment()
             env["RUN_PLATFORM"] = "linux"
             env["TMPDIR"] = str(work)
             done = subprocess.run(
@@ -286,7 +294,7 @@ class EngineCTestProxygenTest(TestCase):
             done = subprocess.run(
                 ["bash", str(export_dir / "runs/6759.sh")],
                 env={
-                    **os.environ,
+                    **self._run_fixture_environment(),
                     "RUN_REPO": str(export_dir),
                     "RUN_HEAD": head,
                     "RUN_PLATFORM": "linux",
