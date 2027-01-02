@@ -237,10 +237,39 @@ def test_release_archives_are_listed():
     )
 
 
+def workflow_sources(step):
+    """Expand the download URL forms used by the release build, without running its shell."""
+    sources = set()
+    for url in re.findall(r"https://[^\s\"']+", step):
+        if "$CODEX_TAG" in url:
+            tag = re.search(r"CODEX_TAG: (\S+)", step)[1]
+            for arch in re.findall(r"^\s+(\w+)\) digest=", step, re.M):
+                name = re.search(r'name="([^"]+)"', step)[1].replace("$(uname -m)", arch)
+                sources.add(url.replace("$CODEX_TAG", tag).replace("$name", name))
+        elif "$firefox_arch" in url or "$driver_arch" in url:
+            for browser, driver in re.findall(r"firefox_arch=(\S+) driver_arch=(\S+)", step):
+                sources.add(url.replace("$firefox_arch", browser).replace("$driver_arch", driver))
+        else:
+            sources.add(url)
+    return sources
+
+
 def missing_workflow_pins(path, listed):
-    # Every literal SHA-256 in this workflow currently describes an outside input.
-    pins = re.findall(r"(?<![a-fA-F0-9])[a-fA-F0-9]{64}(?![a-fA-F0-9])", path.read_text())
-    return {pin.lower() for pin in pins} - {row["sha256"] for row in listed}
+    # Literal digests have no exemptions. Resolve pins within their own workflow step.
+    missing = set()
+    for step in re.split(r"(?m)^ +-(?= (?:name|uses|run):)", path.read_text()):
+        pins = re.findall(r"(?<![a-fA-F0-9])[a-fA-F0-9]{64}(?![a-fA-F0-9])", step)
+        if not pins:
+            continue
+        sources = workflow_sources(step)
+        matched = {row["sha256"] for row in listed if row["source"] in sources}
+        for row in listed:
+            if row["source"].startswith("https://registry-1.docker.io/v2/"):
+                image = row["source"].split("/v2/")[1]
+                if f"{image}:{row['version']}@sha256:{row['sha256']}" in step:
+                    matched.add(row["sha256"])
+        missing.update(pin.lower() for pin in pins if pin.lower() not in matched)
+    return missing
 
 
 def test_every_release_build_digest_has_a_copy(tmp_path):
