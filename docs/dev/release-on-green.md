@@ -130,3 +130,16 @@ Scoop, Open VSX, Visual Studio Marketplace and JetBrains publication are separat
 operations. WinGet can use the Release workflow's existing refresh input after publication.
 Use the approved downloads for channel updates. Marketplace operations that require a
 new signed package need a separately approved artifact.
+
+For a newer stable candidate with JetBrains publication configured, approve the final,
+already signed ZIP before staging. Record `VERSION FULL_COMMIT RELEASE_ASSET_ID SHA256`
+as one space-separated repository variable, `JETBRAINS_SIGNED_APPROVAL`. The ID names
+a release asset in this repository and can point to a private draft. This approval
+authorizes including those bytes in the public release and submitting them to the
+marketplace. The candidate adds the verified ZIP to the sealed inventory. Trials and
+0.9.12 skip this collection. Leave the variable empty when omitting the plugin.
+
+Keep the approval through promotion. After stable publication, the channel reads back
+the release ZIP, checks the approval again, runs the plugin smoke check on Linux, macOS
+and Windows, and verifies the signature against the configured certificate before upload.
+A configured marketplace with a missing or mismatched approval fails at the channel step.
