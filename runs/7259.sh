@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# est_minutes=25 needs=none platform=linux,spark scope=shared kit=none tools=git,cargo,python3.11
+# est_minutes=25 needs=none platform=linux,spark,windows scope=platform kit=none tools=git,cargo,python3.11
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 7259 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
-export_codex
-cd "$fixture/src/codex-rs"
+if [[ $RUN_PLATFORM == windows ]]; then
+    # As in runs/4710.sh: a Windows run builds in the pinned launcher export of this checkout.
+    cd "${RAGON_EXPORT:?set RAGON_EXPORT to the pinned launcher codex-rs export}"
+else
+    export_codex
+    cd "$fixture/src/codex-rs"
+fi
 log="$RUN_EVIDENCE/signal-libs.log"
 cargo test --release -p ragon-supervisor -p ragon-signal -p ragon-log --lib 2>&1 | tee "$log"
 for test_name in \
