@@ -22,7 +22,13 @@ from certificate_clock import certificate_clock as certificate_clock
 from dreamference.node.cluster_authority import ClusterAuthority
 from dreamference.node.cluster_door import ClusterDoor
 from dreamference.node.cluster_generations import ClusterGenerations
-from dreamference.node.cluster_tls import NODE_FILE, ClusterTls, ClusterTlsError
+from dreamference.node.cluster_tls import (
+    CRL_BEGIN,
+    NODE_FILE,
+    TRUST_FILE,
+    ClusterTls,
+    ClusterTlsError,
+)
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from tests.test_certificate_authority_life import DAY, LIFE
@@ -303,6 +309,15 @@ def test_a_pair_that_the_list_in_use_revokes_is_not_used_with_flat_files(
     ClusterGenerations.publish(tmp_path, ClusterAuthority.revoke_node(NODE))
     with pytest.raises(ClusterTlsError, match="revoked"):
         ClusterTls.used(tmp_path, NODE_FILE)
+
+
+@pytest.mark.parametrize("listed", ["", CRL_BEGIN + "\nnot a list\n"], ids=["none", "damaged"])
+def test_flat_files_without_a_readable_list_are_selected_as_before(house, tmp_path, listed):
+    house.pair(NODE)
+    (tmp_path / NODE_FILE).write_bytes((house.nodes[NODE].folder / NODE_FILE).read_bytes())
+    authority = house.trust().partition(CRL_BEGIN)[0]
+    (tmp_path / TRUST_FILE).write_text(authority + listed, "ascii")
+    assert ClusterTls.used(tmp_path, NODE_FILE)[0] == tmp_path / NODE_FILE
 
 
 def _handshake(client: ssl.SSLContext, server: ssl.SSLContext, node_id: str) -> str:
