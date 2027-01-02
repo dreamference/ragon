@@ -17,5 +17,5 @@ expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 22 '#7013'
 cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/appSendWindows.test.tsx -t '#7013' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/windows.json"
-expect_vitest_passes "$RUN_EVIDENCE/windows.json" 22 '#7013'
+expect_vitest_passes "$RUN_EVIDENCE/windows.json" 23 '#7013'
 finish_run

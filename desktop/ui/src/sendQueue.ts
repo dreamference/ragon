@@ -179,9 +179,14 @@ export class AppSendQueue<M> implements Sends<M> {
   /** One after the other, so that nothing comes back while what was put back before may still have to go. */
   private back(offered: ReturnedMessage[]): Promise<void> {
     const done = this.before.then(async () => {
-      for (let left = this.pending.length; left > 0; left--) {
-        await this.pending[0]();
-        this.pending.shift();
+      try {
+        for (let left = this.pending.length; left > 0; left--) {
+          await this.pending[0]();
+          this.pending.shift();
+        }
+      } catch (error) {
+        if (offered.length) this.pending.push(() => this.offerAll(offered));
+        throw error;
       }
       await this.offerAll(offered);
     });
