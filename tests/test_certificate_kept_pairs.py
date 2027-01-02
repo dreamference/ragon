@@ -22,7 +22,7 @@ from certificate_clock import certificate_clock as certificate_clock
 from dreamference.node.cluster_authority import ClusterAuthority
 from dreamference.node.cluster_door import ClusterDoor
 from dreamference.node.cluster_generations import ClusterGenerations
-from dreamference.node.cluster_tls import ClusterTls, ClusterTlsError
+from dreamference.node.cluster_tls import NODE_FILE, ClusterTls, ClusterTlsError
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from tests.test_certificate_authority_life import DAY, LIFE
@@ -288,6 +288,22 @@ def test_a_pair_that_the_list_in_use_revokes_is_not_used(house):
         ClusterTls.node_server_context(folder)
     answers = _handshake(ClusterTls.primary_client_context(), context, NODE)
     assert "internal error" in answers, "the port that is open already"
+
+
+
+def test_a_pair_that_the_list_in_use_revokes_is_not_used_with_flat_files(
+    house, monkeypatch, tmp_path
+):
+    """The list also controls selection when the pair has no generation marker."""
+    house.pair(NODE)
+    pair = (house.nodes[NODE].folder / NODE_FILE).read_bytes()
+    monkeypatch.setattr("dreamference.node.cluster_generations.LINKS", False)
+    ClusterGenerations.publish(tmp_path, house.trust(), NODE_FILE, pair)
+    assert ClusterTls.used(tmp_path, NODE_FILE)[0] == tmp_path / NODE_FILE
+
+    ClusterGenerations.publish(tmp_path, ClusterAuthority.revoke_node(NODE))
+    with pytest.raises(ClusterTlsError, match="revoked"):
+        ClusterTls.used(tmp_path, NODE_FILE)
 
 
 def _handshake(client: ssl.SSLContext, server: ssl.SSLContext, node_id: str) -> str:
