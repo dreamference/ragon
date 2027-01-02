@@ -10,7 +10,8 @@ log="$RUN_EVIDENCE/index-lifecycle.log"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}" CARGO_INCREMENTAL=0
 export RAGON_REQUIRE_INDEXERS=1
 cargo test --locked -j "${CARGO_BUILD_JOBS:-4}" \
-    --manifest-path "$RUN_REPO/ragon-code-rs/Cargo.toml" --test index index_lifecycle_ > "$log" 2>&1 ||
+    --manifest-path "$RUN_REPO/ragon-code-rs/Cargo.toml" --test index \
+    index_lifecycle_ -- --show-output > "$log" 2>&1 ||
     {
         tail -n 35 "$log"
         ! grep -q 'is not installed, and RAGON_REQUIRE_INDEXERS is set' "$log" ||

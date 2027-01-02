@@ -191,25 +191,32 @@ def test_packaged_exec_reports_a_failing_helper_and_keeps_running(
     home = base / "home"
     home.mkdir()
     helper = base / "fixture-code-helper"
+    calls = home / "fixture-helper-calls"
     env = {"HOME": str(home), "RAGON_CODE_BIN": str(helper)}
     absent = _exec(launcher, base, home, env, model)
     assert len(CodeModel.turns) == 1
+    assert not calls.exists()
     assert "fixture helper cannot open its index" not in absent.stderr
 
     helper.write_text(
-        "#!/bin/sh\nprintf '%s\\n' 'fixture helper cannot open its index' >&2\nexit 3\n",
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$1\" >> \"$HOME/fixture-helper-calls\"\n"
+        "printf '%s\\n' 'fixture helper cannot open its index' >&2\n"
+        "exit 3\n",
         encoding="utf-8",
     )
     helper.chmod(0o700)
     broken = _exec(launcher, base, home, env, model)
     assert len(CodeModel.turns) == 2
+    assert "prompt-block" in calls.read_text(encoding="utf-8").splitlines()
     diag = base / "state/dreamference/logs/code-index.log"
     log = diag.read_text(encoding="utf-8") if diag.is_file() else ""
-    if not any(
-        "fixture helper cannot open its index" in line
-        or ("code index" in line.lower() and "helper" in line.lower() and "failed" in line.lower())
-        for line in (broken.stderr + "\n" + log).splitlines()
-    ):
+    diagnostics = [
+        line for line in (broken.stderr + "\n" + log).splitlines()
+        if "fixture helper cannot open its index" in line
+    ]
+    if not diagnostics:
         raise _MissingHelperDiagnosticError(
             "the packaged launcher gave no local helper failure diagnostic"
         )
+    assert len(diagnostics) == 1, diagnostics
