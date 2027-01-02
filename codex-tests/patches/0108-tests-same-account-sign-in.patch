@@ -177,7 +177,7 @@ diff --git a/codex-rs/app-server/tests/suite/v2/application_network.rs b/codex-r
 +    assert!(
 +        error
 +            .unwrap()
-+            .contains("application network permission was revoked")
++            .ends_with("application network permission was revoked; send the message again")
 +    );
 +    assert_eq!(requests, 1);
 +}
