@@ -812,7 +812,7 @@ def test_an_older_job_in_the_place_of_the_newest_stops_the_join(second):
             path.write_text(json.dumps(pages))
 
     code, text = second.join(3, repeat)
-    assert code == 1 and f"{SIDECARS}:" in text, text
+    assert code == 1 and "jobs holds an entry twice" in text, text
 
 
 def test_an_unknown_name_in_a_selection_does_not_free_the_part_it_replaced(second):
@@ -839,6 +839,7 @@ def test_a_matrix_that_says_an_attempt_the_host_does_not_show_stops_the_join(
     started_again, tmp_path
 ):
     host = host_with(started_again, INSTANCES[0], tmp_path / "run")
+    host.sidecars = {"alpha": "success", "beta": "success"}
     host.attempt(3, "live-sidecars")
     for part, name in zip(INSTANCES, ("alpha", "beta"), strict=True):
         (host.store / folder_of(part, 3) / "rows.jsonl").write_text("")
@@ -951,11 +952,11 @@ FIELDS = {
 
 
 def names_every_part(host):
-    """The join wants a row of every part in attempt 2, and attempt 3 runs them all."""
+    """The join wants a row of every part in attempt 2, and attempt 3 runs all that have none there."""
     code, text = host.join(2)
     assert code == 1 and "good: missing in attempt 2" in text, text
     ran, code, text = host.attempt(3, "suites")
-    assert ran == MACHINE_PARTS
+    assert ran == MACHINE_PARTS - {"bad", "admin:cli"}  # the two that attempt 2 ran
     assert receipt(code, text)["good"] == 3
 
 
