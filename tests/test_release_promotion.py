@@ -1300,3 +1300,24 @@ def test_separate_promotion_updates_channels_after_publication(name):
     step = steps[names.index(name)]
     assert step["continue-on-error"]
     assert step["run"].replace("scripts/", "source/scripts/") == step_text("release.yml", "release", name)
+
+
+@linux_only
+@pytest.mark.parametrize("metadata", [True, None, "false"])
+def test_separate_promotion_refuses_prerelease_metadata(tmp_path, metadata):
+    """A stable-looking tag cannot turn an actual prerelease into a stable publication."""
+    tag = "candidate-0.9.13-" + "b" * 12
+    response = {"tagName": tag, "isDraft": True, "targetCommitish": "b" * 40, "isPrerelease": metadata}
+    program(tmp_path, "gh", 'case "$1 $2" in "release view") echo "$METADATA";; '
+            '"release download") touch download-attempted; exit 97;; *) exit 99;; esac')
+    result = bash([ROOT / "scripts/verify_promotion.sh", "draft", "candidate"], tmp_path, "0.9.13",
+                  PROVEN_SUMS="a" * 64, METADATA=json.dumps(response))
+    assert result.returncode != 0
+    assert not (tmp_path / "download-attempted").exists()
+
+
+def test_standalone_marketplace_permissions_fit_the_legacy_caller():
+    caller = jobs("release.yml")["promote"]["permissions"]
+    for job in jobs("release-promote.yml").values():
+        for scope, right in job.get("permissions", {}).items():
+            assert right == "none" or caller.get(scope) in {right, "write"}
