@@ -653,6 +653,9 @@ fn level_of(value: &Value) -> Result<bool, String> {
     }
 }
 
+// Leave room for the web server's 30-second app-server sign-in renewal.
+const OPEN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
 type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 type Sink = futures::stream::SplitSink<Socket, Message>;
 
@@ -685,18 +688,20 @@ impl Connection {
     }
 
     async fn open_at(port: u16, cookie: &str, path: &str) -> Result<(Connection, tokio::sync::mpsc::UnboundedReceiver<Incoming>), String> {
-        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
-        let mut request = format!("ws://127.0.0.1:{port}{path}").into_client_request().map_err(|err| err.to_string())?;
-        let headers = request.headers_mut();
-        headers.insert(header::ORIGIN, HeaderValue::from_str(&format!("http://127.0.0.1:{port}")).map_err(|err| err.to_string())?);
-        match cookie.strip_prefix(BEARER) {
-            Some(_) => headers.insert(header::AUTHORIZATION, HeaderValue::from_str(cookie).map_err(|err| err.to_string())?),
-            None => headers.insert(header::COOKIE, HeaderValue::from_str(cookie).map_err(|err| err.to_string())?),
-        };
-        let (socket, _) = tokio_tungstenite::client_async(request, stream).await.map_err(|err| match err {
-            tokio_tungstenite::tungstenite::Error::Http(response) if response.status().as_u16() == 403 => NOT_SERVED.to_string(),
-            err => format!("ragon web refused the bridge: {err}"),
-        })?;
+        let (socket, _) = tokio::time::timeout(OPEN_DEADLINE, async {
+            let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
+            let mut request = format!("ws://127.0.0.1:{port}{path}").into_client_request().map_err(|err| err.to_string())?;
+            let headers = request.headers_mut();
+            headers.insert(header::ORIGIN, HeaderValue::from_str(&format!("http://127.0.0.1:{port}")).map_err(|err| err.to_string())?);
+            match cookie.strip_prefix(BEARER) {
+                Some(_) => headers.insert(header::AUTHORIZATION, HeaderValue::from_str(cookie).map_err(|err| err.to_string())?),
+                None => headers.insert(header::COOKIE, HeaderValue::from_str(cookie).map_err(|err| err.to_string())?),
+            };
+            tokio_tungstenite::client_async(request, stream).await.map_err(|err| match err {
+                tokio_tungstenite::tungstenite::Error::Http(response) if response.status().as_u16() == 403 => NOT_SERVED.to_string(),
+                err => format!("ragon web refused the bridge: {err}"),
+            })
+        }).await.map_err(|_| format!("opening the Signal bridge WebSocket on port {port} timed out"))??;
         let (sink, mut stream) = socket.split();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -949,7 +954,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #7017"]
     async fn websocket_open_times_out_when_the_upgrade_does_not_answer() {
         use std::time::Duration;
 
