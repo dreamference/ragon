@@ -239,8 +239,6 @@ def test_packaged_session_that_dies_later_prints_nothing(
         encoding="utf-8",
     )
     helper.chmod(0o700)
-    result = _exec(
-        launcher, base, home, {"HOME": str(home), "RAGON_CODE_BIN": str(helper)}, server
-    )
+    result = _exec(launcher, base, home, {"HOME": str(home), "RAGON_CODE_BIN": str(helper)}, server)
     assert died.exists(), "the session did not die while the launcher ran"
     assert "code index helper failed" not in result.stderr
