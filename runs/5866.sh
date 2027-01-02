@@ -22,7 +22,7 @@ proof=$(mktemp -d)
 
 run_case() (
   cd -- "$1"
-  if [[ ! -x node_modules/.bin/vitest ]]; then npm ci --no-audit --no-fund; fi
+  if [[ ! -x node_modules/.bin/vitest ]]; then npm ci --ignore-scripts --no-audit --no-fund; fi
   npm test -- --maxWorkers=1 "$2" -t '#5866' --reporter=default --reporter=json --outputFile.json="$proof/result.json"
   node -e 'const r = require(process.argv[1]); process.exit(r.numPassedTests === 1 && r.numFailedTests === 0 ? 0 : 1)' "$proof/result.json"
   rm -- "$proof/result.json"
