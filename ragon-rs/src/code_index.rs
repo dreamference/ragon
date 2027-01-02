@@ -194,6 +194,11 @@ pub fn session_dir(user_args: &[String]) -> PathBuf {
 /// the repository at `dir`. With `tools`, the block names the `code_*` tools instead of the shell
 /// commands.
 pub fn start_and_prompt_block(tools: bool, dir: &std::path::Path) -> String {
+    start_on(std::env::consts::OS, tools, dir)
+}
+
+/// [`start_and_prompt_block`] on the named system, so each system's diagnostics can be tested on one.
+fn start_on(_os: &str, tools: bool, dir: &std::path::Path) -> String {
     let Some(binary) = binary() else { return String::new() };
     // Its own process group, so Ctrl-C in the TUI does not reach it; it exits with this process.
     let Ok(mut command) = ragon_safegit::programs::given(&binary) else {
@@ -355,6 +360,72 @@ mod tests {
         let args: Vec<OsString> = vec!["ragon".into(), "exec".into()];
         assert_eq!(with_tools(args.clone()), args);
         unsafe { std::env::remove_var("RAGON_CODE_BIN") };
+    }
+
+    /// What a launch on `os` prints with a helper whose `session` and `prompt-block` run these shell lines. The
+    /// launch is a process of its own that lives on for a second, as a session does after its prompt is made.
+    #[cfg(unix)]
+    fn launch_prints(os: &str, session: &str, prompt_block: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let helper = fixture.path().join("ragon-code");
+        std::fs::write(
+            &helper,
+            format!("#!/bin/sh\ncase \"$1\" in\nsession) {session} ;;\nprompt-block) {prompt_block} ;;\nesac\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "code_index::tests::launch_in_its_own_process", "--include-ignored", "--nocapture"])
+            .env("RAGON_TEST_LAUNCH_OS", os)
+            .env("RAGON_CODE_BIN", &helper)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let printed = String::from_utf8_lossy(&out.stderr);
+        printed.lines().filter(|line| line.contains("code index helper")).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The launch [`launch_prints`] looks at; on its own it does nothing.
+    #[cfg(unix)]
+    #[test]
+    fn launch_in_its_own_process() {
+        let Ok(os) = std::env::var("RAGON_TEST_LAUNCH_OS") else { return };
+        start_on(&os, false, std::path::Path::new("."));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_refused_off_linux_is_not_a_failed_helper() {
+        // The prompt block comes later than the refusal, so the refusal is known when the launch goes on.
+        for os in ["macos", "windows"] {
+            assert_eq!(launch_prints(os, "exit 1", "sleep 0.3; echo block"), "", "{os}");
+            assert!(launch_prints(os, "exit 1", "exit 3").contains("prompt command exited unsuccessfully"), "{os}");
+        }
+        assert_eq!(
+            launch_prints("linux", "exit 1", "sleep 0.3; echo block"),
+            "ragon: code index helper failed: session process exited unsuccessfully"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_that_dies_later_prints_nothing_over_the_screen() {
+        assert_eq!(launch_prints("linux", "sleep 0.3; exit 1", "echo block"), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_helper_is_reported_once_with_its_own_last_line() {
+        let broken = r"printf 'first\n\033[31mcannot open its index\033[0m\n\n' >&2; exit 3";
+        assert_eq!(
+            launch_prints("linux", "exit 3", broken),
+            "ragon: code index helper failed: prompt command exited unsuccessfully: [31mcannot open its index[0m"
+        );
+        let long = launch_prints("linux", "exit 3", "printf '%01000d' 7 >&2; exit 3");
+        assert!(long.contains(": 000") && long.len() < 300, "{long}");
     }
 
     #[test]
