@@ -1,0 +1,445 @@
+"""scripts/build_inputs_seen.py: what a finished compile read that .github/build-inputs.toml does not declare.
+
+Every test runs the command on a made-up checkout, target folder, cargo home and toolchain. `Build` is a build
+with nothing wrong, in the forms cargo 1.95 writes; each test changes one thing in it.
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "build_inputs_seen.py"
+VALUE = "hush9f"  # stands in every value: it may never be shown
+COMMIT = "4253de9faabb4e5c6d81d946a5e35a90f87347ee"
+TRIPLE = "aarch64-unknown-linux-gnu"
+LIST = """form = 1
+shown_id = true
+paths = ["demo-rs"]
+environment = ["PROBE_MODE", "PROBE_UNSET"]
+
+[targets.linux-arm64]
+paths = ["only-linux"]
+machine = { rustc = ["rustc", "-vV"], linker = ["ld", "-v"], library = ["ldd"], node = ["node"], python = ["py"] }
+
+[targets.macos-arm64]
+paths = ["only-mac"]
+environment = ["ONLY_MAC"]
+machine = { rustc = ["rustc", "-vV"], linker = ["ld", "-v"], library = ["sdk"], node = ["node"], python = ["py"] }
+"""
+LOCK = f"""version = 4
+
+[[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "{"a" * 64}"
+
+[[package]]
+name = "nucleo"
+version = "0.5.0"
+source = "git+https://example.com/nucleo.git?rev={COMMIT}#{COMMIT}"
+
+[[package]]
+name = "probe-one"
+version = "0.1.0"
+
+[[package]]
+name = "serde"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "{"b" * 64}"
+"""
+
+
+def put(path: Path, text: str = "x\n") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def blanks(path: str | Path) -> str:
+    """A path as the compiler writes it into a .d file."""
+    return str(path).replace(" ", "\\ ")
+
+
+class Build:
+    """A finished build for one target, with every kind of allowed file and name in it."""
+
+    def __init__(self, top: Path) -> None:
+        self.top = top.resolve()
+        self.repo = self.top / "checkout"
+        self.cargo = self.top / "cargo-home"
+        self.toolchain = self.top / "toolchain"
+        self.target = self.repo / "target"
+        self.out = self.target / TRIPLE / "release"
+        self.registry = self.cargo / "registry/src/index.crates.io-1949cf8c6b5b557f"
+        self.git = self.cargo / "git/checkouts/nucleo-0a1b2c3d4e5f6071"
+        self.started = put(self.top / "started", "")
+        os.utime(self.started, (1_000_000, 1_000_000))
+        self.list = put(self.repo / ".github/build-inputs.toml", LIST)
+        self.lock = put(self.repo / "demo-rs/Cargo.lock", LOCK)
+        put(self.repo / "demo-rs/Cargo.toml", '[workspace]\nmembers = ["one"]\n')
+        put(
+            self.repo / "demo-rs/one/Cargo.toml",
+            '[package]\nname = "probe-one"\nversion = "0.1.0"\n[lib]\nname = "probe"\n',
+        )
+        for name in (
+            "demo-rs/one/src/lib.rs",
+            "demo-rs/one/build.rs",
+            "demo-rs/shared/c d.txt",
+            "outside/x y.txt",
+        ):
+            put(self.repo / name)
+        for name in ("only-linux/a.txt", "only-mac/a.txt", "demo-rs-extra/a.txt"):
+            put(self.repo / name)
+        # The build script: compiled for the host, run for the target.
+        self.dep(self.target / "release/build/probe-one-55/build_script_build-55", ["one/build.rs"])
+        self.script = put(
+            self.out / "build/probe-one-66/output",
+            "cargo:rerun-if-changed=../shared/c d.txt\ncargo::rerun-if-changed=build.rs\n"
+            "cargo:rerun-if-env-changed=PROBE_MODE\ncargo::rerun-if-env-changed=TARGET\n"
+            f"cargo::rustc-env=MADE_HERE={VALUE}\nplain words {VALUE}\n",
+        )
+        made = put(self.script.parent / "out/gen.rs")
+        put(self.script.parent / "root-output", str(made.parent))
+        core = put(self.toolchain / "lib/rustlib/src/rust/library/core/src/lib.rs")
+        self.probe = self.dep(
+            self.out / "deps/libprobe-11.rlib",
+            [
+                "one/src/lib.rs",
+                "one/src/../../shared/c d.txt",
+                str(made),
+                str(core),
+                "../only-linux/a.txt",
+            ],
+            [
+                "CARGO_PKG_VERSION=0.1.0",
+                f"OUT_DIR={made.parent}",
+                f"MADE_HERE={VALUE}",
+                f"PROBE_MODE={VALUE}",
+                "PROBE_UNSET",
+            ],
+        )
+        self.serde = self.dep(
+            self.out / "deps/libserde-22.rlib", [str(put(self.registry / "serde-1.0.1/src/lib.rs"))]
+        )
+        # The library of md-5 is called md5: the folder says which crate it is, not the name of the .d file.
+        self.dep(
+            self.out / "deps/libmd5-33.rlib", [str(put(self.registry / "md-5-0.10.6/src/lib.rs"))]
+        )
+        self.dep(
+            self.out / "deps/libnucleo-44.rlib", [str(put(self.git / COMMIT[:7] / "src/lib.rs"))]
+        )
+        # Cargo's own summary: one line, whole paths, nothing after it.
+        summary = put(self.out / "libprobe.rlib")
+        source = self.repo / "demo-rs/shared/c d.txt"
+        self.summary = put(self.out / "libprobe.d", f"{blanks(summary)}: {blanks(source)}\n")
+
+    def dep(self, product: Path, sources: list[str], names: list[str] | None = None) -> Path:
+        """Write a compiler's .d file as rustc does, and the product it speaks of."""
+        put(product)
+        path = product.with_name(product.name.removeprefix("lib").removesuffix(".rlib") + ".d")
+        words = [blanks(source) for source in sources]
+        rules = "".join(f"{blanks(target)}: {' '.join(words)}\n\n" for target in (path, product))
+        phony = "".join(f"{word}:\n" for word in words)
+        return put(
+            path, rules + phony + "".join(f"\n# env-dep:{name}" for name in names or []) + "\n"
+        )
+
+    def reads(self, *sources: str | Path, names: tuple[str, ...] = ()) -> None:
+        """One more compile of the crate serde, which also read these files and names."""
+        first = str(self.registry / "serde-1.0.1/src/lib.rs")
+        self.dep(self.out / "deps/libserde-77.rlib", [first, *map(str, sources)], list(names))
+
+    def says(self, line: str) -> None:
+        self.script.write_text(
+            self.script.read_text(encoding="utf-8") + line + "\n", encoding="utf-8"
+        )
+
+    def arguments(self) -> list[str]:
+        pairs = {
+            "--repo": self.repo,
+            "--target": "linux-arm64",
+            "--target-dir": self.target,
+            "--lock": self.lock,
+            "--cargo-home": self.cargo,
+            "--toolchain": self.toolchain,
+            "--started": self.started,
+        }
+        return [str(word) for pair in pairs.items() for word in pair]
+
+
+def run(arguments: list[str], cwd: Path, **names: str) -> tuple[int, str, str]:
+    if not SCRIPT.is_file():
+        pytest.fail(
+            "scripts/build_inputs_seen.py is missing: nothing says what a compile really read",
+            pytrace=False,
+        )
+    environment = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(cwd),
+        "PROBE_MODE": VALUE,
+        "OTHER_MODE": VALUE,
+        **names,
+    }
+    done = subprocess.run(
+        [sys.executable, str(SCRIPT), *arguments],
+        cwd=cwd,
+        env=environment,
+        capture_output=True,
+        timeout=60,
+    )
+    out, err = done.stdout.decode(), done.stderr.decode()
+    assert VALUE not in out + err, "a value was printed"
+    assert "Traceback" not in err, err
+    return done.returncode, out, err
+
+
+def refused(result: tuple[int, str, str], *words: str) -> None:
+    code, out, err = result
+    assert (code, out) == (2, ""), (code, out, err)
+    for word in words:
+        assert word in err
+
+
+@pytest.fixture
+def build(tmp_path: Path) -> Build:
+    return Build(tmp_path)
+
+
+def test_a_build_that_read_only_what_is_allowed_is_green(build: Build) -> None:
+    assert run(build.arguments(), build.top) == (0, "", "")
+
+
+def test_an_undeclared_file_and_an_undeclared_name_are_red(build: Build) -> None:
+    build.reads("../outside/x y.txt", names=(f"OTHER_MODE={VALUE}=1\\n# env-dep:INNER={VALUE}",))
+    code, out, _ = run(build.arguments(), build.top)
+    assert (code, out) == (1, "undeclared file: outside/x y.txt\nundeclared name: OTHER_MODE\n")
+
+
+FORMS: dict[str, tuple[Callable[[Build], object], str]] = {
+    "a name that was not set": (lambda b: b.reads(names=("OTHER_MODE",)), "name: OTHER_MODE"),
+    "a setting of cargo's that cargo does not make": (
+        lambda b: b.reads(names=(f"CARGO_HTTP_PROXY={VALUE}",)),
+        "name: CARGO_HTTP_PROXY",
+    ),
+    "a name of another target": (lambda b: b.reads(names=("ONLY_MAC",)), "name: ONLY_MAC"),
+    "script, file, old spelling": (
+        lambda b: b.says("cargo:rerun-if-changed=../../outside/x y.txt"),
+        "file: outside/x y.txt",
+    ),
+    "script, file, new spelling": (
+        lambda b: b.says("cargo::rerun-if-changed=../../outside/x y.txt"),
+        "file: outside/x y.txt",
+    ),
+    "script, a folder above the declared one": (
+        lambda b: b.says("cargo:rerun-if-changed=../.."),
+        "file: .",
+    ),
+    "script, name, old spelling": (
+        lambda b: b.says("cargo:rerun-if-env-changed=OTHER_MODE"),
+        "name: OTHER_MODE",
+    ),
+    "script, name, new spelling": (
+        lambda b: b.says("cargo::rerun-if-env-changed=OTHER_MODE"),
+        "name: OTHER_MODE",
+    ),
+    "a helper compiled for the machine that builds": (
+        lambda b: b.dep(b.target / "release/deps/libserde-99.rlib", ["../outside/x y.txt"]),
+        "file: outside/x y.txt",
+    ),
+    "a continued line": (
+        lambda b: put(
+            b.summary, f"{b.out}/libprobe.rlib: \\\n  {b.lock} \\\n  {b.repo}/outside/x\\ y.txt\n"
+        ),
+        "file: outside/x y.txt",
+    ),
+    "only the second of two targets": (
+        lambda b: put(
+            b.summary,
+            f"{b.out}/libprobe.rlib: {b.lock}\n{b.out}/libprobe.rlib: {b.repo}/outside/x\\ y.txt\n",
+        ),
+        "file: outside/x y.txt",
+    ),
+}
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_every_form_of_a_read_is_seen(build: Build, form: str) -> None:
+    change, line = FORMS[form]
+    change(build)
+    code, out, _ = run(build.arguments(), build.top)
+    assert (code, out) == (1, f"undeclared {line}\n")
+
+
+def link(path: Path, to: Path) -> Path:
+    path.symlink_to(to)
+    return path
+
+
+# Each gives the path that is read and the place that must be named.
+PLACES: dict[str, Callable[[Build], tuple[Path, Path]]] = {
+    "a folder whose name only begins like a declared one": lambda b: (
+        (b.repo / "demo-rs-extra/a.txt",) * 2
+    ),
+    "a file of another target": lambda b: (b.repo / "only-mac/a.txt",) * 2,
+    "out of a declared folder by ..": lambda b: (
+        b.repo / "demo-rs/../outside/x y.txt",
+        b.repo / "outside/x y.txt",
+    ),
+    "out of a declared folder by a link": lambda b: (
+        link(b.repo / "demo-rs/away", b.repo / "outside") / "x y.txt",
+        b.repo / "outside/x y.txt",
+    ),
+    "an undeclared link to a declared file": lambda b: (
+        (link(b.repo / "outside/in.txt", b.lock),) * 2
+    ),
+    "outside of everything": lambda b: (put(b.top / "system/a.h"),) * 2,
+    "the cargo home, but no crate": lambda b: (put(b.cargo / "config.toml"),) * 2,
+    "a version that the lock does not have": lambda b: (
+        (put(b.registry / "serde-1.0.10/src/lib.rs"),) * 2
+    ),
+    "another commit of a crate from git": lambda b: (put(b.git / "0000000/src/lib.rs"),) * 2,
+}
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_a_path_is_judged_by_where_it_ends(build: Build, place: str) -> None:
+    read, named = PLACES[place](build)
+    build.reads(read)
+    shown = named.relative_to(build.repo) if named.is_relative_to(build.repo) else named
+    code, out, _ = run(build.arguments(), build.top)
+    assert (code, out) == (1, f"undeclared file: {shown.as_posix()}\n")
+
+
+def test_a_registry_crate_without_a_checksum_is_red(build: Build) -> None:
+    build.lock.write_text(LOCK.replace(f'checksum = "{"b" * 64}"\n', ""), encoding="utf-8")
+    code, out, _ = run(build.arguments(), build.top)
+    assert (code, out) == (1, f"undeclared file: {build.registry}/serde-1.0.1/src/lib.rs\n")
+
+
+def cut(path: Path, mark: str, after: str = "") -> None:
+    """Keep the file up to the mark, as a stopped writer leaves it."""
+    head, found, _ = path.read_text(encoding="utf-8").partition(mark)
+    assert found
+    path.write_text(head + after, encoding="utf-8")
+
+
+def older(path: Path) -> None:
+    os.utime(path, (999_999, 999_999))
+
+
+# What makes the evidence incomplete or not this build's, and the words the refusal must hold.
+GAPS: dict[str, tuple[Callable[[Build], object], str]] = {
+    "no .d file at all": (lambda b: [path.unlink() for path in b.target.rglob("*.d")], "target"),
+    "no target folder": (lambda b: shutil.rmtree(b.target), "target"),
+    "an empty .d file": (lambda b: put(b.serde, ""), "serde-22.d"),
+    "cut inside a value": (
+        lambda b: cut(b.probe, "\n# env-dep:PROBE_MODE", f"\n# env-dep:X={VALUE}"),
+        "probe-11.d",
+    ),
+    "cut before the list of sources": (lambda b: cut(b.serde, "\n\n", "\n"), "serde-22.d"),
+    "a line that is no rule": (lambda b: put(b.summary, f"{VALUE}\n"), "libprobe.d"),
+    "not text": (lambda b: b.serde.write_bytes(b"\xff\xfe: \x80\n"), "serde-22.d"),
+    "a .d file that cannot be read": (
+        lambda b: link(b.out / "deps/gone-88.d", b.top / "nowhere"),
+        "gone-88.d",
+    ),
+    "a source that is no longer there": (
+        lambda b: (b.repo / "demo-rs/one/src/lib.rs").unlink(),
+        "lib.rs",
+    ),
+    "a crate without .d file": (lambda b: b.serde.unlink(), "serde 1.0.1"),
+    "only its build script has one": (lambda b: b.probe.unlink(), "probe-one 0.1.0"),
+    "a second version without .d file": (
+        lambda b: put(b.lock, LOCK + LOCK[LOCK.rindex("\n[[") :].replace("1.0.1", "0.9.0")),
+        "serde 0.9.0",
+    ),
+    "a build script without output": (lambda b: b.script.unlink(), "probe-one-66"),
+    "no lock": (lambda b: b.lock.unlink(), "Cargo.lock"),
+    "a compile that was stopped": (
+        lambda b: (b.out / "deps/libserde-22.rlib").unlink(),
+        "serde-22",
+    ),
+    "a .d file of an older build": (lambda b: older(b.serde), "serde-22.d"),
+    "an output of an older build": (lambda b: older(b.script), "probe-one-66"),
+    "a made file of an older build": (lambda b: older(b.script.parent / "out/gen.rs"), "gen.rs"),
+    "no start mark": (lambda b: b.started.unlink(), "started"),
+    "two targets in one folder": (
+        lambda b: shutil.copytree(b.out, b.target / "x86_64-unknown-linux-gnu/release"),
+        "x86_64-unknown-linux-gnu",
+    ),
+    "two profiles in one folder": (
+        lambda b: shutil.copytree(b.out, b.out.parent / "debug"),
+        "debug",
+    ),
+    "no list": (lambda b: b.list.unlink(), "build-inputs.toml"),
+    "a list of a later form": (lambda b: put(b.list, LIST.replace("form = 1", "form = 2")), "form"),
+    "a key nobody knows": (lambda b: put(b.list, f'extra = "{VALUE}"\n{LIST}'), "extra"),
+    "a list without this target": (
+        lambda b: put(b.list, LIST.replace("linux-arm64", "linux-x64")),
+        "linux-arm64",
+    ),
+}
+
+
+@pytest.mark.parametrize("gap", GAPS)
+def test_what_it_cannot_tell_is_refused_even_beside_an_undeclared_file(
+    build: Build, gap: str
+) -> None:
+    change, word = GAPS[gap]
+    build.says("cargo:rerun-if-changed=../../outside/x y.txt")
+    change(build)
+    refused(run(build.arguments(), build.top), word)
+
+
+def test_a_crate_this_target_does_not_compile_is_left_out_only_when_the_caller_says_so(
+    build: Build,
+) -> None:
+    put(build.lock, LOCK + LOCK[LOCK.rindex("\n[[") :].replace("serde", "windows-sys"))
+    refused(run(build.arguments(), build.top), "windows-sys 1.0.1")
+    crates = "md-5 0.10.6\nnucleo 0.5.0\nprobe-one 0.1.0\nserde 1.0.1\n"
+    listed = [*build.arguments(), "--crates", str(put(build.top / "crates", crates))]
+    assert run(listed, build.top) == (0, "", "")
+    put(build.top / "crates", crates.replace("serde 1.0.1\n", ""))
+    refused(
+        run(listed, build.top), "serde 1.0.1"
+    )  # compiled, but not on the caller's list: the list is wrong
+    put(build.top / "crates", crates + "absent 2.0.0\n")
+    refused(run(listed, build.top), "absent 2.0.0")
+
+
+def test_the_same_build_gives_the_same_bytes_anywhere_and_nothing_is_written(
+    tmp_path: Path,
+) -> None:
+    seen = []
+    for name in ("first", "second place"):
+        build = Build(tmp_path / name)
+        sources = [put(build.repo / f"outside/{word}.txt") for word in ("b", "C", "ä", "a", "a b")]
+        build.reads(*(sources if name == "first" else sources[::-1]), names=("ZED", "ABLE"))
+        build.says("cargo:rerun-if-env-changed=ZED")
+        before = sorted(build.top.rglob("*"))
+        by_link = link(tmp_path / f"{name} link", build.repo)
+        through = [word.replace(str(build.repo), str(by_link)) for word in build.arguments()]
+        words = build.arguments()
+        seen += [run(words, build.top, LC_ALL="C") for _ in range(2)]
+        seen.append(run(through, tmp_path, LC_ALL="C.UTF-8"))
+        seen.append(run(words[2:], build.repo, PYTHONHASHSEED="7"))  # --repo is the current folder
+        assert sorted(build.top.rglob("*")) == before
+    files = "".join(
+        f"undeclared file: outside/{word}.txt\n" for word in ("C", "a b", "a", "b", "ä")
+    )
+    assert set(seen) == {(1, files + "undeclared name: ABLE\nundeclared name: ZED\n", "")}
+
+
+def test_wrong_arguments_are_refused_by_name(build: Build) -> None:
+    words = build.arguments()
+    for more in (["--frob"], ["--target", "linux-arm64"], ["--crate", "x"], ["word"]):
+        refused(run([*words, *more], build.top), more[0])
+    for at in range(2, len(words), 2):  # each but --repo is needed
+        refused(run(words[:at] + words[at + 2 :], build.top), words[at])
