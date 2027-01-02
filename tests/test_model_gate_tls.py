@@ -149,25 +149,30 @@ def ask(port, path, headers=None, context=None, method="GET"):
         connection.close()
 
 
+def _published_generation(folder):
+    current = folder / "current"
+    if os.name == "nt":
+        assert current.is_file() and not current.is_symlink()
+        return folder / "generations" / current.read_text(encoding="ascii").strip()
+    return current.resolve(strict=True)
+
+
 def test_the_ca_is_made_once_with_private_keys(tmp_path):
     folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
-    current = (folder / "current").resolve(strict=True)
-    assert all(
-        (folder / name).resolve() == current / name
-        for name in (
-            "ca.key",
-            "ca.pem",
-            "server.key",
-            "server.pem",
-        )
-    )
+    current = _published_generation(folder)
+    names = ("ca.key", "ca.pem", "server.key", "server.pem")
     if os.name == "nt":
+        for name in names:
+            alias = folder / name
+            assert alias.is_file() and not alias.is_symlink()
+            assert alias.read_bytes() == (current / name).read_bytes()
         from dreamference.node.service_key import is_private_path
 
         for secret in ("ca.key", "server.key"):
             assert is_private_path(folder / secret)
         assert is_private_path(folder)
     else:
+        assert all((folder / name).resolve() == current / name for name in names)
         for secret in ("ca.key", "server.key"):
             assert (folder / secret).stat().st_mode & 0o777 == 0o600
         assert folder.stat().st_mode & 0o777 == 0o700
@@ -194,7 +199,7 @@ def test_staging_never_copies_the_cas_key(certificates):
     else:
         assert (staged / "server.key").stat().st_mode & 0o777 == 0o600
     assert not list(staged.rglob("ca.key"))
-    (certificates["folder"] / "current" / "server.key").unlink()
+    (_published_generation(certificates["folder"]) / "server.key").unlink()
     assert ModelGateTls.stage(certificates["folder"], certificates["gate"])
     assert ModelGateTls.server_context(staged) is not None
 
@@ -210,7 +215,13 @@ def test_paired_info_attests_only_the_staged_public_leaf(certificates, monkeypat
     monkeypatch.setattr(NightShiftHost, "mem_available_bytes", lambda: None)
     monkeypatch.setattr(NightShiftHost, "mem_total_bytes", lambda: None)
     assert NodeServe.info()["model_probe_leaf"] == leaf.read_text(encoding="utf-8")
-    leaf.write_bytes((certificates["folder"] / "server.key").read_bytes())
+    private_key = (certificates["folder"] / "server.key").read_bytes()
+    if os.name == "nt":
+        public_pem = leaf.read_text(encoding="utf-8")
+        leaf.write_bytes(private_key)
+        assert NodeServe.model_probe_certificate() == public_pem
+        leaf = _published_generation(leaf.parent) / leaf.name
+    leaf.write_bytes(private_key)
     assert NodeServe.model_probe_certificate() is None
     leaf.unlink()
     assert NodeServe.model_probe_certificate() is None
