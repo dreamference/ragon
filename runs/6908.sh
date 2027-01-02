@@ -57,13 +57,14 @@ cd "$fixture/source"
 run_pytest 1 tests/test_admin_update_real_binary.py::test_a_warning_of_a_successful_update_is_answered_and_kept
 cd "$fixture/src/codex-rs"
 resources="$fixture/source/desktop/electron/resources"
+built="${CARGO_TARGET_DIR:-target}/release"  # A build host names a target folder of its own.
 mkdir -p "$resources" "$fixture/kit"
 cargo build --release -p codex-code-mode-host --bin codex-code-mode-host > "$RUN_EVIDENCE/helper.log" 2>&1
-cp target/release/codex-code-mode-host "$resources/"
+cp "$built/codex-code-mode-host" "$resources/"
 for version in "$old" "$new"; do
     RAGON_VERSION=$version cargo build --release -p codex-cli --bin codex --features ragon-launcher/standin-release \
         > "$RUN_EVIDENCE/launcher-$version.log" 2>&1
-    cp target/release/codex "$fixture/kit/ragon-$version"
+    cp "$built/codex" "$fixture/kit/ragon-$version"
 done
 
 cd "$fixture/source/desktop/ui"
