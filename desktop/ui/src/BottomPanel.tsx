@@ -7,7 +7,8 @@ import { useEffect, useRef, useState } from "react";
 
 import type * as bridge from "./bridge";
 import { Icon } from "./icons";
-import type { TerminalHub, TerminalSession } from "./terminal";
+import { terminalRunning, type TerminalHub, type TerminalSession } from "./terminal";
+import { useDesktopText } from "./i18n/desktop";
 import { TerminalView } from "./TerminalView";
 import { shortcutLabel } from "./keymap";
 
@@ -27,6 +28,18 @@ export function appendOutput(output: string, data: string): string {
   const plain = data.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r(?!\n)/g, "\n");
   const next = output + plain;
   return next.length > OUTPUT_KEPT ? next.slice(next.length - OUTPUT_KEPT) : next;
+}
+
+export function TerminalSurface(props: Parameters<typeof TerminalView>[0] & { session?: TerminalSession }) {
+  const { text } = useDesktopText();
+  const { session, ...view } = props;
+  if (session?.windowsSandboxBlocked) {
+    return view.visible ? <div className="notice" role="status">{text("windowsSandboxTerminalBlocked")}</div> : null;
+  }
+  return <>
+    {view.visible && session?.error ? <div className="notice" role="status">{session.error}</div> : null}
+    <TerminalView {...view} />
+  </>;
 }
 
 export interface BottomPanelProps {
@@ -71,7 +84,7 @@ export function BottomPanel(props: BottomPanelProps) {
           {props.terminals.map((entry) => (
             <span key={entry.processId} className={`panel-tab${entry.processId === current ? " selected" : ""}`}>
               <button role="tab" aria-selected={entry.processId === current} className="panel-tab-label" onClick={() => setShown(entry.processId)} title={entry.cwd}>
-                {entry.exitCode === null ? <Icon name="terminal" size={12} /> : <Icon name={entry.exitCode === 0 ? "check" : "x"} size={12} />}
+                {terminalRunning(entry) ? <Icon name="terminal" size={12} /> : <Icon name={entry.exitCode === 0 ? "check" : "x"} size={12} />}
                 {entry.title}
               </button>
               <button className="icon" aria-label={`Close ${entry.title}`} onClick={() => props.onCloseTerminal(entry.processId)}><Icon name="x" size={12} /></button>
@@ -101,9 +114,8 @@ export function BottomPanel(props: BottomPanelProps) {
       {props.problems.map((problem) => <div key={problem} className="notice">{problem}</div>)}
       <div className="panel-body">
         {props.terminals.map((entry) => (
-          <TerminalView key={entry.processId} hub={props.hub} processId={entry.processId} visible={entry.processId === current} focus={props.front?.id === entry.processId ? props.front.tick : 0} />
+          <TerminalSurface key={entry.processId} session={entry} hub={props.hub} processId={entry.processId} visible={entry.processId === current} focus={props.front?.id === entry.processId ? props.front.tick : 0} />
         ))}
-        {terminal?.error ? <div className="notice">{terminal.error}</div> : null}
         {task ? (
           <pre ref={output} className="panel-output" aria-label={`${task.label} output`}>{task.output || (task.running ? "…" : "(no output)")}{!task.running ? `\n[exited with ${task.code ?? "a signal"}]` : ""}</pre>
         ) : null}

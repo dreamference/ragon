@@ -27,8 +27,8 @@ describe("a terminal tab", () => {
     // The stand-in answers command/exec only when the process ends, as the server does.
     server.client.onNotification = (notification) => hub.deliver(notification);
     const hub = new TerminalHub(server.client);
-    const exits: [string, number, string | null][] = [];
-    const session = hub.start({ threadId: "t", cwd: "/w/app", profile: ":workspace", shell: null }, (id, code, error) => exits.push([id, code, error]));
+    const exits: [string, number | null, string | null][] = [];
+    const session = hub.start({ threadId: "t", cwd: "/w/app", profile: ":workspace", shell: null }, (id, { exitCode, error }) => exits.push([id, exitCode, error]));
     expect(session).toMatchObject({ threadId: "t", cwd: "/w/app", title: "Terminal", exitCode: null });
     await hub.resize(session.processId, 24, 100);
     expect(server.sent[0]).toEqual({ method: "command/exec", params: {
@@ -86,8 +86,8 @@ describe("a terminal tab", () => {
   it("reports a refused command/exec as the tab's error", async () => {
     const server = new ScriptedServer({});
     const hub = new TerminalHub(server.client);
-    const exits: [number, string | null][] = [];
-    const session = hub.start({ threadId: null, cwd: "/w", profile: null, shell: null }, (_id, code, error) => exits.push([code, error]));
+    const exits: [number | null, string | null][] = [];
+    const session = hub.start({ threadId: null, cwd: "/w", profile: null, shell: null }, (_id, { exitCode, error }) => exits.push([exitCode, error]));
     await hub.resize(session.processId, 24, 80);
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(exits).toEqual([[-1, "not scripted: command/exec"]]);

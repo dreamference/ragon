@@ -62,7 +62,7 @@ import {
   readStops,
   type Update,
 } from "./store";
-import { BottomPanel, EnvironmentEditor, appendOutput, type TaskView } from "./BottomPanel";
+import { BottomPanel, EnvironmentEditor, TerminalSurface, appendOutput, type TaskView } from "./BottomPanel";
 import { CommandMenu } from "./CommandMenu";
 import { ExtensionsView, type ExtensionsTab } from "./ExtensionsView";
 import { ExploreView } from "./ExploreView";
@@ -80,7 +80,6 @@ import { keptQuestions, transcript } from "./recall";
 import { FileSearch } from "./FileSearch";
 import { NewTabMenu, TabArea, type NewTabChoices } from "./TabArea";
 import { PR_TAB, REVIEW_TAB, fileTab, previewTab, surfaceOf, tabbedTerminals, terminalTab, withTab, withoutTab, type WorkspaceTab } from "./tabs";
-import { TerminalView } from "./TerminalView";
 import { PreviewTab } from "./PreviewTab";
 import { PullRequestsTab } from "./PullRequestsTab";
 import { pullRequestDescription } from "./prtext";
@@ -112,7 +111,7 @@ import { ClosedSurfaces, History, UndoStack, nextScale, type MenuEntry, type Pla
 import { FIND_MATCH_LIMIT, findRanges, mark } from "./find";
 import { nearBottom } from "./follow";
 import { chronological, moveToSection, nextAttention, pinnedFirst, readThreadPages, recentThreads, renameStart, stepThread, THREAD_PAGES, threadLink, toggled, type Section } from "./threads";
-import { TerminalHub, decode, terminalMessage, type TerminalSession } from "./terminal";
+import { TerminalHub, decode, terminalMessage, terminalRunning, type TerminalSession } from "./terminal";
 import { answersFor, composerOf, type WindowsState } from "./windows";
 import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
 import { AT_START, Destination, modeAt, type Front, type NextChat } from "./destination";
@@ -1118,7 +1117,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (tool === TERMINAL_TOOL) {
       // The whole of each tab's output as the app keeps it, whichever window started the tab.
       const tabs = await Promise.all(terminalsRef.current.filter((tab) => tab.threadId === threadId)
-        .map(async (tab) => ({ title: tab.title, cwd: tab.cwd, running: tab.exitCode === null, output: await hub.tailFrom(tab.processId, MAX_LINES) })));
+        .map(async (tab) => ({ title: tab.title, cwd: tab.cwd, running: terminalRunning(tab), output: await hub.tailFrom(tab.processId, MAX_LINES) })));
       return reply(terminalAnswer(tabs, lines));
     }
     if (tool === CONSOLE_TOOL) {
@@ -4331,9 +4330,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // A plain folder shows its terminals with the details only.
     if (plainWork && selected) setDeskDetails(selected.thread.id);
     const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile: profile === ":approve-for-me" ? ":workspace" : profile, shell: prefs.terminalShell, title, script },
-      (processId, code, error) => {
-        setTerminals((list) => list.map((entry) => (entry.processId === processId ? { ...entry, exitCode: code, error } : entry)));
-        if (bridge.terminals.available()) bridge.terminals.publish({ ...session, exitCode: code, error }).catch(() => {});
+      (processId, outcome) => {
+        setTerminals((list) => list.map((entry) => (entry.processId === processId ? { ...entry, ...outcome } : entry)));
+        if (bridge.terminals.available()) bridge.terminals.publish({ ...session, ...outcome }).catch(() => {});
       });
     setTerminals((list) => [...list, session]);
     if (bridge.terminals.available()) bridge.terminals.publish(session).catch(notice);
@@ -4353,7 +4352,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const closeTerminal = (processId: string) => {
     setTabs((list) => list.filter((tab) => !(tab.kind === "terminal" && tab.processId === processId)));
     const session = terminals.find((entry) => entry.processId === processId);
-    if (session && session.exitCode === null) hub.terminate(processId).catch(() => {});
+    if (session && terminalRunning(session)) hub.terminate(processId).catch(() => {});
     hub.forget(processId);
     setTerminals((list) => list.filter((entry) => entry.processId !== processId));
     if (bridge.terminals.available()) bridge.terminals.forget(processId).catch(() => {});
@@ -5022,7 +5021,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       else openTerminal();
     } else if (matchesShortcut(keyAction("terminal")) && view === "work") {
       event.preventDefault();
-      const mine = terminals.filter((entry) => entry.threadId === (selected?.thread.id ?? null) && entry.exitCode === null);
+      const mine = terminals.filter((entry) => entry.threadId === (selected?.thread.id ?? null) && terminalRunning(entry));
       if (mine.length === 0) openTerminal();
       else if (!prefsRef.current.bottomPanel) {
         updatePrefs({ bottomPanel: true });
@@ -6237,7 +6236,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               onOpen={(path) => openFile(path)} onClose={() => (view === "ask" ? setAskTree : setTreeShown)(false)} />
           ) : null}
           render={(tab) => tab.kind === "terminal" ? (
-            <TerminalView hub={hub} processId={tab.processId} visible={paneActive?.key === tab.key} focus={front?.id === tab.processId ? front.tick : 0} />
+            <TerminalSurface session={terminals.find((entry) => entry.processId === tab.processId)} hub={hub} processId={tab.processId} visible={paneActive?.key === tab.key} focus={front?.id === tab.processId ? front.tick : 0} />
           ) : tab.kind === "prs" ? (
             <Kept key={tenure}><PullRequestsTab root={composeRoot} thread={selected?.thread.id ?? null} notice={notice} airgapOn={airgap?.level === "on"} draftDefault={prefs.draftPullRequests}
               describe={(root, title, diff) => pullRequestDescription(client, listen, root, chosenModel ?? servedModel, diff, title, prefs.pullRequestPrompt ?? undefined)}

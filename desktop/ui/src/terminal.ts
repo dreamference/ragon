@@ -10,7 +10,7 @@
 // what it showed so far from the main process (`seed`), then the output as it comes, so a tab
 // drawn in a second window, a detached pane or a pane docked back starts from the beginning.
 
-import type { RpcClient } from "./rpc";
+import { RpcError, type RpcClient } from "./rpc";
 import type { ServerNotification } from "./protocol/ServerNotification";
 
 export interface TerminalSession {
@@ -19,9 +19,16 @@ export interface TerminalSession {
   threadId: string | null;
   cwd: string;
   title: string;
-  /** The exit code once the shell has ended (null while it runs; -1 when the server refused it). */
+  /** The exit code when available, or -1 for a generic launch error. */
   exitCode: number | null;
   error: string | null;
+  windowsSandboxBlocked?: true;
+}
+
+type TerminalOutcome = Pick<TerminalSession, "exitCode" | "error" | "windowsSandboxBlocked">;
+
+export function terminalRunning(session: TerminalSession): boolean {
+  return session.exitCode === null && !session.windowsSandboxBlocked;
 }
 
 /**
@@ -160,15 +167,23 @@ export class TerminalHub {
    * answers `command/exec` when it exits.
    */
   start(options: { threadId: string | null; cwd: string; profile: string | null; shell: string | null; title?: string; script?: string | null },
-    exited: (processId: string, code: number, error: string | null) => void): TerminalSession {
+    settled: (processId: string, outcome: TerminalOutcome) => void): TerminalSession {
     const processId = `term-${Date.now().toString(36)}-${this.next++}`;
     const command = shellCommand(options.shell, options.script ?? null, options.cwd);
     this.launches.set(processId, (size) => {
       this.client.request("command/exec", {
         command, processId, tty: true, disableTimeout: true, disableOutputCap: true, cwd: options.cwd,
         size, env: { TERM: "xterm-256color" }, ...(options.profile ? { permissionProfile: options.profile } : {}),
-      }).then((answer) => exited(processId, (answer as { exitCode?: number }).exitCode ?? 0, null))
-        .catch((error: unknown) => exited(processId, -1, error instanceof Error ? error.message : String(error)));
+      }).then(
+        (answer) => settled(processId, { exitCode: (answer as { exitCode?: number }).exitCode ?? 0, error: null }),
+        (error: unknown) => {
+          if (error instanceof RpcError && error.code === -32600 && error.message === "streaming command/exec is not supported with windows sandbox") {
+            settled(processId, { exitCode: null, error: null, windowsSandboxBlocked: true });
+            return;
+          }
+          settled(processId, { exitCode: -1, error: error instanceof Error ? error.message : String(error) });
+        },
+      );
     });
     // Started or closed meanwhile: nothing is left to launch.
     setTimeout(() => {

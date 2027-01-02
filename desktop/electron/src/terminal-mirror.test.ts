@@ -19,6 +19,15 @@ describe("the terminal mirror", () => {
     expect(mirror.list().map((entry) => entry.processId)).toEqual(["term-1"]);
   });
 
+  it("shares the Windows sandbox refusal with other windows without an exit code (#6339)", () => {
+    const mirror = new TerminalMirror();
+    const starting = tab("term-1");
+    const refused = { ...starting, windowsSandboxBlocked: true };
+    expect(mirror.publish(starting)).toBe(true);
+    expect(mirror.publish(refused)).toBe(true);
+    expect(mirror.list()).toEqual([refused]);
+  });
+
   it("refuses a tab that is not one", () => {
     expect(() => sessionOf(null)).toThrow();
     expect(() => sessionOf(tab("../etc"))).toThrow();
