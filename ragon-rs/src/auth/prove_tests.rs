@@ -1,6 +1,5 @@
 //! The proof of a primary at its cluster's door, and which record an identity matches.
 use super::*;
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
 use rustls::server::{ResolvesServerCertUsingSni, ServerConfig};
 use std::io::{BufRead, BufReader, Write};
@@ -266,7 +265,8 @@ impl AddressGate {
                 }
                 let grant: serde_json::Value = serde_json::from_slice(&body).unwrap();
                 if grant.get("new_password").and_then(serde_json::Value::as_str) == replacement {
-                    r#"{"access_token":"fixture-access","refresh_token":"fixture-refresh","id_token":"e30.eyJzdWIiOiJ0LWxlZ2FjeSJ9.fixture"}"#
+                    // Claims: {"sub":"t-legacy","https://ragon.dev/auth":{"org":"one"}}
+                    r#"{"access_token":"fixture-access","refresh_token":"fixture-refresh","id_token":"e30.eyJzdWIiOiJ0LWxlZ2FjeSIsImh0dHBzOi8vcmFnb24uZGV2L2F1dGgiOnsib3JnIjoib25lIn19.fixture"}"#
                 } else {
                     status = "400 Bad Request";
                     r#"{"error":"password_change_required"}"#
@@ -720,6 +720,7 @@ fn a_dns_name_accepts_the_confirmed_node() {
 #[cfg(target_os = "linux")]
 fn terminal_replacement(name: &str, one_time: bool, stdin: bool, recreated: bool) {
     use crate::auth::commands::{Io, Login};
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use std::os::fd::FromRawFd;
     use std::process::{Command, Stdio};
 
