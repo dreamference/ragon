@@ -16,6 +16,7 @@ At import it uses the standard library only and nothing of Ragon, so the gate's 
 this one file beside `model_gate_tls.py`.
 """
 
+import binascii
 import contextlib
 import os
 import ssl
@@ -36,6 +37,10 @@ NODE_FILE: Final[str] = "node.pem"
 PRIMARY_FILE: Final[str] = "primary.pem"
 TRUST_FILE: Final[str] = "trust.pem"
 CRL_BEGIN: Final[str] = "-----BEGIN X509 CRL-----"
+# The DER tags that are looked for in a certificate and a revocation list.
+DER_INTEGER: Final[int] = 0x02
+DER_TIMES: Final[tuple[int, int]] = (0x17, 0x18)
+DER_SEQUENCE: Final[int] = 0x30
 # Beside the certificate from the moment a pairing closed this machine until it leaves its cluster:
 # a certificate or a setting that is lost opens no port (`NodePrimaryOnly`).
 PAIRED_FILE: Final[str] = "paired"
@@ -154,16 +159,51 @@ class ClusterTls:
             return paths
 
         # Flat files have no validity marker. Older trust files may have no list either.
-        with contextlib.suppress(OSError, ValueError):
-            _, begin, tail = paths[2].read_bytes().partition(CRL_BEGIN.encode("ascii"))
-            if begin:
-                from cryptography import x509
-
-                listed = x509.load_pem_x509_crl(begin + tail)
-                leaf = x509.load_pem_x509_certificate(paths[0].read_bytes())
-                if listed.get_revoked_certificate_by_serial_number(leaf.serial_number) is not None:
-                    raise ClusterTlsError("the cluster certificate is revoked")
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            if cls._serial(paths[0].read_bytes()) in cls._listed(paths[2].read_bytes()):
+                raise ClusterTlsError("the cluster certificate is revoked")
         return paths
+
+    # Both are read with the standard library, all that the gate's container has. They only compare
+    # numbers: whether the files are whole and signed is for OpenSSL, which loads them next.
+    @classmethod
+    def _serial(cls, pem: bytes) -> bytes:
+        """Returns the serial number of the first certificate in a file, as it is encoded."""
+        signed = cls._elements(cls._body(pem, "CERTIFICATE"))[0][1]
+        return [value for tag, value in cls._elements(signed) if tag == DER_INTEGER][0]
+
+    @classmethod
+    def _listed(cls, pem: bytes) -> set[bytes]:
+        """Returns the serial numbers in a file's revocation list, encoded; empty without a list."""
+        if CRL_BEGIN.encode("ascii") not in pem:
+            return set()
+        fields = cls._elements(cls._elements(cls._body(pem, "X509 CRL"))[0][1])
+        # The rows are the one sequence after the list's dates, and absent when nothing is revoked.
+        dated = max(at for at, (tag, _) in enumerate(fields) if tag in DER_TIMES)
+        rows = [value for tag, value in fields[dated + 1 :] if tag == DER_SEQUENCE]
+        return {cls._elements(row)[0][1] for _, row in cls._elements(b"".join(rows))}
+
+    @classmethod
+    def _body(cls, pem: bytes, kind: str) -> bytes:
+        """Returns what the outer sequence of the first PEM block of a kind holds."""
+        text = pem.partition(f"-----BEGIN {kind}-----".encode("ascii"))[2]
+        text = text.partition(f"-----END {kind}-----".encode("ascii"))[0]
+        return cls._elements(binascii.a2b_base64(text))[0][1]
+
+    @staticmethod
+    def _elements(der: bytes) -> list[tuple[int, bytes]]:
+        """Returns the tag and the content of each element in DER data."""
+        found, at = [], 0
+        while at < len(der):
+            tag, size, at = der[at], der[at + 1], at + 2
+            if size & 0x80:
+                digits = size & 0x7F
+                size, at = int.from_bytes(der[at : at + digits], "big"), at + digits
+            if at + size > len(der):
+                raise ValueError("an element is cut off")
+            found.append((tag, der[at : at + size]))
+            at += size
+        return found
 
     @classmethod
     def has_node_files(cls, folder: Path | None = None) -> bool:
