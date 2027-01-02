@@ -486,9 +486,10 @@ def test_pairing_never_asks_the_machines_docker(
 def test_pairing_with_no_docker_on_path(nodes, primary, pairing_key, tmp_path, monkeypatch, capsys):
     tools = tmp_path / "tools"
     tools.mkdir()
-    openssl = shutil.which("openssl")
-    assert openssl
-    (tools / "openssl").symlink_to(openssl)
+    for name in ("openssl", "sh"):
+        executable = shutil.which(name)
+        assert executable, name
+        (tools / name).symlink_to(executable)
     monkeypatch.setenv("PATH", str(tools))
     assert shutil.which("docker") is None
 
