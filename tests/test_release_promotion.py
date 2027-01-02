@@ -1229,3 +1229,22 @@ def test_separate_promotion_requires_exact_amd_install(tmp_path, receipt):
               "unreadable": "unreadable"}
     result = bash(["-ec", step["run"]], tmp_path, version, AMD_RECEIPT=values[receipt], VERSION=version)
     assert (result.returncode == 0) == (receipt == "valid")
+
+
+@linux_only
+@pytest.mark.parametrize(("version", "state", "rehearsal", "expected"), [
+    ("0.9.13", "success", False, True), ("0.9.13-beta.1", "success", False, False),
+    ("0.9.13", "skipped", False, False), ("0.9.13", "failure", False, False),
+    ("0.9.13", "cancelled", False, False), ("0.9.13", "success", True, False),
+    ("0.9.12", "success", False, False)])
+def test_separate_promotion_package_checks(tmp_path, version, state, rehearsal, expected):
+    main = jobs("release.yml")
+    promotion = jobs("release-promote.yml")
+    previous = promotion["previous-package-release"]
+    assert previous["needs"] == "publish"
+    assert _job_should_run(previous, {"publish": state}, {"version": version, "rehearsal": rehearsal}) == expected
+    assert previous["steps"] == main["previous-package-release"]["steps"]
+    assert promotion["package-channels"] == main["package-channels"]
+    program(tmp_path, "gh", "printf '%s\\n' v0.9.9 v0.9.12 v0.9.14")
+    done = bash(["-ec", previous["steps"][0]["run"]], tmp_path, version, TAG="v0.9.13")
+    assert done.returncode == 0 and (tmp_path / "outputs").read_text().strip() == "version=0.9.12"
