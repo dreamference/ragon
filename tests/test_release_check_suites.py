@@ -146,8 +146,20 @@ def test_live_image_refusals_are_by_design_but_any_other_skip_fails(tmp_path: Pa
         ("0.9.11", "", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 0, False),
         ("0.9.11", "1", "stopped after a refusal: gmx", 0, False),
         ("0.9.11.1", "0", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 0, True),
-        ("0.9.11.1", "0", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 1, False),
-        ("0.9.11.2", "0", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 0, False),
+        (
+            "0.9.11.1",
+            "0",
+            "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box",
+            1,
+            False,
+        ),
+        (
+            "0.9.11.2",
+            "0",
+            "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box",
+            0,
+            False,
+        ),
         ("0.9.12", "0", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 0, False),
     ],
 )
