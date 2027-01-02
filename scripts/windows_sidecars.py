@@ -162,6 +162,10 @@ def assemble(
         raise SystemExit(f"image-search needs bin/{GPU_LIBRARY}")
     for name in RUNTIME:
         copy(voice / "bin" / "voice" / name, bin_dir / name)
+    copy(
+        ROOT / "ragon-rs" / "desk-env" / "windows-crt-licence.txt",
+        notices / "voice" / "MICROSOFT-VC-RUNTIME-LICENSE.txt",
+    )
     siglip_name = json.loads(SIGLIP.read_text(encoding="utf-8"))["name"]
     for file in siglip_files():
         copy(siglip / file["name"], models / siglip_name / file["name"])

@@ -399,6 +399,9 @@ class Runner:
         self.staged.mkdir()
         (folder / ".github").mkdir()
         (folder / "scripts").mkdir()
+        notice = Path("ragon-rs/desk-env/windows-crt-licence.txt")
+        (folder / notice.parent).mkdir(parents=True)
+        shutil.copyfile(ROOT / notice, folder / notice)
         (folder / "windows" / "System32").mkdir(parents=True)
         (folder / "scripts" / PACKAGER.name).write_text(
             "param($BuildDir, $Version, $Commit, $OutDir, $RuntimeDirs, $VerifyArgs, $VerifyExit,"
@@ -460,7 +463,6 @@ def no_archive(folder: Path) -> bool:
 
 
 @needs_pwsh
-@pytest.mark.xfail(strict=True, reason="bug #6816: engine ZIP omits the Microsoft CRT notice")
 def test_engine_zip_ships_the_microsoft_notice_for_pinned_runtime(tmp_path, monkeypatch):
     runner = Runner(tmp_path)
     name = "msvcp140.dll"
@@ -486,7 +488,6 @@ def test_engine_zip_ships_the_microsoft_notice_for_pinned_runtime(tmp_path, monk
 
 
 @needs_pwsh
-@pytest.mark.xfail(strict=True, reason="bug #6816: engine ships CRT outside the toolset redist")
 @pytest.mark.parametrize("old_source", ["staged", "windows/System32"])
 def test_engine_packager_takes_runtime_from_toolset_redist(tmp_path, old_source):
     runner = Runner(tmp_path)

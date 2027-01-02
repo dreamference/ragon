@@ -94,7 +94,6 @@ def test_the_archive_holds_what_the_four_descriptors_name(parts):
         assert (out / name).is_file(), name
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6816: sidecar archive omits the Microsoft CRT notice")
 def test_sidecar_assembly_ships_the_microsoft_notice_for_runtime(parts):
     ws.assemble(**parts)
 

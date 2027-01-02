@@ -17,7 +17,7 @@ How the DLLs are found:
   Anything else (System32, the API sets) is part of Windows and is not shipped; a name found
   nowhere is reported and fails the run unless it is an api-ms-*/ext-ms-* set.
 - The Visual C++ runtime (vcruntime*, msvcp*, concrt*, vcomp*) is not part of Windows: when the
-  engine imports it, the copy in System32 is shipped beside the engine (app-local).
+  engine imports it, the x64 Visual Studio 2022 redistributable is shipped app-local with its notice.
 - Libraries HIP loads at run time by name (amd_comgr*, hiprtc*) are not in any import table;
   -Extra adds them by wildcard (the default covers both), and ragon-graphics-memory.exe, which
   the node starts to set the graphics memory (ragon-rs/supervisor/src/memory_setup_windows.rs).
@@ -131,6 +131,40 @@ foreach ($program in $programs) {
 $searchDirs = @($BuildDir) + @($RuntimeDirs | Where-Object { Test-Path $_ })
 $system = Join-Path $env:SystemRoot 'System32'
 
+$vcRuntime = '^(vcruntime|msvcp|concrt|vcomp)\d.*\.dll$'
+$vcRedistRoots = @($env:VCToolsRedistDir | Where-Object { $_ })
+if (-not $vcRedistRoots -and ${env:ProgramFiles(x86)}) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere) {
+        $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($vs) {
+            $root = Join-Path $vs 'VC/Redist/MSVC'
+            if (Test-Path -LiteralPath $root) {
+                $vcRedistRoots = @(Get-ChildItem -LiteralPath $root -Directory |
+                    Sort-Object Name -Descending | Select-Object -ExpandProperty FullName)
+            }
+        }
+    }
+}
+
+function Get-VcRuntimePath([string]$Dll) {
+    $family = if ($Dll -match '^vcomp') { 'OpenMP' } else { 'CRT' }
+    $candidates = @(foreach ($root in $vcRedistRoots) {
+        $p = Join-Path $root "x64/Microsoft.VC143.$family/$Dll"
+        if (Test-Path -LiteralPath $p -PathType Leaf) { (Resolve-Path -LiteralPath $p).Path }
+    })
+    if (-not $candidates) { throw "$Dll is missing from the x64 Visual Studio 2022 redistributable (set VCToolsRedistDir)" }
+    # Prefer the toolset copy that matches the staged engine when several versions are installed.
+    $staged = Join-Path $BuildDir $Dll
+    if ($candidates.Count -gt 1 -and (Test-Path -LiteralPath $staged -PathType Leaf)) {
+        $hash = (Get-FileHash -LiteralPath $staged).Hash
+        foreach ($candidate in $candidates) {
+            if ((Get-FileHash -LiteralPath $candidate).Hash -eq $hash) { return $candidate }
+        }
+    }
+    return $candidates[0]
+}
+
 # Walk the import closure.
 $ship = [ordered]@{}            # lower-case file name -> full path
 $seen = @{}
@@ -140,7 +174,12 @@ foreach ($program in $programs) { $queue.Enqueue((Join-Path $BuildDir $program))
 foreach ($dir in $searchDirs) {
     foreach ($pattern in $Extra) {
         Get-ChildItem -Path $dir -Filter $pattern -File -ErrorAction SilentlyContinue | ForEach-Object {
-            if (-not $ship.Contains($_.Name.ToLower())) { $ship[$_.Name.ToLower()] = $_.FullName; $queue.Enqueue($_.FullName) }
+            $key = $_.Name.ToLowerInvariant()
+            if (-not $ship.Contains($key)) {
+                $path = if ($key -match $vcRuntime) { Get-VcRuntimePath $_.Name } else { $_.FullName }
+                $ship[$key] = $path
+                $queue.Enqueue($path)
+            }
         }
     }
 }
@@ -151,19 +190,18 @@ while ($queue.Count -gt 0) {
         if ($seen.ContainsKey($key)) { continue }
         $seen[$key] = $true
         $found = $null
-        foreach ($dir in $searchDirs) {
-            $p = Join-Path $dir $dll
-            if (Test-Path $p) { $found = (Resolve-Path $p).Path; break }
+        if ($key -match $vcRuntime) {
+            $found = Get-VcRuntimePath $dll
+        } else {
+            foreach ($dir in $searchDirs) {
+                $p = Join-Path $dir $dll
+                if (Test-Path $p) { $found = (Resolve-Path $p).Path; break }
+            }
         }
         if ($found) {
             if (-not $ship.Contains($key)) { $ship[$key] = $found; $queue.Enqueue($found) }
         } elseif ($key -match '^(api|ext)-ms-') {
             continue
-        } elseif ($key -match '^(vcruntime|msvcp|concrt|vcomp)\d' -and (Test-Path (Join-Path $system $dll))) {
-            # The Visual C++ runtime is not part of Windows: shipped app-local, so a node without
-            # the redistributable still starts the engine.
-            $path = (Resolve-Path (Join-Path $system $dll)).Path
-            if (-not $ship.Contains($key)) { $ship[$key] = $path; $queue.Enqueue($path) }
         } elseif (-not (Test-Path (Join-Path $system $dll))) {
             $missing.Add("$dll (imported by $(Split-Path $file -Leaf))")
         }
@@ -179,6 +217,10 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Path $stage | Out-Null
 foreach ($program in $programs) { Copy-Item (Join-Path $BuildDir $program) (Join-Path $stage $program) }
 foreach ($path in $ship.Values) { Copy-Item $path (Join-Path $stage (Split-Path $path -Leaf)) }
+if ($ship.Keys -match $vcRuntime) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../ragon-rs/desk-env/windows-crt-licence.txt') `
+        -Destination (Join-Path $stage 'MICROSOFT-VC-RUNTIME-LICENSE.txt')
+}
 $files = Get-ChildItem -File $stage | Sort-Object Name
 $manifest = @("ragon-engine $Version windows $Arch", "engine commit $Commit", '')
 foreach ($f in $files) { $manifest += "$((Get-FileHash -Algorithm SHA256 $f.FullName).Hash.ToLower())  $($f.Name)" }

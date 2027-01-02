@@ -1225,7 +1225,7 @@ jobs:
   # each with its pinned SHA-256. This job refuses any other file there, packs them with
   # scripts/package_windows_engine.ps1 (which walks the import closure again and starts the
   # executable with PATH cut to System32, so a missing DLL fails here and not on a node), checks
-  # the zip holds exactly the pinned files, has the zip answer one question
+  # the zip holds the pinned files and required metadata, has the zip answer one question
   # (scripts/ci/windows_engine_zip_check.py, with the checkpoint staged in the pin's
   # check_model_dir), and uploads it with its .sha256sums. Release builds and manual engine
   # proofs use the self-hosted runner holding the staged engine.
@@ -1259,6 +1259,7 @@ jobs:
           sparse-checkout: |
             .github/release-engine-windows.json
             scripts/package_windows_engine.ps1
+            ragon-rs/desk-env/windows-crt-licence.txt
             scripts/ci/windows_engine_zip_check.py
           sparse-checkout-cone-mode: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -1333,7 +1334,11 @@ jobs:
             -WithoutAdvisor:$without -PinnedVersion $pin.version
           $name = "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip"
           $zipPath = Join-Path $work $name
-          # The zip: every pinned file with its pinned SHA-256, and the manifest, nothing else.
+          # Check pinned binaries as before and check the CRT notice against the checkout.
+          if ($want.Keys -match '^(vcruntime|msvcp|concrt|vcomp)\d.*\.dll$') {
+            $notice = 'ragon-rs/desk-env/windows-crt-licence.txt'
+            $want['microsoft-vc-runtime-license.txt'] = (Get-FileHash -Algorithm SHA256 $notice).Hash.ToLowerInvariant()
+          }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
           try {
