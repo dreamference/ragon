@@ -24,7 +24,8 @@ DENIED = "denied"
 DEFERRED = "deferred"
 NEXT_LINK = re.compile(r'<https://api\.github\.com(/[^ <>]+)>;\s*rel="next"')
 RELEASE_WORKFLOWS = ("release.yml", "release-promote.yml", "resign-sources.yml")
-STATES = ("in_progress", "queued", "waiting", "pending", "requested")
+# Separate requests never give one snapshot, so a new release or repeated state changes can escape.
+STATES = ("requested", "pending", "waiting", "queued", "in_progress", "waiting", "queued")
 WORKFLOW = inventory.DEFAULT.with_name("release-rights.yml")
 REPO = "dreamference/ragon"
 CAUSES = {
@@ -105,8 +106,8 @@ def quiet():
             conn.set_debuglevel(0)
             return all(
                 _workflow_idle(conn, workflow, state, headers)
-                for workflow in RELEASE_WORKFLOWS
                 for state in STATES
+                for workflow in RELEASE_WORKFLOWS
             )
     except Exception:  # noqa: BLE001 - any unreadable answer defers
         return False
