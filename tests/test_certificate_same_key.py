@@ -4,11 +4,13 @@ import datetime
 import http.server
 import json
 import ssl
+import subprocess
 import threading
 from pathlib import Path
+from typing import Final
 
 import pytest
-from certificate_clock import certificate_clock as certificate_clock  # noqa: F401
+from certificate_clock import certificate_clock as certificate_clock
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -19,12 +21,12 @@ from dreamference.node.node_settings import NodeSettings
 from dreamference.node.secondary_pairing import CA_PATH, INFO_PATH, SecondaryPairing
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
-FIXTURE = json.loads(
-    (Path(__file__).parent / "certificates" / "pairing_authorities.json").read_text(
-        encoding="ascii"
-    )
+FIXTURE: Final = json.loads(
+    (
+        Path(__file__).resolve().parents[1] / "ragon-rs" / "vectors" / "pairing-authorities.json"
+    ).read_text(encoding="ascii")
 )
-PRIMARY = "11111111-1111-4111-8111-111111111111"
+PRIMARY: Final = "11111111-1111-4111-8111-111111111111"
 
 
 def save_pin(pem):
@@ -51,7 +53,8 @@ def test_node_checks_the_shared_authority_cases(case, tmp_path, certificate_cloc
     assert pin.read_bytes() == held
 
 
-def issue(key, signer, *, subject, issuer, serial, ends, ca):
+def issue(key, signer, names, *, serial, ends, ca):
+    subject, issuer = names
     return (
         x509.CertificateBuilder()
         .subject_name(subject)
@@ -66,10 +69,8 @@ def issue(key, signer, *, subject, issuer, serial, ends, ca):
     )
 
 
-@pytest.mark.parametrize("scenario", ["current", "ended", "interrupted", "other-key", "pending"])
-def test_python_pairing_reuses_the_saved_authority(
-    scenario, tmp_path, monkeypatch, certificate_clock
-):
+@pytest.fixture
+def served_authority(scenario, tmp_path):
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name.from_rfc4514_string("CN=Pairing Authority")
     future = datetime.datetime(2040, 1, 1, tzinfo=datetime.UTC)
@@ -77,8 +78,7 @@ def test_python_pairing_reuses_the_saved_authority(
     old = issue(
         key,
         key,
-        subject=name,
-        issuer=name,
+        (name, name),
         serial=1,
         ends=past if scenario == "ended" else future,
         ca=True,
@@ -86,9 +86,16 @@ def test_python_pairing_reuses_the_saved_authority(
     pin = save_pin(old)
     if scenario == "other-key":
         key = ec.generate_private_key(ec.SECP256R1())
-    shown = issue(key, key, subject=name, issuer=name, serial=2, ends=future, ca=True)
+    shown = issue(key, key, (name, name), serial=2, ends=future, ca=True)
     leaf_key = ec.generate_private_key(ec.SECP256R1())
-    leaf = issue(leaf_key, key, subject=name, issuer=name, serial=3, ends=future, ca=False)
+    leaf = issue(
+        leaf_key,
+        key,
+        (x509.Name.from_rfc4514_string("CN=Fixture Primary"), name),
+        serial=3,
+        ends=future,
+        ca=False,
+    )
     path = tmp_path / "chain.pem"
     path.write_bytes(
         leaf
@@ -101,11 +108,9 @@ def test_python_pairing_reuses_the_saved_authority(
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(path)
     fingerprint = ModelGateTls.fingerprint(shown)
-    reads = []
 
     class Gate(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
-            reads.append(self.path)
+        def do_GET(self):
             body = (
                 shown
                 if self.path == CA_PATH
@@ -125,22 +130,8 @@ def test_python_pairing_reuses_the_saved_authority(
         def log_message(self, *_args):
             pass
 
-    if scenario == "ended":
-        import subprocess
-
-        leaf_file = tmp_path / "leaf.pem"
-        leaf_file.write_bytes(leaf)
-        check = [
-            "openssl",
-            "verify",
-            *certificate_clock.verify_time,
-            "-CAfile",
-            str(pin),
-            str(leaf_file),
-        ]
-        expired = subprocess.run(check, check=False, capture_output=True)
-        assert expired.returncode and b"certificate has expired" in expired.stderr
-
+    leaf_file = tmp_path / "leaf.pem"
+    leaf_file.write_bytes(leaf)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Gate) as gate:
         gate.socket = context.wrap_socket(gate.socket, server_side=True)
         worker = threading.Thread(target=gate.serve_forever)
@@ -150,34 +141,63 @@ def test_python_pairing_reuses_the_saved_authority(
             def connect(expected=None):
                 return SecondaryPairing._connect("127.0.0.1", gate.server_port, PRIMARY, expected)
 
-            if scenario == "other-key":
-                with pytest.raises(OSError, match="delete .*ca.pem"):
-                    connect()
-                assert pin.read_bytes() == old
-                return
-            if scenario == "pending":
-                with pytest.raises(OSError, match="changed since the request"):
-                    connect(ModelGateTls.fingerprint(old))
-                assert pin.read_bytes() == old
-                return
-            if scenario == "interrupted":
-                write_private = ModelGateTls.write_private
-
-                def interrupted(path, data):
-                    if path == pin:
-                        raise InterruptedError("stopped before the replacement")
-                    write_private(path, data)
-
-                with monkeypatch.context() as patch:
-                    patch.setattr(ModelGateTls, "write_private", interrupted)
-                    with pytest.raises(InterruptedError, match="stopped"):
-                        connect()
-                assert pin.read_bytes() == old
-            for _ in range(2):
-                assert connect().call("GET", INFO_PATH, {})[1]["primary_id"] == PRIMARY
-                assert pin.read_bytes() == shown
-            if scenario == "ended":
-                subprocess.run(check, check=True, capture_output=True)
+            yield connect, pin, old, shown, leaf_file
         finally:
             gate.shutdown()
             worker.join()
+
+
+def check_chain(pin, leaf, clock):
+    return subprocess.run(
+        ["openssl", "verify", *clock.verify_time, "-CAfile", str(pin), str(leaf)],
+        check=False,
+        capture_output=True,
+    )
+
+
+def stop_before_rename(monkeypatch, pin, connect):
+    write_private = ModelGateTls.write_private
+
+    def interrupted(path, data):
+        if path == pin:
+            raise InterruptedError("stopped before the replacement")
+        write_private(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ModelGateTls, "write_private", interrupted)
+        with pytest.raises(InterruptedError, match="stopped"):
+            connect()
+
+
+@pytest.mark.parametrize("scenario", ["current", "ended", "interrupted", "other-key", "pending"])
+def test_python_pairing_reuses_the_saved_authority(
+    scenario, served_authority, monkeypatch, certificate_clock
+):
+    connect, pin, old, shown, leaf = served_authority
+    if scenario == "other-key":
+        with pytest.raises(OSError, match=r"delete .*ca\.pem"):
+            connect()
+        assert pin.read_bytes() == old
+        return
+    if scenario == "pending":
+        with pytest.raises(OSError, match="changed since the request"):
+            connect(ModelGateTls.fingerprint(old))
+        assert pin.read_bytes() == old
+        return
+
+    digest = ModelGateTls.fingerprint(old).replace(":", "").lower()
+    archived = pin.parents[2] / "authorities" / f"{digest}.pem"
+    if scenario == "interrupted":
+        stop_before_rename(monkeypatch, pin, connect)
+        assert pin.read_bytes() == old
+        assert archived.read_bytes() == old
+    if scenario == "ended":
+        expired = check_chain(pin, leaf, certificate_clock)
+        assert expired.returncode and b"certificate has expired" in expired.stderr
+    for _ in range(2):
+        assert connect().call("GET", INFO_PATH, {})[1]["primary_id"] == PRIMARY
+        assert pin.read_bytes() == shown
+    assert archived.read_bytes() == old
+    if scenario == "ended":
+        checked = check_chain(pin, leaf, certificate_clock)
+        assert checked.returncode == 0, checked.stderr
