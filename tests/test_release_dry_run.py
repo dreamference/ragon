@@ -39,6 +39,7 @@ BUILD_JOBS: Final = {
     "ragon",
     "ragon-crates",
     "web-account-e2e",
+    "matrix-bridge",
     "windows",
     "ragon-clients",
     "mac-engine",

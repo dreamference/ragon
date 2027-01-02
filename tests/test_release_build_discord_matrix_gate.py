@@ -91,3 +91,70 @@ def test_the_step_needs_every_case_passed(tmp_path: Path, name: str) -> None:
     assert ends(f"{failed} in 9.00s", status=1) != 0
     assert ends(f"{passed} in 9.00s", status=1) != 0
     assert ends(f"{passed} in 9.00s", binary="/nonexistent") != 0
+
+
+def test_the_provisioned_homeserver_is_a_required_job_on_a_machine_of_its_own() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    assert jobs["matrix-bridge"] == {
+        "needs": ["ragon"],
+        "uses": "./.github/workflows/matrix-bridge.yml",
+        "with": {
+            "runner": jobs["ragon"]["runs-on"],
+            "artifact_id": "${{ needs.ragon.outputs.artifact_id }}",
+        },
+    }
+    assert "matrix-bridge" in jobs["required-jobs"]["needs"]
+    bridge = yaml.safe_load(WORKFLOW.with_name("matrix-bridge.yml").read_text(encoding="utf-8"))
+    job = bridge["jobs"]["provisioned-homeserver"]
+    fresh = "${{ endsWith(inputs.runner, '-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}"
+    assert job["runs-on"] == fresh
+    for part in (job, *job["steps"]):
+        assert {"if", "continue-on-error"}.isdisjoint(part)
+    supervised = job["steps"][-2]
+    assert "pytest -q -rs tests/test_messenger_matrix_supervised.py " in supervised["run"]
+    assert "grep -q '^2 passed in '" in supervised["run"]
+    assert supervised["env"]["RAGON_RELEASE_GATE"] == "1"
+    last = job["steps"][-1]
+    assert last["run"] == "bash scripts/messenger_live/matrix_bridge.sh"
+    assert last["env"]["RAGON_MATRIX_DISPOSABLE"] == "1"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shell stand-ins")
+@pytest.mark.parametrize(
+    ("given", "interface", "proof", "ends"),
+    [
+        ({}, "1", "0", 0),
+        ({}, "1", "3", 3),
+        ({}, "0", "0", 1),
+        ({"RAGON_MATRIX_DISPOSABLE": ""}, "1", "0", 1),
+        ({"RAGON_MESSENGER_BIN": "/nonexistent"}, "1", "0", 1),
+    ],
+)
+def test_the_machine_is_prepared_only_when_disposable_and_a_failed_proof_fails(
+    tmp_path: Path, given: dict[str, str], interface: str, proof: str, ends: int
+) -> None:
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    calls = tmp_path / "calls"
+    # `ip` is only asked whether wt0 is there; it is made through sudo.
+    ends_of = {"ip": interface, "python3": proof}
+    for name in ("sudo", "docker", "socat", "systemctl", "journalctl", "ip", "python3"):
+        program = programs / name
+        status = ends_of.get(name, "0")
+        program.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\nexit {status}\n')
+        program.chmod(0o755)
+    env = {"PATH": f"{programs}:{os.defpath}", "RAGON_MATRIX_DISPOSABLE": "1"}
+    script = ROOT / "scripts" / "messenger_live" / "matrix_bridge.sh"
+    run = subprocess.run(
+        ["bash", str(script)],
+        cwd=tmp_path,
+        env=env | {"RAGON_MESSENGER_BIN": "/bin/sh"} | given,
+        capture_output=True,
+        timeout=60,
+    )
+    assert run.returncode == ends
+    called = calls.read_text() if calls.exists() else ""
+    refused = bool(given) or interface == "0"
+    assert ("sudo" in called) is not refused
+    assert ("python3 tests/integration/matrix_bridge_smoke.py" in called) is not refused
+    assert ("sudo -n ip link delete wt0" in called) is not refused
