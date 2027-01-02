@@ -1,0 +1,93 @@
+--- a/codex-rs/codex-mcp/src/client_tool_catalog.rs
++++ b/codex-rs/codex-mcp/src/client_tool_catalog.rs
+@@ -173,4 +173,22 @@ impl ClientToolCatalog {
+     }
+ 
++    /// Whether a call or a reader holds the catalog.
++    pub(crate) fn in_use(&self) -> bool {
++        self.current.try_write().is_err()
++    }
++
++    /// Publishes a server's own tools without waiting: false while a call holds the catalog.
++    pub(crate) fn try_replace(&self, tools: Vec<ToolInfo>) -> bool {
++        let Ok(mut current) = self.current.try_write() else {
++            return false;
++        };
++        if matches!(&current.source, CatalogSource::Local(old) if old[..] != tools[..]) {
++            current.source = CatalogSource::Local(tools.into());
++            current.revision += 1;
++            current.last_refresh_revision = current.revision;
++        }
++        true
++    }
++
+     /// Reject stale calls before preparation and hold catalog authority until execution finishes.
+     #[expect(
+--- a/codex-rs/codex-mcp/src/connection_manager.rs
++++ b/codex-rs/codex-mcp/src/connection_manager.rs
+@@ -6,4 +6,6 @@
+ //! running RMCP clients.
+ 
++#[path = "../../ragon/mcp_tools_changed.rs"]
++mod mcp_tools_changed;
+ #[path = "connection_manager/required.rs"]
+ mod required;
+--- a/codex-rs/codex-mcp/src/runtime.rs
++++ b/codex-rs/codex-mcp/src/runtime.rs
+@@ -420,4 +420,7 @@ impl McpRuntime {
+     ) -> Option<Arc<McpBinding>> {
+         let current = self.current.load_full();
++        if let Some(config) = &current.config {
++            current.connections.relist_changed_tools(config.optional_mcp_startup_grace).await;
++        }
+         current.connections.record_startup_readiness(
+             "model_binding",
+--- a/codex-rs/rmcp-client/src/elicitation_client_service.rs
++++ b/codex-rs/rmcp-client/src/elicitation_client_service.rs
+@@ -59,5 +59,5 @@ struct OpenAiFormRequestParams {
+ #[derive(Clone)]
+ pub(crate) struct ElicitationClientService {
+-    handler: LoggingClientHandler,
++    pub(crate) handler: LoggingClientHandler,
+     supports_openai_form: bool,
+     supports_openai_elicitation_form: bool,
+--- a/codex-rs/rmcp-client/src/logging_client_handler.rs
++++ b/codex-rs/rmcp-client/src/logging_client_handler.rs
+@@ -1,3 +1,4 @@
+ use std::sync::Arc;
++use std::sync::atomic::{AtomicBool, Ordering};
+ 
+ use rmcp::ClientHandler;
+@@ -27,4 +28,5 @@ pub(crate) struct LoggingClientHandler {
+     client_info: ClientInfo,
+     send_elicitation: Arc<SendElicitation>,
++    pub(crate) tools_changed: Arc<AtomicBool>,
+ }
+ 
+@@ -34,4 +36,5 @@ impl LoggingClientHandler {
+             client_info,
+             send_elicitation: Arc::new(send_elicitation),
++            tools_changed: Arc::default(),
+         }
+     }
+@@ -86,4 +89,5 @@ impl ClientHandler for LoggingClientHandler {
+     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
+         info!("MCP server tool list changed");
++        self.tools_changed.store(true, Ordering::Release);
+     }
+ 
+--- a/codex-rs/rmcp-client/src/rmcp_client.rs
++++ b/codex-rs/rmcp-client/src/rmcp_client.rs
+@@ -1044,4 +1044,12 @@ impl RmcpClient {
+     }
+ 
++    /// Set when the server says that its tools changed; whoever reads them again clears it.
++    pub async fn tools_changed(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
++        match &*self.state.lock().await {
++            ClientState::Ready { service, .. } => Some(Arc::clone(&service.service().handler.tools_changed)),
++            _ => None,
++        }
++    }
++
+     /// Returns whether an initialized transport or its underlying service has stopped.
+     pub async fn is_closed(&self) -> bool {

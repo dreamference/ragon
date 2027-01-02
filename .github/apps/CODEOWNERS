@@ -4163,3 +4163,5 @@
 /runs/6937.sh @dreamference/agent
 /codex-tests/patches/0104-tests-mcp-tools-changed.patch @dreamference/agent
 /runs/5849.sh @dreamference/agent
+/codex-patches/0117-mcp-tools-changed.patch @dreamference/agent
+/ragon-rs/mcp_tools_changed.rs @dreamference/agent

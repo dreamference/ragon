@@ -1,6 +1,6 @@
 --- a/codex-rs/codex-mcp/src/connection_manager_tests.rs
 +++ b/codex-rs/codex-mcp/src/connection_manager_tests.rs
-@@ -6619,2 +6619,137 @@ async fn view_only_changes_reuse_connection_and_preserve_the_old_step() {
+@@ -6619,2 +6619,136 @@ async fn view_only_changes_reuse_connection_and_preserve_the_old_step() {
      assert_eq!(new_call.tool_approval_mode(), AppToolApproval::Approve);
  }
 +
@@ -113,7 +113,6 @@
 +// bug #5849: the notification was only logged, so the thread kept its first list of tools.
 +#[cfg(unix)]
 +#[tokio::test]
-+#[should_panic(expected = "bug #5849")]
 +async fn tool_list_changed_refreshes_the_active_catalog() {
 +    let home = tempdir().expect("tempdir");
 +    let runtime = stdio_runtime(home.path(), &["changes"]).await;
