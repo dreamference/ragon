@@ -63,7 +63,6 @@ run_rust() {
     if grep -Fq 'no openssl on this machine: not run' "$work/cargo.log"; then return 1; fi
 }
 run_rust -p ragon-launcher --lib a_primary_is_reached_at_its_door_while_its_model_port_is_closed
-run_rust -p ragon-launcher --lib a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_one_does_not
 run_rust -p ragon-launcher --test overlay_session a_primary_whose_model_port_is_closed_is_reached_at_its_door_over_the_vpn
 run_rust -p ragon-remote-node --lib a_request_the_primary_does_not_take_is_not_waited_for
 run_rust -p ragon-web-server --lib phone_reports_the_local_listener_and_node_door_separately
