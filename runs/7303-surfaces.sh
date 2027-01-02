@@ -19,6 +19,8 @@ for test in \
     auth::prove::tests::the_terminal_repeats_mismatched_empty_password_replacements \
     auth::prove::tests::the_terminal_replaces_a_one_time_password \
     auth::prove::tests::password_stdin_tells_the_user_how_to_replace_an_empty_password \
+    auth::prove::tests::a_local_address_of_another_node_gets_no_empty_password_grant \
+    auth::prove::tests::the_sign_in_screen_replaces_an_empty_password \
     auth::prove::tests::a_taken_new_password_is_not_called_refused_when_another_account_is_stored
 do
     log="$RUN_EVIDENCE/${test##*::}.log"
