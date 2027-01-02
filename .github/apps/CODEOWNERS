@@ -1686,6 +1686,7 @@
 /.github/workflows/release-dry-run.yml          @dreamference/release @dreamference/security
 /tests/test_release_dry_run.py                  @dreamference/release @dreamference/security
 /tests/test_readme_perf_table.py                @dreamference/docs
+/tests/test_readme_top.py                      @dreamference/docs
 /tests/test_egress_audit_auth.py                @dreamference/quality
 /dreamference/audit/auth_trace.py              @dreamference/security
 /ragon-rs/tests/auth_old_gate.rs                 @dreamference/security
