@@ -2,7 +2,6 @@
 # covers: packaged Windows Deny, Approve and Read only against the kit's ragon and a scripted model.
 # This Windows account must have run `ragon sandbox setup --elevated` once; the spec copies the two files it
 # left into each scratch home (e2e/windows-sandbox.ts) and stops with that advice when they are missing.
-# The release job leaves these three cases out until this script has passed on Windows.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 Invoke-IssueRun '6896' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
     Open-RunProtocol
