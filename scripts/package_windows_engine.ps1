@@ -37,8 +37,8 @@ Reproducible: entries are sorted by name and stamped 2000-01-01 00:00, so the sa
 the same zip and the same SHA-256.
 
 .EXAMPLE
-pwsh scripts/package_windows_engine.ps1 -BuildDir C:\build\bin -Version 0.9.4 `
-  -Commit 91b5573 -OutDir C:\out -VerifyArgs '--help' -VerifyExit 0
+pwsh scripts/package_windows_engine.ps1 -BuildDir C:\build\bin -Version 0.9.13 `
+  -Commit 43373cc -OutDir C:\out -VerifyArgs '--help' -VerifyExit 0
 #>
 param(
     [Parameter(Mandatory = $true)][string]$BuildDir,
