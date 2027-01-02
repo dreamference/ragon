@@ -790,8 +790,8 @@ name = "vscode-editor"
 source = "https://update.code.visualstudio.com/1.96.0/linux-x64/stable"
 version = "1.96.0"
 platform = "linux-x86_64"
-sha256 = "unpinned"
-pin = ".github/workflows/ide-extension.yml:132"
+sha256 = "f35335d59b7c35f290bcb809e7a323cff217b66e6a40932b7697ddcc3db8761d"
+pin = ".github/workflows/unrun-tests.yml:195-196"
 licence = "Microsoft Visual Studio Code product licence; redistribution restricted"
 redistributable = false
 max_age_days = 30
@@ -928,6 +928,2088 @@ licence = "PSF-2.0; bundled components vary"
 redistributable = false
 max_age_days = 30
 pieces = ["F31", "F32"]
+
+[[copy]]
+name = "desk-node-aarch64-apple-darwin"
+source = "https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-arm64.tar.gz"
+version = "22.24.0"
+platform = "aarch64-apple-darwin"
+sha256 = "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b"
+pin = "ragon-rs/desk-env/pins/node.json"
+licence = "MIT; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+
+[[copy]]
+name = "desk-node-aarch64-unknown-linux-gnu"
+source = "https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-arm64.tar.xz"
+version = "24.23.0"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b"
+pin = "ragon-rs/desk-env/pins/node.json"
+licence = "MIT; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+
+[[copy]]
+name = "desk-node-x86_64-apple-darwin"
+source = "https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-x64.tar.gz"
+version = "22.24.0"
+platform = "x86_64-apple-darwin"
+sha256 = "c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741"
+pin = "ragon-rs/desk-env/pins/node.json"
+licence = "MIT; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+
+[[copy]]
+name = "desk-node-x86_64-pc-windows-msvc"
+source = "https://nodejs.org/dist/v24.23.0/node-v24.23.0-win-x64.zip"
+version = "24.23.0"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772"
+pin = "ragon-rs/desk-env/pins/node.json"
+licence = "MIT; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+
+[[copy]]
+name = "desk-node-x86_64-unknown-linux-gnu"
+source = "https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-x64.tar.xz"
+version = "24.23.0"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369"
+pin = "ragon-rs/desk-env/pins/node.json"
+licence = "MIT; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+
+[[copy]]
+name = "desk-cpython-aarch64-unknown-linux-gnu"
+source = "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz"
+version = "3.12.16+20261201"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "75e8448caee1ad84d8ed3b923e7f48046da746b5f944acc9ff0834b5d27d4f67"
+pin = "ragon-rs/desk-env/pins/cpython.json"
+licence = "PSF-2.0; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+
+[[copy]]
+name = "desk-cpython-x86_64-apple-darwin"
+source = "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-apple-darwin-install_only_stripped.tar.gz"
+version = "3.12.16+20261201"
+platform = "x86_64-apple-darwin"
+sha256 = "67787e702e1deee0e5b718668371b122ae3df669298890c47a5a1b03874b1607"
+pin = "ragon-rs/desk-env/pins/cpython.json"
+licence = "PSF-2.0; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+
+[[copy]]
+name = "desk-cpython-x86_64-pc-windows-msvc"
+source = "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+version = "3.12.16+20261201"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "952f83b16f7e8023bac5e1c48dba9e4c1b9a14d63341eb5433c05869093acb97"
+pin = "ragon-rs/desk-env/pins/cpython.json"
+licence = "PSF-2.0; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+
+[[copy]]
+name = "desk-cpython-x86_64-unknown-linux-gnu"
+source = "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+version = "3.12.16+20261201"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "9c494efad4224aa6f6ed2e0083ff26abd2a743c6698451fd99758974b453a617"
+pin = "ragon-rs/desk-env/pins/cpython.json"
+licence = "PSF-2.0; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+
+[[copy]]
+name = "desk-wheel-cffi-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/cffi/2.1.1/json"
+version = "2.1.1"
+platform = "aarch64-apple-darwin"
+sha256 = "f81b3b8f3d4e343550fa4baa0e479bba9f2d29ce9c2e9b51d1ce1718d7442fcf"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:3"
+licence = "MIT-0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-charset-normalizer-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/charset-normalizer/3.5.3/json"
+version = "3.5.3"
+platform = "aarch64-apple-darwin"
+sha256 = "92bf85ecec3ad6374ae50d870bd1deb34de12bc1158b5fd09036d4c435c6f58c"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:4"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-contourpy-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/contourpy/1.4.0/json"
+version = "1.4.0"
+platform = "aarch64-apple-darwin"
+sha256 = "c76f3a5318164db7d9401132fc1b5364b784c613c93fa506e3b5e6d1bf353ec8"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:5"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cryptography-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/cryptography/51.0.0/json"
+version = "51.0.0"
+platform = "aarch64-apple-darwin"
+sha256 = "625b3525aa9d5d6533d3a4c6d16cbfc2fb399f6eebce03cce4bda4aa23ac6b13"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:6"
+licence = "Apache-2.0 OR BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cycler-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/cycler/0.12.1/json"
+version = "0.12.1"
+platform = "aarch64-apple-darwin"
+sha256 = "85cef7cff222d8644161529808465972e51340599459b8ac3ccbac5a854e0d30"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:7"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-et-xmlfile-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/et-xmlfile/2.0.0/json"
+version = "2.0.0"
+platform = "aarch64-apple-darwin"
+sha256 = "7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:8"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-fonttools-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/fonttools/4.69.1/json"
+version = "4.69.1"
+platform = "aarch64-apple-darwin"
+sha256 = "42d8b7c35023553e4adeaab89266fbcf47871675bea53111c93c030e733c3160"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:9"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-kiwisolver-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/kiwisolver/1.5.1/json"
+version = "1.5.1"
+platform = "aarch64-apple-darwin"
+sha256 = "1798e83840c3f627246104c4d8a9639c60fa068adf9ce92b61791781fa8a68c1"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:10"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-lxml-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/lxml/6.2.0/json"
+version = "6.2.0"
+platform = "aarch64-apple-darwin"
+sha256 = "d8dd8d00d86b1c1054fd2c8aea30b3bfe8fa00c64e8add8300d39fe5642fd693"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:11"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-matplotlib-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/matplotlib/3.11.2/json"
+version = "3.11.2"
+platform = "aarch64-apple-darwin"
+sha256 = "ef31985c4dedb5f1424e1aec6849a47dd37689cb7fa3c20b1b82187f26806261"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:12"
+licence = "LicenseRef-Matplotlib; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-numpy-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/numpy/2.5.5/json"
+version = "2.5.5"
+platform = "aarch64-apple-darwin"
+sha256 = "b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:13"
+licence = "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-olefile-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/olefile/0.47/json"
+version = "0.47"
+platform = "aarch64-apple-darwin"
+sha256 = "543c7da2a7adadf21214938bb79c83ea12b473a4b6ee4ad4bf854e7715e13d1f"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:14"
+licence = "BSD-2-Clause AND MIT-CMU; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-openpyxl-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/openpyxl/3.1.5/json"
+version = "3.1.5"
+platform = "aarch64-apple-darwin"
+sha256 = "5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:15"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-packaging-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/packaging/26.4/json"
+version = "26.4"
+platform = "aarch64-apple-darwin"
+sha256 = "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:16"
+licence = "Apache-2.0 OR BSD-2-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pandas-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/pandas/3.1.1/json"
+version = "3.1.1"
+platform = "aarch64-apple-darwin"
+sha256 = "3b10ae67d301ea84d0969388557cf8b90ea7870def14fd743614bde890104163"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:17"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdf2image-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/pdf2image/1.17.1/json"
+version = "1.17.1"
+platform = "aarch64-apple-darwin"
+sha256 = "d6afb16cf8558f494ec92142ab6ca03dff4f646faca5d7951af3412aa5c731f8"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:18"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdfminer-six-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/pdfminer-six/20260107/json"
+version = "20260107"
+platform = "aarch64-apple-darwin"
+sha256 = "366585ba97e80dffa8f00cebe303d2f381884d8637af4ce422f1df3ef38111a9"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:19"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdfplumber-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/pdfplumber/0.11.10/json"
+version = "0.11.10"
+platform = "aarch64-apple-darwin"
+sha256 = "7741ea81bf165b474b153e6789d10d18e06b6ddcf3ec84289c3ef2fed6802580"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:20"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pillow-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/pillow/13.0.0/json"
+version = "13.0.0"
+platform = "aarch64-apple-darwin"
+sha256 = "fc481f742ccda20e9ed760b8f978dff50f2a4e9bc253ac167fb0a05b0783ef52"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:21"
+licence = "MIT-CMU; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pycparser-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/pycparser/3.12/json"
+version = "3.12"
+platform = "aarch64-apple-darwin"
+sha256 = "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:22"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pyparsing-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/pyparsing/3.3.3/json"
+version = "3.3.3"
+platform = "aarch64-apple-darwin"
+sha256 = "ece8c00a69cf01b45d0b1dedabb469c90d8caf996d4fda40f147627a122849a4"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:23"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pypdf-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/pypdf/7.2.0/json"
+version = "7.2.0"
+platform = "aarch64-apple-darwin"
+sha256 = "5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:24"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pypdfium2-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/pypdfium2/5.11.0/json"
+version = "5.11.0"
+platform = "aarch64-apple-darwin"
+sha256 = "73fe55dd258f02332bc0a34128ddc2994fd610e664d1f2f7d78dd9e2570f15ee"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:25"
+licence = "BSD-3-Clause AND Apache-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-dateutil-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/python-dateutil/4.0.0/json"
+version = "4.0.0"
+platform = "aarch64-apple-darwin"
+sha256 = "a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:26"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-docx-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/python-docx/1.2.0/json"
+version = "1.2.0"
+platform = "aarch64-apple-darwin"
+sha256 = "3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:27"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-pptx-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/python-pptx/1.0.2/json"
+version = "1.0.2"
+platform = "aarch64-apple-darwin"
+sha256 = "160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:28"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-reportlab-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/reportlab/5.1.2/json"
+version = "5.1.2"
+platform = "aarch64-apple-darwin"
+sha256 = "8ec602de18aff4db94f3b5846f877e66edbcb42969c4100b2ae5dd69a7f3e84e"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:29"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-typing-extensions-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/typing-extensions/4.16.0/json"
+version = "4.16.0"
+platform = "aarch64-apple-darwin"
+sha256 = "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:30"
+licence = "PSF-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-tzdata-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/tzdata/2026.6/json"
+version = "2026.6"
+platform = "aarch64-apple-darwin"
+sha256 = "0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:31"
+licence = "Apache-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-xlsxwriter-aarch64-apple-darwin"
+source = "https://pypi.org/pypi/xlsxwriter/3.3.4/json"
+version = "3.3.4"
+platform = "aarch64-apple-darwin"
+sha256 = "da62fecb24fdd0f003c874c86109b9e1245ae89533052745ab85a085eb2b04d7"
+pin = "ragon-rs/desk-env/pins/python-aarch64-apple-darwin.txt:32"
+licence = "BSD-2-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cffi-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/cffi/2.1.1/json"
+version = "2.1.1"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "68e62fe11f30d5ca8289242866f0a5291402d8529ca2178ab8afc5c9694ae890"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:3"
+licence = "MIT-0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-charset-normalizer-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/charset-normalizer/3.5.3/json"
+version = "3.5.3"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "70f65dd0c2ed79ea2d9776096e9c7d25e398c2c03eb31877753598d201d91784"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:4"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-contourpy-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/contourpy/1.4.0/json"
+version = "1.4.0"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "43c3ccbb32c6294b183dcc8e8c46dacf5ecef809497e3d48a5be298eef185ad0"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:5"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cryptography-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/cryptography/51.0.0/json"
+version = "51.0.0"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "51e66c9b84f2ad66593037b34b5e1301a1fb91bbb82c0e5c03fa4dd6c8451140"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:6"
+licence = "Apache-2.0 OR BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cycler-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/cycler/0.12.1/json"
+version = "0.12.1"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "85cef7cff222d8644161529808465972e51340599459b8ac3ccbac5a854e0d30"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:7"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-et-xmlfile-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/et-xmlfile/2.0.0/json"
+version = "2.0.0"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:8"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-fonttools-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/fonttools/4.69.1/json"
+version = "4.69.1"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "1a5db60afd86a933a755e62bef2dcdd2156ea0d7b5c501ecfaf1fbf29d733b4a"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:9"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-kiwisolver-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/kiwisolver/1.5.1/json"
+version = "1.5.1"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "d27c2123977cb9269c30a49ba45f03a4323017ef693e19db4ec9dbe1299a3002"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:10"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-lxml-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/lxml/6.2.0/json"
+version = "6.2.0"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "e8b839786f66fce6aa003767e3c37de9d10293233cd0c9677fb0c679d188c36f"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:11"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-matplotlib-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/matplotlib/3.11.2/json"
+version = "3.11.2"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "1b9a7ad579856284135e401ecc918c5f8a017ee30539298862a109f51b971710"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:12"
+licence = "LicenseRef-Matplotlib; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-numpy-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/numpy/2.5.5/json"
+version = "2.5.5"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "a0750f2156d53446caca85663d0b65d67214e1664b9050454a731ea1418d176a"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:13"
+licence = "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-olefile-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/olefile/0.47/json"
+version = "0.47"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "543c7da2a7adadf21214938bb79c83ea12b473a4b6ee4ad4bf854e7715e13d1f"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:14"
+licence = "BSD-2-Clause AND MIT-CMU; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-openpyxl-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/openpyxl/3.1.5/json"
+version = "3.1.5"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:15"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-packaging-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/packaging/26.4/json"
+version = "26.4"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:16"
+licence = "Apache-2.0 OR BSD-2-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pandas-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pandas/3.1.1/json"
+version = "3.1.1"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "0f628bb9a4681695da1dcc04efef86bc8c67095300d8da928b9886259cb0dada"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:17"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdf2image-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pdf2image/1.17.1/json"
+version = "1.17.1"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "d6afb16cf8558f494ec92142ab6ca03dff4f646faca5d7951af3412aa5c731f8"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:18"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdfminer-six-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pdfminer-six/20260107/json"
+version = "20260107"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "366585ba97e80dffa8f00cebe303d2f381884d8637af4ce422f1df3ef38111a9"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:19"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdfplumber-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pdfplumber/0.11.11/json"
+version = "0.11.11"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "81fd7c493ac69a0645a68da49320e4e2cace05d99824439accc7b5b3d955f3bc"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:20"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pillow-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pillow/13.0.0/json"
+version = "13.0.0"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "8bf295fe459343bc6093c8e5e0df60bfa189e0fcb775a22e2c2488fdeccc6c0d"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:21"
+licence = "MIT-CMU; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pycparser-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pycparser/3.12/json"
+version = "3.12"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:22"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pyparsing-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pyparsing/3.3.3/json"
+version = "3.3.3"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "ece8c00a69cf01b45d0b1dedabb469c90d8caf996d4fda40f147627a122849a4"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:23"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pypdf-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pypdf/7.2.0/json"
+version = "7.2.0"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:24"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pypdfium2-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pypdfium2/5.15.2/json"
+version = "5.15.2"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "dd46e93c0c3a73f6cea8489baff6d77a5d0759dd53fbbce0aeb49c91830176fc"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:25"
+licence = "BSD-3-Clause AND Apache-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-dateutil-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/python-dateutil/4.0.0/json"
+version = "4.0.0"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:26"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-docx-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/python-docx/1.2.0/json"
+version = "1.2.0"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:27"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-pptx-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/python-pptx/1.0.2/json"
+version = "1.0.2"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:28"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-reportlab-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/reportlab/5.1.2/json"
+version = "5.1.2"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "8ec602de18aff4db94f3b5846f877e66edbcb42969c4100b2ae5dd69a7f3e84e"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:29"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-typing-extensions-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/typing-extensions/4.16.0/json"
+version = "4.16.0"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:30"
+licence = "PSF-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-tzdata-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/tzdata/2026.6/json"
+version = "2026.6"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:31"
+licence = "Apache-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-xlsxwriter-aarch64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/xlsxwriter/3.3.4/json"
+version = "3.3.4"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "da62fecb24fdd0f003c874c86109b9e1245ae89533052745ab85a085eb2b04d7"
+pin = "ragon-rs/desk-env/pins/python-aarch64-unknown-linux-gnu.txt:32"
+licence = "BSD-2-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cffi-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/cffi/2.1.1/json"
+version = "2.1.1"
+platform = "x86_64-apple-darwin"
+sha256 = "c8c69575568085ba0b1b10c0249d779a214aea6f6522e949a0fc9fb0fcb449d0"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:3"
+licence = "MIT-0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-charset-normalizer-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/charset-normalizer/3.5.3/json"
+version = "3.5.3"
+platform = "x86_64-apple-darwin"
+sha256 = "92bf85ecec3ad6374ae50d870bd1deb34de12bc1158b5fd09036d4c435c6f58c"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:4"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-contourpy-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/contourpy/1.4.0/json"
+version = "1.4.0"
+platform = "x86_64-apple-darwin"
+sha256 = "186ba929df36d61b6127da2e89cd1357e4cb79aca647381ab1a6feb0b152877b"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:5"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cryptography-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/cryptography/48.0.1/json"
+version = "48.0.1"
+platform = "x86_64-apple-darwin"
+sha256 = "3e4a1a3232eef2e6c732827d5722db29a0cc8b27af2a4d865b094cf954be9ca1"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:6"
+licence = "Apache-2.0 OR BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cycler-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/cycler/0.12.1/json"
+version = "0.12.1"
+platform = "x86_64-apple-darwin"
+sha256 = "85cef7cff222d8644161529808465972e51340599459b8ac3ccbac5a854e0d30"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:7"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-et-xmlfile-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/et-xmlfile/2.0.0/json"
+version = "2.0.0"
+platform = "x86_64-apple-darwin"
+sha256 = "7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:8"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-fonttools-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/fonttools/4.69.1/json"
+version = "4.69.1"
+platform = "x86_64-apple-darwin"
+sha256 = "ddd3fe4dbcfad028944eabf123fa848780180bd5c52381a7b448edbe2d98062e"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:9"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-kiwisolver-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/kiwisolver/1.5.1/json"
+version = "1.5.1"
+platform = "x86_64-apple-darwin"
+sha256 = "0ebdef3eae5336568147c39a55be6a2036ffde53faa9ca2d978989ae7c2da12c"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:10"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-lxml-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/lxml/6.2.0/json"
+version = "6.2.0"
+platform = "x86_64-apple-darwin"
+sha256 = "a7233ef2058c949b9e8f0ce6faceb10909bd5733d30b0ee99d2bf73a32624c76"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:11"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-matplotlib-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/matplotlib/3.11.2/json"
+version = "3.11.2"
+platform = "x86_64-apple-darwin"
+sha256 = "ef752769cd962f39ea0b6ffc82d1ea43a0012c5a6157c7a075212fa509cfcff2"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:12"
+licence = "LicenseRef-Matplotlib; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-numpy-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/numpy/2.5.5/json"
+version = "2.5.5"
+platform = "x86_64-apple-darwin"
+sha256 = "7da9a248f149cfbb220c6da964a59c8d051d516704f7758acfb81eb382a05d97"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:13"
+licence = "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-olefile-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/olefile/0.47/json"
+version = "0.47"
+platform = "x86_64-apple-darwin"
+sha256 = "543c7da2a7adadf21214938bb79c83ea12b473a4b6ee4ad4bf854e7715e13d1f"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:14"
+licence = "BSD-2-Clause AND MIT-CMU; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-openpyxl-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/openpyxl/3.1.5/json"
+version = "3.1.5"
+platform = "x86_64-apple-darwin"
+sha256 = "5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:15"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-packaging-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/packaging/26.4/json"
+version = "26.4"
+platform = "x86_64-apple-darwin"
+sha256 = "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:16"
+licence = "Apache-2.0 OR BSD-2-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pandas-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/pandas/3.1.1/json"
+version = "3.1.1"
+platform = "x86_64-apple-darwin"
+sha256 = "4ac114c27f10b8783a9c3bbf1b08a08494e1fafb17c2a0c8db54e06180874c01"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:17"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdf2image-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/pdf2image/1.17.1/json"
+version = "1.17.1"
+platform = "x86_64-apple-darwin"
+sha256 = "d6afb16cf8558f494ec92142ab6ca03dff4f646faca5d7951af3412aa5c731f8"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:18"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdfminer-six-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/pdfminer-six/20260107/json"
+version = "20260107"
+platform = "x86_64-apple-darwin"
+sha256 = "366585ba97e80dffa8f00cebe303d2f381884d8637af4ce422f1df3ef38111a9"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:19"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdfplumber-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/pdfplumber/0.11.10/json"
+version = "0.11.10"
+platform = "x86_64-apple-darwin"
+sha256 = "7741ea81bf165b474b153e6789d10d18e06b6ddcf3ec84289c3ef2fed6802580"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:20"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pillow-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/pillow/13.0.0/json"
+version = "13.0.0"
+platform = "x86_64-apple-darwin"
+sha256 = "67c8d44ad89fa7eb88de5d6ef6199b1e03dd24974f85a67639fc8badb801fe79"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:21"
+licence = "MIT-CMU; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pycparser-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/pycparser/3.12/json"
+version = "3.12"
+platform = "x86_64-apple-darwin"
+sha256 = "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:22"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pyparsing-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/pyparsing/3.3.3/json"
+version = "3.3.3"
+platform = "x86_64-apple-darwin"
+sha256 = "ece8c00a69cf01b45d0b1dedabb469c90d8caf996d4fda40f147627a122849a4"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:23"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pypdf-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/pypdf/7.2.0/json"
+version = "7.2.0"
+platform = "x86_64-apple-darwin"
+sha256 = "5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:24"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pypdfium2-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/pypdfium2/5.11.0/json"
+version = "5.11.0"
+platform = "x86_64-apple-darwin"
+sha256 = "badb4f4df98e25fb1b58301911c98fa18da60de98b0223a6ffa91717be068b96"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:25"
+licence = "BSD-3-Clause AND Apache-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-dateutil-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/python-dateutil/4.0.0/json"
+version = "4.0.0"
+platform = "x86_64-apple-darwin"
+sha256 = "a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:26"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-docx-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/python-docx/1.2.0/json"
+version = "1.2.0"
+platform = "x86_64-apple-darwin"
+sha256 = "3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:27"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-pptx-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/python-pptx/1.0.2/json"
+version = "1.0.2"
+platform = "x86_64-apple-darwin"
+sha256 = "160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:28"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-reportlab-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/reportlab/5.1.2/json"
+version = "5.1.2"
+platform = "x86_64-apple-darwin"
+sha256 = "8ec602de18aff4db94f3b5846f877e66edbcb42969c4100b2ae5dd69a7f3e84e"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:29"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-typing-extensions-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/typing-extensions/4.16.0/json"
+version = "4.16.0"
+platform = "x86_64-apple-darwin"
+sha256 = "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:30"
+licence = "PSF-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-tzdata-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/tzdata/2026.6/json"
+version = "2026.6"
+platform = "x86_64-apple-darwin"
+sha256 = "0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:31"
+licence = "Apache-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-xlsxwriter-x86_64-apple-darwin"
+source = "https://pypi.org/pypi/xlsxwriter/3.3.4/json"
+version = "3.3.4"
+platform = "x86_64-apple-darwin"
+sha256 = "da62fecb24fdd0f003c874c86109b9e1245ae89533052745ab85a085eb2b04d7"
+pin = "ragon-rs/desk-env/pins/python-x86_64-apple-darwin.txt:32"
+licence = "BSD-2-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cffi-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/cffi/2.1.1/json"
+version = "2.1.1"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "f53e442b08449d42821fa4a4fba000095af9f62742a500f978a9f557ec44339a"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:3"
+licence = "MIT-0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-charset-normalizer-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/charset-normalizer/3.5.3/json"
+version = "3.5.3"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "40b2ba91f0851aa864994b3c7022e4d96d09026717e6a72e44410d6fb3a74a13"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:4"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-contourpy-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/contourpy/1.4.0/json"
+version = "1.4.0"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "6e697d94e69f499ff6bebb899cae97a58d5d14f0e1fe9568b43a0248d2f9af8c"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:5"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cryptography-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/cryptography/51.0.0/json"
+version = "51.0.0"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "2ba0ff8bcdc3f3da7440568ae98ebd9ca66047ffc0d9d690b4caf9faa9d8154f"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:6"
+licence = "Apache-2.0 OR BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cycler-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/cycler/0.12.1/json"
+version = "0.12.1"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "85cef7cff222d8644161529808465972e51340599459b8ac3ccbac5a854e0d30"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:7"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-et-xmlfile-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/et-xmlfile/2.0.0/json"
+version = "2.0.0"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:8"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-fonttools-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/fonttools/4.69.1/json"
+version = "4.69.1"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "fc373eed76df520e33cdc37709f0e86c2b519a54faa0e84e7d9f772ce88d063a"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:9"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-kiwisolver-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/kiwisolver/1.5.1/json"
+version = "1.5.1"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "06a6917674de9e0fe3f66f5430787f59a9f2ddb64af9b714eaec547e29ef5c19"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:10"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-lxml-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/lxml/6.2.0/json"
+version = "6.2.0"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "e6fd285ad4b8b60a395110edfb676a423fdeaaa9ef27bbc068d37844099f6566"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:11"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-matplotlib-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/matplotlib/3.11.2/json"
+version = "3.11.2"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "c5c1c68ee401fc98271263410f0e5ce88285abacf7627132914e8adf3d70ff43"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:12"
+licence = "LicenseRef-Matplotlib; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-numpy-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/numpy/2.5.5/json"
+version = "2.5.5"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:13"
+licence = "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-olefile-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/olefile/0.47/json"
+version = "0.47"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "543c7da2a7adadf21214938bb79c83ea12b473a4b6ee4ad4bf854e7715e13d1f"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:14"
+licence = "BSD-2-Clause AND MIT-CMU; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-openpyxl-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/openpyxl/3.1.5/json"
+version = "3.1.5"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:15"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-packaging-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/packaging/26.4/json"
+version = "26.4"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:16"
+licence = "Apache-2.0 OR BSD-2-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pandas-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/pandas/3.1.1/json"
+version = "3.1.1"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "eef35cb3f07dbc8e10e298b8a55ee4aa04d6511f27d5277f13c3df45d3bbef5c"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:17"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdf2image-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/pdf2image/1.17.1/json"
+version = "1.17.1"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "d6afb16cf8558f494ec92142ab6ca03dff4f646faca5d7951af3412aa5c731f8"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:18"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdfminer-six-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/pdfminer-six/20260107/json"
+version = "20260107"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "366585ba97e80dffa8f00cebe303d2f381884d8637af4ce422f1df3ef38111a9"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:19"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdfplumber-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/pdfplumber/0.11.11/json"
+version = "0.11.11"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "81fd7c493ac69a0645a68da49320e4e2cace05d99824439accc7b5b3d955f3bc"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:20"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pillow-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/pillow/13.0.0/json"
+version = "13.0.0"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:21"
+licence = "MIT-CMU; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pycparser-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/pycparser/3.12/json"
+version = "3.12"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:22"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pyparsing-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/pyparsing/3.3.3/json"
+version = "3.3.3"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "ece8c00a69cf01b45d0b1dedabb469c90d8caf996d4fda40f147627a122849a4"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:23"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pypdf-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/pypdf/7.2.0/json"
+version = "7.2.0"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:24"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pypdfium2-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/pypdfium2/5.15.2/json"
+version = "5.15.2"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "74d1bace34fb01c660d0b64344d5a4b7d276942b7c6623c88ab59ea21c5acfbd"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:25"
+licence = "BSD-3-Clause AND Apache-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-dateutil-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/python-dateutil/4.0.0/json"
+version = "4.0.0"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:26"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-docx-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/python-docx/1.2.0/json"
+version = "1.2.0"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:27"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-pptx-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/python-pptx/1.0.2/json"
+version = "1.0.2"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:28"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-reportlab-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/reportlab/5.1.2/json"
+version = "5.1.2"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "8ec602de18aff4db94f3b5846f877e66edbcb42969c4100b2ae5dd69a7f3e84e"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:29"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-typing-extensions-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/typing-extensions/4.16.0/json"
+version = "4.16.0"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:30"
+licence = "PSF-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-tzdata-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/tzdata/2026.6/json"
+version = "2026.6"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:31"
+licence = "Apache-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-xlsxwriter-x86_64-pc-windows-msvc"
+source = "https://pypi.org/pypi/xlsxwriter/3.3.4/json"
+version = "3.3.4"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "da62fecb24fdd0f003c874c86109b9e1245ae89533052745ab85a085eb2b04d7"
+pin = "ragon-rs/desk-env/pins/python-x86_64-pc-windows-msvc.txt:32"
+licence = "BSD-2-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cffi-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/cffi/2.1.1/json"
+version = "2.1.1"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:3"
+licence = "MIT-0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-charset-normalizer-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/charset-normalizer/3.5.3/json"
+version = "3.5.3"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "e5e4785d8a0adeadfbdf75f4efc357911842674651cbafd7e97f69b11ec3cbc6"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:4"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-contourpy-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/contourpy/1.4.0/json"
+version = "1.4.0"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "875f42444c9cf48d56f724f2637e60d0f73b3b12c9041e1484580a233edf9591"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:5"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cryptography-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/cryptography/51.0.0/json"
+version = "51.0.0"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "8fee66fa5555fb4971c199a77ef398e36c4b38c7ecf7307d3034235a49e09d55"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:6"
+licence = "Apache-2.0 OR BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-cycler-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/cycler/0.12.1/json"
+version = "0.12.1"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "85cef7cff222d8644161529808465972e51340599459b8ac3ccbac5a854e0d30"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:7"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-et-xmlfile-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/et-xmlfile/2.0.0/json"
+version = "2.0.0"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:8"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-fonttools-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/fonttools/4.69.1/json"
+version = "4.69.1"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "b5d90b9fac1989a85661c3e4b2a9d482f98b62b7fdc817178f117a26e7329118"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:9"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-kiwisolver-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/kiwisolver/1.5.1/json"
+version = "1.5.1"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "34633ecf50d16187ab8e5528b7a2530f2feb4e23f300db4672538b51cfc5cd38"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:10"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-lxml-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/lxml/6.2.0/json"
+version = "6.2.0"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "7c84d770a67a8a4f50f80f1c0fcdf3160237dacff641662eb23132a9bc853f72"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:11"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-matplotlib-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/matplotlib/3.11.2/json"
+version = "3.11.2"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "df4f7784aca81a94f254c0a2767d592ee25f407e488f5fa7203e51093fb6ca27"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:12"
+licence = "LicenseRef-Matplotlib; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-numpy-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/numpy/2.5.5/json"
+version = "2.5.5"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:13"
+licence = "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-olefile-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/olefile/0.47/json"
+version = "0.47"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "543c7da2a7adadf21214938bb79c83ea12b473a4b6ee4ad4bf854e7715e13d1f"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:14"
+licence = "BSD-2-Clause AND MIT-CMU; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-openpyxl-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/openpyxl/3.1.5/json"
+version = "3.1.5"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:15"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-packaging-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/packaging/26.4/json"
+version = "26.4"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:16"
+licence = "Apache-2.0 OR BSD-2-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pandas-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pandas/3.1.1/json"
+version = "3.1.1"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "028490c8ac2e03e18c9b08b7f3612e149b03570209bcf741d23833a7a5377ab2"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:17"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdf2image-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pdf2image/1.17.1/json"
+version = "1.17.1"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "d6afb16cf8558f494ec92142ab6ca03dff4f646faca5d7951af3412aa5c731f8"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:18"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdfminer-six-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pdfminer-six/20260107/json"
+version = "20260107"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "366585ba97e80dffa8f00cebe303d2f381884d8637af4ce422f1df3ef38111a9"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:19"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pdfplumber-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pdfplumber/0.11.11/json"
+version = "0.11.11"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "81fd7c493ac69a0645a68da49320e4e2cace05d99824439accc7b5b3d955f3bc"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:20"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pillow-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pillow/13.0.0/json"
+version = "13.0.0"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:21"
+licence = "MIT-CMU; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pycparser-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pycparser/3.12/json"
+version = "3.12"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:22"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pyparsing-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pyparsing/3.3.3/json"
+version = "3.3.3"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "ece8c00a69cf01b45d0b1dedabb469c90d8caf996d4fda40f147627a122849a4"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:23"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pypdf-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pypdf/7.2.0/json"
+version = "7.2.0"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:24"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-pypdfium2-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/pypdfium2/5.15.2/json"
+version = "5.15.2"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "dc31aea5b0fb9fefc9b537a65f4113980b2c40798445736a7e6565bc85161e37"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:25"
+licence = "BSD-3-Clause AND Apache-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-dateutil-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/python-dateutil/4.0.0/json"
+version = "4.0.0"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:26"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-docx-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/python-docx/1.2.0/json"
+version = "1.2.0"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:27"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-python-pptx-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/python-pptx/1.0.2/json"
+version = "1.0.2"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:28"
+licence = "MIT; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-reportlab-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/reportlab/5.1.2/json"
+version = "5.1.2"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "8ec602de18aff4db94f3b5846f877e66edbcb42969c4100b2ae5dd69a7f3e84e"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:29"
+licence = "BSD-3-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-typing-extensions-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/typing-extensions/4.16.0/json"
+version = "4.16.0"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:30"
+licence = "PSF-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-tzdata-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/tzdata/2026.6/json"
+version = "2026.6"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:31"
+licence = "Apache-2.0; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "desk-wheel-xlsxwriter-x86_64-unknown-linux-gnu"
+source = "https://pypi.org/pypi/xlsxwriter/3.3.4/json"
+version = "3.3.4"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "da62fecb24fdd0f003c874c86109b9e1245ae89533052745ab85a085eb2b04d7"
+pin = "ragon-rs/desk-env/pins/python-x86_64-unknown-linux-gnu.txt:32"
+licence = "BSD-2-Clause; bundled components as recorded in desk pins"
+redistributable = false
+max_age_days = 30
+pieces = ["F31", "F32"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "nsis-bundle"
+source = "https://github.com/electron-userland/electron-builder-binaries/releases/download/nsis%402.0.1/nsis-bundle-3.12.tar.gz"
+version = "3.12"
+platform = "windows"
+sha256 = "fe36a357f3a220db893498e830fd80e0769768a18a99f4e4d2447b982538feed"
+pin = ".github/workflows/windows.yml:1539"
+licence = "NSIS licence; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F31"]
+
+[[copy]]
+name = "marketplace-zip-signer"
+source = "https://github.com/JetBrains/marketplace-zip-signer/releases/download/0.1.45/marketplace-zip-signer-cli.jar"
+version = "0.1.45"
+platform = "java"
+sha256 = "fc48b8a4165907e8164fc2a1256ed0d0fe6f7b25acb33ac48660ab13e7f64bb8"
+pin = "ide/jetbrains/signer.lock:4"
+licence = "Apache-2.0; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F31"]
 
 [[cargo_lock]]
 path = "codex-patches/Cargo.lock"
