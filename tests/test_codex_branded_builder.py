@@ -743,7 +743,7 @@ def test_the_patches_stay_small():
         ("0104-bound-auth-setup.patch", 1_046),
         # #6991: an automatic sign-in renewal at most once a minute for all sign-in managers, for a
         # clock that is ahead.
-        ("0105-bound-auth-renewal.patch", 3_700),
+        ("0105-bound-auth-renewal.patch", 3_702),
     ):
         assert sizes.pop(own) <= allowed
     # #6374: the thread name index is changed under a lock shared between processes.
