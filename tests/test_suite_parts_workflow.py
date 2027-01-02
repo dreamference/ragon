@@ -156,8 +156,16 @@ class Host:
         self.tools = base / "tools"
         self.tools.mkdir()
         self.tool("dpkg-deb", 'tar -xf "$2" -C "$3"')
-        self.tool("gh", '[[ "$*" == *actions/runs/120/artifacts* ]] && cat "$FIXTURE_LISTING"')
+        self.tool(
+            "gh",
+            'case "$*" in *actions/runs/120/artifacts*) cat "$FIXTURE_LISTING" ;;'
+            ' *actions/runs/120/jobs*filter=all*) cat "$FIXTURE_JOBS" ;; *) exit 1 ;; esac',
+        )
         self.needs = {}
+        self.starts = []  # the host's list of jobs, all attempts
+        self.caller = (
+            "suites / "  # what the host puts before each name; nothing when started by hand
+        )
         self.inputs = {"browser": "1", "package": "1", "venv": "1", "terminal": "1", "netbird": "1"}
         self.sidecars = {"": "success"}  # the end of each instance of the called check
         self.flags = []
@@ -168,6 +176,8 @@ class Host:
         other = Host(base)
         shutil.copytree(self.store, other.store, dirs_exist_ok=True)
         other.needs = json.loads(json.dumps(self.needs))
+        other.starts = json.loads(json.dumps(self.starts))
+        shutil.copy(self.copy / CHECK, other.copy / CHECK)
         return other
 
     def tool(self, name, text):
@@ -266,6 +276,7 @@ class Host:
             "GITHUB_RUN_ATTEMPT": str(number),
             "GITHUB_STEP_SUMMARY": str(temp / "summary"),
             "FIXTURE_LISTING": str(self.base / "listing.json"),
+            "FIXTURE_JOBS": str(self.base / "jobs.json"),
         }
         context = {
             "github": {"run_id": "120", "run_attempt": str(number), "token": "none"},
@@ -318,9 +329,14 @@ class Host:
         inner = whole["jobs"]["conformance"]
         outputs, ends = {}, set()
         for instance, end in self.sidecars.items():
+            if end == "untouched":
+                continue
             matrix = {"matrix": {"platform": instance}}
             inputs = {key: render(value, matrix) for key, value in job.get("with", {}).items()}
             ends.add(end)
+            shown = f"live-sidecars ({instance})" if instance else "live-sidecars"
+            self.start(number, f"{shown} / conformance", end)
+            self.start(number, f"{shown} / select / platform-tests", "skipped")
             if end == "skipped":
                 continue
             own, log = self.job(f"sidecars{instance}", number, inner, inputs, end=end)
@@ -329,6 +345,24 @@ class Host:
             inside = {"jobs": {"conformance": own}}
             outputs = {key: render(value["value"], inside) for key, value in given.items()}
         return {"result": (ends - {"success"} or ends).pop(), "outputs": outputs}
+
+    def start(self, number, name, end):
+        """The host's entry of a job that it starts or skips in this attempt."""
+        self.starts.append({
+            "name": f"{self.caller}{name}", "run_attempt": number, "runner_id": number,
+            "status": "completed" if end else "in_progress", "conclusion": end,
+            "started_at": f"begin {number}", "completed_at": f"end {number}" if end else None,
+        })  # fmt: skip
+
+    def carry_over(self, number):
+        """What the host does with a job it does not start again: the same times under the new attempt.
+
+        Only one that was skipped gets a new begin.
+        """
+        last = {job["name"]: job for job in self.starts}
+        for job in [job for job in last.values() if job["run_attempt"] < number]:
+            new = {"started_at": f"begin {number}"} if job["conclusion"] == "skipped" else {}
+            self.starts.append(job | {"run_attempt": number} | new)
 
     def attempt(self, number, *again, downloaded=None):
         """One attempt that starts these jobs and everything after them; (parts that ran, exit, text)."""
@@ -343,6 +377,8 @@ class Host:
                 self.needs[name], self.log = self.job(
                     name, number, jobs[name], {"version": "9.9.9"}
                 )
+                self.start(number, name, self.needs[name]["result"])
+        self.carry_over(number)
         return (self.ran(number), *self.join(number, downloaded))
 
     def join(self, number, downloaded=None):
@@ -352,6 +388,15 @@ class Host:
             "artifacts": [{"name": n, "expired": False} for n in names],
         }
         (self.base / "listing.json").write_text(json.dumps([page]))
+        own = {"name": f"{self.caller}{JOIN}", "run_attempt": number, "status": "in_progress"}
+        own |= {"conclusion": None, "started_at": "now", "completed_at": None, "runner_id": 0}
+        jobs = [*self.starts, own]
+        count = len(jobs) + (downloaded == "cut-jobs")
+        (self.base / "jobs.json").write_text(json.dumps([{"total_count": count, "jobs": jobs}]))
+        if downloaded == "no-jobs":
+            (self.base / "jobs.json").unlink()
+        if downloaded in {"cut-jobs", "no-jobs"}:
+            downloaded = None
         if downloaded == "no-answer":
             (self.base / "listing.json").unlink()
             downloaded = None
@@ -478,7 +523,7 @@ def test_a_row_that_names_another_attempt_than_its_artifact_does_not_count(secon
 
 def test_a_part_whose_row_names_another_attempt_than_its_artifact_runs_again(first):
     edit_rows(first.store, "good", attempt=2)
-    ran, _, _ = first.attempt(3, "suites")
+    ran, _, _ = first.attempt(2, "suites")
     assert "good" in ran
 
 
@@ -553,6 +598,178 @@ def test_the_row_of_a_job_in_the_machine_s_artifact_stops_the_join(second):
 
     code, text = second.join(2, misplaced)
     assert code == 1 and "rows of another job's parts: job:live-sidecars" in text, text
+
+
+# --- which run of a part counts, before any row is read -------------------------------------------
+
+INSTANCES = ("job:live-sidecars[platform=alpha]", "job:live-sidecars[platform=beta]")
+# One part of every kind; each of them started again in attempt 2.
+KINDS = {
+    "called job": SIDECARS,
+    "matrix instance": INSTANCES[0],
+    "suite": "bad",
+    "Admin entry": "admin:cli",
+    "page": "web-candidate",
+}
+
+
+def kinds_of(host):
+    """The kinds of the parts a checkout declares: the program's own groups, a matrix told apart."""
+    parts = json.loads(host.listed().stdout)["parts"]
+    (host.base / "pending.json").write_text(json.dumps(parts))
+    done = subprocess.run(
+        [sys.executable, "scripts/suite_parts.py", "outputs", "--pending", host.base / "pending.json"],
+        cwd=host.copy, text=True, capture_output=True, check=True, timeout=60,
+    )  # fmt: skip
+    groups = dict(line.split("=", 1) for line in done.stdout.splitlines())
+    return {
+        (group, "[" in part) for group, names in groups.items() for part in names.split() if names != "none"
+    }  # fmt: skip
+
+
+def folder_of(part, attempt):
+    return f"suite-parts-{attempt}" + (f"-{part[4:]}" if part.startswith("job:") else "")
+
+
+def change_rows(path, change):
+    """Another list of rows in one file."""
+    rows = change(list(map(json.loads, path.read_text().splitlines())))
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
+@pytest.fixture(scope="module")
+def started_again(first_run, tmp_path_factory):
+    """Both jobs started again in attempt 2, all green: with one called check, and with a matrix of it."""
+    base = tmp_path_factory.mktemp("again")
+    plain = first_run.clone(base / "plain")
+    matrix = Host(base / "matrix")
+
+    def two(jobs):
+        jobs["live-sidecars"]["strategy"] = {"matrix": {"platform": ["alpha", "beta"]}}
+        jobs["live-sidecars"]["with"] = {"part": "live-sidecars[platform=${{ matrix.platform }}]"}
+
+    matrix.change(two)
+    matrix.sidecars = {"alpha": "success", "beta": "success"}
+    matrix.attempt(1, "live-sidecars", "suites")
+    for host in (plain, matrix):
+        edit_rows(host.store, "web-candidate", result="red", cause="failed")  # so it starts again
+        _, code, text = host.attempt(2, "live-sidecars", "suites")
+        receipt(code, text)
+    return {"plain": plain, "matrix": matrix}
+
+
+def host_with(started_again, part, base):
+    return started_again["matrix" if "[" in part else "plain"].clone(base)
+
+
+def test_every_kind_of_part_is_in_the_table(started_again):
+    """A group of parts that the program starts in a new way is red here until KINDS has a part of it."""
+    table = {
+        ("jobs", False): "called job",
+        ("jobs", True): "matrix instance",
+        ("suites", False): "suite",
+        ("admin", False): "Admin entry",
+        ("explicit", False): "page",
+    }
+    assert set(table.values()) == set(KINDS)
+    assert set().union(*map(kinds_of, started_again.values())) == set(table)
+
+
+FAULTS = {
+    "empty": lambda path, part: path.write_text(""),
+    "torn": lambda path, part: path.write_text(path.read_text()[:-20]),
+    "without the row": lambda path, part: change_rows(
+        path, lambda rows: [row for row in rows if row["part"] != part]
+    ),
+    "of another run": lambda path, part: edit_rows(path.parent, part, run="121"),
+    "absent": lambda path, part: shutil.rmtree(path.parent),
+    "two that differ": lambda path, part: change_rows(
+        path,
+        lambda rows: (
+            rows
+            + [row | {"result": "red", "cause": "failed"} for row in rows if row["part"] == part]
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("fault", FAULTS)
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_older_green_never_stands_in_for_the_run_that_counts(
+    started_again, tmp_path, kind, fault
+):
+    part = KINDS[kind]
+    host = host_with(started_again, part, tmp_path / "run")
+    newest = host.store / folder_of(part, 2) / "rows.jsonl"
+    (green,) = (row for row in map(json.loads, newest.open()) if row["part"] == part)
+    # the older attempt was green too, over the same files
+    change_rows(
+        host.store / folder_of(part, 1) / "rows.jsonl",
+        lambda rows: [green | {"attempt": 1} if row["part"] == part else row for row in rows],
+    )
+    assert receipt(*host.join(2))[part] == 2
+    FAULTS[fault](newest, part)
+    code, text = host.join(2)
+    said = "{}: missing in attempt 2"
+    if fault == "two that differ":
+        said = "duplicate rows of {} in attempt 2"
+    assert code == 1 and said.format(part) in text, text
+
+
+def test_an_instance_that_did_not_start_again_keeps_its_green(started_again, tmp_path):
+    host = host_with(started_again, INSTANCES[0], tmp_path / "run")
+    host.sidecars = {"alpha": "success", "beta": "untouched"}
+    _, code, text = host.attempt(3, "live-sidecars")
+    sources = receipt(code, text)
+    assert [sources[part] for part in INSTANCES] == [3, 2]
+
+
+def test_a_job_cancelled_before_its_first_write_is_missing_in_that_attempt(second):
+    second.sidecars = {"": "cancelled"}
+    second.attempt(3, "live-sidecars")
+    shutil.rmtree(second.store / "suite-parts-3-live-sidecars")
+    code, text = second.join(3)
+    assert code == 1 and f"{SIDECARS}: missing in attempt 3" in text, text
+
+
+@pytest.mark.parametrize(
+    "name,part", [("live-sidecars / conformance", SIDECARS), ("suites", "bad")]
+)
+def test_a_job_whose_end_the_host_does_not_show_is_missing(started_again, tmp_path, name, part):
+    host = host_with(started_again, part, tmp_path / "run")
+    (shown,) = (j for j in host.starts if (j["name"], j["run_attempt"]) == (f"suites / {name}", 2))
+    shown.update(status="in_progress", conclusion=None, completed_at=None)
+    code, text = host.join(2)
+    assert code == 1 and f"{part}: missing in attempt 2" in text, text
+
+
+def test_a_check_started_by_hand_has_names_without_a_caller(second):
+    second.caller = ""
+    second.starts = [job | {"name": job["name"].removeprefix("suites / ")} for job in second.starts]
+    sources = receipt(*second.join(2))
+    assert sources["bad"] == 2 and sources["good"] == 1 and sources[SIDECARS] == 1
+
+
+def test_a_job_that_the_host_does_not_show_proves_nothing(second):
+    second.starts = [job for job in second.starts if job["name"] != "suites / suites"]
+    code, text = second.join(2)
+    assert code == 1 and "good: missing, the host shows no start of it" in text, text
+
+
+@pytest.mark.parametrize("fault", ["no-jobs", "cut-jobs"])
+def test_a_list_of_jobs_that_is_not_whole_stops_the_join(second, fault):
+    code, text = second.join(2, fault)
+    assert code == 1, text
+
+
+def test_after_a_lost_attempt_of_the_machine_every_part_runs_again(second):
+    """Nobody knows what attempt 2 started, so nothing before it is kept, and the join agrees."""
+    shutil.rmtree(second.store / "suite-parts-2")
+    code, text = second.join(2)
+    assert code == 1 and "good: missing in attempt 2" in text, text
+    ran, code, text = second.attempt(3, "suites")
+    assert ran == MACHINE_PARTS
+    assert receipt(code, text)["good"] == 3
 
 
 # --- refusal 2: the sums at the join, and the whole of the rows -----------------------------------
