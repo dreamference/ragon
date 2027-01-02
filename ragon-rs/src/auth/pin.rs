@@ -963,16 +963,16 @@ fn copy_warning(
 fn refresh_user_store(
     home: &Path,
     presented: &str,
-    can_ask: bool,
+    can_ask: impl FnOnce() -> bool + Send + 'static,
     wait: std::time::Duration,
     work: impl FnOnce() -> anyhow::Result<bool> + Send + 'static,
 ) -> bool {
-    if !can_ask {
-        return true;
-    }
     let dir = home.join("trust-store-renewals");
     let digest = fingerprint(presented);
     at_most(wait, std::thread::Builder::new(), move || {
+        if !can_ask() {
+            return Ok(());
+        }
         std::fs::create_dir_all(&dir)?;
         let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
             .open(dir.join(format!("{digest}.lock")))?;
@@ -1038,12 +1038,10 @@ fn refresh_copies(codex_home: &Path, ids: &[&str], presented: &str) {
     {
         if !(cfg!(windows) && std::env::var_os("RAGON_TEST_CASE_FILE").is_some()) && is_certificate(presented) {
             let pem = presented.to_string();
-            refresh_user_store(codex_home, presented, true, TRUST_STORE_WAIT, move || {
-                if can_ask_about_store() {
-                    for name in names {
-                        if !refresh_native_copy(&home, &name, &pem)? {
-                            return Ok(false);
-                        }
+            refresh_user_store(codex_home, presented, can_ask_about_store, TRUST_STORE_WAIT, move || {
+                for name in names {
+                    if !refresh_native_copy(&home, &name, &pem)? {
+                        return Ok(false);
                     }
                 }
                 Ok(true)
@@ -1133,8 +1131,8 @@ fn refresh_native_copy(home: &Path, name: &str, presented: &str) -> anyhow::Resu
             return Ok(true);
         }
         let error = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
-        if os == "macos" && (error.contains("canceled by the user") || error.contains("cancelled by the user")
-            || error.contains("user canceled") || error.contains("user cancelled"))
+        if os == "macos" && (["canceled by the user", "cancelled by the user", "canceled by user", "cancelled by user",
+            "user canceled", "user cancelled"].iter().any(|message| error.contains(message)))
         {
             return Ok(false);
         }
@@ -1480,10 +1478,10 @@ mod name_tests {
         use std::sync::{Arc, Mutex};
         let home = tempfile::tempdir().unwrap();
         let accepted = Arc::new(Mutex::new(Vec::new()));
-        assert!(refresh_user_store(home.path(), OLD, true, TRUST_STORE_WAIT, || Ok(false)));
+        assert!(refresh_user_store(home.path(), OLD, || true, TRUST_STORE_WAIT, || Ok(false)));
         let store = accepted.clone();
         let (asked, result) = std::sync::mpsc::channel();
-        assert!(refresh_user_store(home.path(), OLD, true, TRUST_STORE_WAIT, move || {
+        assert!(refresh_user_store(home.path(), OLD, || true, TRUST_STORE_WAIT, move || {
             asked.send(()).unwrap();
             Ok(false)
         }));
@@ -1497,7 +1495,7 @@ mod name_tests {
         let renewed = params.self_signed(&key).unwrap().pem();
         *accepted.lock().unwrap() = vec![old];
         let pem = renewed.clone();
-        assert!(refresh_user_store(home.path(), &renewed, true, TRUST_STORE_WAIT, move || {
+        assert!(refresh_user_store(home.path(), &renewed, || true, TRUST_STORE_WAIT, move || {
             update_user_store(&pem, || Ok(store.lock().unwrap().clone()), || {
                 *store.lock().unwrap() = vec![pem.clone()];
                 Ok(true)
@@ -1510,7 +1508,7 @@ mod name_tests {
     fn store_refresh_does_not_ask_without_an_interactive_session() {
         let home = tempfile::tempdir().unwrap();
         let (asked, result) = std::sync::mpsc::channel();
-        assert!(refresh_user_store(home.path(), NEW, false, TRUST_STORE_WAIT, move || {
+        assert!(refresh_user_store(home.path(), NEW, || false, TRUST_STORE_WAIT, move || {
             asked.send(()).unwrap();
             Ok(true)
         }));
@@ -1528,7 +1526,7 @@ mod name_tests {
         let (release, gate) = mpsc::channel();
         let (returned, result) = mpsc::channel();
         let first = std::thread::spawn(move || {
-            let ended = refresh_user_store(&at, NEW, true, Duration::from_millis(20), move || {
+            let ended = refresh_user_store(&at, NEW, || true, Duration::from_millis(20), move || {
                 started.send(std::thread::current().id()).unwrap();
                 gate.recv_timeout(Duration::from_secs(3))?;
                 Ok(true)
@@ -1538,7 +1536,7 @@ mod name_tests {
         let store_thread = inside.recv_timeout(Duration::from_secs(3)).unwrap();
         let outcome = result.recv_timeout(Duration::from_millis(500));
         let (asked, twice) = mpsc::channel();
-        assert!(refresh_user_store(home.path(), NEW, true, TRUST_STORE_WAIT, move || {
+        assert!(refresh_user_store(home.path(), NEW, || true, TRUST_STORE_WAIT, move || {
             asked.send(()).unwrap();
             Ok(true)
         }));
