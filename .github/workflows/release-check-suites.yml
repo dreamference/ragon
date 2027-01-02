@@ -163,8 +163,10 @@ jobs:
       - name: The candidate's node on this machine
         run: bash .github/scripts/release_check_machine.sh start
       - name: Every switch and tool, before the first suite
+        id: ready
         run: bash .github/scripts/release_check_machine.sh check
       - name: Env-gated suites, switched on
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           PYTHONPATH: ${{ runner.temp }}/terminal-deps
         run: python3 scripts/release_check_suites.py
@@ -173,6 +175,7 @@ jobs:
       # there, the one failure each is known for (exit 10: read from the test's report) is reported by name and
       # does not fail the step. A case that stopped anywhere else did not run, and that always fails it.
       - name: Check packaged Admin entry on the disposable primaries
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           RAGON_GATE_VERSION: ${{ inputs.version }}
         run: |
@@ -197,6 +200,7 @@ jobs:
       # `start` is no engine: a machine without one fails here, and so does the release;
       # it comes last, so that such a machine still runs and reports everything above.
       - name: Ask in the candidate's web page on the real engine
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: python3 scripts/release_check_suites.py --only web-candidate
       - name: Stop the candidate's node
         if: always()
