@@ -1211,14 +1211,20 @@ def _audit_recorder(directory: Path, filename: str) -> Path:
     return directory
 
 
-class HostAuditAttempt(AssertionError):
-    """The Admin fixture reached the process's host journal command."""
+def _accounts_fixture_env(tmp_path: Path) -> dict[str, str]:
+    # AccountsStore invokes logger even with a temporary HOME.
+    fixture_bin = _audit_recorder(tmp_path / "fixture-bin", "fixture-audit.log")
+    return {
+        "PATH": os.pathsep.join((str(fixture_bin), os.environ["PATH"])),
+        "HOME": str(tmp_path),
+        "PYTHONPATH": str(ROOT),
+        "DREAMFERENCE_ACCOUNTS_ENABLED": "1",
+    }
 
 
 @pytest.mark.skipif(
     sys.platform != "linux", reason="the release runs the packaged Admin fixture on Linux"
 )
-@pytest.mark.xfail(strict=True, raises=HostAuditAttempt, reason="bug #7306: uses the host journal")
 def test_packaged_admin_fixture_runs_with_only_the_packages_its_step_installs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1233,12 +1239,7 @@ def test_packaged_admin_fixture_runs_with_only_the_packages_its_step_installs(
     installed = set(re.findall(r"'([A-Za-z0-9_-]+)>=", run))
     blocked = sorted(module for name, module in RUNTIME_IMPORTS.items() if name not in installed)
     fixture = ROOT / "desktop" / "electron" / "e2e" / "admin-primary.py"
-    env = {
-        "PATH": os.environ["PATH"],
-        "HOME": str(tmp_path),
-        "PYTHONPATH": str(ROOT),
-        "DREAMFERENCE_ACCOUNTS_ENABLED": "1",
-    }
+    env = _accounts_fixture_env(tmp_path)
     result = subprocess.run(
         [sys.executable, "-c", ADMIN_FIXTURE_PROBE, str(fixture), ",".join(blocked)],
         cwd=tmp_path,
@@ -1248,9 +1249,9 @@ def test_packaged_admin_fixture_runs_with_only_the_packages_its_step_installs(
         timeout=120,
     )
     assert result.returncode == 0, result.stderr[-4000:]
-    host_audit = tmp_path / "host-audit.log"
-    if host_audit.exists():
-        raise HostAuditAttempt(host_audit.read_text(encoding="utf-8"))
+    assert not (tmp_path / "host-audit.log").exists()
+    audit = (tmp_path / "fixture-audit.log").read_text(encoding="utf-8")
+    assert "-t ragon-accounts-audit user=desktop-admin-fixture event=create" in audit
 
 
 ACCOUNTS_GATE_PROBE: Final = """
@@ -1288,12 +1289,7 @@ def test_desktop_accounts_step_installs_only_what_the_real_accounts_gate_needs(
     installed = set(re.findall(r"'([A-Za-z0-9_-]+)>=", run))
     blocked = sorted(module for name, module in RUNTIME_IMPORTS.items() if name not in installed)
     gate = ROOT / "desktop" / "electron" / "e2e" / "real-accounts-gate.py"
-    env = {
-        "PATH": os.environ["PATH"],
-        "HOME": str(tmp_path),
-        "PYTHONPATH": str(ROOT),
-        "DREAMFERENCE_ACCOUNTS_ENABLED": "1",
-    }
+    env = _accounts_fixture_env(tmp_path)
     # The model server is a port nothing listens on: creating an account asks no model.
     command = [sys.executable, "-c", ACCOUNTS_GATE_PROBE, str(gate), ",".join(blocked), "9"]
     errors = tmp_path / "gate.err"
