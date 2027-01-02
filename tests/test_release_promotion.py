@@ -1252,3 +1252,51 @@ def test_separate_promotion_package_checks(tmp_path, version, state, rehearsal, 
     program(tmp_path, "gh", "printf '%s\\n' v0.9.9 v0.9.12 v0.9.14")
     done = bash(["-ec", previous["steps"][0]["run"]], tmp_path, version, TAG="v0.9.13")
     assert done.returncode == 0 and (tmp_path / "outputs").read_text().strip() == "version=0.9.12"
+
+
+@linux_only
+@pytest.mark.parametrize("name", ["Check the benchmark entry", "Check the assets against the previous release"])
+def test_separate_promotion_runs_main_prepublication_checks(tmp_path, name):
+    steps = jobs("release-promote.yml")["publish"]["steps"]
+    names = [s.get("name") for s in steps]
+    assert name in names[:names.index("Publish the verified draft")]
+    step = steps[names.index(name)]
+    if name == "Check the benchmark entry":
+        assert step["run"] == step_text("release.yml", "validate", name)
+        (tmp_path / "scripts").mkdir()
+        (tmp_path / "scripts/release_benchmark.py").write_text("raise SystemExit(19)\n")
+    else:
+        (tmp_path / "scripts").symlink_to(ROOT / "scripts")
+        (tmp_path / ".github").symlink_to(ROOT / ".github")
+        (tmp_path / "candidate/assets").mkdir(parents=True)
+        program(tmp_path, "gh", 'case "$1" in api) echo v0.9.12;; release) echo omitted.bin;; *) exit 99;; esac')
+    result = bash(["-ec", step["run"]], tmp_path, "0.9.13", VERSION="0.9.13",
+                  GITHUB_REPOSITORY="example/product")
+    assert result.returncode != 0
+    if name == "Check the assets against the previous release":
+        assert "omitted.bin" in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("job", ["open-vsx", "jetbrains-marketplace", "winget"])
+def test_separate_promotion_runs_stable_publishers(job):
+    main = jobs("release.yml")[job]
+    new = jobs("release-promote.yml")[job]
+    assert new["needs"] == "publish"
+    for status in ("success", "failure", "skipped", "cancelled"):
+        assert _job_should_run(new, {"publish": status}, {"version": "0.9.13", "rehearsal": False}) == (status == "success")
+    assert not _job_should_run(new, {"publish": "success"}, {"version": "0.9.12"})
+    assert not _job_should_run(new, {"publish": "success"}, {"version": "0.9.13-beta.1"})
+    if "uses" in main:
+        assert (new["uses"], new["with"], new["secrets"]) == (main["uses"], main["with"], main["secrets"])
+    else:
+        assert new["steps"] == main["steps"]
+
+
+@pytest.mark.parametrize("name", ["Publish Homebrew formula", "Publish Scoop manifest"])
+def test_separate_promotion_updates_channels_after_publication(name):
+    steps = jobs("release-promote.yml")["publish"]["steps"]
+    names = [s.get("name") for s in steps]
+    assert name in names[names.index("Verify the published downloads") + 1:]
+    step = steps[names.index(name)]
+    assert step["continue-on-error"]
+    assert step["run"].replace("scripts/", "source/scripts/") == step_text("release.yml", "release", name)
