@@ -3,12 +3,12 @@
 # suites of scripts/release_check_suites.py and the packaged Admin step. No GPU, no model server, no fleet.
 #
 # Once, as root, from a checkout (idempotent; about 16 GB of memory and 60 GB of disk):
-#   sudo bash .github/scripts/release_check_machine.sh setup [--user NAME] [--runner-dir DIR] [--live-search]
+#   sudo bash .github/scripts/release_check_machine.sh setup [--user NAME] [--runner-dir DIR] [--recorded-search | --live-search]
 #     packages, Docker, Node, NSIS, the pinned images, the reference Codex (checksum), an unprivileged user
 #     (default ragon-check) and DIR/.env, the environment file the Actions runner reads from its own folder
-#     (default: actions-runner in the user's home). --live-search permits the sidecar suite's 13 paced public
-#     searches; without it the variable says 0 and that suite fails by design, except for the release
-#     scripts/release_check_suites.py names (0.9.11), which reports them as not run.
+#     (default: actions-runner in the user's home). --recorded-search serves searches from local
+#     recordings. --live-search explicitly permits paced public searches. With neither, the legacy
+#     opt-out remains available for the release that reports those searches as not run (0.9.11).
 # Only on a machine made for this: setup, start, stop and admin refuse without /etc/ragon-release-check-machine, a
 # file of root's that the creation of the virtual machine writes (cloud-init: write_files). This script never
 # writes it. Do not make it by hand on a machine with any other use: setup changes packages, accounts and services.
@@ -94,7 +94,8 @@ setup() {
         case "$1" in
             --user) user=$2; shift ;;
             --runner-dir) runner=$2; shift ;;
-            --live-search) live=1 ;;
+            --live-search) [[ $live == 0 ]] || die "choose one search mode"; live=1 ;;
+            --recorded-search) [[ $live == 0 ]] || die "choose one search mode"; live=recorded ;;
             *) die "setup: unknown argument $1" ;;
         esac
         shift
@@ -185,12 +186,16 @@ setup() {
         true
     } >"$work/env"
     install -m 644 -o "$user" -g "$user" "$work/env" "$runner/.env"
-    say "ready. Live searches: $( ((live)) && echo permitted || echo 'off; only 0.9.11 passes so, naming them as not run')"
+    say "ready. Search mode: $live (0=off, 1=live, recorded=local)"
 }
 
 # Names everything that is missing at once. `check machine` leaves out what the workflow's steps set.
 check() {
     local missing=() tool
+    case "${RAGON_SIDECAR_LIVE_SEARCH_OK:-}" in
+        0|1|recorded) ;;
+        *) missing+=("RAGON_SIDECAR_LIVE_SEARCH_OK (0, 1, or recorded)") ;;
+    esac
     provisioned || missing+=("$MARKER (a machine created for the release check)")
     for tool in "${TOOLS[@]}"; do command -v "$tool" >/dev/null || missing+=("tool $tool"); done
     docker info >/dev/null 2>&1 || missing+=("a Docker daemon this user can reach")
@@ -273,7 +278,30 @@ until_ok() {
 proxy_pid() { pgrep -fo -- "docker-proxy .*-host-ip 127\.0\.0\.1 -host-port $1 "; }
 speech_model() { curl -fsS -m 5 http://127.0.0.1:8100/v1/models | grep -q '"id"'; }
 
+# Start the candidate's usual SearXNG image with local engines in its own container.
+start_search() {
+    case "${RAGON_SIDECAR_LIVE_SEARCH_OK:-}" in
+        0|1) ragon-admin searxng start ;;
+        recorded)
+            local image network
+            image=$(python3 -c 'from dreamference.chat.searxng_sidecar import SEARXNG_IMAGE; print(SEARXNG_IMAGE)') || return
+            network=$(python3 -c 'from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork; print(SIDECAR_NETWORK) if SidecarNetwork.ensure() else exit(1)') || return
+            docker run -d --pull=never --name dreamference-searxng --network "$network" \
+                -p 127.0.0.1:8888:8080 \
+                --mount "type=bind,src=$ROOT/scripts/search_standin.py,dst=/recorded-search.py,readonly" \
+                --entrypoint /usr/local/searxng/.venv/bin/python "$image" \
+                /recorded-search.py node --settings /etc/searxng/settings.yml -- \
+                /usr/local/searxng/entrypoint.sh
+            ;;
+        *) die "RAGON_SIDECAR_LIVE_SEARCH_OK must be 0, 1, or recorded" ;;
+    esac
+}
+
 start() {
+    case "${RAGON_SIDECAR_LIVE_SEARCH_OK:-}" in
+        0|1|recorded) ;;
+        *) die "RAGON_SIDECAR_LIVE_SEARCH_OK must be 0, 1, or recorded" ;;
+    esac
     job_env
     : "${GITHUB_ENV:?}" "${GITHUB_PATH:?}"
     local venv=$RUNNER_TEMP/venv programs=$HOME/.local/share/dreamference/ragon/bin pid pids=() url secret
@@ -288,7 +316,7 @@ start() {
     part voice ragon-admin voice start & pids+=($!)
     part images ragon-admin images start & pids+=($!)
     part forge ragon-admin forge on & pids+=($!)
-    part search ragon-admin searxng start & pids+=($!)
+    part search start_search & pids+=($!)
     for pid in "${pids[@]}"; do wait "$pid" || die "a sidecar did not start"; done
     part web ragon web start --port 3100
 

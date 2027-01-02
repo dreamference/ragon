@@ -1311,6 +1311,40 @@ def paced_request(pacer: SearchPacer, base: str, case: dict[str, Any], headers=N
     return status, body, got
 
 
+SEARCH_SETTING = "RAGON_SIDECAR_LIVE_SEARCH_OK"
+RECORDED_SEARCH = "recorded"
+SEARCH_MODES = {"0", "1", RECORDED_SEARCH}
+SEARCH_SIDECARS = {"search", "image"}
+SEARCH = "search"
+SUCCESS = 200
+REQUEST_FIELDS = ("method", "path", "body", "auth")
+
+
+def search_mode() -> str:
+    """Read the explicit search setting for a live conformance node."""
+    mode = os.environ.get(SEARCH_SETTING, "")
+    if mode not in SEARCH_MODES:
+        raise AssertionError(f"{SEARCH_SETTING} must be 0, 1, or {RECORDED_SEARCH}")
+    return mode
+
+
+def require_recorded_search(sidecar: str, case: dict[str, Any]) -> None:
+    """Refuse an unrecorded search before contacting the node."""
+    known = load()["sidecars"][sidecar]["cases"]
+    if not any(all(case.get(key) == item.get(key) for key in REQUEST_FIELDS) for item in known):
+        raise AssertionError(f"unrecorded search: {case['name']}")
+
+
+def recorded_search_request(base: str, sidecar: str, case: dict[str, Any], headers):
+    """Check the request and require an actual result from the recorded engines."""
+    require_recorded_search(sidecar, case)
+    status, body, response_headers = request_full(base, case, headers)
+    if sidecar == SEARCH and case["status"] == SUCCESS and _reaches_engines(case):
+        if not isinstance(body, dict) or not body.get("results") or body.get("unresponsive_engines"):
+            raise AssertionError(f"recorded engines did not answer: {case['name']}")
+    return status, body, response_headers
+
+
 class SearchEndpoint:
     """One search service on a loopback address (`RAGON_SIDECAR_SEARCH_URL`), the others absent.
 
