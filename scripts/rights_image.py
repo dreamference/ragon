@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import re
+import ssl
 import sys
 import tempfile
 import time
@@ -57,7 +58,9 @@ def _delay(value):
 
 def request(host, method, path, headers, body=None):
     """No proxy, redirect handling, debug output, or response text in exceptions."""
-    conn = http.client.HTTPSConnection(host, timeout=8)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    conn = http.client.HTTPSConnection(host, timeout=8, context=context)
     conn.set_debuglevel(0)
     try:
         conn.request(method, path, body=body, headers=headers)

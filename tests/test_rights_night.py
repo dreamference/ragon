@@ -181,3 +181,10 @@ def test_workflow_question_covers_all_publish_callers(monkeypatch):
             break
         needed |= callers
     assert set(RELEASE_WORKFLOWS) == needed
+
+
+def test_http_session_never_creates_keylog(registry, tmp_path):  # noqa: F811
+    start, finish, *_ = registry
+    keylog = tmp_path / "session-keys"
+    finish(start(SSLKEYLOGFILE=str(keylog)))
+    assert not keylog.exists()
