@@ -18,8 +18,9 @@ a service socket that the machine makes at a new place during the suite; what an
 one of the machine that the call names, asks in its turn.
 
 Ports of the machine itself, on its loopback or at its own address in an allowed network, are open to
-a suite only if the call names them: with `--allow-local` those alone, else `localhost:PORT`, a URL with a port, or `localhost PORT` in the command. For a
-command that says only `localhost`, the first port that it asks is open, and told as not declared.
+a suite only if the call names them: with `--allow-local` those alone, else `localhost:PORT`, a URL
+with a port, or `localhost PORT` in the command. For a command that says only `localhost`, the first
+port that it asks is open, and told as not declared.
 
 `report` and a plain `down` change nothing that they cannot read; `down --force` is the way out then.
 
@@ -844,10 +845,10 @@ MAPPED: Final = _as_listed(bytes(10) + b"\xff\xff")  # before an IPv4 address in
 
 def _is_own(address: Address) -> bool:
     """Say whether an address is the machine's own: then the kernel would speak to it as itself."""
-    with socket.socket(FAMILIES[address.version], socket.SOCK_DGRAM) as asking:
-        with contextlib.suppress(OSError):  # no way leads there
-            asking.connect((str(address), DNS_PORT))  # nothing is sent
-            return ipaddress.ip_address(asking.getsockname()[0]) == address
+    kind = FAMILIES[address.version], socket.SOCK_DGRAM
+    with socket.socket(*kind) as asking, contextlib.suppress(OSError):  # an error: no way there
+        asking.connect((str(address), DNS_PORT))  # nothing is sent
+        return ipaddress.ip_address(asking.getsockname()[0]) == address
     return False
 
 
