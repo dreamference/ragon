@@ -1,5 +1,5 @@
 diff --git a/codex-rs/core/src/context_manager/history_tests.rs b/codex-rs/core/src/context_manager/history_tests.rs
-index 2e14df4..61941dd 100644
+index 693d9c8..00b6e94 100644
 --- a/codex-rs/core/src/context_manager/history_tests.rs
 +++ b/codex-rs/core/src/context_manager/history_tests.rs
 @@ -2412,6 +2412,52 @@ fn normalize_adds_missing_output_for_function_call_inserts_output() {
@@ -55,6 +55,123 @@ index 2e14df4..61941dd 100644
  #[test]
  fn normalize_preserves_named_function_call_output_without_call_id() {
      let item = ResponseItem::FunctionCallOutput {
+diff --git a/codex-rs/thread-store/src/local/pending_thread_metadata_tests.rs b/codex-rs/thread-store/src/local/pending_thread_metadata_tests.rs
+index 1f7c272..ff90266 100644
+--- a/codex-rs/thread-store/src/local/pending_thread_metadata_tests.rs
++++ b/codex-rs/thread-store/src/local/pending_thread_metadata_tests.rs
+@@ -252,6 +252,112 @@ async fn assert_pending_metadata_consumed(store: &LocalThreadStore, thread_id: T
+         .expect("remove restaged metadata");
+ }
+ 
++#[tokio::test]
++async fn an_edit_that_never_completed_is_in_the_reopened_legacy_history() {
++    use codex_app_server_protocol::PatchApplyStatus as ShownStatus;
++    use codex_app_server_protocol::ThreadItem;
++    use codex_app_server_protocol::build_turns_from_rollout_items;
++    use codex_protocol::items::FileChangeItem;
++    use codex_protocol::items::TurnItem;
++    use codex_protocol::protocol::FileChange;
++    use codex_protocol::protocol::HasLegacyEvent;
++    use codex_protocol::protocol::ItemCompletedEvent;
++    use codex_protocol::protocol::ItemStartedEvent;
++    use codex_protocol::protocol::PatchApplyStatus;
++    use codex_protocol::protocol::TurnStartedEvent;
++
++    let home = TempDir::new().expect("temp dir");
++    let store = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None);
++    let thread_id = ThreadId::default();
++    store
++        .create_thread(create_thread_params(thread_id))
++        .await
++        .expect("create legacy thread");
++    let edit = |id: &str, status| {
++        TurnItem::FileChange(FileChangeItem {
++            id: id.to_string(),
++            changes: std::collections::HashMap::from([(
++                format!("{id}.txt").into(),
++                FileChange::Add {
++                    content: "new\n".to_string(),
++                },
++            )]),
++            status,
++            auto_approved: Some(true),
++            stdout: None,
++            stderr: None,
++        })
++    };
++    let started = |id: &str| {
++        EventMsg::ItemStarted(ItemStartedEvent {
++            thread_id,
++            turn_id: "turn-1".to_string(),
++            item: edit(id, None),
++            started_at_ms: 1,
++        })
++    };
++    let completed = EventMsg::ItemCompleted(ItemCompletedEvent {
++        thread_id,
++        turn_id: "turn-1".to_string(),
++        item: edit("whole", Some(PatchApplyStatus::Completed)),
++        started_at_ms: None,
++        completed_at_ms: 2,
++    });
++    let mut events = vec![EventMsg::TurnStarted(TurnStartedEvent {
++        turn_id: "turn-1".to_string(),
++        root_turn_id: None,
++        trace_id: None,
++        started_at: Some(10),
++        model_context_window: None,
++        collaboration_mode_kind: Default::default(),
++    })];
++    // As a session sends them: each event, then its legacy form. The process ends during "cut".
++    for event in [started("whole"), completed, started("cut")] {
++        let legacy = event.as_legacy_events(/*show_raw_agent_reasoning*/ false);
++        events.push(event);
++        events.extend(legacy);
++    }
++    for event in events {
++        store
++            .append_items(AppendThreadItemsParams {
++                thread_id,
++                items: vec![RolloutItem::EventMsg(event)],
++            })
++            .await
++            .expect("append event");
++    }
++    drop(store);
++
++    let store = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None);
++    let history = store
++        .load_history(LoadThreadHistoryParams {
++            thread_id,
++            include_archived: false,
++        })
++        .await
++        .expect("reopen legacy thread");
++    let shown: Vec<_> = build_turns_from_rollout_items(&history.items)
++        .into_iter()
++        .flat_map(|turn| turn.items)
++        .map(|item| match item {
++            ThreadItem::FileChange {
++                id,
++                changes,
++                status,
++            } => (id, changes[0].path.clone(), status),
++            other => panic!("expected an edit: {other:?}"),
++        })
++        .collect();
++    let row = |id: &str, status| (id.to_string(), format!("{id}.txt"), status);
++    assert_eq!(
++        shown,
++        [
++            row("whole", ShownStatus::Completed),
++            row("cut", ShownStatus::InProgress)
++        ]
++    );
++}
++
+ fn staged_model_patch() -> ThreadMetadataPatch {
+     ThreadMetadataPatch {
+         model: Some("staged-model".to_string()),
 diff --git a/codex-rs/thread-store/src/local/thread_history_materialization_tests.rs b/codex-rs/thread-store/src/local/thread_history_materialization_tests.rs
 index d9034ac..b74f363 100644
 --- a/codex-rs/thread-store/src/local/thread_history_materialization_tests.rs
