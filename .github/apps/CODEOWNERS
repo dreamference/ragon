@@ -81,6 +81,7 @@
 /tests/test_ragon_commands_built.py @dreamference/quality
 /runs/ @dreamference/release
 /runs/5866.sh @dreamference/desktop
+/runs/2724.sh @dreamference/quality
 /runs/7206-token.sh @dreamference/release
 /runs/7206/ @dreamference/release
 /runs/7260.sh @dreamference/web
