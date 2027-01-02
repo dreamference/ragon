@@ -14,6 +14,7 @@ from dreamference.chat.matrix_homeserver import MatrixHomeserver
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.forge.forge_service import ForgeService
 from dreamference.night_shift.night_shift_scheduler import NightShiftScheduler
+from dreamference.node.certificate_run_timer import UNITS as CERTIFICATE_RUN_UNITS
 from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
 from dreamference.node.cluster_door_setup import ClusterDoorSetup
 from dreamference.node.node_monitor_service import NodeMonitorService
@@ -145,6 +146,7 @@ def _python_units() -> dict[str, str]:
         + list(RemoteControlPlane.proxy_units().items())
         + list(RemotePublicCertificate.timer_units().items())
         + list(MatrixHomeserver.proxy_units("127.0.0.1:1").items())
+        + list(CERTIFICATE_RUN_UNITS.items())
         + list(ClusterCertificateTimer.units().items())
         + list(ClusterDoorSetup.units("owner").items())
         + list(NodePoolTimer.units().items())
@@ -248,6 +250,7 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
             "remote/remote_public_web_timer",
             "remote/remote_public_web_tunnel",
             "night_shift/night_shift_scheduler",
+            "node/certificate_run_timer",
             "node/cluster_certificate_timer",
             "node/cluster_door_setup",
             "node/node_pool_timer",

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from typing import Final
 
+from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.node.certificate_run import check_root_node_files
 from dreamference.node.node_monitor_service import NodeMonitorService
 from dreamference.vllm_server import model_gate, model_gate_service
@@ -19,7 +20,7 @@ UNITS: Final = {
     # Use the install's admin link so the uninstaller recognizes both units as its own.
     SERVICE: (
         "[Unit]\nDescription=Ragon node certificate renewal\n\n"
-        "[Service]\nType=oneshot\nTimeoutStartSec=5min\n"
+        f"[Service]\n{UnitLogDirectives.block('fleet')}Type=oneshot\nTimeoutStartSec=5min\n"
         "ExecStart=%h/.local/bin/ragon-admin certificates renew\n"
         "StandardOutput=journal\nStandardError=journal\n"
     ),
