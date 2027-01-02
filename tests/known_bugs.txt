@@ -25,5 +25,3 @@
 7167 desktop/electron/src/knowledge.test.ts::names a collection of its own for each long id (bug #7167, D16)
 7167 desktop/ui/src/knowledge.test.ts::is told to search its own collection, not that of a long id which begins the same (bug #7167, D16)
 5489 ragon-rs/src/worktree.rs::discard_of_a_locked_worktree_says_what_stays
-7308 ragon-rs/web/src/app_server.rs::a_child_exit_is_confirmed_by_its_handle
-7308 ragon-rs/web/src/chat_repos.rs::a_confirmed_app_server_exit_ends_an_orphaned_watch

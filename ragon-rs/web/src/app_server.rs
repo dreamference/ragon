@@ -280,8 +280,8 @@ impl AppServer {
     /// Tests: this process's app-server child, already exited.
     #[cfg(all(test, unix))]
     pub(crate) async fn adopt_exited_child(&self) {
-        let mut child = tokio::process::Command::new("/bin/true").spawn().expect("spawn /bin/true");
-        child.wait().await.expect("wait for /bin/true");
+        let mut child = tokio::process::Command::new("true").spawn().expect("spawn true");
+        child.wait().await.expect("wait for true");
         *self.child.lock().await = Some(Running { child, stderr: None });
     }
 
@@ -907,11 +907,10 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[ignore = "bug #7308"]
     #[tokio::test]
     async fn a_child_exit_is_confirmed_by_its_handle() {
         let root = scratch("confirmed-exit");
-        let server = AppServer::new(root.join("s.sock"), launch("/bin/true", root.join("log")));
+        let server = AppServer::new(root.join("s.sock"), launch("true", root.join("log")));
         assert!(!server.child_has_exited());
         let mut running = server.spawn().await.unwrap();
         running.child.wait().await.unwrap();

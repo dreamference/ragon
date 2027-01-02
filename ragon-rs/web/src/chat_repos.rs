@@ -12343,7 +12343,6 @@ mod tests {
     /// Bug #6675: an app-server child of this process that exited took its turns with it: the watch ends and
     /// the thread is no longer busy.
     #[cfg(unix)]
-    #[ignore = "bug #7308"]
     #[tokio::test]
     async fn a_confirmed_app_server_exit_ends_an_orphaned_watch() {
         let mut o = Orphan::start("orphan-exited", "", json!([]), vec![], vec![]).await;
