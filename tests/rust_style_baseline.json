@@ -294,6 +294,9 @@
  "ragon-rs/node-package/src/pack.rs": {
   "lifetime_params": 2
  },
+ "ragon-rs/primary-store/src/lib.rs": {
+  "lifetime_params": 2
+ },
  "ragon-rs/profile/src/compare.rs": {
   "lifetime_params": 1
  },
@@ -790,6 +793,9 @@
  },
  "ragon-rs/web/src/ide_bridge.rs": {
   "lifetime_params": 5
+ },
+ "ragon-rs/web/src/node_tls.rs": {
+  "lifetime_params": 2
  },
  "ragon-rs/web/src/page_process.rs": {
   "lifetime_params": 1
