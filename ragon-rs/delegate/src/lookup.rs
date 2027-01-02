@@ -90,13 +90,14 @@ pub struct SystemIndex;
 
 impl IndexBackend for SystemIndex {
     fn run_index(&self, repo: &Path, args: &[String]) -> Result<String, String> {
-        let mut child = ragon_safegit::programs::start("ragon-code")
+        let mut index = ragon_safegit::programs::start("ragon-code");
+        index
             .args(args)
             .current_dir(repo)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null());
+        let mut child = ragon_safegit::starting(|| index.spawn())
             .map_err(|e| format!("cannot run ragon-code: {}", e))?;
         let mut stdout = child.stdout.take().ok_or("ragon-code has no stdout")?;
         let reader = std::thread::spawn(move || {

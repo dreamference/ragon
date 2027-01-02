@@ -872,7 +872,8 @@ impl Probe for SystemProbe {
             if let Some(cancel) = &self.cancellation {
                 return watch_command(&mut cmd, cancel);
             }
-            cmd.output()
+            cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            ragon_safegit::starting(|| cmd.spawn()).and_then(|child| child.wait_with_output())
         }
         .map_err(|e| format!("spawn {prog}: {e}"))?;
         Ok(CommandOutput {

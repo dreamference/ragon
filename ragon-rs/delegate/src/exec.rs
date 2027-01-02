@@ -728,8 +728,7 @@ fn declared(text: String) -> Result<Vec<String>, String> {
     git.configure(ragon_safegit::apply_env);
     // The text alone is asked: no repository, so no config of one.
     git.env("GIT_DIR", ".gitmodules/none");
-    let mut git =
-        git.spawn().map_err(|e| e.to_string())?;
+    let mut git = ragon_safegit::starting(|| git.spawn()).map_err(|e| e.to_string())?;
     let mut input = git.stdin.take().ok_or("git takes no input")?;
     let writer = std::thread::spawn(move || {
         use std::io::Write;

@@ -713,7 +713,8 @@ mod kin {
 /// Nothing is ever sent to it: what counts is whether a right to send exists.
 #[cfg(target_os = "macos")]
 pub(crate) mod mark {
-    use std::sync::{Mutex, PoisonError};
+    /// Runs a start while no mark is in place: for a process that is no run's.
+    pub use ragon_safegit::starting as without;
 
     type Port = u32;
 
@@ -771,25 +772,19 @@ pub(crate) mod mark {
     /// The right to receive at the port.
     pub struct Mark(Port);
 
-    /// Held while a mark is in place, which is the whole process's. What another thread starts in this
-    /// moment by other ways carries it too: then it is held for longer, never free too soon.
-    static ONE: Mutex<()> = Mutex::new(());
-
-    /// Runs `spawn` while no mark is in place: for a process that is no run's.
-    pub fn without<T>(spawn: impl FnOnce() -> T) -> T {
-        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-        spawn()
-    }
-
     impl Mark {
         /// Runs `spawn`; the process it starts carries the mark. Without a free place it has none.
+        ///
+        /// A place is the whole process's, so every other start of this process goes through
+        /// [`without`] too. One that did not would carry the mark: held for longer, never free too soon.
         pub fn on<T>(spawn: impl FnOnce() -> T) -> (T, Option<Self>) {
-            let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-            let placed = PLACES.into_iter().find(|place| is_empty(*place));
-            let placed = placed.and_then(|place| Some((place, Self::at(place)?)));
-            let done = spawn();
-            let mark = placed.and_then(|(place, mark)| put(place, 0).then_some(mark));
-            (done, mark)
+            without(|| {
+                let placed = PLACES.into_iter().find(|place| is_empty(*place));
+                let placed = placed.and_then(|place| Some((place, Self::at(place)?)));
+                let done = spawn();
+                let mark = placed.and_then(|(place, mark)| put(place, 0).then_some(mark));
+                (done, mark)
+            })
         }
 
         fn at(place: u32) -> Option<Self> {

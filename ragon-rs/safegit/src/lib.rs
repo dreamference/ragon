@@ -264,10 +264,22 @@ pub fn command(dir: &Path, args: &[&str]) -> io::Result<Command> {
     Ok(cmd)
 }
 
+/// Runs `start`, which starts one process and does not wait for its end. On macOS a new process takes
+/// over settings of this one that another thread may have in place for the start of its own alone (the
+/// mark of a delegated run), so there one start happens at a time. Not for a start within a start.
+pub fn starting<T>(start: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "macos")]
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(target_os = "macos")]
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    start()
+}
+
 /// Runs `cmd` to completion, killing it when `timeout` passes. stdin is closed unless the caller
 /// piped it (then the caller should use `spawn`); stdout and stderr are collected.
 pub fn run(mut cmd: Command, timeout: Duration) -> std::io::Result<Output> {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = starting(|| cmd.spawn())?;
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -334,7 +346,8 @@ fn collect<T: Send + 'static>(
     }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = starting(|| cmd.spawn())?;
     let tree = tree::Tree::of(&child);
     let output = child.stdout.take().expect("piped git stdout");
     let (send, receive) = mpsc::channel();
