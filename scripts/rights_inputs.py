@@ -498,6 +498,7 @@ LOCAL = re.compile(r"\./\.github/workflows/([\w.-]+\.ya?ml)")
 # What an expression that makes a list of runs is made of, and the references that it may have.
 PIECE = re.compile(r"\s*('(?:[^']|'')*'|&&|\|\||==|!=|[!(),]|[A-Za-z_][\w.-]*)")
 GIVEN = re.compile(r"inputs\.([\w-]+)")
+NAMED = re.compile(r"[a-z_][\w-]*(?:\.[a-z_][\w-]*)+")
 HANDED_ON = re.compile(r"\$\{\{\s*inputs\.([\w-]+)\s*\}\}", re.I)
 PLACEHOLDER = re.compile(r"\{\{|\}\}|\{(\d+)\}|[{}]")
 BRACES = {"{{": "{", "}}": "}"}
@@ -808,7 +809,7 @@ class Expression:
     """Work out an expression from the inputs and the event; what they do not settle is refused.
 
     Each rule returns a function, so the side of ``&&`` or ``||`` that the run does not look at is
-    read but not asked for.
+    read but not asked for: a part that is missing there is refused, a name without a value is not.
     """
 
     def __init__(self, text, inputs, event):
@@ -887,6 +888,9 @@ class Expression:
             return self._call(name)
         if name in {YES, NO}:
             return lambda: name == YES
+        # The end, a sign or a bare word stands where a value has to be.
+        if not NAMED.fullmatch(name):
+            raise RefusalError("unresolved-workflow")
         return lambda: self._read(name)
 
     def _call(self, name):
@@ -945,7 +949,9 @@ class Handed(NamedTuple):
         for name, form in known.items():
             kind = form.get("type")
             value = given[name] if name in given else form.get("default", UNSET.get(kind))
-            inputs[name] = self._arrives(value, kind)
+            # Without an input that it demands, the call fails; the default is not its value.
+            missing = name not in given and form.get("required", False) is not False
+            inputs[name] = Open(name) if missing else self._arrives(value, kind)
         return Handed(file, self.entry, self.event, call, inputs)
 
     def _arrives(self, value, kind):
@@ -1040,6 +1046,9 @@ def _variants(strategy, handed=None):
             variant.update({key: value for key, value in values.items() if key not in axes})
         if not hits or any(None in own.values() for own in originals):
             found.append(values)
+    # A job without a matrix runs once; a matrix that leaves no run has no number.
+    if handed and not found and MATRIX in (strategy or {}):
+        raise RefusalError("unresolved-workflow")
     for variant in found or [{}]:
         # A part of a value (``matrix.X.Y``) is not followed, so it stays unknown.
         yield lambda name, known=variant: known.get(
