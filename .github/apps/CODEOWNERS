@@ -4020,6 +4020,7 @@
 /runs/5564.sh @dreamference/release
 /runs/7258.ps1 @dreamference/quality
 /runs/7221.sh @dreamference/agent
+/scripts/qa/completed_ask_turn.d.mts @dreamference/quality
 /scripts/qa/completed_ask_turn.mjs @dreamference/quality
 /runs/6895.sh @dreamference/release
 
