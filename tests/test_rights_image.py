@@ -370,3 +370,11 @@ def test_refused_inputs_and_receipt_failure(registry, tmp_path):
         out, err = process.communicate(timeout=5)
         assert process.returncode == 2 and CANARY.encode() not in out + err
     assert not list(dest.iterdir())
+
+
+@pytest.mark.parametrize("status", [200, 202])
+def test_only_201_confirms_a_put(registry, status):
+    start, finish, _, _, puts, faults, *_ = registry
+    faults[PACKAGES[0], "PUT", TAG] = status, "UNKNOWN"
+    finish(start(), expected="missing")
+    assert len(puts) == 2
