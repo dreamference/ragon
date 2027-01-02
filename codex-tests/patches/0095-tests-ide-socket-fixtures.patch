@@ -1,13 +1,79 @@
 diff --git a/codex-rs/tui/src/ide_context/ipc.rs b/codex-rs/tui/src/ide_context/ipc.rs
-index 5fd76e0..4979484 100644
+index 5fd76e0..a9ce448 100644
 --- a/codex-rs/tui/src/ide_context/ipc.rs
 +++ b/codex-rs/tui/src/ide_context/ipc.rs
-@@ -1016,6 +1016,25 @@ mod tests {
+@@ -917,14 +917,45 @@ mod tests {
+         }
+     }
+
++    fn private_socket_tempdir() -> tempfile::TempDir {
++        use std::os::unix::fs::PermissionsExt;
++
++        tempfile::Builder::new()
++            .permissions(std::fs::Permissions::from_mode(0o700))
++            .tempdir()
++            .expect("tempdir")
++    }
++
++    fn create_private_socket_parent(path: &Path) {
++        use std::os::unix::fs::DirBuilderExt;
++
++        std::fs::DirBuilder::new()
++            .mode(0o700)
++            .create(path.parent().expect("legacy parent"))
++            .expect("create legacy parent");
++    }
++
++    fn accept_test_connection(
++        listener: &std::os::unix::net::UnixListener,
++    ) -> std::os::unix::net::UnixStream {
++        use std::os::fd::AsRawFd;
++
++        listener
++            .set_nonblocking(true)
++            .expect("set listener nonblocking");
++        wait_for_fd_ready(listener.as_raw_fd(), libc::POLLIN, test_deadline())
++            .expect("wait for test client");
++        let (stream, _) = listener.accept().expect("accept test client");
++        stream.set_nonblocking(false).expect("set stream blocking");
++        stream
++    }
++
+     fn spawn_ide_context_server(
+         listener: std::os::unix::net::UnixListener,
+         active_selection_content: &'static str,
+     ) -> std::thread::JoinHandle<()> {
+         std::thread::spawn(move || {
+-            let Ok((mut stream, _)) = listener.accept() else {
+-                panic!("accept failed");
+-            };
++            let mut stream = accept_test_connection(&listener);
+             let request = match read_frame(&mut stream, test_deadline()) {
+                 Ok(request) => request,
+                 Err(err) => panic!("read ide-context failed: {err}"),
+@@ -972,7 +1003,7 @@ mod tests {
+     fn fetch_ide_context_prefers_primary_socket() {
+         use std::os::unix::net::UnixListener;
+
+-        let tempdir = tempfile::tempdir().expect("tempdir");
++        let tempdir = private_socket_tempdir();
+         let primary_socket_path = tempdir.path().join("primary.sock");
+         let legacy_socket_path = tempdir.path().join("legacy.sock");
+         let primary_listener = UnixListener::bind(&primary_socket_path).expect("bind primary");
+@@ -997,7 +1028,7 @@ mod tests {
+     fn fetch_ide_context_falls_back_to_legacy_socket() {
+         use std::os::unix::net::UnixListener;
+
+-        let tempdir = tempfile::tempdir().expect("tempdir");
++        let tempdir = private_socket_tempdir();
+         let primary_socket_path = tempdir.path().join("missing-primary.sock");
+         let legacy_socket_path = tempdir.path().join("legacy.sock");
+         let legacy_listener = UnixListener::bind(&legacy_socket_path).expect("bind legacy");
+@@ -1016,18 +1047,35 @@ mod tests {
          );
      }
- 
+
 +    #[test]
-+    #[ignore = "bug #6992: a permissive umask makes the legacy socket fixture group writable"]
 +    fn fetch_ide_context_fixture_works_under_umask_002() {
 +        let output = std::process::Command::new("sh")
 +            .args(["-c", r#"umask 002; exec "$@""#, "sh"])
@@ -28,3 +94,83 @@ index 5fd76e0..4979484 100644
      #[test]
      fn fetch_ide_context_falls_back_to_uid_zero_legacy_socket() {
          use std::os::unix::net::UnixListener;
+
+-        let tempdir = tempfile::tempdir().expect("tempdir");
++        let tempdir = private_socket_tempdir();
+         let primary_socket_path = tempdir.path().join("missing-primary.sock");
+         let legacy_socket_path = legacy_ipc_socket_paths(tempdir.path(), /*uid*/ 0)
+             .into_iter()
+             .next()
+             .expect("UID-0 legacy socket path");
+-        std::fs::create_dir(legacy_socket_path.parent().expect("legacy parent"))
+-            .expect("create legacy parent");
++        create_private_socket_parent(&legacy_socket_path);
+         let legacy_listener = UnixListener::bind(&legacy_socket_path).expect("bind legacy");
+         let server = spawn_ide_context_server(legacy_listener, "legacy-root");
+
+@@ -1048,14 +1096,13 @@ mod tests {
+     fn fetch_ide_context_falls_back_to_pre_migration_uid_zero_legacy_socket() {
+         use std::os::unix::net::UnixListener;
+
+-        let tempdir = tempfile::tempdir().expect("tempdir");
++        let tempdir = private_socket_tempdir();
+         let primary_socket_path = tempdir.path().join("missing-primary.sock");
+         let legacy_socket_paths = legacy_ipc_socket_paths(tempdir.path(), /*uid*/ 0);
+         let pre_migration_socket_path = legacy_socket_paths
+             .last()
+             .expect("pre-migration UID-0 legacy socket path");
+-        std::fs::create_dir(pre_migration_socket_path.parent().expect("legacy parent"))
+-            .expect("create legacy parent");
++        create_private_socket_parent(pre_migration_socket_path);
+         let legacy_listener =
+             UnixListener::bind(pre_migration_socket_path).expect("bind pre-migration legacy");
+         let server = spawn_ide_context_server(legacy_listener, "legacy-root-pre-migration");
+@@ -1082,7 +1129,7 @@ mod tests {
+     fn fetch_ide_context_does_not_fall_back_after_primary_timeout() {
+         use std::os::unix::net::UnixListener;
+
+-        let tempdir = tempfile::tempdir().expect("tempdir");
++        let tempdir = private_socket_tempdir();
+         let primary_socket_path = tempdir.path().join("missing-primary.sock");
+         let legacy_socket_path = tempdir.path().join("legacy.sock");
+         let legacy_listener = UnixListener::bind(&legacy_socket_path).expect("bind legacy");
+@@ -1107,13 +1154,13 @@ mod tests {
+         use std::os::unix::net::UnixListener;
+         use std::thread;
+
+-        let tempdir = tempfile::tempdir().expect("tempdir");
++        let tempdir = private_socket_tempdir();
+         let primary_socket_path = tempdir.path().join("primary.sock");
+         let legacy_socket_path = tempdir.path().join("legacy.sock");
+         let primary_listener = UnixListener::bind(&primary_socket_path).expect("bind primary");
+         let legacy_listener = UnixListener::bind(&legacy_socket_path).expect("bind legacy");
+         let server = thread::spawn(move || {
+-            let (mut stream, _) = primary_listener.accept().expect("accept primary");
++            let mut stream = accept_test_connection(&primary_listener);
+             read_frame(&mut stream, test_deadline()).expect("read ide-context");
+             write_frame(&mut stream, &json!({ "type": "unexpected" }))
+                 .expect("write invalid response");
+@@ -1151,7 +1198,7 @@ mod tests {
+         use std::os::unix::fs::PermissionsExt;
+         use std::os::unix::net::UnixListener;
+
+-        let tempdir = tempfile::tempdir().expect("tempdir");
++        let tempdir = private_socket_tempdir();
+         std::fs::set_permissions(tempdir.path(), std::fs::Permissions::from_mode(0o777))
+             .expect("set unsafe permissions");
+         let socket_path = tempdir.path().join("codex-ipc.sock");
+@@ -1169,12 +1216,12 @@ mod tests {
+         use std::os::unix::net::UnixListener;
+         use std::thread;
+
+-        let tempdir = tempfile::tempdir().expect("tempdir");
++        let tempdir = private_socket_tempdir();
+         let socket_path = tempdir.path().join("codex-ipc.sock");
+         let listener = UnixListener::bind(&socket_path).expect("bind socket");
+
+         let server = thread::spawn(move || {
+-            let (mut stream, _) = listener.accept().expect("accept");
++            let mut stream = accept_test_connection(&listener);
+
+             let ide_context = read_frame(&mut stream, test_deadline()).expect("read ide-context");
+             assert_eq!(
