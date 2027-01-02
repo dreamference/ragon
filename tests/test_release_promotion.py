@@ -64,7 +64,7 @@ def test_release_cannot_build():
         ):  # A checkout there may hold CRLF; the pin is of the committed text.
             data = data.replace(b"\r\n", b"\n")
         digest.update(data)
-    assert digest.hexdigest() == "6e339be074114902955f3f685e4e8da3ff47e65e42565860706872968061ce91"
+    assert digest.hexdigest() == "d7922d94e2bad3a07587d336ac4586b787dbbd65db17f105259d9e0a92ad7073"
 
 
 @pytest.mark.skipif(
@@ -1417,6 +1417,9 @@ def test_separate_promotion_runs_stable_publishers(job):
             main["secrets"],
         )
     else:
+        generate = next(s for s in main["steps"] if s.get("id") == "winget-manifests")
+        assert generate["env"]["WINGET_REFRESH"] == "${{ inputs.winget_refresh }}"
+        generate["env"]["WINGET_REFRESH"] = "false"
         assert new["steps"] == main["steps"]
 
 
