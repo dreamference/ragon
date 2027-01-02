@@ -1,0 +1,30 @@
+diff --git a/codex-rs/tui/src/ide_context/ipc.rs b/codex-rs/tui/src/ide_context/ipc.rs
+index 5fd76e0..4979484 100644
+--- a/codex-rs/tui/src/ide_context/ipc.rs
++++ b/codex-rs/tui/src/ide_context/ipc.rs
+@@ -1016,6 +1016,25 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    #[ignore = "bug #6992: a permissive umask makes the legacy socket fixture group writable"]
++    fn fetch_ide_context_fixture_works_under_umask_002() {
++        let output = std::process::Command::new("sh")
++            .args(["-c", r#"umask 002; exec "$@""#, "sh"])
++            .arg(std::env::current_exe().expect("test binary"))
++            .args([
++                "--exact",
++                "ide_context::ipc::tests::fetch_ide_context_falls_back_to_uid_zero_legacy_socket",
++            ])
++            .output()
++            .expect("run the legacy socket test with umask 002");
++        assert!(
++            output.status.success(),
++            "{}",
++            String::from_utf8_lossy(&output.stdout)
++        );
++    }
++
+     #[test]
+     fn fetch_ide_context_falls_back_to_uid_zero_legacy_socket() {
+         use std::os::unix::net::UnixListener;
