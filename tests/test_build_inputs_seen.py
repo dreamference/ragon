@@ -4,10 +4,12 @@ Every test runs the command on a made-up checkout, target folder, cargo home and
 with nothing wrong, in the forms cargo 1.95 writes; each test changes one thing in it.
 """
 
+import hashlib
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -470,3 +472,17 @@ def test_a_runtime_script_name_is_not_supplied_when_compiling_build_rs(build: Bu
 def test_an_escaped_backslash_in_a_value_cannot_hide_the_next_name(build: Build) -> None:
     build.reads(names=("PROBE_MODE=" + VALUE + "\\\\", "UNDECLARED"))
     assert run(build.arguments(), build.top) == (1, "undeclared name: UNDECLARED\n", "")
+
+
+def test_a_changed_unpacked_source_is_red_against_the_cached_archive(build: Build) -> None:
+    root = build.registry / "serde-1.0.1"
+    source = root / "src/lib.rs"
+    archive = build.cargo / "registry/cache" / build.registry.name / (root.name + ".crate")
+    archive.parent.mkdir(parents=True)
+    with tarfile.open(archive, "w:gz") as crate:
+        crate.add(source, arcname=root.name + "/src/lib.rs")
+    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+    put(build.lock, LOCK.replace("b" * 64, checksum))
+    assert run(build.arguments(), build.top) == (0, "", "")
+    put(source, "changed")
+    assert run(build.arguments(), build.top) == (1, f"undeclared file: {source}\n", "")
