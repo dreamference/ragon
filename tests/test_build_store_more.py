@@ -255,7 +255,6 @@ def test_programs_from_the_future_are_neither_used_nor_stored(store):  # noqa: F
 
 def start_and_hold(world):
     """Start a look-up and hold it at its last check: it waits for a clock nobody fills."""
-
     swapped = threading.Event()
 
     def hold():
