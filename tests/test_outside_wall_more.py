@@ -172,7 +172,7 @@ def yard(tmp_path: Path, network: Path) -> Iterator[Yard]:
 
 
 @contextlib.contextmanager
-def _serving(serve: Callable[[], None]) -> Iterator[None]:
+def _serving(server: socket.socket, serve: Callable[[], None]) -> Iterator[None]:
     def until_closed() -> None:
         try:
             while True:
@@ -182,6 +182,8 @@ def _serving(serve: Callable[[], None]) -> Iterator[None]:
 
     threading.Thread(target=until_closed, daemon=True).start()
     yield
+    with contextlib.suppress(OSError):
+        server.shutdown(socket.SHUT_RDWR)  # a call that waits would keep the port
 
 
 @contextlib.contextmanager
@@ -204,12 +206,8 @@ def _machine_service(kind: int) -> Iterator[list[bytes]]:
 
         if kind == socket.SOCK_STREAM:
             server.listen()
-        with _serving(serve):
-            try:
-                yield heard
-            finally:
-                with contextlib.suppress(OSError):
-                    server.shutdown(socket.SHUT_RDWR)  # a waiting call would keep the port
+        with _serving(server, serve):
+            yield heard
 
 
 @contextlib.contextmanager
@@ -226,11 +224,8 @@ def _names_over_tcp(reply: Callable[[bytes], bytes | None]) -> Iterator[None]:
                 if answer is not None:
                     client.sendall(len(answer).to_bytes(2, "big") + answer)
 
-    with socket.create_server((MACHINE, 53)) as server, _serving(serve):
-        try:
-            yield
-        finally:
-            server.shutdown(socket.SHUT_RDWR)  # a waiting accept would keep the port
+    with socket.create_server((MACHINE, 53)) as server, _serving(server, serve):
+        yield
     for client in held:
         client.close()
 
@@ -459,6 +454,7 @@ def gone(folder, name, do):
 """
     assert yard.driven(fault, "down", "--force").returncode == -signal.SIGKILL
     _expect(yard.run("true"), 2, "taken down")
+    _expect(yard.wall("up", "--dns", PRIVATE, *NET), 2, "taken down")
     _expect(yard.wall("down"), 0)
     yard.up()
     _expect(yard.run("true"), 0)
@@ -700,6 +696,28 @@ kill $p; wait $p || true"""
     words = ("blocked", "refused: engine.test") if mode == "refuse" else ("delivered", "seen: ")
     _expect(yard.run("bash", "-c", script), int(mode == "refuse"), *words)
     assert yard.outside() == ["engine.test"]
+
+
+def test_a_lost_container_of_the_suite_leaves_no_open_relay(yard: Yard) -> None:
+    yard.up()
+    serve = (
+        "import socket,time; s=socket.create_server(('',7000)); print(1,flush=True); time.sleep(60)"
+    )
+    script = f"""set -e
+coproc unshare --net {sys.executable} -c "{serve}"
+p=$COPROC_PID; read -r _ <&"${{COPROC[0]}}"
+ip link add box type veth peer name inner netns $p
+ip addr add 172.30.0.1/24 dev box; ip link set box up
+nsenter -t $p -n ip addr add 172.30.0.2/24 dev inner; nsenter -t $p -n ip link set inner up
+{sys.executable} -c "
+import os, socket
+s = socket.create_connection(('172.30.0.2', 7000)); s.setblocking(False)
+try:
+    while True: s.send(bytes(1 << 16))
+except BlockingIOError: os.kill($p, 9)"
+wait $p || true"""
+    _expect(yard.run("bash", "-c", script), 0)
+    assert yard.outside() == []
 
 
 @pytest.mark.parametrize(("kind", "to"), [("udp", OUTSIDE), ("ipv6", OUTSIDE_V6), ("dns", OUTSIDE)])

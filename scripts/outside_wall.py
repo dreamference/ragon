@@ -2,18 +2,27 @@
 """Run a suite of the release check behind a wall that tells what it asks of the outside (Linux).
 
     outside_wall.py --state DIR up --dns ADDRESS --allow-net CIDR [--allow-name NAME] [--mode report]
-    outside_wall.py --state DIR run --suite ID -- COMMAND [ARGUMENT ...]
-    outside_wall.py --state DIR report --suite ID
+    outside_wall.py --state DIR run --suite ID [--run MARK] [--allow-local PORT] -- COMMAND [ARG ...]
+    outside_wall.py --state DIR report --suite ID [--run MARK]
     outside_wall.py --state DIR down [--force]
 
-Each run builds its own network, process and mount namespace, and everything in them is gone when
-the run is, also after a SIGKILL. No route leads out of that network: this program carries what is
-allowed through sockets of its own, so a wall that fails lets nothing out. Inside, nftables hands the
-first packet of each connection to this program (NFQUEUE), which names it and passes judgement. The
-rules, routes, name service and container service of the machine are never changed.
+Each run builds its own network, process and mount namespace, which end with the run, also after a
+SIGKILL. No route leads out of that network: this program carries what is allowed through sockets of
+its own. Inside, nftables hands the first packet of each connection to this program (NFQUEUE), which
+names it and passes judgement. Rules, routes and mounts are made only in those namespaces.
 
-Exit: 0 clean, 1 the suite asked the outside, 2 the wall or its record cannot be trusted; else the
-exit status of the command. Needs CAP_NET_ADMIN and CAP_SYS_ADMIN, and the tools ip and nft.
+A receipt says: the command ended and left no process, the supervisor ended by itself, all that the
+suite had sent was judged, the rules were as they were made, and this wall was still up. It does not
+say that nothing can get out. Not seen are: what a suite with administrator rights hides on purpose;
+a service socket that the machine makes at a new place during the suite; what an allowed service, or
+one of the machine that the call names, asks in its turn.
+
+The lines at the end of `run` are for people, and a suite can print the same ones. A program takes the
+exit status, and `report` with the mark that it gave to `run`.
+
+Exit: 0 clean, 1 the suite asked the outside, 2 the wall or its record cannot be trusted, or a process
+outlived its command; else the exit status of the command. Needs CAP_NET_ADMIN and CAP_SYS_ADMIN, and
+the tools ip and nft.
 """
 
 import argparse
@@ -143,6 +152,7 @@ STEP_S: Final = 0.01
 CONNECT_S: Final = 20.0
 IDLE_S: Final = 120.0
 STOP_S: Final = 10.0
+NO_BYTES: Final = "00000000"
 LISTENS: Final = "0A"  # the state of a TCP socket that waits for connections
 TRUNCATED: Final = 0x0200  # a DNS answer that did not fit: it is asked for again over TCP
 REVERSE: Final = {".in-addr.arpa": 4, ".ip6.arpa": 32}  # how many labels make an address
@@ -526,8 +536,10 @@ class Wall:
             return "connections that nobody took yet"
         with self.inside():
             rows = [row for name in ("tcp", "tcp6") for row in _sockets(name)]
-        unsent = any(int(row[4].partition(":")[0], 16) for row in rows if row[3] != LISTENS)
-        return "data on its way" if unsent else ""
+        # Only what this program has the other end of: a container of the suite may be gone.
+        ends = [[place.removeprefix(MAPPED) for place in row[1:3]] for row in rows]
+        unsent = [end for end, row in zip(ends, rows, strict=True) if row[4][:8] != NO_BYTES]
+        return "data on its way" if any(end[::-1] in ends for end in unsent) else ""
 
 
 # --- the recorder, which also carries what is allowed -------------------------------------------
@@ -807,16 +819,18 @@ def _as_listed(packed: bytes) -> str:
     return "".join(f"{word:08X}" for word in words)
 
 
+MAPPED: Final = _as_listed(bytes(10) + b"\xff\xff")  # before an IPv4 address in an IPv6 table
+
+
 def _heard(packet: Packet) -> bool:
     """Say whether a process of the machine would hear this packet."""
     tcp = packet.protocol == socket.IPPROTO_TCP
     address, port = packet.target
-    mapped = bytes(10) + b"\xff\xff" + address.packed
-    places = {_as_listed(address.packed), _as_listed(mapped)}
+    place = _as_listed(address.packed)
     for table in ("tcp", "tcp6") if tcp else ("udp", "udp6"):
         for row in _sockets(table):
-            place, _, number = row[1].partition(":")
-            here = place in places or not int(place, 16)
+            heard, _, number = row[1].removeprefix(MAPPED).partition(":")
+            here = heard == place or not int(heard, 16)
             if here and int(number, 16) == port and (not tcp or row[3] == LISTENS):
                 return True
     return False
@@ -1031,7 +1045,7 @@ def _answers(path: str) -> bool:
 
 def _came_back(before: dict[str, tuple[int, int]]) -> list[str]:
     """Name the socket files that were made anew: the suite may have reached the new ones."""
-    return sorted(path for path, known in before.items() if _socket_file(path) not in {None, known})
+    return sorted(path for path, file in before.items() if _socket_file(path) not in {None, file})
 
 
 def _proxies() -> list[str]:
@@ -1295,11 +1309,12 @@ def put_up(path: Path, policy: Policy) -> int:
         keep = state.top.lock(WALL_LOCK, fcntl.LOCK_EX)
     except BlockingIOError as why:
         raise WallError("the wall is in use") from why
+    if state.top.has(STOPPING):
+        raise WallError("the wall is being taken down, or a `down` was cut off: run `down` again")
     old = state.top.read(POLICY, _POLICY_FORM)
     if old is not None and {**old, "token": ""} != {**policy._asdict(), "token": ""}:
         raise WallError("another wall is up in this state folder; take it down first")
     state.top.remove(POLICY)
-    state.top.remove(STOPPING)  # of a forced `down` that was cut off: no run is left
     end = behind(policy, Plan(state.path, policy.dns, [], {}, []), keep)
     if end.status or end.left or end.broken or end.record.names():
         raise WallError(f"the wall did not pass its own trial {end.broken}".rstrip())
