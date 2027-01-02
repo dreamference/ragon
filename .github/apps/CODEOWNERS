@@ -2065,6 +2065,7 @@
 /scripts/coverage_change.py                 @dreamference/quality
 /tests/test_coverage_change.py              @dreamference/quality
 /tests/test_build_fingerprint.py             @dreamference/release
+/tests/test_build_store.py                   @dreamference/release
 /.github/build-inputs.toml                  @dreamference/release
 /scripts/build_fingerprint.py               @dreamference/release
 /runs/7274-f6.sh                            @dreamference/release
