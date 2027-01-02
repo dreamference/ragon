@@ -54,8 +54,9 @@ Disk protocol for the gate and the web writer (spec §5, steps 6 and 7):
   uses OpenSSL to load the trust file and check that the leaf and its key
   fit. A writer also verifies the chain and the authority's key. If the
   pointer is missing or dangling, try checked flat files and recover from
-  complete generations with validity metadata. Try chain tips before
-  referenced generations and order by validity start, end and then ID.
+  complete generations. Within each group (validity metadata present, then
+  missing or damaged) try chain tips before referenced generations and
+  order by validity start, end and then ID.
   A surviving partial authority without a usable rooted or whole snapshot
   requires repair. Only a genuinely empty authority inventory permits a
   new key.
@@ -81,6 +82,7 @@ import asyncio
 import contextlib
 import datetime
 import hashlib
+import importlib
 import ipaddress
 import logging
 import os
@@ -204,12 +206,12 @@ class ModelGateTls:
     @contextlib.contextmanager
     def generation_lock(folder: Path) -> Iterator[None]:
         """Use the same interprocess lock as the web writer."""
-        folder.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+        if not folder.is_dir():
+            folder.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
         fd = os.open(folder / "generation.lock", os.O_RDWR | os.O_CREAT, PRIVATE_MODE)
         with os.fdopen(fd, "r+b") as lock:
             if _WINDOWS:
-                import msvcrt
-
+                msvcrt = importlib.import_module("msvcrt")
                 # A byte-range lock can extend beyond EOF. Closing releases it.
                 msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
             else:
@@ -291,15 +293,18 @@ class ModelGateTls:
 
     @classmethod
     def _recovery_candidates(cls, folder: Path) -> Iterator[Path]:
-        whole = {}
-        for path in cls._generation_dirs(folder):
-            validity = cls._validity(path)
-            if cls._generation_name(path.name) and validity is not None:
-                whole[path] = validity
-        parents = {cls._previous_name(path) for path in whole}
-        yield from sorted(
-            whole, key=lambda path: (path.name not in parents, whole[path], path.name), reverse=True
-        )
+        candidates = {
+            path: cls._validity(path)
+            for path in cls._generation_dirs(folder)
+            if cls._generation_name(path.name)
+        }
+        parents = {cls._previous_name(path) for path in candidates}
+
+        def order(path: Path) -> tuple[bool, bool, tuple[int, int], str]:
+            validity = candidates[path]
+            return validity is not None, path.name not in parents, validity or (0, 0), path.name
+
+        yield from sorted(candidates, key=order, reverse=True)
 
     @classmethod
     def _has_flat_files(cls, folder: Path) -> bool:
