@@ -1594,3 +1594,23 @@ def test_remote_empty_password_for_every_page_has_one_answer_and_no_state_change
         body = json.dumps({**grant, "username": name}).encode()
         assert oauth.handle("POST", "/oauth/token", headers, body) == expected
     assert (store.db.total_changes, len(lines)) == (changes, audit)
+
+
+def test_a_live_session_does_not_make_an_empty_password_replaceable_remotely(oauth, store):
+    account = empty_password_account(store, "test-legacy")
+    access = oauth.new_session(account, "ragon-web", "Browser")["access_token"]
+    replacement = secrets.token_urlsafe(24)
+    headers = {
+        "authorization": f"Bearer {access}",
+        "content-type": "application/json",
+        "x-ragon-source": str(ipaddress.IPv6Address(2)),
+    }
+    path = "/ragon/v1/users/me/password"
+    body = json.dumps({"current": "", "new": replacement}).encode()
+    status, _, _ = oauth.handle("POST", path, headers, body)
+    assert status == 403
+    assert store.verify_password("test-legacy", "", may_set=True) is not None
+    headers["x-ragon-source"] = str(ipaddress.IPv6Address(1))
+    status, _, _ = oauth.handle("POST", path, headers, body)
+    assert status == 200
+    assert store.verify_password("test-legacy", replacement) is not None
