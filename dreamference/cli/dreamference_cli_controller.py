@@ -2723,6 +2723,10 @@ class DreamferenceCLIController:
             help="Only say where Signal runs now, for these units that were just disabled",
         )
 
+        server_subparsers.add_parser(
+            _ARG_STATUS, help="Show the model gate and its certificate status"
+        )
+
         # Command: ragon-admin server guard
         server_subparsers.add_parser(
             _ARG_GUARD,
@@ -6710,6 +6714,11 @@ class DreamferenceCLIController:
                     DiffusionServerManager.remove_leftover(args.diffusion_port)
                 if sidecar_removed is False:
                     sys.exit(1)
+            elif args.server_command == _ARG_STATUS:
+                from dreamference.vllm_server.model_gate import ModelGate
+
+                print("\n".join(ModelGate.describe(config.vllm_host)))
+                sys.exit(0)
             elif args.server_command == _ARG_GUARD:
                 PsiGuardUnit.tell()
             elif args.server_command == _ARG_LOGS:
