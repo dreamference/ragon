@@ -479,6 +479,19 @@ def test_an_authority_never_ends_before_a_certificate_that_is_out(cluster, state
     assert cluster.refusal(trust, leaf) == ""
 
 
+def test_a_restored_ten_year_authority_is_issued_again_for_a_certificate_of_2041(cluster):
+    """The index writes an end before 2050 with two digits for the year."""
+    with cluster.earlier_helper("'30 years'", "'3650 days'"):
+        ClusterAuthority.ensure()
+    backup = _back_up(cluster)
+    cluster.clock.advance(9 * YEAR)
+    leaf = cluster.sign(NEW_KEY())
+    cluster.clock.advance(-8 * YEAR)
+    (cluster.made.ca / "ca.pem").unlink()
+    ClusterAuthority.restore(*backup)
+    assert _read(ClusterAuthority.ensure()).end >= _end(leaf)
+
+
 def test_a_revoked_certificate_does_not_make_an_authority_longer(cluster):
     ClusterAuthority.ensure()
     cluster.clock.advance(40 * YEAR)
