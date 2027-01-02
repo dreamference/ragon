@@ -311,6 +311,7 @@
 /tests/node_provision_ssh/                      @dreamference/nodes
 /tests/test_node_provision_ssh.py               @dreamference/nodes
 /tests/test_gate_settings.py                     @dreamference/nodes
+/tests/fixtures/certificates-v0.9.12/            @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-64/       @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality
 /tests/fixtures/fit/m2ultra-128-macos27/       @dreamference/quality

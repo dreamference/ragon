@@ -1,0 +1,832 @@
+#!/bin/sh
+# ragon-node-root: the root commands `ragon-admin host setup` needs on a Ragon node, and
+# nothing else. Installed root:root 0755 by `ragon-admin node provision --role` or
+# `sudo ragon-admin host root-helper install`, whose sudoers drop-in lets the node's user run
+# this file and no other command without a password.
+# Rendered by dreamference/vllm_server/host_root_helper.py; the next role run puts it back.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 022
+LC_ALL=C
+DEBIAN_FRONTEND=noninteractive
+export LC_ALL DEBIAN_FRONTEND
+
+usage() {
+    echo "usage: ragon-node-root probe|sysstat|earlyoom|swap|sysctl NAME|docker-group|bubblewrap|bwrap-profile|cluster-ca init-or-trust-or-sign-node-or-sign-primary-or-revoke-node-or-revoke-primary-or-backup-key-or-export-or-check-import-or-import [NODE-ID-or-NAME...]|mdns-service on-or-off|bridge-unit install-or-remove NAME|desktop-profile load|package install NAME|power reboot-or-poweroff [--force]|overlay-client install CA_SHA256|emergency-check|primary-key set KEY|update-rollback GENERATION" >&2
+    exit 2
+}
+die() {
+    echo "ragon-node-root: $*" >&2
+    exit 1
+}
+
+work=
+marked=
+cleanup() {
+    unmark_job || true
+    [ -z "$work" ] || rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+# The ticket check of spec §6.2 rule 2. Standard input is the ticket body, its armoured SSH
+# signature and, for `overlay-client`, the CA after it. The signature is checked with
+# `ssh-keygen -Y verify` against the pinned key only; every field is then compared, and the job
+# id is burned (written to the used-ids file, under a lock) before the verb runs.
+args_sha() {
+    printf '%s\0' "$@" | sha256sum | cut -d' ' -f1
+}
+need_ticket() {
+    tverb=$1
+    shift
+    key=$(pinned_ticket_key | head -n1 | cut -d' ' -f1,2)
+    node=$(pinned_node_id | head -n1)
+    [ -n "$key" ] || die "refused: no ticket key is pinned"
+    [ -n "$node" ] || die "refused: no node id is pinned"
+    head -c 65536 > "$work/in"
+    awk -v b="$work/body" -v s="$work/sig" -v p="$work/payload" '
+        BEGIN { phase = 0; printf "" > b; printf "" > s; printf "" > p }
+        phase == 0 && $0 == "-----BEGIN SSH SIGNATURE-----" { phase = 1 }
+        phase == 0 { print > b; next }
+        phase == 1 { print > s; if ($0 == "-----END SSH SIGNATURE-----") phase = 2; next }
+        { print > p }
+    ' "$work/in"
+    [ -s "$work/sig" ] || die "refused: no ticket"
+    printf 'admin-ticket namespaces="ragon-admin-ticket" %s\n' "$key" > "$work/signers"
+    ssh-keygen -Y verify -f "$work/signers" -I admin-ticket -n ragon-admin-ticket \
+        -s "$work/sig" < "$work/body" > /dev/null 2>&1 \
+        || die "refused: the ticket is not signed by the pinned key"
+    [ "$(wc -l < "$work/body")" -eq 6 ] || die "refused: malformed ticket"
+    {
+        IFS= read -r t_magic
+        IFS= read -r t_job
+        IFS= read -r t_node
+        IFS= read -r t_verb
+        IFS= read -r t_args
+        IFS= read -r t_exp
+    } < "$work/body"
+    [ "$t_magic" = "ragon-admin-ticket v1" ] || die "refused: malformed ticket"
+    job=${t_job#job: }
+    exp=${t_exp#expires: }
+    [ "$t_job" = "job: $job" ] && [ "$t_exp" = "expires: $exp" ] || die "refused: malformed ticket"
+    case "$job" in "" | *[!A-Za-z0-9_-]*) die "refused: malformed ticket" ;; esac
+    [ ${#job} -le 64 ] || die "refused: malformed ticket"
+    case "$exp" in "" | *[!0-9]*) die "refused: malformed ticket" ;; esac
+    [ ${#exp} -le 12 ] || die "refused: malformed ticket"
+    [ "$t_node" = "node: $node" ] || die "refused: the ticket is for another node"
+    [ "$t_verb" = "verb: $tverb" ] || die "refused: the ticket is for another verb"
+    [ "$t_args" = "args: $(args_sha "$@")" ] || die "refused: the ticket is for other arguments"
+    now=$(date +%s)
+    [ "$exp" -ge "$now" ] || die "refused: the ticket has expired"
+    [ "$exp" -le $((now + 600)) ] || die "refused: the ticket's life is too long"
+    install -d -m 0700 -o root -g root /var/lib/ragon-node-root
+    exec 9>> /var/lib/ragon-node-root/used-jobs.lock
+    flock 9
+    [ -e /var/lib/ragon-node-root/used-jobs ] || install -m 0600 -o root -g root /dev/null /var/lib/ragon-node-root/used-jobs
+    awk -v now="$now" '$2 + 60 >= now' /var/lib/ragon-node-root/used-jobs > "$work/used"
+    if awk -v j="$job" '$1 == j { found = 1 } END { exit !found }' "$work/used"; then
+        die "refused: this job id was used"
+    fi
+    echo "$job $exp" >> "$work/used"
+    cat "$work/used" > /var/lib/ragon-node-root/used-jobs
+    exec 9>&-
+    mark_job
+}
+listed() {
+    pinned_packages | grep -Fxq -- "$1"
+}
+service_user() {
+    user=${SUDO_USER:-}
+    case "$user" in
+        "" | root | [!a-z_]* | *[!a-z0-9_-]*) die "run it through sudo as the node's user" ;;
+    esac
+    id "$user" > /dev/null
+}
+
+# The helper's own marker (root-owned, in a root-owned folder): `mark_job` writes one line
+# "JOB PID START" (the job id, this process and its /proc start time) before a ticket verb runs,
+# and the exit trap takes the line out again on success, failure, an exception or a signal. Only
+# the helper writes it; no user-side code does. `power` refuses while it names a live job other
+# than the ticket's own, so the reboot job itself is not refused. A line whose process is gone
+# (a killed helper) is stale and ignored; a line nobody can parse, or a marker that is not a
+# plain file, counts as a running job (the stricter reading); `--force` is the way past.
+proc_start() {
+    sed 's/.*) //' "/proc/$1/stat" 2> /dev/null | cut -d' ' -f20
+}
+mark_job() {
+    [ ! -L /run/ragon-node-root/job ] || return 0
+    install -d -m 0755 -o root -g root "$(dirname /run/ragon-node-root/job)"
+    mstart=$(proc_start $$)
+    exec 8>> /run/ragon-node-root/job.lock
+    flock 8
+    marked=$job
+    {
+        if [ -f /run/ragon-node-root/job ] && [ ! -L /run/ragon-node-root/job ]; then
+            head -c 4096 /run/ragon-node-root/job | awk -v j="$job" 'NF && $1 != j'
+        fi
+        echo "$job $$ $mstart"
+    } > /run/ragon-node-root/job.new
+    chmod 0644 /run/ragon-node-root/job.new
+    mv -f /run/ragon-node-root/job.new /run/ragon-node-root/job
+    exec 8>&-
+}
+unmark_job() {
+    [ -n "$marked" ] || return 0
+    job_name=$marked
+    marked=
+    exec 8>> /run/ragon-node-root/job.lock
+    flock 8
+    if [ -f /run/ragon-node-root/job ] && [ ! -L /run/ragon-node-root/job ]; then
+        head -c 4096 /run/ragon-node-root/job | awk -v j="$job_name" 'NF && $1 != j' > /run/ragon-node-root/job.new
+        if [ -s /run/ragon-node-root/job.new ]; then
+            chmod 0644 /run/ragon-node-root/job.new
+            mv -f /run/ragon-node-root/job.new /run/ragon-node-root/job
+        else
+            rm -f /run/ragon-node-root/job.new /run/ragon-node-root/job
+        fi
+    fi
+    exec 8>&-
+}
+marker_line_live() {
+    [ -n "$2" ] && [ -n "$3" ] || return 0
+    case "$2$3" in *[!0-9]*) return 0 ;; esac
+    [ "$(proc_start "$2")" = "$3" ]
+}
+other_job_running() {
+    [ -e /run/ragon-node-root/job ] || [ -L /run/ragon-node-root/job ] || return 1
+    [ -f /run/ragon-node-root/job ] && [ ! -L /run/ragon-node-root/job ] || return 0
+    head -c 4096 /run/ragon-node-root/job > "$work/marker"
+    while read -r mjob mpid mstart _; do
+        [ -n "$mjob" ] && [ "$mjob" != "$job" ] || continue
+        if marker_line_live "$mjob" "$mpid" "$mstart"; then
+            return 0
+        fi
+    done < "$work/marker"
+    return 1
+}
+
+# Admin jobs also run as user units, `ragon-admin-job@<id>.service`, most of them without ever
+# calling the helper. `power` asks the user's own manager (read-only `list-units`) for any such
+# unit that is not the ticket's own job. The answer is user-controlled, so it can only add
+# refusals, never open a path for root; a user who is not a valid sudo caller, a manager that does
+# not answer or an output that cannot be read counts as a running job (fail closed).
+user_job_running() {
+    (service_user) 2> /dev/null || return 0
+    user=${SUDO_USER:-}
+    units=$(systemctl --user -M "$user@" list-units --plain --no-legend --all \
+        --state=active,activating,deactivating,reloading,refreshing 'ragon-admin-job@*.service' \
+        2> /dev/null) || return 0
+    printf '%s\n' "$units" | awk -v own="ragon-admin-job@$job.service" \
+        '$1 ~ /^ragon-admin-job@/ && $1 != own { found = 1 } END { exit !found }'
+}
+
+# The cluster's certificate authority (FRONTDOOR R35, R37). Its key is made here and never leaves
+# /var/lib/ragon-node-root/cluster-ca, which only root can enter. The primary's service asks for a signature through
+# sudo: that protects the key from being copied, not the service from asking. So the profile is
+# fixed here and only the public key is taken from a request: a node's certificate can never
+# authenticate a client, which is how a node port tells the primary from another node.
+ca_openssl() {
+    openssl "$@" 2> "$work/log" || {
+        tail -n 3 "$work/log" >&2
+        die "openssl could not complete the certificate step"
+    }
+}
+ca_open() {
+    command -v openssl > /dev/null || die "openssl is not installed"
+    umask 077
+    install -d -m 0700 -o root -g root /var/lib/ragon-node-root
+    [ ! -L /var/lib/ragon-node-root/cluster-ca ] || die "/var/lib/ragon-node-root/cluster-ca is a symbolic link"
+    install -d -m 0700 -o root -g root /var/lib/ragon-node-root/cluster-ca
+    cd /var/lib/ragon-node-root/cluster-ca
+    exec 7>> lock
+    flock 7
+    # Here and not in /tmp: what a crash or a power cut left, a key too, goes at the next call.
+    rm -rf work.* import.new
+    work=$(mktemp -d "$PWD/work.XXXXXX")
+    [ ! -d import.due ] || ca_import_finish
+    install -d -m 0700 -o root -g root issued
+    # Without its database the authority would forget what it revoked.
+    [ -e index.txt ] || [ ! -e ca.pem ] \
+        || die "the authority's database is missing; restore /var/lib/ragon-node-root/cluster-ca from the backup"
+    [ -e index.txt ] || : > index.txt
+    [ -s crlnumber ] || echo 01 > crlnumber
+    cat > "$work/conf" << 'RAGON_CA_END'
+[ca]
+default_ca = cluster
+[cluster]
+database = index.txt
+new_certs_dir = issued
+certificate = ca.pem
+private_key = ca.key
+crlnumber = crlnumber
+rand_serial = yes
+default_md = sha256
+policy = names
+unique_subject = no
+crl_extensions = crl_extensions
+[names]
+organizationName = supplied
+commonName = supplied
+[crl_extensions]
+authorityKeyIdentifier = keyid
+[req]
+distinguished_name = empty
+[empty]
+[authority]
+basicConstraints = critical,CA:TRUE,pathlen:0
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+RAGON_CA_END
+}
+ca_crl() {
+    # Its end is far away on purpose: an outdated list would refuse every connection, and a new
+    # one is pushed at each revocation, not fetched.
+    # It starts a day ago, like all the authority issues: a node's clock may be behind.
+    ca_openssl ca -config "$work/conf" -gencrl -out "$work/crl.pem" \
+        -crl_lastupdate "$(date -u -d '1 day ago' +%Y%m%d%H%M%SZ)" \
+        -crl_nextupdate "$(date -u -d '36500 days' +%Y%m%d%H%M%SZ)"
+    cp "$work/crl.pem" crl.new
+    mv -f crl.new crl.pem
+}
+ca_init() {
+    if [ ! -s ca.key ]; then
+        # Certificates without their key are never replaced in silence: every node would be cut off.
+        [ ! -e ca.pem ] || die "the authority's key is missing; restore /var/lib/ragon-node-root/cluster-ca from the backup"
+        ca_openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/ca.key"
+        cp "$work/ca.key" key.new
+        mv -f key.new ca.key
+    fi
+    # Issued again with the same key and name while it still outlives every certificate it signs,
+    # so what it signed stays valid.
+    if [ ! -s ca.pem ] || ! openssl x509 -checkend 86400000 -noout -in ca.pem > /dev/null 2>&1; then
+        id=$(openssl pkey -in ca.key -pubout -outform DER | sha256sum | cut -c1-16)
+        # `req -x509` cannot set the start, so the authority signs its own request, with a
+        # throwaway database: its own certificate is not one of those it can revoke.
+        ca_openssl req -new -key ca.key -sha256 -config "$work/conf" \
+            -subj "/O=ragon-cluster/CN=Ragon cluster $id" -out "$work/ca.csr"
+        : > "$work/index.txt"
+        sed -e "s|^database = .*|database = $work/index.txt|" \
+            -e "s|^new_certs_dir = .*|new_certs_dir = $work|" "$work/conf" > "$work/self.conf"
+        ca_openssl ca -selfsign -batch -notext -config "$work/self.conf" -keyfile ca.key \
+            -in "$work/ca.csr" -extensions authority -out "$work/ca.pem" \
+            -startdate "$(date -u -d '1 day ago' +%Y%m%d%H%M%SZ)" \
+            -enddate "$(date -u -d '3650 days' +%Y%m%d%H%M%SZ)"
+        cp "$work/ca.pem" ca.new
+        mv -f ca.new ca.pem
+    fi
+    [ -s crl.pem ] || ca_crl
+    [ ! -s revoke.due ] || ca_revoke "$(cat revoke.due)"
+}
+# The authority in a backup (FRONTDOOR R37). The backup is made by the primary's service, which
+# must not get the key: the authority leaves this folder only encrypted to backup.pem, whose
+# private half exists nowhere; it is computed from the backup passphrase at a restore.
+ca_backup_key() {
+    # The first certificate stays. Another one could be the service's own, so replacing it needs
+    # a person with real root: `sudo rm /var/lib/ragon-node-root/cluster-ca/backup.pem`.
+    head -c 16384 > "$work/sent"
+    [ -s "$work/sent" ] || return 0
+    openssl x509 -in "$work/sent" -out "$work/backup.pem" 2> /dev/null \
+        || die "refused: not a certificate"
+    openssl x509 -in "$work/backup.pem" -noout -text | grep -q 'NIST CURVE: P-256$' \
+        || die "refused: the backup key is not EC P-256"
+    if [ -s backup.pem ]; then
+        [ "$(openssl x509 -in backup.pem -pubkey -noout)" \
+            = "$(openssl x509 -in "$work/backup.pem" -pubkey -noout)" ] \
+            || die "refused: the authority is sealed with another backup passphrase"
+        return 0
+    fi
+    cp "$work/backup.pem" backup.new
+    mv -f backup.new backup.pem
+}
+ca_export() {
+    [ -s backup.pem ] || die "no backup passphrase is set for the authority"
+    # The list is one the restored authority replaces; the names are those ca_unseal takes.
+    tar -cf "$work/authority.tar" ca.key ca.pem index.txt crlnumber backup.pem issued
+    ca_openssl cms -encrypt -binary -aes-256-gcm -outform PEM -in "$work/authority.tar" \
+        -out "$work/sealed" backup.pem
+}
+ca_unseal() {
+    # Standard input, never an argument: the private key, then the sealed authority.
+    head -c 67108864 > "$work/sent"
+    awk '/^-----BEGIN PRIVATE KEY-----$/,/^-----END PRIVATE KEY-----$/' "$work/sent" > "$work/opener"
+    awk '/^-----BEGIN CMS-----$/,/^-----END CMS-----$/' "$work/sent" > "$work/sealed"
+    openssl cms -decrypt -binary -inform PEM -in "$work/sealed" -inkey "$work/opener" \
+        -out "$work/authority.tar" 2> /dev/null \
+        || die "refused: the passphrase does not open the authority in this backup"
+    # What it holds is checked before it is unpacked: these names, plain files, one folder.
+    tar -tvf "$work/authority.tar" > "$work/list" 2> /dev/null \
+        || die "refused: the authority in this backup is damaged"
+    tar -tf "$work/authority.tar" > "$work/names"
+    ! grep -qv '^[-d]' "$work/list" || die "refused: the authority in this backup is damaged"
+    ! grep -Eqv '^(ca\.key|ca\.pem|index\.txt|crlnumber|backup\.pem|issued/([0-9A-F]+\.pem)?)$' \
+        "$work/names" || die "refused: the authority in this backup is damaged"
+    mkdir "$work/found"
+    tar -xf "$work/authority.tar" -C "$work/found" --no-same-owner --no-same-permissions
+    for name in ca.key ca.pem index.txt crlnumber backup.pem; do
+        [ -f "$work/found/$name" ] || die "refused: the authority in this backup is damaged"
+    done
+    public=$(openssl pkey -in "$work/found/ca.key" -pubout 2> /dev/null) && [ -n "$public" ] \
+        && [ "$public" = "$(openssl x509 -in "$work/found/ca.pem" -pubkey -noout 2> /dev/null)" ] \
+        || die "refused: the authority in this backup is damaged"
+    same=
+    if [ -s ca.pem ]; then
+        [ "$public" != "$(openssl x509 -in ca.pem -pubkey -noout)" ] || same=1
+        # Replacing it would cut off the nodes that hold its certificates.
+        [ -n "$same" ] || ! awk -F '\t' '$1 == "V" && $6 ~ /^\/O=ragon-node\//' index.txt | grep -q . \
+            || die "refused: this machine's own authority has given certificates to nodes"
+    fi
+}
+ca_import() {
+    # The same authority: what is here is newer than any backup of it, revocations included.
+    [ -z "$same" ] || return 0
+    # A node refuses a list with a lower number than its own, and the lost machine may have made
+    # some after this backup. It made fewer than one a second, so the time is above them all.
+    number=$(cat "$work/found/crlnumber")
+    case "$number" in "" | *[!0-9A-Fa-f]*) number=0 ;; esac
+    [ ${#number} -le 12 ] || die "refused: the authority in this backup is damaged"
+    number=$((0x$number + 1))
+    now=$(date +%s)
+    [ "$number" -gt "$now" ] || number=$now
+    number=$(printf '%X' "$number")
+    [ $((${#number} % 2)) -eq 0 ] || number=0$number
+    printf '%s\n' "$number" > "$work/found/crlnumber"
+    rm -rf import.new
+    cp -R "$work/found" import.new
+    # An authority that no node knows is set aside, never deleted.
+    if [ -e ca.key ] || [ -e ca.pem ]; then
+        aside=replaced.$(date +%s).$$
+        mkdir "$aside"
+        for name in ca.pem ca.key index.txt index.txt.attr crlnumber crl.pem backup.pem issued; do
+            [ ! -e "$name" ] || mv "$name" "$aside/"
+        done
+    fi
+    mv import.new import.due
+    ca_import_finish
+}
+ca_import_finish() {
+    # A run that was cut off here is finished by the next one, before it does anything else.
+    rm -rf crl.pem index.txt.attr
+    [ ! -d import.due/issued ] || { rm -rf issued; mv import.due/issued issued; }
+    for name in index.txt crlnumber backup.pem ca.key ca.pem; do
+        [ ! -e "import.due/$name" ] || mv -f "import.due/$name" "$name"
+    done
+    rmdir import.due
+}
+ca_sign() {
+    head -c 16384 > "$work/request"
+    openssl req -in "$work/request" -noout -verify > /dev/null 2>&1 \
+        || die "refused: not a certificate request"
+    openssl req -in "$work/request" -noout -text 2> /dev/null | grep -q 'NIST CURVE: P-256$' \
+        || die "refused: the request's key is not EC P-256"
+    {
+        echo "basicConstraints = critical,CA:FALSE"
+        echo "keyUsage = critical,digitalSignature"
+        echo "extendedKeyUsage = $2"
+        echo "subjectAltName = $3"
+        echo "authorityKeyIdentifier = keyid"
+    } > "$work/profile"
+    ca_openssl ca -batch -notext -config "$work/conf" -in "$work/request" -subj "$1" \
+        -extfile "$work/profile" -out "$work/certificate" \
+        -startdate "$(date -u -d '1 day ago' +%Y%m%d%H%M%SZ)" \
+        -enddate "$(date -u -d '825 days' +%Y%m%d%H%M%SZ)"
+    cat "$work/certificate"
+}
+ca_revoke() {
+    # Noted until the new list is out: a run that is cut off is finished by the next one, whatever
+    # that one was asked to do.
+    printf '%s\n' "$1" > revoke.new
+    mv -f revoke.new revoke.due
+    awk -F '\t' -v s="$1" '$1 == "V" && $6 == s { print $4 }' index.txt > "$work/serials"
+    while read -r serial; do
+        ca_openssl ca -config "$work/conf" -revoke "issued/$serial.pem"
+    done < "$work/serials"
+    ca_crl
+    rm -f revoke.due
+}
+
+# Pinned by `sudo ragon-admin host root-helper install` (spec §6.2 rule 1): the only copies of
+# this content a verb may trust. Never read from a file the node's user can write.
+pinned_release_keys() {
+    cat <<'RAGON_PIN_END'
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAII9boVZe01adX9jSk8Hh/GAJURmqzCznictI3meZX0/i ragon-release-2026-11
+RAGON_PIN_END
+}
+pinned_ticket_key() {
+    cat <<'RAGON_PIN_END'
+RAGON_PIN_END
+}
+pinned_desktop_profile() {
+    cat <<'RAGON_PIN_END'
+RAGON_PIN_END
+}
+pinned_packages() {
+    cat <<'RAGON_PIN_END'
+sysstat
+earlyoom
+bubblewrap
+socat
+netbird
+RAGON_PIN_END
+}
+pinned_node_id() {
+    cat <<'RAGON_PIN_END'
+RAGON_PIN_END
+}
+pinned_mdns_service() {
+    cat <<'RAGON_PIN_END'
+RAGON_PIN_END
+}
+pinned_bridge_unit() {
+    cat <<'RAGON_PIN_END'
+[Unit]
+Description=Ragon Signal bridge (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/lib/ragon/ragon-signal serve --state /var/lib/ragon-signal-%i
+SyslogIdentifier=ragon-signal
+EnvironmentFile=-/etc/dreamference/log.env
+LogExtraFields=RAGON_COMPONENT=signal
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=20000
+DynamicUser=yes
+StateDirectory=ragon-signal-%i
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+RAGON_PIN_END
+}
+
+[ $# -ge 1 ] || usage
+verb=$1
+shift
+case "$verb" in
+    probe | sysstat | earlyoom | swap | docker-group | bubblewrap | bwrap-profile | emergency-check)
+        [ $# -eq 0 ] || usage
+        ;;
+    cluster-ca)
+        [ $# -ge 1 ] || usage
+        case "$1" in
+            init | trust | revoke-primary | backup-key | export | check-import | import)
+                [ $# -eq 1 ] || usage
+                ;;
+            sign-node | revoke-node)
+                [ $# -eq 2 ] || usage
+                case "$2" in "" | -* | *- | *[!A-Za-z0-9-]*) usage ;; esac
+                [ ${#2} -le 63 ] || usage
+                ;;
+            sign-primary)
+                [ $# -ge 2 ] && [ $# -le 17 ] || usage
+                left=$#
+                for name in "$@"; do
+                    left=$((left - 1))
+                    case "$name" in
+                        "" | [!a-z0-9]* | *[!a-z0-9] | *[!a-z0-9.-]* | *..* | *.-* | *-.*) usage ;;
+                        *.node.ragon.internal)
+                            # The primary's own node name, last and never alone. Its id is not held
+                            # against the pinned one, which a restored backup leaves behind.
+                            [ $# -ge 3 ] && [ "$left" -eq 0 ] || usage
+                            label=${name%.node.ragon.internal}
+                            case "$label" in *.*) usage ;; esac
+                            [ ${#label} -le 63 ] || usage
+                            ;;
+                    esac
+                    [ ${#name} -le 253 ] || usage
+                done
+                ;;
+            *) usage ;;
+        esac
+        ;;
+    mdns-service)
+        [ $# -eq 1 ] || usage
+        case "$1" in on | off) ;; *) usage ;; esac
+        ;;
+    bridge-unit)
+        [ $# -eq 2 ] || usage
+        case "$1" in install | remove) ;; *) usage ;; esac
+        case "$2" in "" | [!a-z]* | *[!a-z0-9-]*) usage ;; esac
+        [ ${#2} -le 32 ] || usage
+        ;;
+    desktop-profile)
+        [ $# -eq 1 ] && [ "$1" = load ] || usage
+        ;;
+    package)
+        [ $# -eq 2 ] && [ "$1" = install ] || usage
+        case "$2" in "" | [!a-z0-9]* | *[!a-z0-9+.-]*) usage ;; esac
+        [ ${#2} -le 64 ] || usage
+        ;;
+    power)
+        [ $# -ge 1 ] && [ $# -le 2 ] || usage
+        case "$1" in reboot | poweroff) ;; *) usage ;; esac
+        [ $# -eq 1 ] || [ "$2" = --force ] || usage
+        ;;
+    overlay-client)
+        [ $# -eq 2 ] && [ "$1" = install ] || usage
+        case "$2" in *[!0-9a-f]*) usage ;; esac
+        [ ${#2} -eq 64 ] || usage
+        ;;
+    primary-key)
+        [ $# -eq 2 ] && [ "$1" = set ] || usage
+        [ "$(printf '%s\n' "$2" | wc -l)" -eq 1 ] || usage
+        printf '%s\n' "$2" | grep -Eqx '(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._:+-]+)?' || usage
+        ;;
+    update-rollback)
+        [ $# -eq 1 ] || usage
+        case "$1" in "" | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) usage ;; esac
+        [ ${#1} -le 128 ] || usage
+        ;;
+    sysctl)
+        [ $# -eq 1 ] || usage
+        case "$1" in
+            vm.min_free_kbytes) ;;
+            vm.watermark_scale_factor) ;;
+            *) usage ;;
+        esac
+        ;;
+    *) usage ;;
+esac
+[ "$(id -u)" = 0 ] || die "must run as root (through sudo)"
+
+case "$verb" in
+    probe)
+        echo ok
+        ;;
+    sysstat)
+        apt-get install -y sysstat
+        sed -i 's/^ENABLED=.*/ENABLED="true"/' /etc/default/sysstat
+        systemctl enable --now sysstat
+        ;;
+    earlyoom)
+        command -v earlyoom >/dev/null || apt-get install -y earlyoom
+        printf '%s\n' 'EARLYOOM_ARGS="-m 5,2 -s 100 -r 60"' > /etc/default/earlyoom
+        systemctl enable earlyoom
+        systemctl restart earlyoom
+        ;;
+    swap)
+        f=/swap.img
+        [ ! -L "$f" ] || die "$f is a symbolic link"
+        have_kb=$(df -Pk / | awk 'NR == 2 { print $4 }')
+        [ -e "$f" ] && have_kb=$((have_kb + $(du -k --apparent-size "$f" | cut -f1)))
+        [ "$have_kb" -ge 88080384 ] || die "not enough free disk for a 64G swap file"
+        if awk -v f="$f" '$1 == f { found = 1 } END { exit !found }' /proc/swaps; then
+            used_kb=$(awk -v f="$f" '$1 == f { print $4 }' /proc/swaps)
+            free_kb=$(awk '$1 == "MemAvailable:" { print $2 }' /proc/meminfo)
+            [ "$used_kb" -le $((free_kb - 4194304)) ] || die "what is swapped out would not fit back into memory"
+            swapoff "$f"
+        elif [ -e "$f" ]; then
+            grep -Eq "^$f[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|\$)" /etc/fstab \
+                || [ "$(blkid -p -o value -s TYPE "$f" || true)" = swap ] \
+                || die "$f exists but is not a swap file"
+        fi
+        fallocate -l 64G "$f"
+        chmod 600 "$f"
+        mkswap "$f"
+        swapon "$f"
+        grep -q "^$f[[:space:]]" /etc/fstab || echo "$f none swap sw 0 0" >> /etc/fstab
+        ;;
+    sysctl)
+        name=$1
+        case "$name" in
+            vm.min_free_kbytes) wanted=1048576 ;;
+            vm.watermark_scale_factor) wanted=200 ;;
+        esac
+        [ "$(sysctl -n "$name")" -ge "$wanted" ] && exit 0
+        line="$name=$wanted"
+        sysctl -w "$line"
+        grep -qx "$line" /etc/sysctl.d/99-dreamference.conf 2>/dev/null || echo "$line" >> /etc/sysctl.d/99-dreamference.conf
+        ;;
+    docker-group)
+        user=${SUDO_USER:-}
+        case "$user" in
+            "" | root | [!a-z_]* | *[!a-z0-9_-]*) die "run it through sudo as the node's user" ;;
+        esac
+        id "$user" >/dev/null
+        usermod -aG docker "$user"
+        ;;
+    bubblewrap)
+        apt-get install -y bubblewrap
+        ;;
+    bwrap-profile)
+        [ "$(readlink -f "$(command -v bwrap)")" = /usr/bin/bwrap ] || die "bwrap is not /usr/bin/bwrap"
+        for other in /etc/apparmor.d/*; do
+            [ "$other" = /etc/apparmor.d/ragon-bwrap ] && continue
+            [ -f "$other" ] || continue
+            attaches='^[[:space:]]*profile[[:space:]]+[^[:space:]]+[[:space:]]+"?/usr/bin/bwrap"?([[:space:]]|$)'
+            if grep -Eq "$attaches" "$other"; then
+                die "$other already attaches to /usr/bin/bwrap; run ragon-admin host setup in a terminal"
+            fi
+        done
+        staged=$(mktemp)
+        cat > "$staged" <<'RAGON_PROFILE_END'
+# Written by `ragon-admin host setup` (Ragon by Dreamference). It lets bubblewrap
+# create the user namespace its sandbox needs, which Ubuntu otherwise refuses to
+# programs without a profile (kernel.apparmor_restrict_unprivileged_userns=1).
+# Same shape as Ubuntu's own profiles for sandboxing programs (chrome, linux-sandbox).
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/ragon-bwrap>
+}
+RAGON_PROFILE_END
+        install -m 644 -o root -g root "$staged" /etc/apparmor.d/ragon-bwrap
+        rm -f "$staged"
+        apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+        ;;
+    cluster-ca)
+        # No ticket: the primary's own service asks, on the machine that holds the authority.
+        ca_open
+        step=$1
+        # Before ca_init, which would make a new authority where there is none.
+        case "$step" in
+            check-import | import)
+                ca_unseal
+                [ "$step" = import ] || { cat "$work/found/ca.pem"; exit 0; }
+                ca_import
+                ;;
+        esac
+        ca_init
+        case "$step" in
+            backup-key)
+                ca_backup_key
+                cat ca.pem
+                [ ! -s backup.pem ] || cat backup.pem
+                exit 0
+                ;;
+            export)
+                ca_export
+                cat ca.pem backup.pem "$work/sealed"
+                exit 0
+                ;;
+            sign-node)
+                ca_sign "/O=ragon-node/CN=$2" serverAuth "DNS:$2.node.ragon.internal"
+                ;;
+            sign-primary)
+                shift
+                names=
+                for name in "$@"; do names="$names${names:+,}DNS:$name"; done
+                ca_sign "/O=ragon-primary/CN=ragon-primary" serverAuth,clientAuth "$names"
+                ;;
+            revoke-node) ca_revoke "/O=ragon-node/CN=$2" ;;
+            revoke-primary) ca_revoke "/O=ragon-primary/CN=ragon-primary" ;;
+        esac
+        case "$step" in sign-*) ;; *) cat ca.pem crl.pem ;; esac
+        ;;
+    emergency-check)
+        # No ticket: it runs when the primary is down, and compares a code with the root-owned
+        # file the real sudo wrote (hash, expiry), uses it up and says only match or no match.
+        code=$(head -c 256 | tr -d '\n')
+        install -d -m 0700 -o root -g root /var/lib/ragon-node-root
+        exec 8>> /var/lib/ragon-node-root/emergency-code.lock
+        flock 8
+        [ -f /var/lib/ragon-node-root/emergency-code ] && [ ! -L /var/lib/ragon-node-root/emergency-code ] || { echo "no match"; exit 1; }
+        read -r want expires < /var/lib/ragon-node-root/emergency-code || true
+        now=$(date +%s)
+        case "$expires" in "" | *[!0-9]*) expires=0 ;; esac
+        if [ "$expires" -lt "$now" ]; then
+            rm -f /var/lib/ragon-node-root/emergency-code /var/lib/ragon-node-root/emergency-fails
+            echo "no match"
+            exit 1
+        fi
+        # The attempt is counted and written before the code is compared, under the lock, so
+        # parallel calls cannot share one count; a count that cannot be written refuses.
+        fails=$(cat /var/lib/ragon-node-root/emergency-fails 2>/dev/null || echo 0)
+        case "$fails" in "" | *[!0-9]*) fails=0 ;; esac
+        fails=$((fails + 1))
+        tmp=/var/lib/ragon-node-root/emergency-fails.new
+        if ! { echo "$fails" > "$tmp" && mv -f "$tmp" /var/lib/ragon-node-root/emergency-fails; } 2>/dev/null; then
+            rm -f "$tmp" 2>/dev/null || true
+            echo "no match"
+            exit 1
+        fi
+        have=$(printf '%s' "$code" | sha256sum | cut -d' ' -f1)
+        if [ -n "$code" ] && [ "$have" = "$want" ] && [ "$fails" -le 5 ]; then
+            rm -f /var/lib/ragon-node-root/emergency-code /var/lib/ragon-node-root/emergency-fails
+            echo match
+            exit 0
+        fi
+        if [ "$fails" -ge 5 ]; then
+            rm -f /var/lib/ragon-node-root/emergency-code /var/lib/ragon-node-root/emergency-fails
+        fi
+        echo "no match"
+        exit 1
+        ;;
+    mdns-service)
+        work=$(mktemp -d)
+        need_ticket mdns-service "$@"
+        case "$1" in
+            on)
+                pinned_mdns_service > "$work/service"
+                [ -s "$work/service" ] || die "no service file is pinned"
+                service_user
+                install -m 0644 -o "$user" -g root "$work/service" /etc/avahi/services/ragon-node.service
+                ;;
+            off)
+                rm -f /etc/avahi/services/ragon-node.service
+                ;;
+        esac
+        systemctl reload avahi-daemon
+        ;;
+    bridge-unit)
+        work=$(mktemp -d)
+        need_ticket bridge-unit "$@"
+        unit="ragon-signal@$2.service"
+        if [ "$1" = remove ]; then
+            systemctl disable --now "$unit" || true
+            exit 0
+        fi
+        service_user
+        home=$(getent passwd "$user" | cut -d: -f6)
+        [ -n "$home" ] && [ -d "$home" ] || die "no home folder for $user"
+        for rel in .local/share/dreamference/ragon/bin/ragon-signal .local/share/dreamference/ragon/release/SHA256SUMS .local/share/dreamference/ragon/release/SHA256SUMS.sig; do
+            [ -f "$home/$rel" ] && [ ! -L "$home/$rel" ] || die "$home/$rel is missing or a link"
+        done
+        # Copies first: what is checked is what is installed, whatever the user does after.
+        head -c 268435456 < "$home/".local/share/dreamference/ragon/bin/ragon-signal > "$work/binary"
+        head -c 1048576 < "$home/".local/share/dreamference/ragon/release/SHA256SUMS > "$work/sums"
+        head -c 65536 < "$home/".local/share/dreamference/ragon/release/SHA256SUMS.sig > "$work/sums.sig"
+        : > "$work/release-signers"
+        pinned_release_keys | while read -r type blob _; do
+            [ -n "$type" ] && echo "release namespaces=\"ragon-release\" $type $blob"
+        done > "$work/release-signers"
+        [ -s "$work/release-signers" ] || die "no release key is pinned"
+        ssh-keygen -Y verify -f "$work/release-signers" -I release -n ragon-release \
+            -s "$work/sums.sig" < "$work/sums" > /dev/null 2>&1 \
+            || die "SHA256SUMS is not signed by the release key"
+        want=$(awk '$2 == "ragon-signal" || $2 == "*ragon-signal" { print $1; exit }' "$work/sums")
+        have=$(sha256sum "$work/binary" | cut -d' ' -f1)
+        [ -n "$want" ] && [ "$want" = "$have" ] || die "the bridge binary is not the one SHA256SUMS lists"
+        pinned_bridge_unit > "$work/unit"
+        install -D -m 0755 -o root -g root "$work/binary" /usr/local/lib/ragon/ragon-signal
+        install -m 0644 -o root -g root "$work/unit" /etc/systemd/system/ragon-signal@.service
+        systemctl daemon-reload
+        systemctl enable --now "$unit"
+        ;;
+    desktop-profile)
+        work=$(mktemp -d)
+        need_ticket desktop-profile "$@"
+        pinned_desktop_profile > "$work/profile"
+        [ -s "$work/profile" ] || die "no desktop profile is pinned"
+        install -m 0644 -o root -g root "$work/profile" /etc/apparmor.d/ragon-desktop-dev
+        apparmor_parser -r /etc/apparmor.d/ragon-desktop-dev
+        ;;
+    package)
+        work=$(mktemp -d)
+        need_ticket package "$@"
+        listed "$2" || die "$2 is not on the helper's package list"
+        apt-get install -y "$2"
+        ;;
+    power)
+        work=$(mktemp -d)
+        need_ticket power "$@"
+        if [ "${2:-}" != --force ] && { other_job_running || user_job_running; }; then
+            die "refused: a job is running (the ticket does not name --force)"
+        fi
+        systemctl "$1"
+        ;;
+    overlay-client)
+        work=$(mktemp -d)
+        need_ticket overlay-client "$@"
+        [ -s "$work/payload" ] || die "no CA on standard input"
+        [ "$(grep -c 'BEGIN CERTIFICATE' "$work/payload")" -eq 1 ] || die "the CA is not one certificate"
+        [ "$(head -n1 "$work/payload")" = "-----BEGIN CERTIFICATE-----" ] \
+            || die "the CA is not a PEM certificate"
+        [ "$(sha256sum "$work/payload" | cut -d' ' -f1)" = "$2" ] \
+            || die "refused: the CA is not the one the ticket names"
+        listed netbird || die "the overlay client is not on the helper's package list"
+        apt-get install -y netbird
+        install -D -m 0644 -o root -g root "$work/payload" /etc/netbird/ragon-ca.pem
+        ;;
+    primary-key)
+        work=$(mktemp -d)
+        need_ticket primary-key "$@"
+        awk -v key="$2" '
+            /^pinned_ticket_key\(\) \{$/ { print; getline; print; print key; skip = 1; next }
+            skip && $0 == "RAGON_PIN_END" { skip = 0 }
+            skip { next }
+            { print }
+        ' /usr/local/sbin/ragon-node-root > "$work/helper"
+        sh -n "$work/helper"
+        staged=/usr/local/sbin/ragon-node-root.$$.tmp
+        install -m 0755 -o root -g root "$work/helper" "$staged"
+        mv -f "$staged" /usr/local/sbin/ragon-node-root
+        ;;
+    update-rollback)
+        work=$(mktemp -d)
+        need_ticket update-rollback "$@"
+        [ -x /usr/local/lib/ragon-generations/ragon-rescue ] || die "this node keeps no previous version"
+        systemd-run --quiet --collect --unit=ragon-update-rollback /usr/local/lib/ragon-generations/ragon-rescue --rollback --yes "--to=$1" "--job=$job"
+        ;;
+esac

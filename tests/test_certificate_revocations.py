@@ -1,4 +1,8 @@
-"""The revocation list past its end, and what stays refused (CT-21): the root helper's part."""
+"""The revocation list past its end, and what stays refused (CT-21).
+
+First the root helper's part, then what the primary does with it. The machines and their clock are
+those of `test_certificate_clock_cluster`.
+"""
 
 import subprocess
 from datetime import timedelta
@@ -8,11 +12,20 @@ from certificate_clock import certificate_clock as certificate_clock
 from cryptography import x509
 
 from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
+from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
+from dreamference.node.node_pairing import NodePairing
 from tests.test_certificate_authority_life import DAY, Cluster
 from tests.test_certificate_authority_life import cluster as cluster
+from tests.test_certificate_clock_cluster import House
+from tests.test_certificate_clock_cluster import authority as authority
+from tests.test_certificate_clock_cluster import house as house
 from tests.test_cluster_certificates import NODE, OTHER
+from tests.test_cluster_certificates import nodes as nodes
+from tests.test_cluster_certificates import pairing_key as pairing_key
+from tests.test_cluster_certificates import primary as primary
 from tests.test_cluster_certificates import pytestmark as pytestmark
+from tests.test_cluster_door import until
 
 LIST_LIFE = "'36500 days'"
 NEW_KEY = NodeCertificateReceiver.new_key
@@ -145,3 +158,81 @@ def test_the_number_never_falls_when_the_clock_does(cluster):
         cluster.sign(NEW_KEY())
         numbers.append(_list(ClusterAuthority.revoke_node(NODE))[0])
     assert numbers == sorted(numbers) and numbers[-1] > numbers[0]
+
+
+def test_a_node_that_was_off_gets_the_new_list_at_its_first_contact(house):
+    """Its certificate is good for long, so nothing but the list is due."""
+    house.pair(NODE)
+    house.pair(OTHER)
+    removed, _ = house.kept(OTHER)
+    house.nodes["offline"].update((NODE, OTHER))
+    house.remove(OTHER)
+    assert house.daily_run().code == 1, "one node has not got the latest revocations"
+    assert house.cluster.refusal(house.kept(NODE)[1], removed) == ""
+    with house.door():
+        house.nodes["offline"].clear()
+        assert until(
+            lambda: "certificate revoked" in house.cluster.refusal(house.kept(NODE)[1], removed)
+        )
+    assert house.refusal(NODE) == ""
+
+
+def test_a_renewed_list_and_a_renewed_authority_reach_every_node(house):
+    """Long before the old ones end, by the daily run."""
+    house.pair(NODE)
+    house.pair(OTHER)
+    house.nodes["offline"].add(OTHER)
+    old = house.trust()
+    house.clock.advance(timedelta(days=29 * 365))
+    house.daily_run()
+    new = house.trust()
+    assert _list(new)[0] >= _list(old)[0] and new != old
+    assert house.kept(NODE)[1] == new and house.refusal(NODE) == ""
+    with house.door():
+        house.nodes["offline"].clear()
+        assert until(lambda: house.kept(OTHER)[1] == new and house.refusal(OTHER) == "")
+
+
+def _lose_the_answer(house: House, monkeypatch) -> None:
+    """Has the next certificate for NODE signed, but not delivered."""
+    reach = NodePairing.run
+
+    def run(record, request, **named):
+        if request == "certificate-install":
+            house.nodes["offline"].add(NODE)
+        return reach(record, request, **named)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(NodePairing, "run", run)
+        session_problem = NodeCertificate.ensure(house.nodes[NODE].record)
+    assert "no route" in session_problem
+
+
+def test_a_node_added_again_makes_a_new_key_when_its_waiting_one_was_revoked(house, monkeypatch):
+    """Signed, not delivered, removed while it was off: its request is refused for ever."""
+    house.pair(NODE)
+    old = house.kept(NODE)[0]
+    house.clock.advance(800 * DAY)
+    _lose_the_answer(house, monkeypatch)
+    house.remove(NODE)
+    house.nodes["offline"].clear()
+    house.pair(NODE)
+    assert house.refusal(NODE) == ""
+    assert house.kept(NODE)[0] != old
+    assert house.daily_run().code == 0
+
+
+def test_a_removed_node_that_was_not_added_again_gets_nothing(house, monkeypatch):
+    house.pair(NODE)
+    house.clock.advance(800 * DAY)
+    _lose_the_answer(house, monkeypatch)
+    house.remove(NODE)
+    house.nodes["offline"].clear()
+    held = house.kept(NODE)
+    issued = sorted((house.cluster.made.ca / "issued").iterdir())
+    house.daily_run()
+    with house.door():
+        house.daily_run()
+    assert house.kept(NODE) == held
+    primary_only = {path.name for path in (house.cluster.made.ca / "issued").iterdir()}
+    assert len(primary_only) <= len(issued) + 1, "at most the primary's own"
