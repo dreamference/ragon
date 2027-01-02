@@ -223,9 +223,10 @@ class Host:
 
     def prepare(self, temp, env):
         """What the steps in FETCHING leave on the machine."""
-        if sys.platform == "darwin":
+        if sys.platform == "darwin" and platform.machine() == "arm64":
             pytest.skip(
-                "the suites job is Linux only: $(uname -m)-unknown-linux-gnu and sha256sum --strict"
+                "the suites step unpacks the archive named after uname -m, "
+                "which is arm64 on this Mac, while the join reads aarch64"
             )
         files = {
             "ms-playwright/chromium-1/chrome": self.inputs["browser"],
