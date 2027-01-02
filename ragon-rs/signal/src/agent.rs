@@ -949,6 +949,29 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "bug #7017"]
+    async fn websocket_open_times_out_when_the_upgrade_does_not_answer() {
+        use std::time::Duration;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (request_seen, seen) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut first_byte = [0];
+            client.read_exact(&mut first_byte).await.unwrap();
+            assert_eq!(first_byte, [b'G']);
+            request_seen.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        let result = tokio::time::timeout(Duration::from_secs(65), Connection::open(port, "test")).await;
+        server.abort();
+        seen.await.expect("the local fixture received the upgrade request");
+        let result = result.expect("opening the WebSocket exceeded its deadline");
+        assert!(matches!(result, Err(error) if error.contains("timed out")));
+    }
+
+    #[tokio::test]
     async fn oversized_airgap_replies_never_authorize_a_turn() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
