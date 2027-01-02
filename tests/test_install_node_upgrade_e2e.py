@@ -190,31 +190,35 @@ def sudo_node(tmp_path, monkeypatch):
     monkeypatch.setitem(
         harness.FAKE_TOOLS,
         "id",
-        '''
+        """
 if [ "$HOME" != "$INVOKING_HOME" ]; then
     case "$1" in -u) echo 0; exit;; -un) echo root; exit;; esac
 fi
-'''
+"""
         + harness.FAKE_TOOLS["id"],
     )
     monkeypatch.setitem(
         harness.FAKE_TOOLS,
         "sudo",
-        '''
+        """
 if [ "$1 $2 $3 $4 $5" = "-n -u tester -H --" ]; then
     shift 5
     export HOME="$INVOKING_HOME"
     unset SUDO_USER SUDO_UID RAGON_VENV RAGON_INSTALL_DIR https_proxy
     exec "$@"
 fi
-'''
+"""
         + harness.FAKE_TOOLS["sudo"],
     )
-    return root_home, user_home, {
-        "INVOKING_HOME": str(user_home),
-        "SUDO_USER": "tester",
-        "SUDO_UID": "1000",
-    }
+    return (
+        root_home,
+        user_home,
+        {
+            "INVOKING_HOME": str(user_home),
+            "SUDO_USER": "tester",
+            "SUDO_UID": "1000",
+        },
+    )
 
 
 @pytest.mark.parametrize("existing", [False, True], ids=["first-install", "update"])
@@ -277,7 +281,8 @@ def test_piped_sudo_node_install_keeps_overrides(tmp_path, release_server, monke
         *OPTIONS,
         gpu="NVIDIA GB10",
         piped=True,
-        env_extra=environment | {
+        env_extra=environment
+        | {
             "RAGON_VENV": str(venv),
             "RAGON_INSTALL_DIR": str(install_dir),
             "https_proxy": proxy,
