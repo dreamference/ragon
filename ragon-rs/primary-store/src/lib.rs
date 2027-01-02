@@ -2482,6 +2482,33 @@ input()
     }
 
     #[test]
+    fn adoption_rollback_keeps_the_credential_when_the_record_cannot_be_restored() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let auth = home.join("auth.json");
+        let record = home.join("primary.json");
+        let old = b"old credential";
+        let adopted = b"adopted credential";
+        let before = Before {
+            next: Vec::new(),
+            record: None,
+            credential: Some(old.to_vec()),
+            history: None,
+            migration: None,
+            adopted_credential: Some(adopted.to_vec()),
+        };
+        fs::write(&auth, adopted).unwrap();
+        fs::create_dir(&record).unwrap();
+
+        assert!(before.put_back(home).is_err());
+        assert!(fs::read(&auth).is_ok_and(|bytes| bytes == adopted));
+
+        fs::remove_dir(&record).unwrap();
+        before.put_back(home).unwrap();
+        assert!(fs::read(auth).is_ok_and(|bytes| bytes == old));
+    }
+
+    #[test]
     fn an_unlocked_renewal_before_publication_wins() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
