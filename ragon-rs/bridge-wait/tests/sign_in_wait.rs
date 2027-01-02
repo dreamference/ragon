@@ -355,3 +355,66 @@ fn a_group_reservation_counts_the_hour_without_creating_a_back_line() {
             .unwrap()
     );
 }
+
+#[test]
+fn japanese_text_is_not_answered_in_chinese() {
+    for (text, messenger) in [
+        ("今日は会議がありますか？", Some("ja")),
+        ("東京のホテル", Some("ja")),
+        ("東京ホテル", None),
+        ("東京ﾎﾃﾙ", Some("zh")),
+        ("東京会議", Some("ja-JP")),
+    ] {
+        for node in [None, Some("de")] {
+            assert_eq!(
+                wait_line(SignInEnded, text, messenger, node),
+                wait_line(SignInEnded, "", messenger, node),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_group_line_uses_the_same_language_selection_as_the_wait_lines() {
+    // Exercise the existing group text before the locale-aware function exists.
+    let generic_line = |_, _, _| ragon_bridge_wait::GENERIC_LINE;
+    let english = "I cannot answer at the moment.";
+    for (locale, expected) in [
+        ("en", english),
+        ("pt", "De momento, não posso responder."),
+        ("es", "No puedo responder en este momento."),
+        ("de", "Ich kann gerade nicht antworten."),
+        ("fr", "Je ne peux pas répondre pour le moment."),
+        ("ko", "지금은 답변할 수 없습니다."),
+        ("zh", "我暂时无法回答。"),
+    ] {
+        assert_eq!(generic_line("", Some(locale), Some("en")), expected, "{locale}");
+        assert_eq!(generic_line("", None, Some(locale)), expected, "{locale}");
+    }
+    assert_eq!(generic_line("", Some("ja"), None), english);
+    assert_eq!(generic_line("질문", Some("zh"), Some("de")), "지금은 답변할 수 없습니다.");
+    assert_eq!(generic_line("問題", Some("ko"), Some("de")), "我暂时无法回答。");
+    assert_eq!(generic_line("東京のホテル", Some("ja"), Some("de")), "Ich kann gerade nicht antworten.");
+}
+
+#[test]
+fn the_german_reset_line_closes_its_relative_clause() {
+    assert!(wait_line(SignInAfterReset, "", None, Some("de")).contains("gegeben hat, bei Ragon"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unwritable_state_folder_hands_out_no_back_line() {
+    // Not meaningful as root, which ignores the folder mode.
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let store = WaitStore::new(dir.path());
+    assert!(store.reserve(CHAT, &pairing(), SignInEnded, START).unwrap());
+    drop(store.pending(CHAT, &pairing()).unwrap()); // creates the lock file
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = store.pending(CHAT, &pairing());
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(refused, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied));
+    assert!(store.pending(CHAT, &pairing()).unwrap().is_some());
+}
