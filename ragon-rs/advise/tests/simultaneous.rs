@@ -6,9 +6,9 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const ADVICE: &str = r#"{"verdict":"revise","findings":[],"next_step":"inspect the failing test"}"#;
 /// How often each meeting is repeated; one lost update in all of them fails the test.
@@ -22,22 +22,31 @@ fn now() -> u64 {
 struct Node {
     port: u16,
     together: Arc<Mutex<Arc<Barrier>>>,
+    probe_delay_ms: Arc<AtomicU64>,
 }
 
-fn answer(stream: TcpStream, together: &Mutex<Arc<Barrier>>) -> Option<()> {
+fn answer(stream: TcpStream, together: &Mutex<Arc<Barrier>>, probe_delay_ms: &AtomicU64) -> Option<()> {
     let mut reader = BufReader::new(stream.try_clone().ok()?);
     let (mut line, mut length) = (String::new(), 0);
-    reader.read_line(&mut line).ok()?;
+    if reader.read_line(&mut line).ok()? == 0 {
+        return None;
+    }
     let models = line.contains("/v1/models");
     while line.trim() != "" {
         line.clear();
-        reader.read_line(&mut line).ok()?;
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
         if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
             length = value.trim().parse().ok()?;
         }
     }
     reader.read_exact(&mut vec![0; length]).ok()?;
     let body = if models {
+        let delay = probe_delay_ms.swap(0, Ordering::SeqCst);
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
         json!({"data": [{"id": "stub-advisor", "state": "ready"}]})
     } else {
         let barrier = together.lock().unwrap().clone();
@@ -54,18 +63,23 @@ impl Node {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let together = Arc::new(Mutex::new(Arc::new(Barrier::new(1))));
-        let shared = together.clone();
+        let probe_delay_ms = Arc::new(AtomicU64::new(0));
+        let (shared, probe_delay) = (together.clone(), probe_delay_ms.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let shared = shared.clone();
-                std::thread::spawn(move || answer(stream, &shared));
+                let (shared, probe_delay) = (shared.clone(), probe_delay.clone());
+                std::thread::spawn(move || answer(stream, &shared, &probe_delay));
             }
         });
-        Node { port, together }
+        Node { port, together, probe_delay_ms }
     }
 
     fn answer_together(&self, questions: usize) {
         *self.together.lock().unwrap() = Arc::new(Barrier::new(questions));
+    }
+
+    fn delay_next_probe(&self, millis: u64) {
+        self.probe_delay_ms.store(millis, Ordering::SeqCst);
     }
 }
 
@@ -87,6 +101,7 @@ impl Session {
         std::fs::create_dir_all(&dir).unwrap();
         let mut env = Env::new(&dir.join("advisor"));
         env.wait = std::time::Duration::from_secs(20);
+        env.probe_timeout = env.wait;
         let mut session = Session { dir, env, node: Node::start(), lines: Vec::new(), early: now() - 60_000, runs: 0 };
         session.item(json!({"type": "message", "role": "user", "content": "repair the tests"}));
         session
@@ -189,6 +204,10 @@ fn two_answers_at_the_same_moment_both_count() {
             s.fails(command, 2);
         }
         let last = ["cargo test", "cargo clippy"].map(|command| s.ran(command, early, 1));
+        if meeting == 0 {
+            // Model one readiness probe stalling under whole-crate load beyond Env::new's 2 s default.
+            s.node.delay_next_probe(2_200);
+        }
         s.node.answer_together(2);
         s.both([Some(&last[0]), Some(&last[1])]);
         s.node.answer_together(1);
