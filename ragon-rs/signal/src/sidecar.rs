@@ -122,6 +122,64 @@ mod tests {
         std::fs::remove_dir_all(state).unwrap();
     }
 
+    async fn sidecar_reply(addr: std::net::SocketAddr, path: &str) -> String {
+        let mut socket = TcpStream::connect(addr).await.unwrap();
+        socket
+            .write_all(
+                format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut reply = String::new();
+        socket.read_to_string(&mut reply).await.unwrap();
+        reply
+    }
+
+    async fn settled_replies(addr: std::net::SocketAddr) -> [String; 2] {
+        let mut answers = [String::new(), String::new()];
+        for _ in 0..100 {
+            answers = [
+                sidecar_reply(addr, "/healthz").await,
+                sidecar_reply(addr, "/status").await,
+            ];
+            if !answers[1].contains("starting") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        answers
+    }
+
+    #[tokio::test]
+    #[ignore = "bug #6932: health sampled before the sidecar finishes starting"]
+    async fn the_waiting_status_is_paired_with_fresh_health() {
+        let (phase, receiver) = watch::channel(Phase::Starting);
+        let routes = Router::new()
+            .route(
+                "/healthz",
+                get(move |state| async move {
+                    let code = health(state).await;
+                    // Finish startup after health sampled the phase and before status can read it.
+                    phase.send_replace(Phase::Waiting("waiting for role".to_string()));
+                    code
+                }),
+            )
+            .route("/status", get(status))
+            .with_state(receiver);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+        let replies = tokio::time::timeout(Duration::from_secs(5), settled_replies(addr)).await;
+        server.abort();
+        let [health, status] = replies.unwrap();
+        assert_eq!(
+            status.split_once("\r\n\r\n").unwrap().1,
+            r#"{"detail":"waiting for role"}"#
+        );
+        assert!(health.starts_with("HTTP/1.1 200 "), "{health}");
+    }
+
     /// On Windows this answer ends the line that `ragon-signal status` prints, so it says why the
     /// bridge is off. The supervisor leaves a healthy sidecar alone.
     #[tokio::test]
@@ -145,21 +203,8 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             let (state, homes) = (state.clone(), [home.clone()]);
             let server = tokio::spawn(async move { run_on(&state, listener, &homes).await });
-            let mut answers = [String::new(), String::new()];
-            for _ in 0..100 {
-                for (answer, path) in answers.iter_mut().zip(["/healthz", "/status"]) {
-                    answer.clear();
-                    let mut socket = TcpStream::connect(addr).await.unwrap();
-                    socket.write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
-                    socket.read_to_string(answer).await.unwrap();
-                }
-                if !answers[1].contains("starting") {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
+            let [health, status] = settled_replies(addr).await;
             server.abort();
-            let [health, status] = answers;
             let body: Value = serde_json::from_str(status.split_once("\r\n\r\n").unwrap().1).unwrap();
             told.push((health.starts_with("HTTP/1.1 200 "), body["detail"].as_str().unwrap().to_string()));
         }
