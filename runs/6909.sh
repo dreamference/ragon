@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
-# est_minutes=7 needs=none platform=linux,spark scope=shared tools=python3.11,cargo,node,npm,openssl,ssh-keygen
+# est_minutes=7 needs=none platform=linux,spark scope=shared tools=python3.11,cargo,git,node,npm,openssl,ssh-keygen
 # covers: The way back after an update with accounts, who may let the daemon update, and the Updates page.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
 start_run 6909 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+source_head=$(git -C "$RUN_REPO" rev-parse --verify HEAD) || exit 1
+source_status=$(git -C "$RUN_REPO" status --porcelain --untracked-files=no) || exit 1
+if [[ "$source_head" != "$RUN_HEAD" || -n "$source_status" ]]; then
+    printf '%s\n' 'The source checkout must match RUN_HEAD and have clean tracked files.' >&2
+    exit 1
+fi
+
 require_kit || exit 1
 RAGON_CANDIDATE_BIN=$(linux_launcher) || exit 1
 # With the gates on, a missing program fails here instead of being skipped.
