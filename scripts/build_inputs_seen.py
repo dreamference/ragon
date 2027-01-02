@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import stat
@@ -10,11 +11,11 @@ import tarfile
 import tomllib
 from collections import defaultdict
 from collections.abc import Iterator
-from functools import cache
+from functools import cache, cached_property
 from pathlib import Path
 
 MANIFEST = ".github/build-inputs.toml"
-NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9-]*")  # cc reads names such as CC_aarch64-unknown-linux-gnu
 MACHINE = {"rustc", "linker", "library", "node", "python"}
 SECRET = set("TOKEN SECRET PASSWORD PASSWD CREDENTIAL CREDENTIALS KEY".split())
 PACKAGE_ENV = {
@@ -23,6 +24,17 @@ PACKAGE_ENV = {
 }
 PACKAGE_ENV.update({"CARGO_MANIFEST_DIR", "CARGO_MANIFEST_PATH", "CARGO_CRATE_NAME"})
 SCRIPT_ENV = {"TARGET", "HOST", "PROFILE", "OPT_LEVEL", "DEBUG", "NUM_JOBS", "OUT_DIR"}
+DIRECTIVE = re.compile(
+    r"cargo::?(rerun-if-changed|rerun-if-env-changed|rustc-env|rustc-flags|rustc-link-search"
+    r"|rustc-link-lib|rustc-link-arg(?:-[a-z]+)?|rustc-cdylib-link-arg)(?:=(.*)|\s.*)?"
+)
+# Linker options whose value is a path even when it looks like a plain word.
+PATH_OPTIONS = set(
+    "-L -T -B -F -I -isysroot -syslibroot --sysroot --script --version-script --dynamic-list"
+    " --library-path -force_load /def /libpath /manifestinput /natvis /order".split()
+)
+# A place that only the finished program looks at, when it starts.
+RUNTIME = re.compile(r"(\$ORIGIN|\$\{ORIGIN\}|@executable_path|@loader_path|@rpath)(/.*)?")
 
 
 class Incomplete(Exception):
@@ -50,6 +62,12 @@ def keys(obj, required, optional=()):
     wrong = (required - obj.keys()) | (obj.keys() - required - set(optional))
     if wrong:
         raise Incomplete(min(wrong))
+
+
+def manifest_package(folder):
+    """Read the package table of a crate's own manifest, if the folder has one."""
+    manifest = folder / "Cargo.toml"
+    return table(manifest).get("package") if manifest.is_file() else None
 
 
 def strings(items, key):
@@ -84,7 +102,8 @@ def declarations(repo, target):
                     )
                 else:
                     need(
-                        NAME.fullmatch(item) and not SECRET.intersection(item.upper().split("_")),
+                        NAME.fullmatch(item)
+                        and not SECRET.intersection(re.split("[_-]", item.upper())),
                         key,
                     )
             combined[key] = items
@@ -156,11 +175,11 @@ def evidence(path, compiler):
 
 @cache
 def archive_files(archive, checksum):
-    """Index the regular members only after checking Cargo's cached download."""
+    """Index the regular members of Cargo's cached download, or nothing if its sum is wrong."""
     members = {}
     with archive.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
-            return members
+            return None
         stream.seek(0)
         try:
             with tarfile.open(fileobj=stream, mode="r|gz") as crate:
@@ -175,6 +194,43 @@ def archive_files(archive, checksum):
         except (tarfile.TarError, EOFError):
             raise Incomplete(archive) from None
     return members
+
+
+@cache
+def file_sum(path):
+    """Hash one unpacked file, or nothing for what an unpacked crate never holds."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+@cache
+def unpacked_fault(path, root, archive, checksum):
+    """Name the first place where an unpacked file or folder differs from its archive."""
+    members = archive_files(archive, checksum)
+    if members is None:
+        return path
+    found = {path}
+    if path.is_dir() and not path.is_symlink():
+        found = {root.parent / name for name in members}
+        found = {file for file in found if file.is_relative_to(path)}
+        for base, dirs, files in os.walk(path, onerror=failed):
+            found.update(Path(base, name) for name in files)
+            found.update(Path(base, name) for name in dirs if Path(base, name).is_symlink())
+        mark = root / ".cargo-ok"  # cargo writes it after unpacking
+        if file_sum(mark):
+            found.discard(mark)
+    for file in sorted(found):
+        expected = members.get(file.relative_to(root.parent).as_posix())
+        if not expected or expected != file_sum(file):
+            return file
+    return None
+
+
+def failed(error):
+    """Make os.walk stop at a folder that it cannot read."""
+    raise error
 
 
 class Audit:
@@ -237,10 +293,10 @@ class Audit:
                 self.expected.add(ident)
         self.seen = set()
         self.problems = set()
-        self.packages = defaultdict(set)
-        self.generated = defaultdict(set)
+        self.faults = {}
+        self.compiled = {}
+        self.runs = defaultdict(list)
         self.env_reads = []
-        self.scripts = set()
 
     def fresh(self, path):
         """Require an artifact timestamp strictly after the build marker."""
@@ -253,29 +309,33 @@ class Audit:
             parts = path.relative_to(self.cargo).parts
             if len(parts) >= 4 and parts[:2] == ("registry", "src"):
                 ident, checksum = self.registry.get(parts[3], (None, ""))
-                valid = bool(re.fullmatch("[0-9a-f]{64}", checksum))
+                root = self.cargo.joinpath(*parts[:4])
+                if not re.fullmatch("[0-9a-f]{64}", checksum):
+                    return ident, root, False
                 archive = self.cargo / "registry/cache" / parts[2] / (parts[3] + ".crate")
-                if valid and os.path.lexists(archive):
-                    expected = archive_files(archive, checksum).get("/".join(parts[3:]))
-                    valid = False
-                    if expected and path.is_file():
-                        with path.open("rb") as stream:
-                            valid = expected == hashlib.file_digest(stream, "sha256").hexdigest()
-                return ident, self.cargo.joinpath(*parts[:4]), valid
+                need(archive.is_file(), "archive: " + " ".join(ident))
+                fault = unpacked_fault(path, root, archive, checksum)
+                if fault:
+                    self.faults[path] = fault
+                return ident, root, not fault
             if len(parts) >= 4 and parts[:2] == ("git", "checkouts"):
-                for rev, ident, repository in self.git:
-                    if (
-                        parts[2].rpartition("-")[0] == repository
-                        and len(parts[3]) >= 7
-                        and rev.startswith(parts[3])
-                    ):
-                        return ident, self.cargo.joinpath(*parts[:4]), True
+                idents = {
+                    ident
+                    for rev, ident, repository in self.git
+                    if parts[2].rpartition("-")[0] == repository
+                    and len(parts[3]) >= 7
+                    and rev.startswith(parts[3])
+                }
+                if idents:
+                    return idents, self.cargo.joinpath(*parts[:4]), True
         return None, None, False
 
     @cache
     def owner(self, source):
         """Identify the package containing the compilation unit's first source."""
         external, root, _ = self.external(source)
+        if isinstance(external, set):
+            return self.git_owner(source, external, root)
         if external:
             return external, root
         for parent in source.parents:
@@ -293,6 +353,17 @@ class Audit:
                 need(ident in self.locked and not self.locked[ident], manifest)
                 return ident, parent
         return None, None
+
+    def git_owner(self, source, idents, checkout):
+        """Tell the packages of one commit apart by the nearest manifest above the source."""
+        for parent in source.parents:
+            if not parent.is_relative_to(checkout):
+                break
+            package = manifest_package(parent)
+            if package:
+                named = [ident for ident in idents if ident[0] == package.get("name")]
+                return (named[0], parent) if len(named) == 1 else (None, None)
+        return (*idents, checkout) if len(idents) == 1 else (None, None)
 
     def allowed(self, path):
         """Check the path against declared and build-owned roots."""
@@ -329,6 +400,7 @@ class Audit:
             if link is None:
                 return actual
             named = link
+        named = self.faults.get(named, named)
         shown = named.relative_to(self.repo) if named.is_relative_to(self.repo) else named
         self.problems.add(f"undeclared file: {shown.as_posix()}")
         return actual
@@ -359,52 +431,146 @@ class Audit:
         if compiler and not ident:
             need(any(not self.allowed(p) for p in actual), path)
         if ident:
-            self.packages[ident[0]].add((ident, root))
             if is_script:
-                self.scripts.add(ident)
+                self.compiled[path.parent] = (ident, root)
             else:
                 self.seen.add(ident)
         # Compiling build.rs is a rustc invocation. Cargo's runtime script
         # environment and the script's later rustc-env output do not apply.
         self.env_reads.append((names, (profile, None if is_script else ident), False))
 
+    @cached_property
+    def marks(self):
+        """Map the mark Cargo gave each compiled build script to the crates that carry it."""
+        marks = defaultdict(set)
+        for folder, unit in self.compiled.items():
+            records = folder.parent.parent / ".fingerprint" / folder.name
+            for path in records.glob("build-script-*"):
+                if path.suffix != ".json":
+                    self.fresh(path)
+                    marks[text_file(path).strip()].add(unit)
+        return marks
+
+    def script_unit(self, folder):
+        """Find the crate, by name and version, whose build script ran in this folder."""
+        name = folder.name.rpartition("-")[0]
+        if sum(ident[0] == name for ident in self.locked) == 1:
+            units = {unit for unit in self.compiled.values() if unit[0][0] == name}
+        else:
+            # Only the record of the run says which compiled script it executed.
+            records = folder.parent.parent / ".fingerprint" / folder.name
+            paths = list(records.glob("run-build-script-*.json"))
+            need(len(paths) == 1, folder)
+            self.fresh(paths[0])
+            try:
+                deps = [dep[3] for dep in json.loads(text_file(paths[0]))["deps"]]
+                # Cargo stores the mark as the little-endian bytes of this number.
+                deps = [number.to_bytes(8, "little").hex() for number in deps]
+            except (ValueError, LookupError, TypeError, AttributeError, OverflowError):
+                raise Incomplete(paths[0]) from None
+            units = set().union(*(self.marks.get(mark, ()) for mark in deps))
+        need(len(units) == 1, folder)
+        ((ident, root),) = units
+        need(ident[0] == name, folder)
+        return ident, root
+
+    def place(self, word, output):
+        """Classify a path given to the linker. A relative one has no certain base."""
+        if not RUNTIME.fullmatch(word):
+            need(os.path.isabs(word), output)
+            self.read(Path(word))
+
+    def link_words(self, words, output):
+        """Find the places in the arguments a build script passes to the linker."""
+        before = ""
+        for word in words:
+            option, sep, value = word, "", ""
+            if before in PATH_OPTIONS:
+                self.place(word, output)
+                before = ""
+                continue
+            if windows := re.fullmatch(r"(/[A-Za-z]+)(?::(.*))?", word):
+                if os.path.lexists(word):
+                    self.place(word, output)
+                    continue
+                option, value = windows[1].lower(), windows[2] or ""
+                named = option in PATH_OPTIONS
+            elif word.startswith("@") and not RUNTIME.fullmatch(word):
+                value, named = word[1:], True
+            elif re.match(
+                r"-[LTBFI](?!static$|dynamic$|symbolic|group$|(?:bss|data|text)=).", word
+            ):
+                value, named = word[2:].removeprefix("="), True
+            elif word.startswith("-"):
+                option, sep, value = word.partition("=")
+                value = value if sep else word
+                named = bool(sep) and option in PATH_OPTIONS
+                named |= bool(re.search(r"\.[A-Za-z]\w*$", value)) and bool(sep)
+            else:
+                value = word
+                named = bool(re.search(r"\.[A-Za-z]\w*$", word))
+            if named or re.search(r"[\\/]", value):
+                self.place(value, output)
+            before = option if option == word else ""
+        need(before not in PATH_OPTIONS, output)
+
+    def link_line(self, key, value, output):
+        """Check one link directive, or give back the linker arguments it holds."""
+        need(value, output)
+        if key == "rustc-link-search":
+            self.place(
+                re.sub(r"^(dependency|crate|native|framework|all)=", "", value),
+                output,
+            )
+        elif key == "rustc-link-lib":
+            name = re.sub(r"^[a-z-]+(:[^=]*)?=", "", value)
+            if re.search(r"[\\/]", name):
+                self.place(name, output)
+        elif key == "rustc-flags":
+            flags = iter(value.split())
+            for flag in flags:
+                need(flag[:2] in {"-L", "-l"}, output)
+                inner = "rustc-link-search" if flag[:2] == "-L" else "rustc-link-lib"
+                self.link_line(inner, flag[2:] or next(flags, ""), output)
+        else:
+            if key == "rustc-link-arg-bin":
+                _, sep, value = value.partition("=")
+                need(sep, output)
+            return value.split(",")[1:] if value.startswith("-Wl,") else [value]
+        return []
+
     def script(self, folder, profile):
         """Interpret a build script relative to its package directory."""
         path = folder / "output"
         need(not path.is_symlink(), path)
         self.fresh(path)
-        candidates = self.packages[folder.name.rpartition("-")[0]]
-        need(len(candidates) == 1, folder)
-        ident, root = next(iter(candidates))
-        need(ident in self.scripts and (profile, ident) not in self.generated, folder)
-        supplied = self.generated[profile, ident]
+        ident, root = self.script_unit(folder)
+        supplied = set()
+        self.runs[profile, ident].append(supplied)
         observed = False
+        linker = []
         data = text_file(path)
         need(not data or data.endswith("\n"), path)
         for line in data.split("\n"):
-            directive = re.match(
-                r"^cargo::?(rerun-if-changed|rerun-if-env-changed|rustc-env)=(.*)$", line
-            )
+            directive = DIRECTIVE.fullmatch(line)
             if not directive:
-                need(
-                    not re.match(
-                        r"^cargo::?(?:rerun-if-(?:changed|env-changed)|rustc-env)(?:$|\s)", line
-                    ),
-                    path,
-                )
                 continue
             key, value = directive.groups()
+            need(value is not None, path)
             if key == "rerun-if-changed":
                 need(value, path)
                 self.read(root / value)
-            else:
+            elif key in {"rerun-if-env-changed", "rustc-env"}:
                 name, sep, _ = value.partition("=")
                 need(NAME.fullmatch(name) and bool(sep) == (key == "rustc-env"), path)
                 if sep:
                     supplied.add(name)
                 else:
                     self.env_reads.append(({name}, (profile, ident), True))
+            else:
+                linker += self.link_line(key, value, path)
             observed |= key.startswith("rerun-")
+        self.link_words(linker, path)
         if not observed:
             self.read(root)
 
@@ -412,9 +578,6 @@ class Audit:
         """Collect all evidence before returning any undeclared inputs."""
         profiles, triples, outputs = set(), set(), []
         count = 0
-
-        def failed(error):
-            raise error
 
         for base, dirs, files in os.walk(self.target, onerror=failed):
             folder = Path(base)
@@ -443,7 +606,8 @@ class Audit:
         need(len(triples) <= 1, "targets " + " ".join(sorted(triples)))
         for folder, profile in outputs:
             self.script(folder, profile)
-        missing_scripts = self.scripts - {ident for _, ident in self.generated}
+        scripts = {ident for ident, _ in self.compiled.values()}
+        missing_scripts = scripts - {ident for _, ident in self.runs}
         if missing_scripts:
             raise Incomplete("output: " + " ".join(min(missing_scripts)))
         difference = self.seen ^ self.expected
@@ -453,9 +617,14 @@ class Audit:
             allowed = PACKAGE_ENV | self.env
             if script:
                 allowed |= SCRIPT_ENV
-            elif unit in self.generated:
-                allowed.update(self.generated[unit])
-                allowed.add("OUT_DIR")
+            elif unit in self.runs:
+                # A crate may run once for the host and once for the target. Which of them a
+                # compile used is not recorded here, so only a name that all runs set is certain.
+                runs = self.runs[unit]
+                allowed |= {"OUT_DIR"} | set.intersection(*runs)
+                unsure = names & set.union(*runs) - allowed
+                if unsure:
+                    raise Incomplete(" ".join((*unit[1], min(unsure))))
             self.problems.update("undeclared name: " + name for name in names - allowed)
         return sorted(self.problems)
 
