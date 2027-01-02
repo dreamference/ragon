@@ -386,13 +386,20 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // The case of its own, or the test wrapper (test_home.rs) starts it again without these variables.
+        let launch = "code_index::tests::launch_in_its_own_process";
+        let case = fixture.path().join("test-case");
+        std::fs::write(&case, launch).unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "code_index::tests::launch_in_its_own_process", "--include-ignored", "--nocapture"])
+            .args(["--exact", launch, "--include-ignored", "--nocapture"])
+            .env("HOME", fixture.path())
+            .env("RAGON_TEST_CASE_FILE", &case)
             .env("RAGON_TEST_LAUNCH_OS", os)
             .env("RAGON_CODE_BIN", &helper)
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(fixture.path().join("launched").exists(), "the launch ran: {}", String::from_utf8_lossy(&out.stdout));
         let printed = String::from_utf8_lossy(&out.stderr);
         printed.lines().filter(|line| line.contains("code index helper")).collect::<Vec<_>>().join("\n")
     }
@@ -403,6 +410,7 @@ mod tests {
     fn launch_in_its_own_process() {
         let Ok(os) = std::env::var("RAGON_TEST_LAUNCH_OS") else { return };
         start_on(&os, false, std::path::Path::new("."));
+        std::fs::write(std::path::Path::new(&std::env::var_os("HOME").unwrap()).join("launched"), "").unwrap();
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
 
