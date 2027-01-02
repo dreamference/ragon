@@ -79,11 +79,11 @@ def record_file(lab, run=10):  # noqa: F811
     return path
 
 
-def stopped(lab, monkeypatch, bootstrap, run=10):  # noqa: F811
+def stopped(lab, monkeypatch, bootstrap, run=10, attempt=1):  # noqa: F811
     """Run a try that dies where the bootstrap says, then end its run at the host."""
     with monkeypatch.context() as patch:
         use(patch, bootstrap)
-        process = lab.start_try(run)
+        process = lab.start_try(run, attempt)
         assert process.communicate(timeout=10) == ("", "")
         assert process.returncode == 73
     lab.host.update(completed=[run])
@@ -182,7 +182,7 @@ def test_stop_between_record_and_removal_removes_once(lab, monkeypatch):  # noqa
     assert len(lab.host.load()["releases"]) == 1
     use(monkeypatch, LOOPBACK)
     lab.host.update(completed=[10])
-    lab.probe(11)
+    assert lab.probe(11, code=2)["cause"] == "recovered"
     assert lab.writes() == [["POST", "/releases"], ["DELETE", "/releases/1"]]
     assert not lab.host.load()["releases"]
 
@@ -385,7 +385,7 @@ def test_finished_try_answers_from_its_record(lab):  # noqa: F811
 
 def test_second_answer_of_a_recovery_is_no_proof(lab):  # noqa: F811
     lab.interrupted()
-    lab.probe(11)
+    assert lab.probe(11, code=2)["cause"] == "recovered"
     calls = lab.host.load()["calls"]
     for run, cause in ((11, "cleanup"), (10, "recovered")):
         assert lab.probe(run, code=2) == {"outcome": "missing", "cause": cause}
@@ -415,7 +415,7 @@ def test_cleanup_that_stopped_is_not_repeated(lab, monkeypatch, case):  # noqa: 
     for _ in range(2):
         assert lab.probe(11, code=2)["cause"] == "cleanup"
     assert lab.host.load()["calls"] == calls
-    lab.probe(12, code=2 if case == "died" else 0)
+    assert lab.probe(12, code=2)["cause"] == ("absent" if case == "died" else "recovered")
     assert len(lab.writes()) == (2 if case == "died" else 3)
     assert not lab.host.load()["releases"]
 
@@ -447,7 +447,7 @@ def test_create_that_arrives_late_is_still_known(lab, monkeypatch, settled):  # 
         return
     late = dict(post_body(lab), id=1, author={"login": fixture.ACTOR}, assets=[])
     lab.host.update(releases=[late])
-    lab.probe(11)
+    assert lab.probe(11, code=2)["cause"] == "recovered"
     assert lab.writes() == ONCE
     assert not lab.host.load()["releases"]
 
@@ -456,15 +456,14 @@ def test_create_that_arrives_late_is_still_known(lab, monkeypatch, settled):  # 
     "phase, cause, after",
     [
         ("sending", "not-tried", []),
-        ("created", None, ONCE),
-        ("deleting", None, ONCE),
+        ("created", "recovered", ONCE),
+        ("deleting", "recovered", ONCE),
         ("verified", "absent", ONCE),
     ],
 )
 def test_stop_before_a_record_writes_once(lab, monkeypatch, phase, cause, after):  # noqa: F811
     stopped(lab, monkeypatch, STOP_BEFORE_PHASE.replace("PHASE", phase))
-    result = lab.probe(11, code=2 if cause else 0)
-    assert not cause or result["cause"] == cause
+    assert lab.probe(11, code=2)["cause"] == cause
     assert lab.writes() == after
     assert not lab.host.load()["releases"]
     lab.probe(12)
@@ -679,3 +678,128 @@ def test_list_that_shows_an_id_twice_stops(lab):  # noqa: F811
     lab.configure(direct=True, latest=False)
     lab.host.update(releases=[release(tag="v1.2.1"), release(tag="v1.2.2")])
     assert lab.choose(code=2)["cause"] == "unavailable"
+
+
+def reply(lab, attempt, run=31):  # noqa: F811
+    """Call one attempt and hand back its exit and word, so the writes can be judged first."""
+    process = lab.start_try(run, attempt)
+    stdout, stderr = process.communicate(timeout=10)
+    assert not stderr
+    result = json.loads(stdout)
+    return process.returncode, result["cause"], result.get("look", "")
+
+
+def counted(lab):  # noqa: F811
+    """Count what was sent: creates, removals."""
+    methods = [method for method, _ in lab.writes()]
+    assert set(methods) <= {"POST", "DELETE"}
+    return methods.count("POST"), methods.count("DELETE")
+
+
+def removal_fails(lab, monkeypatch, case, attempt):  # noqa: F811
+    """Let the removal of this attempt end badly, and its run end after it."""
+    if case == "died":
+        stopped(lab, monkeypatch, STOP_BEFORE_DELETE, 31, attempt)
+        return
+    status = 503 if case == "refused" else 0
+    with monkeypatch.context() as patch:
+        if case == "cut-applied":
+            lab.host.update(fault="drop-delete")
+        else:
+            answer(
+                lab,
+                patch,
+                lambda _s, m, _r, _q: (status, None, "", False) if m == "DELETE" else None,
+            )
+        assert reply(lab, attempt)[:2] == (2, "unfinished")
+    lab.host.update(fault="", completed=[31])
+
+
+@pytest.mark.parametrize("case", ["refused", "cut", "cut-applied", "died"])
+def test_sent_removal_is_never_sent_again_by_its_try(lab, monkeypatch, case):  # noqa: F811
+    removal_fails(lab, monkeypatch, case, 3)
+    sent = (1, 0 if case == "died" else 1)
+    gone = case == "cut-applied"
+    assert counted(lab) == sent
+    for completed in ([31], []):
+        lab.host.update(completed=completed)
+        code, cause, look = reply(lab, 3)
+        assert counted(lab) == sent
+        assert (code, cause) == (2, "absent" if gone else "open")
+        assert gone or all(word in look for word in ("sends nothing more", "later try", "person"))
+    lab.host.update(completed=[31])
+    if not gone:
+        assert reply(lab, 4)[:2] == (2, "recovered")
+        assert counted(lab) == (1, sent[1] + 1)
+    before = counted(lab)
+    assert reply(lab, 5)[:2] == (0, "verified")
+    assert counted(lab) == (before[0] + 1, before[1] + 1)
+    assert not lab.host.load()["releases"]
+
+
+@pytest.mark.parametrize("fault", ["drop-create", "busy-after-create"])
+def test_try_that_sent_its_create_only_reads_afterwards(lab, fault):  # noqa: F811
+    """Neither the same attempt nor an earlier one of its run removes what stands there."""
+    lab.host.update(fault=fault)
+    assert reply(lab, 3)[0] == 2
+    lab.host.update(fault="", busy=False, completed=[31])
+    for attempt in (3, 2, 3):
+        code, cause, _ = reply(lab, attempt)
+        assert counted(lab) == (1, 0)
+        assert (code, cause) == (2, "open")
+    assert reply(lab, 4)[:2] == (2, "recovered")
+    assert counted(lab) == (1, 1)
+    assert reply(lab, 5)[:2] == (0, "verified")
+    assert counted(lab) == (2, 2)
+
+
+def test_attempt_that_only_cleans_is_not_verified(lab):  # noqa: F811
+    foreign = release()
+    lab.host.update(fault="drop-create", releases=[foreign])
+    assert reply(lab, 3)[:2] == (2, "unfinished")
+    lab.host.update(fault="", completed=[31])
+    assert reply(lab, 4)[:2] == (2, "recovered")
+    assert counted(lab) == (1, 1)
+    calls = lab.host.load()["calls"]
+    assert reply(lab, 4)[:2] == (2, "cleanup")
+    assert lab.host.load()["calls"] == calls
+    assert reply(lab, 5)[:2] == (0, "verified")
+    assert counted(lab) == (2, 2)
+    assert lab.host.load()["releases"] == [foreign]
+
+
+@pytest.mark.parametrize("case", ["cut-applied", "by-hand", "died"])
+def test_attempt_that_finds_the_draft_gone_is_not_verified(lab, monkeypatch, case):  # noqa: F811
+    """A lost answer or another hand removed the draft; the pass that sees it is used up."""
+    removal_fails(lab, monkeypatch, "cut" if case == "by-hand" else "cut-applied", 3)
+    lab.host.update(releases=[])
+    if case == "died":
+        stopped(lab, monkeypatch, STOP_BEFORE_PHASE.replace("PHASE", "absent"), 31, 4)
+    else:
+        assert reply(lab, 4)[:2] == (2, "absent")
+    calls = lab.host.load()["calls"]
+    assert reply(lab, 4)[:2] == (2, "cleanup")
+    assert lab.host.load()["calls"] == calls
+    if case == "died":
+        assert reply(lab, 5)[:2] == (2, "absent")
+    assert counted(lab) == (1, 1)
+    assert reply(lab, 6)[:2] == (0, "verified")
+    assert counted(lab) == (2, 2)
+
+
+@pytest.mark.parametrize("case", ["refused", "cut", "died"])
+def test_each_later_attempt_removes_at_most_once(lab, monkeypatch, case):  # noqa: F811
+    lab.host.update(fault="drop-create")
+    assert reply(lab, 3)[:2] == (2, "unfinished")
+    lab.host.update(fault="", completed=[31])
+    removal_fails(lab, monkeypatch, case, 4)
+    sent = (1, 0 if case == "died" else 1)
+    for attempt, cause in ((4, "cleanup"), (3, "open"), (4, "cleanup")):
+        result = reply(lab, attempt)
+        assert counted(lab) == sent
+        assert result[:2] == (2, cause)
+    assert reply(lab, 5)[:2] == (2, "recovered")
+    assert counted(lab) == (1, sent[1] + 1)
+    assert reply(lab, 6)[:2] == (0, "verified")
+    assert counted(lab) == (2, sent[1] + 2)
+    assert not lab.host.load()["releases"]
