@@ -2,7 +2,7 @@
 
 lookup  answers "use" only if the six questions of the release contract are all answered yes:
         1 made by a release workflow, started by hand here, on main or a release branch
-        2 made on this commit or one of its ancestors
+        2 made on this commit, or on one of its ancestors once the shown ID names no commit
         3 its build job ended green in the attempt that uploaded it
         4 the upload is whole, safe, and younger than 14 days
         5 name, target, version and all three parts are the ones worked out here
@@ -12,6 +12,7 @@ write   stores the programs this job has just compiled, or answers "skip".
 
 Both print one JSON object and exit 0; the reason for a "build" or "skip" is on standard error.
 Exit 2 means that the arguments were wrong. The host's token is read from BUILD_STORE_TOKEN.
+Call it with the environment of the build: the values of the declared names count as settings.
 """
 
 # ruff: noqa: PLR2004 - words of the host and of the archive are clearest where they are compared
@@ -49,6 +50,16 @@ HOSTED = "hosted"
 COMMIT = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 CHECKS = {"declared_checkout", "clean_environment", "offline_compile", "declared_dependencies"}
 PARTS = ("source", "settings", "machine")
+FORM = 1  # the form that build_fingerprint.py writes
+# A call that leaves its settings out is held to these, never to what the file says. It is heard
+# only where the shown ID names no commit any more.
+LEFT_OUT = {"target": "linux-x64", "features": "web", "profile": "release"}
+# An answer may say whose it is, in our words or the host's; then it must be the one asked for.
+NAMES = {
+    "run": ("run", "run_id"),
+    "attempt": ("attempt", "run_attempt"),
+    "job": ("job", "job_id", "id"),
+}
 
 LIST = "build-list.json"
 SUMS = "SHA256SUMS"
@@ -130,6 +141,44 @@ def canonical(table):
     return json.dumps(table, sort_keys=True)
 
 
+def about(answer, **asked):
+    """Refuse an answer that names another run, attempt or job than the one asked for."""
+    for kind, value in asked.items():
+        for name in NAMES[kind]:
+            require(canonical(answer.get(name, value)) == canonical(value), "another answer")
+    return answer
+
+
+class WholeLines:
+    """The stream of an answer; a line that the end of the stream cuts off is an error."""
+
+    def __init__(self, stream):
+        """Stand before the stream."""
+        self.stream = stream
+
+    def __getattr__(self, name):
+        """Leave all else to the stream."""
+        return getattr(self.stream, name)
+
+    def readline(self, *limit):
+        """Read one line with its end."""
+        line = self.stream.readline(*limit)
+        require(line.endswith(b"\n"), "cut off")
+        return line
+
+
+def promised(answer):
+    """Return the length an answer promises, or None if it comes in chunks with a last one."""
+    lengths = answer.headers.get_all("Content-Length") or []
+    coding = [value.lower() for value in answer.headers.get_all("Transfer-Encoding") or []]
+    if coding:
+        require(coding == ["chunked"] and not lengths, "framing")
+        answer.fp = WholeLines(answer.fp)
+        return None
+    require(len(lengths) == 1 and re.fullmatch(r"[0-9]{1,18}", lengths[0]) is not None, "framing")
+    return int(lengths[0])
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     """Hand a redirect back as an error, so that no header travels along by itself."""
 
@@ -141,8 +190,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class Host:
     """The uploads and runs of one repository, asked without a proxy."""
 
-    def __init__(self, url, repository):
+    def __init__(self, url, repository, token):
         """Remember where to ask; the token is for this address only."""
+        self.token = token
         self.base = f"{url.rstrip('/')}/repos/{repository}"
         self.local = urllib.parse.urlsplit(url).scheme == "http"
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
@@ -152,17 +202,18 @@ class Host:
         """Send one request."""
         require(safe_url(url, self.local), "address")
         ask = urllib.request.Request(url, **request)
-        if token and os.environ.get(TOKEN):
-            ask.add_unredirected_header("Authorization", f"Bearer {os.environ[TOKEN]}")
+        if token and self.token:
+            ask.add_unredirected_header("Authorization", f"Bearer {self.token}")
         return self.opener.open(ask, timeout=SILENCE_S)
 
     def chunks(self, answer, limit):
-        """Read an answer up to a size and within the time for the whole command."""
-        size = 0
+        """Read a whole answer, up to a size and within the time for the whole command."""
+        length, size = promised(answer), 0
         while data := answer.read1(MIB):
             size += len(data)
             require(size <= limit and time.monotonic() < self.end, "too much")
             yield data
+        require(length is None or size == length, "cut off")
 
     def json(self, path):
         """Read one JSON answer."""
@@ -202,6 +253,8 @@ class Host:
         url = f"{self.base}/artifacts?{query}"
         with self.open(url, data=body, headers=headers, method="POST") as answer:
             require(answer.status == CREATED, "status")
+            for _ in self.chunks(answer, MAX_ANSWER):
+                pass
 
     def inventory(self):
         """List every record of the store; page numbers must rise, so a circle is an error."""
@@ -218,7 +271,14 @@ class Host:
 
     def job(self, run, attempt, job):
         """Read a job in one attempt of its run."""
-        return self.json(f"/runs/{number(run)}/attempts/{number(attempt)}/jobs/{number(job)}")
+        path = f"/runs/{number(run)}/attempts/{number(attempt)}/jobs/{number(job)}"
+        return about(self.json(path), run=run, attempt=attempt, job=job)
+
+    def run(self, run):
+        """Read a run; its own number may also be given as its id."""
+        answer = about(self.json(f"/runs/{number(run)}"), run=run)
+        require(canonical(answer.get("id", run)) == canonical(run), "another answer")
+        return answer
 
 
 def safe_url(url, local):
@@ -258,16 +318,42 @@ def image(args):
 
 
 def worked_out(args):
-    """Read the fingerprint and prove that it is the one of this commit and this machine."""
+    """Work the fingerprint out from this call alone, and prove that the file says the same.
+
+    Returns it with the version, and whether the shown ID still names the commit.
+    """
+    given = {key: getattr(args, key) for key in LEFT_OUT}
+    left_out = args.shown_id is None and set(given.values()) == {None}
+    where = SimpleNamespace(
+        repo=args.repo,
+        commit=args.commit,
+        version=args.version,
+        shown_id=args.shown_id,
+        **(LEFT_OUT if left_out else given),
+    )
+    source, files, shown, names, commands = build_fingerprint.sources(where)
+    if shown:
+        require(args.shown_id == f"{args.version}+g{args.commit[:12]}", "shown id")
+    parts = {
+        "source": source,
+        "settings": build_fingerprint.settings(where, shown, names),
+        "machine": build_fingerprint.machine_id(commands),
+    }
+    name = build_fingerprint.digest(*(parts[part] for part in PARTS))
+    expected = parts | {"form": FORM, "target": where.target, "name": name, "files": files}
     table = read_json(Path(args.fingerprint).read_bytes())
-    require(table.keys() == {"form", "target", "name", "files", *PARTS}, "fields")
-    where = SimpleNamespace(repo=args.repo, commit=args.commit, target=table["target"])
-    source, files, _, _, commands = build_fingerprint.sources(where)
-    require(table["source"] == source and table["files"] == files, "source")
-    require(table["machine"] == build_fingerprint.machine_id(commands), "machine")
-    name = build_fingerprint.digest(*(table[part] for part in PARTS))
-    require(table["name"] == name and type(table["form"]) is int, "name")
-    return table | {"version": args.version}
+    require(canonical(table) == canonical(expected), "fingerprint")
+    return expected | {"version": args.version}, names_commit(shown, args)
+
+
+def names_commit(shown, args):
+    """Say whether the programs show their commit; if so, no other commit may use them.
+
+    Only when the list leaves the shown ID out, and the ID given is one of the sources, may an
+    approved ancestor serve. A call without an ID is then held to the list alone.
+    """
+    of_sources = re.escape(args.version) + r"\+b[0-9a-f]{12}"
+    return shown or not (args.shown_id is None or re.fullmatch(of_sources, args.shown_id))
 
 
 def release_run(run, repository):
@@ -384,26 +470,45 @@ def unpack(package, folder):
         return small(archive, LIST)
 
 
-def tree(folder):
-    """List everything below a folder that is not a folder; one that cannot be read is an error."""
+def survey(programs):
+    """Say what stands at a folder and below it; only real folders and files may."""
 
     def stop(error):
         raise error
 
-    paths = []
-    for above, below, files in os.walk(folder, onerror=stop):
-        links = [name for name in below if Path(above, name).is_symlink()]
-        paths += [Path(above, name) for name in files + links]
-    return sorted(paths)
+    paths = [programs]
+    for above, below, files in os.walk(programs, onerror=stop):
+        paths += [Path(above, name) for name in below + files]
+    found = {path: path.lstat() for path in paths}
+    for form in found.values():
+        # A junction of Windows is a folder that leads elsewhere.
+        leads = getattr(form, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        folder = stat.S_ISDIR(form.st_mode) and not leads
+        require(folder or stat.S_ISREG(form.st_mode), "neither file nor folder")
+    require(stat.S_ISDIR(found[programs].st_mode), "not a folder")
+    return found
 
 
-def pack(stream, programs, entry):
-    """Write programs, sums and list into one archive that the reader above would take."""
+def unchanged(before, after):
+    """Compare two surveys: the same files and folders, and none of them touched between."""
+    marks = ("st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+    old, new = (
+        {path: [getattr(form, mark) for mark in marks] for path, form in found.items()}
+        for found in (before, after)
+    )
+    return old == new
+
+
+def pack(stream, programs, entry, seen):
+    """Write programs, sums and list into one archive that the reader above would take.
+
+    Each file must be the one seen at the start of the command, and so must the folder at the end.
+    """
     lines, size = [], 0
     with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
-        for path in tree(programs):
-            form = path.lstat()
-            require(stat.S_ISREG(form.st_mode), "neither file nor folder")
+        for path, form in sorted(seen.items()):
+            if stat.S_ISDIR(form.st_mode):
+                continue
             size += form.st_size
             require(size <= MAX_UNPACKED, "size")
             name = f"{PROGRAMS}/{path.relative_to(programs).as_posix()}"
@@ -414,9 +519,11 @@ def pack(stream, programs, entry):
             info.external_attr = (stat.S_IFREG | mode) << MODE_SHIFT
             info.file_size = form.st_size
             with path.open("rb") as source, archive.open(info, "w") as target:
+                require(os.path.samestat(form, os.fstat(source.fileno())), "another file")
                 found, length = transfer(source, target)
             require(length == form.st_size, "the program changed")
             lines.append(f"{found}  {name}\n")
+        require(unchanged(seen, survey(programs)), "the programs changed")
         archive.writestr(zipfile.ZipInfo(SUMS), "".join(lines))
         archive.writestr(zipfile.ZipInfo(LIST), canonical(entry))
     with zipfile.ZipFile(stream) as archive:
@@ -492,10 +599,11 @@ def workspace(output):
 def judge(store, record):
     """Ask the questions about one record that need no download."""
     with asking(1, "the run that made the entry is not a release run of this repository"):
-        run = store.host.json(f"/runs/{number(record['run'])}")
+        run = store.host.run(record["run"])
         release_run(run, store.args.repository)
-    with asking(2, "the entry was not made on this commit or one of its ancestors"):
+    with asking(2, "the entry was not made on this commit or an ancestor that may serve it"):
         require(COMMIT.fullmatch(run["commit"]) is not None, "commit")
+        require(run["commit"] == store.args.commit or not store.names_commit, "commit")
         line = ("merge-base", "--is-ancestor", run["commit"], store.args.commit)
         build_fingerprint.git(store.args.repo, *line, label="history")
     with asking(3, "the build job of the entry did not end green in the uploading attempt"):
@@ -531,45 +639,63 @@ def fetch(store, record, output):
         ready.rename(output)
 
 
-def prepare(args):
+def prepare(args, token):
     """Ask what this job can answer about itself, for both commands."""
     with asking(6, "this job does not run on a known image of the host"):
         version = image(args)
-        host = Host(args.host_url, args.repository)
+        host = Host(args.host_url, args.repository, token)
         job = host.job(args.run, args.attempt, args.job)
         known_machine(job, version)
     with asking(5, "the fingerprint is not the one of this commit and machine"):
-        expected = worked_out(args)
+        expected, commit_named = worked_out(args)
     with asking(4, "the clock cannot be read"):
         clock = Clock(args.clock)
     return SimpleNamespace(
-        args=args, image=version, host=host, job=job, expected=expected, clock=clock
+        args=args,
+        image=version,
+        host=host,
+        job=job,
+        expected=expected,
+        names_commit=commit_named,
+        clock=clock,
     )
 
 
-def lookup(args):
+def candidates(records, name):
+    """Pick the uploads of a name, newest first, each with all that the host says about it.
+
+    An upload may stand on two pages, but every record of its number must then say the same.
+    """
+    uploads = {}
+    for record in records:
+        if isinstance(record, dict):
+            stories = uploads.setdefault(str(record.get("id")), {})
+            stories[canonical(record)] = record
+    found = [list(stories.values()) for stories in uploads.values()]
+    found = [stories for stories in found if name in [story.get("name") for story in stories]]
+
+    # The host counts its uploads upwards. A record without a usable number comes last.
+    def place(stories):
+        return stories[0]["id"] if type(stories[0].get("id")) is int else 0
+
+    return sorted(found, key=place, reverse=True)
+
+
+def lookup(args, token):
     """Use the newest entry that passes; the question shown is that of the newest one."""
     output = Path(os.path.abspath(args.output))  # noqa: PTH100 - a link is not followed
     with asking(4, "the output folder exists already or cannot be made"):
         sweep(output)
         require(not os.path.lexists(output), "output")
-    store = prepare(args)
+    store = prepare(args, token)
     name = f"built-{store.expected['target']}-{store.expected['name']}"
     with asking(5, "the list of entries cannot be read"):
-        records = {
-            canonical(record): record
-            for record in store.host.inventory()
-            if isinstance(record, dict) and record.get("name") == name
-        }
-    # The host counts its uploads upwards. A record without a usable number comes last.
-    newest = sorted(
-        records.values(),
-        key=lambda record: record["id"] if type(record.get("id")) is int else 0,
-        reverse=True,
-    )
+        newest = candidates(store.host.inventory(), name)
     first = DoubtError(5, "there is no entry of this name")
-    for index, record in enumerate(newest):
+    for index, stories in enumerate(newest):
         try:
+            with asking(3, "the records of the upload contradict each other"):
+                (record,) = stories
             judge(store, record)
             fetch(store, record, output)
             return {"decision": "use"}
@@ -579,15 +705,18 @@ def lookup(args):
     raise first
 
 
-def write(args):
+def write(args, token):
     """Store what this job has compiled, as its last step."""
     with asking(0, "only programs compiled by this job after four green checks are stored"):
         require(args.origin == "built", "origin")
         checks = read_json(Path(args.checks).read_bytes())
         require(canonical(checks) == canonical(dict.fromkeys(CHECKS, True)), "checks")
-    store = prepare(args)
+    programs = Path(args.programs)
+    with asking(0, "the programs are not in a real folder of real files"):
+        seen = survey(programs)
+    store = prepare(args, token)
     with asking(0, "only the running build job of a release run stores programs"):
-        run = store.host.json(f"/runs/{args.run}")
+        run = store.host.run(args.run)
         release_run(run, args.repository)
         require(run["commit"] == args.commit and number(run["attempt"]) == args.attempt, "run")
         require(store.job["role"] == BUILD and store.job["conclusion"] is None, "job")
@@ -605,7 +734,7 @@ def write(args):
         tempfile.TemporaryFile() as stream,
     ):
         entry = store.expected | {"compiled_at": args.compiled_at}
-        size = pack(stream, Path(args.programs), entry)
+        size = pack(stream, programs, entry, seen)
         store.clock.young(args.compiled_at)
         fields = {"run": args.run, "attempt": args.attempt, "job": args.job}
         store.host.upload(stream, size, name=name, **fields, expires_at=args.compiled_at + LIFE)
@@ -654,6 +783,10 @@ def arguments(words):
         option("--repo", required=True, help="checkout with its whole history")
         option("--commit", type=matching(COMMIT.pattern), required=True, help="full commit")
         option("--version", type=matching(r"\S+"), required=True)
+        option("--target", help="with the next three: the settings of this build; give all")
+        option("--features", help="as given to build_fingerprint.py")
+        option("--profile", help="as given to build_fingerprint.py")
+        option("--shown-id", help="ID that the programs show: VERSION+g and 12 of the commit")
         option("--fingerprint", required=True, help="output of build_fingerprint.py --explain")
         option("--clock", required=True, help="file with the time in Unix seconds, read again")
         for field in ("run", "attempt", "job"):
@@ -674,9 +807,11 @@ def arguments(words):
 
 def main():
     """Print one decision."""
+    # Before anything else: no program started from here may find the token.
+    token = os.environ.pop(TOKEN, None)
     args = arguments(sys.argv[1:])
     try:
-        answer = args.action(args)
+        answer = args.action(args, token)
     except DoubtError as doubt:
         sys.stderr.write(f"{doubt}\n")
         answer = {"decision": "skip"}
