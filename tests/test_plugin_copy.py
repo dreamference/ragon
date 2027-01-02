@@ -12,7 +12,6 @@ import tarfile
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -143,10 +142,10 @@ def child_environment(tmp_path: Path) -> dict[str, str]:
         "        raise OSError('fixture refused DNS')\n"
         "    if event == 'socket.connect':\n"
         "        address = args[1]\n"
-        "        if not (isinstance(address, tuple) and ipaddress.ip_address(address[0]).is_loopback\n"
+        "        if not (isinstance(address, tuple)\n"
+        "                and (address[0] == 'localhost' or ipaddress.ip_address(address[0]).is_loopback)\n"
         "                and str(address[1]) == os.environ.get('FIXTURE_PORT')):\n"
-        "            with open(os.environ['ATTEMPTS'], 'a') as log:\n"
-        "                log.write('connection attempted\\n')\n"
+        "            Path(os.environ['ATTEMPTS']).touch()\n"
         "            raise OSError('fixture refused connection')\n"
         "    if event == 'open' and os.environ.get('PAUSE_COPY') and isinstance(args[0], str):\n"
         f"        if Path(args[0]).name == {SUM!r} and args[2] & os.O_ACCMODE:\n"
@@ -168,31 +167,17 @@ def child_environment(tmp_path: Path) -> dict[str, str]:
     }
 
 
-@dataclass
 class CopyRig:
-    root: Path
-    source: Source
-    address: str
-    env: dict[str, str]
-
-    @property
-    def pins(self) -> Path:
-        return self.root / "pins.json"
-
-    @property
-    def directory(self) -> Path:
-        return self.root / "copy"
-
-    @property
-    def archive(self) -> Path:
-        return self.directory / ARCHIVE
-
-    @property
-    def maker_env(self) -> dict[str, str]:
-        return dict(self.env, FIXTURE_PORT=self.address.rsplit(":", 1)[1])
+    def __init__(self, root: Path, source: Source, address: str) -> None:
+        self.root, self.source, self.address = root, source, address
+        self.env = child_environment(root)
+        self.maker_env = dict(self.env, FIXTURE_PORT=address.rsplit(":", 1)[1])
+        self.pins, self.directory = root / "pins.json", root / "copy"
+        self.archive = self.directory / ARCHIVE
 
     def command(self, action: str, *args: str, now: str = NOW) -> list[str]:
-        common = ["--pins", str(self.pins), "--copy-dir", str(self.directory), "--now", now]
+        common = ["--pins", str(self.pins), "--copy-dir", str(self.directory)]
+        common += ["--now", now] if now else []
         source = ["--source-base-url", self.address] if action == "make" else []
         return [sys.executable, str(SCRIPT), action, *common, *source, *args]
 
@@ -219,7 +204,7 @@ def run(command: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[
 @pytest.fixture(name="rig")
 def copy_rig(tmp_path: Path) -> Iterator[CopyRig]:
     with source_server() as (source, address):
-        rig = CopyRig(tmp_path, source, address, child_environment(tmp_path))
+        rig = CopyRig(tmp_path, source, address)
         set_source(source, rig.pins)
         yield rig
 
@@ -248,7 +233,7 @@ def set_source(server: Source, pins: Path, case: str = "") -> Path:
         pins,
         {
             "schema": 1,
-            "pinned_date": NOW[:10],
+            "pinned_date": "2000-10-01",
             "upstream_commit": PIN,
             "upstream_tarball_url": "https://source.example.invalid" + server.path,
             "allowed_hosts": ["source.example.invalid"],
@@ -289,6 +274,7 @@ def test_an_old_or_damaged_copy_is_not_used_and_only_free_plugins_are_kept(rig: 
     rig.no_upstream_on_disk()
     succeeded(rig.run("check", now="2001-01-31T12:00:00Z"))
     refused(rig.run("check", now="2001-01-31T12:00:01Z"), "old")
+    refused(rig.run("check", now=""), "old")
     rig.archive.write_bytes(archive[: len(archive) // 2])
     refused(rig.run("check"), "sum")
     rig.offline()
@@ -297,6 +283,7 @@ def test_an_old_or_damaged_copy_is_not_used_and_only_free_plugins_are_kept(rig: 
 @pytest.mark.parametrize(
     ("case", "reason"),
     [
+        ("legacy pins", "sha256"),
         ("upstream sum", "sha256"),
         ("plugin sum", "fern"),
         ("path", "member"),
@@ -306,12 +293,17 @@ def test_an_old_or_damaged_copy_is_not_used_and_only_free_plugins_are_kept(rig: 
 )
 def test_make_rejects_bad_source(rig: CopyRig, case: str, reason: str) -> None:
     set_source(rig.source, rig.pins, case)
+    if case == "legacy pins":
+        pins = json.loads(rig.pins.read_text())
+        del pins["upstream_tarball_sha256"]
+        write_json(rig.pins, pins)
     result = rig.run("make")
     assert result.returncode == 1, result.stdout + result.stderr
     assert reason in (result.stdout + result.stderr).lower(), result
     assert not rig.archive.exists()
     rig.no_upstream_on_disk()
-    rig.offline()
+    assert not Path(rig.env["ATTEMPTS"]).exists()
+    assert rig.source.requests == ([] if case == "legacy pins" else [rig.source.path])
 
 
 @pytest.mark.parametrize(
@@ -438,7 +430,7 @@ def assert_upload_follows_check(job: dict, index: int) -> None:
     ]
     assert len(check) == 1, "plugins-copy upload needs a preceding check command"
     assert not ({"if", "continue-on-error"} & check[0].keys())
-    assert not re.search(r"\|\||;|set\s+\+e", check[0]["run"])
+    assert not re.search(r"--help|\|\||;|set\s+\+e", check[0]["run"])
 
 
 def test_copy_workflow_runs_main_only_with_pinned_actions_and_checks_before_upload() -> None:

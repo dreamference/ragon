@@ -55,34 +55,11 @@ def test_unmodified_codex_lists_and_installs_from_the_mirror_without_a_vendor_ro
     assert "external route present: False" in done.stdout
 
 
-def test_the_proof_removes_its_scratch_folder_when_it_ends(tmp_path):
-    """The shell wrapper cleans its scratch space when the proof driver fails."""
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    fake_python = tools / "python3"
-    fake_python.write_text("#!/bin/sh\nexit 0\n")
-    fake_bwrap = tools / "bwrap"
-    fake_bwrap.write_text("#!/bin/sh\nexit 7\n")
-    codex = tools / "codex"
-    codex.write_text("#!/bin/sh\n")
-    for tool in (fake_python, fake_bwrap, codex):
-        tool.chmod(0o755)
-    archive = tmp_path / ARCHIVE
-    archive.touch()
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    done = subprocess.run(
-        ["bash", str(SCRIPT), str(codex), str(archive)],
-        env={"PATH": f"{tools}:/usr/bin:/bin", "PYTHON": str(fake_python), "TMPDIR": str(scratch)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert done.returncode == 7, done.stderr
-    assert list(scratch.iterdir()) == []
-
-
-def test_the_suite_gets_the_exact_archive_installed_for_shipping(rig: CopyRig) -> None:
+@pytest.mark.parametrize("runner_status", [0, 7], ids=["normal", "driver-failed"])
+def test_the_suite_gets_the_exact_archive_installed_for_shipping(
+    rig: CopyRig,
+    runner_status: int,
+) -> None:
     tmp_path = rig.root
     made = rig.run("make")
     assert made.returncode == 0, made.stdout + made.stderr
@@ -95,13 +72,15 @@ def test_the_suite_gets_the_exact_archive_installed_for_shipping(rig: CopyRig) -
     runner.write_text(
         '#!/bin/sh\n[ "$1" = --unshare-net ] || exit 5\n'
         'while [ "$#" -gt 1 ]; do\n'
-        '  if [ "$1" = --archive ]; then cp -- "$2" "$OBSERVED"; exit; fi\n'
+        '  if [ "$1" = --archive ]; then cp -- "$2" "$OBSERVED" || exit 6; exit "$RUNNER_STATUS"; fi\n'
         "  shift\ndone\nexit 6\n"
     )
     runner.chmod(0o755)
     binary_path = tmp_path / "example-client"
     binary_path.touch()
     observed = tmp_path / "observed"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
     done = subprocess.run(
         ["bash", str(SCRIPT), str(binary_path), str(archive)],
         env=dict(
@@ -109,13 +88,16 @@ def test_the_suite_gets_the_exact_archive_installed_for_shipping(rig: CopyRig) -
             PATH=f"{tmp_path}:{rig.env['PATH']}",
             PYTHON=sys.executable,
             OBSERVED=str(observed),
+            RUNNER_STATUS=str(runner_status),
+            TMPDIR=str(scratch),
         ),
         capture_output=True,
         text=True,
         timeout=10,
         check=False,
     )
-    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.returncode == runner_status, done.stdout + done.stderr
+    assert not list(scratch.iterdir())
     assert observed.read_bytes() == archive.read_bytes() == rig.archive.read_bytes()
     rig.offline()
 
