@@ -310,10 +310,15 @@ pub fn refuse_busy(host: &dyn NodeHost) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Reads whether a previous swap needs to be recovered.
+pub(crate) fn swap_pending(install: &NodeInstall) -> std::io::Result<bool> {
+    install.root.join(SWAP_RECORD).try_exists()
+}
+
 /// The early check is read-only. If a swap was interrupted, recovery comes after
 /// downloading and checking the release, before the next staging tree is written.
 pub fn refuse_busy_node(install: &NodeInstall) -> anyhow::Result<()> {
-    if install.root.join(SWAP_RECORD).try_exists()? {
+    if swap_pending(install)? {
         return Ok(());
     }
     refuse_busy(&CommandHost { install, wait_s: wait_seconds() })

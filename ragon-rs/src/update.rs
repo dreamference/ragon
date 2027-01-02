@@ -392,19 +392,27 @@ fn node_older(node: &crate::node_update::NodeInstall, tag: &str) -> bool {
     matches!(decide(Some(node.tag.trim_start_matches('v')), tag.trim_start_matches('v')), Decision::Install)
 }
 
+fn node_needs_release_or_recovery(node: &crate::node_update::NodeInstall, tag: &str) -> bool {
+    // Let update preflight report an unreadable journal. A pending swap on a newer node
+    // must not make an older release eligible.
+    node_older(node, tag)
+        || same_release(&node.tag, tag) && crate::node_update::swap_pending(node).unwrap_or(true)
+}
+
 /// Whether `ragon update` reads release `tag`'s signed sums for the installed node, before it may
-/// return early: a node older than the release, or one on it whose tree describes no sidecars, lacks the
-/// program of one or has no telemetry exporter (the state the updater from before them leaves). Whether the release has sidecars for it is known
-/// only from the signed sums ([`node_still_due`]), so the asset list alone never ends the run.
+/// return early. A same-release node may need swap recovery, sidecars or the telemetry exporter.
+/// The signed sums determine which missing programs the release carries ([`node_still_due`]).
 fn node_due(node: &crate::node_update::NodeInstall, tag: &str) -> bool {
-    node_older(node, tag) || crate::node_update::lacks_release_sidecars(node, tag, true) || node_lacks_exporter(node, tag)
+    node_needs_release_or_recovery(node, tag)
+        || crate::node_update::lacks_release_sidecars(node, tag, true)
+        || node_lacks_exporter(node, tag)
 }
 
 /// After the signed sums (`all_sums`, the verified SHA256SUMS): a node on the release without
 /// sidecars is updated to its own tag only when the release has a sidecar archive, among its
 /// `assets` or listed in the signed sums (listed and not carried, the node update refuses and says
-/// so); one without the exporter only when the release has it (`exporter`, [`carries_exporter`]); an older
-/// node always is.
+/// so); one without the exporter only when the release has it (`exporter`, [`carries_exporter`]).
+/// An older node or a same-release node with a pending swap remains due.
 fn node_still_due(
     node: &crate::node_update::NodeInstall,
     tag: &str,
@@ -414,7 +422,7 @@ fn node_still_due(
 ) -> bool {
     let archive = crate::node_update::sidecar_asset(tag);
     let has = || assets.contains_key(archive.as_str()) || parse_sums(&String::from_utf8_lossy(all_sums)).contains_key(&archive);
-    node_older(node, tag)
+    node_needs_release_or_recovery(node, tag)
         || crate::node_update::lacks_release_sidecars(node, tag, has())
         || node_lacks_exporter(node, tag) && exporter
 }
@@ -1876,7 +1884,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     // when its own update was rolled back.
     // Only one that is older than the release: an rc installed with -Version is not moved back.
     // Or one on the release that lacks the release's sidecars (left so by the updater from before
-    // them): it is updated to its own tag, which adds the signed archive.
+    // them) or has an interrupted swap: it passes through verification before being repaired.
     let node = installed_node().filter(|node| node_due(node, tag));
     // A Mac node (install.sh --role node), older than the release: its engine and the daemon's
     // ragon move with the client. Or one on it without the telemetry exporter.
@@ -2004,7 +2012,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         return Ok(None);
     }
     if node.as_ref().is_some_and(|node| !node_older(node, tag)) || mac.as_ref().is_some_and(|mac| !mac_node_older(mac, tag)) {
-        println!("⬆️  the node is on {latest} without all of its programs; installing the release's again");
+        println!("⬆️  repairing the node installation at {latest}");
     }
 
     let mirror_wanted = mirror_missing
