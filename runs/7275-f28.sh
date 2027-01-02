@@ -42,7 +42,8 @@ parts=(
     "test_outside_wall_more|($two) and not ($one)"
     "test_outside_wall_more|not ($two) and not ($one)"
 )
-declare -A least=([test_outside_wall]=22 [test_outside_wall_more]=126) passed=()
+# The second module's floor includes all 15 missing-lock and proxy-exclusion cases.
+declare -A least=([test_outside_wall]=22 [test_outside_wall_more]=141) passed=()
 running=()
 for at in "${!parts[@]}"; do
     container "$python" -B -m pytest -q -rFEs --tb=short -p no:cacheprovider \
