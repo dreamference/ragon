@@ -1,12 +1,41 @@
 diff --git a/codex-rs/exec-server/src/client/tests/network_policy_tests.rs b/codex-rs/exec-server/src/client/tests/network_policy_tests.rs
 --- a/codex-rs/exec-server/src/client/tests/network_policy_tests.rs
 +++ b/codex-rs/exec-server/src/client/tests/network_policy_tests.rs
-@@ -316,3 +316,4 @@
+@@ -316,4 +316,23 @@
  #[tokio::test]
-+#[ignore = "bug #6559"]
  async fn policy_requests_use_process_decider_and_cancel_on_unregister() {
++    const CHILD: &str = "CODEX_EXEC_SERVER_POLICY_SPAN_CHILD";
++    if std::env::var_os(CHILD).is_none() {
++        let name = concat!(
++            module_path!(),
++            "::policy_requests_use_process_decider_and_cancel_on_unregister"
++        );
++        let (_, name) = name.split_once("::").expect("test name has a crate prefix");
++        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
++            .args(["--exact", name, "--nocapture"])
++            .env(CHILD, "1")
++            .status()
++            .expect("start isolated policy span test");
++        assert!(
++            status.success(),
++            "isolated policy span test failed: {status}"
++        );
++        return;
++    }
++
      let span_exporter = InMemorySpanExporter::default();
-@@ -373,3 +374,9 @@
+     let tracer_provider = SdkTracerProvider::builder()
+@@ -325,6 +344,7 @@
+             .with_filter(filter_fn(codex_otel::OtelProvider::trace_export_filter)),
+     );
+-    let _subscriber = tracing::subscriber::set_default(subscriber);
+-    tracing::callsite::rebuild_interest_cache();
++    // Keep the dispatcher visible to cache rebuilds on other threads. This
++    // process runs just this test, so its global subscriber cannot affect siblings.
++    tracing::subscriber::set_global_default(subscriber).expect("install policy span subscriber");
+
+     let listener = TcpListener::bind("127.0.0.1:0")
+@@ -373,3 +393,9 @@
              .await;
              assert_eq!(read_decision(&mut websocket, request_id).await, expected);
 +            if request_id == 0 {
