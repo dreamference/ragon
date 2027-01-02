@@ -111,6 +111,11 @@ class = "T"
 teams = ["docs"]
 paths = ["website/src/"]
 
+[python."py:release-rights"]
+class = "S"
+teams = ["release", "security"]
+paths = ["scripts/rights_manifest.py"]
+
 [python."py:scripts"]
 class = "T"
 teams = ["quality"]

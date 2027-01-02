@@ -1,0 +1,39 @@
+version = 1
+
+[[right]]
+id = "image-write-gb10"
+target = "ghcr.io/dreamference/ragon-serve"
+workflow = "release-promote.yml"
+job = "publish"
+step = "Verify the image pins and hash tags"
+operation = "put-existing-hash-tag"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "package-admin"
+grant_page = "container-settings"
+choice = "Manage Actions access: workflow repository: Write"
+when = "night,candidate,promotion"
+probe = "image-put"
+on_absence = "stop"
+evidence = "pinned-manifest-readback"
+not_tried = "stop"
+human = true
+
+[[right]]
+id = "image-write-hip"
+target = "ghcr.io/dreamference/ragon-serve-hip"
+workflow = "release-promote.yml"
+job = "publish"
+step = "Verify the image pins and hash tags"
+operation = "put-existing-hash-tag"
+credential = "GITHUB_TOKEN"
+environment = "release"
+grantor = "package-admin"
+grant_page = "container-settings"
+choice = "Manage Actions access: workflow repository: Write"
+when = "night,candidate,promotion"
+probe = "image-put"
+on_absence = "stop"
+evidence = "pinned-manifest-readback"
+not_tried = "stop"
+human = true
