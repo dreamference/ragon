@@ -69,7 +69,7 @@ KNOWN: dict[tuple[str, str], tuple[int, str]] = {
     ("ragon-rs/node-locator/src/lib.rs", "program"): (1, FOUND),
     ("ragon-rs/node-locator/src/lib.rs", "split_paths"): (1, FOUND),
     ("ragon-rs/node-monitor/src/child_probe.rs", "executable"): (2, CALLER),
-    ("ragon-rs/node-monitor/src/host.rs", "executable"): (1, CALLER),
+    ("ragon-rs/node-monitor/src/host.rs", "&executable"): (1, CALLER),
     ("ragon-rs/node-package/src/health.rs", "&self.ragon"): (1, RECORDED),
     ("ragon-rs/remote-node/build.rs", "candidate"): (1, BUILD),
     ("ragon-rs/remote-node/src/box_deploy.rs", "program"): (1, SSH),
