@@ -4134,6 +4134,7 @@
 /runs/7274-wave-a2.sh @dreamference/release
 
 /tests/test_outside_wall.py @dreamference/quality
+/tests/test_outside_wall_more.py @dreamference/quality
 /tests/outside_wall_lab.py @dreamference/quality
 /scripts/outside_wall.py @dreamference/quality
 /runs/7275-f28.sh @dreamference/quality
