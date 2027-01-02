@@ -891,3 +891,159 @@ def test_a_name_that_holds_the_target_can_be_watched_and_declared(build: Build) 
     green(build)
     put(build.list, LIST.replace('"PROBE_UNSET"', '"PROBE_UNSET", "API-TOKEN"'))
     refused(run(build.arguments(), build.top), "environment")
+
+
+@pytest.mark.parametrize("change", ["mixed-compile-folder", "missing-script-dependency"])
+def test_uncertain_version_join(tmp_path: Path, change: str) -> None:
+    build = Build(tmp_path)
+    [first] = build.scripted("serde", "2.0.0")
+    build.scripted("serde", "3.0.0")
+    green(build)
+
+    record = build.record(first)
+    data = json.loads(record.read_text())
+    fingerprint = data["deps"][-1][3].to_bytes(8, "little").hex()
+    marks = list((build.target / "release/.fingerprint").glob("serde-*/build-script-*"))
+    compile_unit = next(mark.parent.name for mark in marks if mark.read_text() == fingerprint)
+    compile_folder = build.target / "release/build" / compile_unit
+    if change == "mixed-compile-folder":
+        build.dep(
+            compile_folder / "zz-extra",
+            [str(build.registry / "serde-3.0.0/build.rs")],
+        )
+    elif change == "missing-script-dependency":
+        data["deps"][-1][1] = "other"
+        put(record, json.dumps(data))
+
+    code, stdout, stderr = run(build.arguments(), build.top)
+    assert code == 2, (change, code, stdout, stderr)
+    assert not stdout
+    assert "serde-" in stderr or "profiles debug release" in stderr
+
+
+OTHER = "serde-3.0.0/build.rs"
+
+
+def compiled_folder(build: Build, output: Path) -> Path:
+    """Where the script that wrote this output was compiled."""
+    number = json.loads(build.record(output).read_text())["deps"][-1][3]
+    return build.target / f"release/build/serde-{number:016x}"
+
+
+def mark_of(folder: Path) -> Path:
+    return folder.parent.parent / ".fingerprint" / folder.name / "build-script-build-script-build"
+
+
+def units(build: Build, output: Path, change: Callable[[list], list]) -> None:
+    """Change the list of units in the record of this run."""
+    data = json.loads(build.record(output).read_text())
+    put(build.record(output), json.dumps({"deps": change(data["deps"])}))
+
+
+def say_twice(build: Build, output: Path, first: str) -> None:
+    """A record with two lists of units: its own, and one of a script nobody compiled."""
+    own = build.record(output).read_text()
+    lists = [own[1:-1], '"deps": [[9, "build_script_build", false, 5]]']
+    put(build.record(output), "{" + ", ".join(lists if first == "own" else lists[::-1]) + "}")
+
+
+def two_roots(build: Build, folder: Path) -> None:
+    """One .d file whose two rules begin with the scripts of two versions."""
+    [path] = folder.glob("*.d")
+    own, other = (str(build.registry / f"serde-{v}/build.rs") for v in ("2.0.0", "3.0.0"))
+    product = path.with_suffix("")
+    put(path, f"{path}: {own} {other}\n\n{product}: {other} {own}\n\n{own}:\n{other}:\n")
+
+
+CONTRADICTIONS: dict[str, Callable[[Build, Path], object]] = {
+    # One compile folder, one owner. The .d files are read in the order of their names.
+    "a second owner, read first": lambda b, out: b.dep(
+        compiled_folder(b, out) / "aa-extra", [str(b.registry / OTHER)]
+    ),
+    "a second owner that is no crate, read first": lambda b, out: b.dep(
+        compiled_folder(b, out) / "aa-extra", ["../outside/x y.txt"]
+    ),
+    "a second owner that is no crate, read last": lambda b, out: b.dep(
+        compiled_folder(b, out) / "zz-extra", ["../outside/x y.txt"]
+    ),
+    "no owner": lambda b, out: b.dep(
+        b.target / "release/build/serde-1/build_script_build-1", ["../outside/x y.txt"]
+    ),
+    "the owner is another crate than the folder says": lambda b, out: b.dep(
+        b.target / "release/build/serde-1/build_script_build-1", ["one/build.rs"]
+    ),
+    "two rules of one file name two crates": lambda b, out: two_roots(b, compiled_folder(b, out)),
+    "the folder of the run was compiled in as well": lambda b, out: b.dep(
+        out.parent / "build_script_build-1", [str(b.registry / OTHER)]
+    ),
+    # The record of the run names its own script once.
+    "only another unit has the mark, read first": lambda b, out: units(
+        b, out, lambda deps: [[9, "other", False, deps[-1][3]], [9, "build_script_build", False, 5]]
+    ),
+    "only another unit has the mark, read last": lambda b, out: units(
+        b, out, lambda deps: [[9, "build_script_build", False, 5], [9, "other", False, deps[-1][3]]]
+    ),
+    "the script of another name": lambda b, out: units(
+        b, out, lambda deps: [[9, "build_script_main", False, deps[-1][3]]]
+    ),
+    "two scripts, its own first": lambda b, out: units(
+        b, out, lambda deps: [*deps, [9, "build_script_build", False, 5]]
+    ),
+    "two scripts, its own last": lambda b, out: units(
+        b, out, lambda deps: [[9, "build_script_build", False, 5], *deps]
+    ),
+    "a unit with a field more": lambda b, out: units(
+        b, out, lambda deps: [deps[0], [*deps[1], "new"]]
+    ),
+    "two lists of units, its own first": lambda b, out: say_twice(b, out, "own"),
+    "two lists of units, its own last": lambda b, out: say_twice(b, out, "other"),
+    # One mark, one owner, whoever needs it.
+    "a mark without the record of its compile": lambda b, out: put(
+        b.target / "release/.fingerprint/serde-1/build-script-build-script-build",
+        mark_of(compiled_folder(b, out)).read_text(),
+    ),
+    "one mark for two other crates": lambda b, out: [
+        put(mark_of(next((b.target / "release/build").glob(f"{name}-*"))), "00ff00ff00ff00ff")
+        for name in (b.scripted("md-5", "0.10.6") and "md-5", "probe-one")
+    ],
+}
+
+
+@pytest.mark.parametrize("fault", CONTRADICTIONS)
+def test_a_contradiction_in_cargos_records_is_refused(build: Build, fault: str) -> None:
+    [output] = build.scripted("serde", "2.0.0")
+    build.scripted("serde", "3.0.0")
+    green(build)
+    CONTRADICTIONS[fault](build, output)
+    refused(
+        run(build.arguments(), build.top), "probe-one-" if "other crates" in fault else "serde-"
+    )
+
+
+def test_a_crate_with_one_version_has_one_owner_for_its_compile_folder_too(build: Build) -> None:
+    build.scripted("serde", "1.0.1")
+    [folder] = (build.target / "release/build").glob("serde-*")
+    build.dep(folder / "zz-extra", ["one/build.rs"])
+    refused(run(build.arguments(), build.top), folder.name)
+
+
+def test_a_package_of_a_commit_has_the_version_of_the_lock(build: Build) -> None:
+    top = two_from_one_commit(build)
+    manifest = '[package]\nname = "nucleo-matcher"\nversion = '
+    put(top / "matcher/Cargo.toml", manifest + '"0.3.1"\n')
+    green(build)
+    put(top / "matcher/Cargo.toml", manifest + '"0.3.2"\n')
+    refused(run(build.arguments(), build.top), "nucleo_matcher-1.d")
+
+
+def test_every_name_of_our_lock_with_several_versions_is_green(build: Build) -> None:
+    lock = SCRIPT.parent.parent / "codex-patches/Cargo.lock"
+    versions: dict[str, list[str]] = {}
+    for package in tomllib.loads(lock.read_text(encoding="utf-8"))["package"]:
+        versions.setdefault(package["name"], []).append(package["version"])
+    several = {name: found for name, found in versions.items() if len(found) > 1}
+    assert several
+    for name, found in several.items():
+        for version in found:  # as if each had a script: which ones do is not in the lock
+            build.scripted(name, version, "cargo:rerun-if-changed=build.rs\n", runs=2)
+    green(build)
