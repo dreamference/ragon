@@ -30,6 +30,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 # Every model_gate_*.py the gate can import, also those a switch loads later (tests/test_router_proof.py).
 GATE_FILES="service adapters guard tls listener door auth compat placement managed control_access relay relay_link router control pause cloud exec_registry exec_entry exec_harness nodes report metrics trace openai pdf claude claude_access claude_betas claude_images claude_keys claude_route claude_stream claude_thinking claude_tools claude_web api_error api_services key_usage key_meter raw_usage unframed turns heard metered_answer"
+GATE_SUPPORT_FILES="config/port_claim.py config/port_taken_error.py config/telemetry_producer.py node/cluster_tls.py node/group_endpoint/load.py"
 WORK="work/router-proof"
 SOCKET='/run/user/$(id -u)/ragon/app-server.sock'
 
@@ -193,13 +194,19 @@ done
 [ "$phase" != reboot ] || on S "sudo -n true" || die "S: the reboot needs sudo without a password"
 
 # Stage the branch's gate modules and fresh test certificates on both nodes.
+archive_args=(-C "$repo/dreamference/vllm_server")
+for module in $GATE_FILES; do
+  archive_args+=("model_gate_$module.py")
+done
+for source in $GATE_SUPPORT_FILES; do
+  archive_args+=(-C "$repo/dreamference/${source%/*}" "${source##*/}")
+done
 staged=1
 for role in P S; do
   name="router-proof-$(echo "$role" | tr PS ps)"
   names="'$name'"; [ "$role" = P ] && names="'$name', '$RP_PADDR'"
-  files=$(for f in $GATE_FILES; do echo "model_gate_$f.py"; done)
-  if [ "$RP_DRY" = 1 ]; then echo "[dry-run] $role: unpack $(echo "$files" | wc -l) gate modules into ~/$WORK/gate"
-  else tar -C "$repo/dreamference/vllm_server" -cf - $files | on "$role" "rm -rf $WORK && mkdir -p $WORK/gate $WORK/state && tar -C $WORK/gate -xf -" || die "$role: staging failed"; fi
+  if [ "$RP_DRY" = 1 ]; then echo "[dry-run] $role: unpack gate modules into ~/$WORK/gate"
+  else tar -cf - "${archive_args[@]}" | on "$role" "rm -rf $WORK && mkdir -p $WORK/gate $WORK/state && tar -C $WORK/gate -xf -" || die "$role: staging failed"; fi
   on "$role" "cd $WORK && python3 -I -c \"import sys; sys.path.insert(0, 'gate'); from pathlib import Path; \
 from model_gate_tls import ModelGateTls as T; sys.exit(not T.stage(T.ensure(Path('tls-src'), [$names]), Path('.')))\"" \
     || die "$role: the test certificates were not made"
