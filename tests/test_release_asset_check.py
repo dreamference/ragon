@@ -135,6 +135,29 @@ def test_extra_assets_in_the_new_release_are_fine(check):
     assert check.missing_assets(["a-1.0"], ["a-1.1", "new"], "1.0", "1.1") == []
 
 
+@pytest.mark.parametrize(
+    ("previous", "new", "missing"),
+    [
+        (["vscode-{}.vsix", "jetbrains-{}-signed.zip"], ["vscode-{}.vsix"], []),
+        (["vscode-{}.vsix"], [], ["vscode-{}.vsix"]),
+        (["vscode-{}.vsix", "jetbrains-{}-signed.zip"], [], ["vscode-{}.vsix"]),
+        (["jetbrains-{}.zip"], [], ["jetbrains-{}.zip"]),
+        (["jetbrains-{}-signed.zip.sig"], [], ["jetbrains-{}-signed.zip.sig"]),
+        (["jetbrains-{}-eap-signed.zip"], [], ["jetbrains-{}-eap-signed.zip"]),
+    ],
+)
+def test_the_separately_approved_plugin_is_not_required(check, tmp_path, previous, new, missing):
+    old, have, lacks = (
+        [f"ragon-{name.format(version)}" for name in names]
+        for names, version in ((previous, "0.9.13"), (new, "0.9.14"), (missing, "0.9.14"))
+    )
+    assert check.missing_assets(old, have, "0.9.13", "0.9.14") == lacks
+    args = _setup(tmp_path, old, have)
+    done = _run([*args, "--previous-version", "0.9.13", "--version", "0.9.14"])
+    assert done.returncode == (1 if missing else 0), done.stdout + done.stderr
+    assert all(name in done.stdout for name in lacks)
+
+
 def test_rc_names_are_accepted_in_the_pep440_and_deb_spellings(check):
     # The builders write a pre-release as 0.9.9rc1 in the Python files and 0.9.9~rc.1 in the deb.
     previous = [
