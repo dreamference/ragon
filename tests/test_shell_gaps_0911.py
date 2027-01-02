@@ -1,7 +1,7 @@
 """Branches of three 0.9.11 shell scripts that no other test ran.
 
 scripts/build_netbird_server.sh (target table, pins, the cc wrapper), scripts/cloud_proof/t16.sh
-(outage skips, cleanup verdicts) and scripts/plugin_mirror_proof.sh (build, verify, namespace).
+(outage skips, cleanup verdicts) and scripts/plugin_mirror_proof.sh (verify, namespace).
 Every run uses a temp directory and stub commands first on PATH: no network, no ssh, no sandbox.
 """
 
@@ -308,22 +308,11 @@ def test_mirror_proof_needs_a_codex_binary(mirror, tmp_path):
     assert not log.exists()
 
 
-def test_mirror_proof_builds_then_verifies_then_runs_in_a_loopback_only_namespace(mirror, tmp_path):
+def test_mirror_proof_without_an_archive_refuses_and_builds_nothing(mirror, tmp_path):
     script, env, log, codex = mirror
     done = sh(["bash", str(script), str(codex)], env, tmp_path)
-    assert done.returncode == 0, done.stderr
-    calls = log.read_text().splitlines()
-    assert [c.split()[0] + " " + c.split()[2] for c in calls if c.startswith("python")] == [
-        "python build", "python verify",
-    ]  # fmt: skip
-    assert "--pins" in calls[0] and "release-plugins-mirror.json" in calls[0]
-    bwrap = calls[-1]
-    assert bwrap.startswith("bwrap --unshare-net --ro-bind / /")
-    assert f"--ro-bind {codex.parent} {codex.parent}" in bwrap
-    assert (
-        f"--codex {codex}" in bwrap and "--archive" in bwrap and "plugins-mirror.tar.zst" in bwrap
-    )
-    assert not list(tmp_path.glob("tmp.*"))  # the work directory is removed on exit
+    assert done.returncode == 1 and "own copy" in done.stderr, done.stderr
+    assert not log.exists()  # no build, no verify, no namespace
 
 
 def test_mirror_proof_given_an_archive_skips_the_build(mirror, tmp_path):
@@ -344,6 +333,12 @@ def test_mirror_proof_does_not_start_the_codex_when_the_archive_fails_verificati
     mirror, tmp_path
 ):
     script, env, log, codex = mirror
-    done = sh(["bash", str(script), str(codex)], {**env, "FAKE_VERIFY_FAIL": "1"}, tmp_path)
-    assert done.returncode == 4 and "bad archive" in done.stderr
+    archive = tmp_path / "given" / "m.tar.zst"
+    archive.parent.mkdir()
+    archive.write_bytes(b"x")
+    done = sh(
+        ["bash", str(script), str(codex), str(archive)], {**env, "FAKE_VERIFY_FAIL": "1"}, tmp_path
+    )
+    assert done.returncode == 1 and "own copy" in done.stderr and "bad archive" in done.stderr
+    assert " build " not in log.read_text()
     assert "bwrap" not in log.read_text()
