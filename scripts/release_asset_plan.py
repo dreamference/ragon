@@ -348,14 +348,10 @@ def _fill(text: str, values: Mapping[str, str]) -> str:
     return _EXPRESSION.sub(value, text)
 
 
-def run_check(
-    root: Path, version: str, inputs: Mapping[str, object], skip_notes: bool, names: set[str]
+def _run_asset_check(
+    root: Path, work: Path, version: str, inputs: Mapping[str, object], skip_notes: bool
 ) -> subprocess.CompletedProcess:
-    """Run the release job's asset check over a placeholder file for each name.
-
-    Raises:
-        PlanError: when the step is not in release.yml or uses a value unknown here.
-    """
+    """Execute the published inventory rule with its real workflow environment."""
     env, script = check_step((root / WORKFLOWS / "release.yml").read_text(encoding="utf-8"))
     values = {
         f"inputs.{name}": json.dumps(value) if isinstance(value, bool) else str(value)
@@ -364,6 +360,25 @@ def run_check(
     values["needs.validate.outputs.skip_release_notes"] = json.dumps(skip_notes)
     values["github.token"] = os.environ.get("GH_TOKEN", "")
     filled = {name: _fill(value, values) for name, value in env.items()}
+    return subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", _fill(script, values)],
+        cwd=work,
+        env={**os.environ, **filled, "VERSION": version},
+        capture_output=True,
+        text=True,
+        timeout=_TIMEOUT,
+        check=False,
+    )
+
+
+def run_check(
+    root: Path, version: str, inputs: Mapping[str, object], skip_notes: bool, names: set[str]
+) -> subprocess.CompletedProcess:
+    """Run the release job's asset check over a placeholder file for each name.
+
+    Raises:
+        PlanError: when the step is not in release.yml or uses a value unknown here.
+    """
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         (work / "source").symlink_to(root.resolve())
@@ -375,15 +390,7 @@ def run_check(
         (work / "SHA256SUMS").write_text("".join(sums), encoding="utf-8")
         for more in (".sig", ".digest", ".digest.sig"):
             (work / f"SHA256SUMS{more}").write_text("placeholder", encoding="utf-8")
-        return subprocess.run(
-            ["bash", "-e", "-o", "pipefail", "-c", _fill(script, values)],
-            cwd=work,
-            env={**os.environ, **filled, "VERSION": version},
-            capture_output=True,
-            text=True,
-            timeout=_TIMEOUT,
-            check=False,
-        )
+        return _run_asset_check(root, work, version, inputs, skip_notes)
 
 
 def _problem(root: Path, version: str, skip_notes: bool) -> str:
@@ -408,7 +415,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-release-notes", default="false")
     parser.add_argument("--mode", default=SHADOW)
     parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--promotion-directory", type=Path)
     args = parser.parse_args(argv)
+    if args.promotion_directory:
+        # Match the layout of the release job, using the real approved files and signatures.
+        work = args.promotion_directory
+        (work / "source").symlink_to(args.root.resolve())
+        (work / "artifacts").symlink_to("assets")
+        inputs = dict.fromkeys(("build_windows", "build_desktop", "build_ragon", "build_clients"), True)
+        inputs.update(desktop_runner="ubuntu-24.04-arm", prerelease=False, allow_fewer_assets=False)
+        done = _run_asset_check(args.root, work, args.version, inputs, False)
+        _say(done.stdout + done.stderr)
+        return done.returncode
     mode = args.mode if args.mode in (OFF, SHADOW, LIVE) else SHADOW
     if mode == OFF:
         _say("RELEASE_ASSET_PLAN is off: the files to be built were not checked.")
