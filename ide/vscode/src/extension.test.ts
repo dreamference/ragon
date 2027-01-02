@@ -3722,7 +3722,7 @@ else if (question === "never answer") {
   /** A link to a folder; a junction on Windows, which takes no permission. */
   const linkFolder = (target: string, link: string) => fs.symlinkSync(target, link, "junction");
 
-  test.fails("the inventory records the panel's status/text refusal (bug #5892)", async () => {
+  test("the inventory records the panel's status/text refusal (bug #5892)", async () => {
     const { send } = hostPanel({ locale: () => "en" });
     const inventory = JSON.parse(readFileSync(new URL("../../../desktop/ui/src/host-inventory.json", import.meta.url), "utf8"));
     await expect(send({ type: "status/text" })).rejects.toThrow("The Ragon panel cannot send status/text.");

@@ -449,7 +449,7 @@
    "ide": "none"
   },
   "status/text": {
-   "ide": "real"
+   "ide": "none"
   },
   "task/run": {
    "ide": "none"
