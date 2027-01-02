@@ -200,3 +200,79 @@ def test_the_embedded_table_answers_for_a_64_gb_amd_machine(tmp_path: Path, os_n
         else None
         for metric in metrics
     }
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #7007: Windows counts cached weights"
+)
+@pytest.mark.parametrize(
+    ("case", "free_gb", "short_gb"),
+    [
+        ("cached", 30, 0),
+        ("stale-target", 30, 12),
+        ("short-drafter", 20, 1),
+        ("short-disk", 19, 1),
+    ],
+)
+def test_windows_update_budgets_only_for_missing_default_model_downloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, free_gb: int, short_gb: int
+) -> None:
+    """Run the release's PowerShell disk preflight against native model sync records."""
+    from dreamference.hardware.model_matrix_registry import RELEASE_HOSTED_MODELS
+    from scripts import fit_table
+
+    pwsh = shutil.which("pwsh") or shutil.which("powershell")
+    if pwsh is None:
+        pytest.skip("needs PowerShell for Windows cache fixtures")
+    monkeypatch.setattr(
+        fit_table, "HOSTED_ASSET_BYTES", dict.fromkeys(fit_table.HOSTED_ASSET_BYTES, 2)
+    )
+    table = json.loads(fit_embed.TABLE_PATH.read_text(encoding="utf-8"))
+    table["rules"]["disk_needed_gb"] = 43
+    table_path = tmp_path / "table.json"
+    table_path.write_text(json.dumps(table), encoding="utf-8")
+    _, fit = fit_embed.build_assets(table_path, "0.9.13", tmp_path / "dist")
+    fixture = tmp_path / "machine"
+    shutil.copytree(ROOT / "tests" / "fixtures" / "fit-win" / "amd395-64", fixture)
+    (fixture / "disk.json").write_text(json.dumps({"FreeBytes": free_gb << 30}), encoding="ascii")
+
+    models = tmp_path / "models"
+    vector = ROOT / "ragon-rs" / "vectors" / "model-sync-folders.json"
+    for entry in json.loads(vector.read_text(encoding="utf-8"))["folders"]:
+        repo, revision = entry["repo"], entry["revision"]
+        folder = models / repo.split("/")[-1]
+        folder.mkdir(parents=True)
+        hosted = RELEASE_HOSTED_MODELS.get(repo)
+        if hosted is None and case == "stale-target":
+            revision = "0" * 40
+        record = [f"{repo}\t{revision}"]
+        files = (
+            {name: data["sha256"] for name, data in hosted["files"].items()}
+            if hosted
+            else dict.fromkeys(("model.safetensors", "config.json", "tokenizer.json"), "0" * 64)
+        )
+        for name, digest in files.items():
+            short = case == "short-drafter" and "dflash" in repo and name == "model.safetensors"
+            (folder / name).write_bytes(b"x" if short else b"{}")
+            record.append(f"{name}\t{digest}\t2")
+        (folder / ".ragon-model.tsv").write_text("\n".join(record) + "\n", encoding="ascii")
+
+    done = subprocess.run(
+        [
+            pwsh,
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            str(fit),
+            "-Json",
+            "-ModelsPath",
+            str(models),
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "RAGON_FIT_FIXTURES": str(fixture)},
+        check=False,
+    )
+    if done.returncode:
+        pytest.fail(done.stderr)
+    assert json.loads(done.stdout)["disk_short_gb"] == short_gb
