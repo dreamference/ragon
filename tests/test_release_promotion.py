@@ -1581,3 +1581,49 @@ def test_legacy_promotion_keeps_the_carried_jobs_rights_and_steps():
         hashlib.sha256(data).hexdigest()
         == "a9b9c39c8a6b6b2bbb4085cc16dd23e5603cc3450217e3b6e448ccba1674fd6a"
     )
+
+
+def candidate_signing(trial, version):
+    value = jobs("release-candidate.yml")["build"]["with"]["sign"]
+    if isinstance(value, bool):
+        return value
+    return _job_should_run({"if": value}, {}, {"trial": trial, "version": version})
+
+
+@pytest.mark.parametrize("trial,version", [(False, "0.9.13"), (True, "0.9.13"), (False, "0.9.12")])
+def test_platform_signing_before_the_candidate_is_sealed(trial, version):
+    main = jobs("release.yml")["build"]
+    assert main["with"]["sign"] is True
+    assert candidate_signing(trial, version) is (not trial and version != "0.9.12")
+    for child in ("windows", "ragon-clients", "mac-engine", "desktop-mac"):
+        assert jobs("release-build.yml")[child]["with"]["sign"] == "${{ inputs.sign }}"
+
+
+@linux_only
+@pytest.mark.parametrize("case", ["approved", "missing", "other-head", "other-version", "changed"])
+def test_marketplace_checks_the_separately_approved_signed_zip(tmp_path, case):
+    job = jobs("release-promote.yml")["jetbrains-marketplace"]
+    assert "uses" not in job, "promotion must consume the approved zip without rebuilding it"
+    steps = job["steps"]
+    step = next(s for s in steps if s.get("id") == "approved")
+    download = b"signed plugin" if case != "changed" else b"different plugin"
+    (tmp_path / "download").write_bytes(download)
+    program(tmp_path, "gh", 'cat download > "$8"')
+    sha = hashlib.sha256(b"signed plugin").hexdigest()
+    version = "0.9.12" if case == "other-version" else "0.9.13"
+    head = ("a" if case == "other-head" else "b") * 40
+    result = bash(
+        ["-ec", step["run"]],
+        tmp_path,
+        "0.9.13",
+        APPROVAL="" if case == "missing" else f"{version} {head} {sha}",
+        VERSION="0.9.13",
+        TAG="v0.9.13",
+    )
+    assert (result.returncode == 0) == (case == "approved"), result.stderr
+    if case == "approved":
+        assert (tmp_path / "plugin-signed.zip").read_bytes() == download
+    commands = "\n".join(s.get("run", "") for s in steps[steps.index(step) + 1 :])
+    assert " verify -in plugin-signed.zip" in commands
+    assert 'publish plugin-signed.zip --version "$VERSION" --upload' in commands
+    assert " sign -in " not in commands
