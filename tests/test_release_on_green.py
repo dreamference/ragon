@@ -2,7 +2,7 @@
 
 import importlib.util
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,8 @@ class FakeRepo:
         self.sha_runs: list[dict] = []
         # GitHub's answer for one head: ``total_count``, and no more than 1,000 runs across its pages.
         self.sha_total: int | None = None
+        # What happens to ``sha_runs`` after the first page was answered.
+        self.after_first_page: Callable[[], object] | None = None
         self.tags = ["v0.9.1", "v0.9.2", "v0.10.0-rc.1"]
         self.changed = ["dreamference/hardware/model_matrix_registry.py", "docs/x.md"]
         self.notes_on_main = ""
@@ -78,7 +80,10 @@ class FakeRepo:
         size, page = int(query.get("per_page", 30)), int(query.get("page", 1))
         runs = [{"id": number, **entry} for number, entry in enumerate(self.sha_runs)][:1000]
         total = len(self.sha_runs) if self.sha_total is None else self.sha_total
-        return {"total_count": total, "workflow_runs": runs[(page - 1) * size : page * size]}
+        answer = {"total_count": total, "workflow_runs": runs[(page - 1) * size : page * size]}
+        if page == 1 and self.after_first_page:
+            self.after_first_page()
+        return answer
 
     def decide(self, mod: Any, switch: str | None = "true") -> tuple[list[str] | None, str]:
         return mod.ReleaseOnGreen("o/r", self, NOW).decide(switch)
@@ -194,6 +199,27 @@ def test_a_run_list_that_cannot_be_read_in_full_stops_the_release(
     repo = FakeRepo()
     repo.sha_runs = passed_runs(listed)
     repo.sha_total = total
+    command, reason = repo.decide(mod)
+    assert command is None and "cannot be read in full" in reason, reason
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        # The failed run moves up onto the page already read: page 2 is empty.
+        lambda runs: runs.pop(0),
+        # Every run moves down one place: page 2 repeats a run of page 1.
+        lambda runs: runs.insert(0, {"id": 999, **passed_runs(1)[0], "status": "queued"}),
+    ],
+    ids=["a run deleted", "a run added"],
+)
+def test_a_run_list_that_changes_between_pages_stops_the_release(
+    mod: Any, change: Callable[[list[dict]], object]
+) -> None:
+    repo = FakeRepo()
+    failed = run_entry(".github/workflows/windows.yml", "Windows", conclusion="failure")
+    repo.sha_runs = [{"id": n, **r} for n, r in enumerate([*passed_runs(100), failed])]
+    repo.after_first_page = lambda: change(repo.sha_runs)
     command, reason = repo.decide(mod)
     assert command is None and "cannot be read in full" in reason, reason
 
