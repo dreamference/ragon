@@ -8,4 +8,3 @@ class NoReleaseRedirect(HTTPRedirectHandler):
 
     def redirect_request(self, *_args: object, **_kwargs: object) -> None:
         """Leave the redirect response for the caller to validate."""
-        return None
