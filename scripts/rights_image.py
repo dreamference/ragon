@@ -17,7 +17,7 @@ from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import urlencode
 
-from rights_manifest import DEFAULT, InventoryError, load
+from rights_manifest import DEFAULT, InventoryError, grant_page, load
 
 PIN = DEFAULT.parents[2] / "ragon-rs/vectors/model-registry.json"
 PLATFORMS = {"image-write-gb10": "gb10", "image-write-hip": "strix-halo-linux"}
@@ -56,11 +56,16 @@ def _delay(value):
     return min(MAX_DELAY, max(0, seconds))
 
 
-def request(host, method, path, headers, body=None):
-    """No proxy, redirect handling, debug output, or response text in exceptions."""
+def tls_context():
+    """Use the platform trust store without honoring a key-log destination."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_default_certs()
-    conn = http.client.HTTPSConnection(host, timeout=8, context=context)
+    return context
+
+
+def request(host, method, path, headers, body=None):
+    """No proxy, redirect handling, debug output, or response text in exceptions."""
+    conn = http.client.HTTPSConnection(host, timeout=8, context=tls_context())
     conn.set_debuglevel(0)
     try:
         conn.request(method, path, body=body, headers=headers)
@@ -159,14 +164,14 @@ class _Registry:
                 time.sleep(pause)
         raise ProbeError("missing", "unavailable")
 
-    def authenticate(self, credential):
+    def authenticate(self, credential, read_only=False):
         actor = os.environ.get("GITHUB_ACTOR", "")
         token = os.environ.get(credential, "")
         if not actor or not token:
             raise ProbeError("missing", "credential")
         basic = base64.b64encode(f"{actor}:{token}".encode()).decode("ascii")
         self.headers = {"Authorization": "Basic " + basic}
-        self.open_session(SESSION, "pull,push")
+        self.open_session(SESSION, "pull" if read_only else "pull,push")
 
     def open_session(self, stage, scope):
         path = "/token?" + urlencode(
@@ -180,7 +185,10 @@ class _Registry:
             or not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", bearer)
         ):
             raise ProbeError("missing", "credential")
-        self.headers = {"Authorization": "Bearer " + bearer, "Accept": ", ".join(sorted(MEDIA))}
+        self.headers = {
+            "Authorization": "Bearer " + bearer,
+            "Accept": ", ".join([self.media, *sorted(MEDIA - {self.media})]),
+        }
 
     def manifest(self, reference, stage, expected=None):
         kind, raw = self.read(stage, self.base + reference)
@@ -190,13 +198,22 @@ class _Registry:
             raise ProbeError("missing", "media-type")
         return raw
 
-    def verify(self, tag):
+    def pinned_bytes(self):
         raw = self.manifest(self.digest, "pin")
         if _sha(raw) != self.digest:
             raise ProbeError("missing", "digest-mismatch")
+        return raw
+
+    def read_pinned_tag(self, tag):
+        self.manifest(tag, "tag", self.pinned_bytes())
+
+    def verify(self, tag, before_write=None):
+        raw = self.pinned_bytes()
         for _ in range(2):
             self.manifest(tag, "tag", raw)
             self.headers["Content-Type"] = self.media
+            if before_write is not None:
+                before_write()
             status, _, reply, pause = self.call("write", PUT, self.base + tag, raw)
             if _denied(status, reply):
                 self.classify("write")
@@ -225,7 +242,7 @@ class _Parser(argparse.ArgumentParser):
         self.exit(2, "invalid image probe arguments\n")
 
 
-def main():
+def main(argv=None, *, before_write=None, read_only=False):
     """Run one row and atomically replace its receipt in the attempt directory."""
     parser = _Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--row", required=True, choices=PLATFORMS)
@@ -233,7 +250,7 @@ def main():
     parser.add_argument("--pin", type=Path, default=PIN)
     parser.add_argument("--media-type", required=True, choices=sorted(MEDIA))
     parser.add_argument("--receipts", required=True, type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         inventory = load(args.manifest)
         row = inventory[args.row]
@@ -259,8 +276,11 @@ def main():
         host, package, digest, tag = _pin(row, config)
         binding.update(pin_digest=digest, hash_tag=tag)
         registry = _Registry(host, package, digest, args.media_type, attempts)
-        registry.authenticate(row["credential"])
-        registry.verify(tag)
+        registry.authenticate(row["credential"], read_only)
+        if read_only:
+            registry.read_pinned_tag(tag)
+            raise ProbeError("missing", "deferred")
+        registry.verify(tag, before_write)
         outcome, cause = "green", "verified"
     except ProbeError as result:
         outcome, cause = result.outcome, result.cause
@@ -278,9 +298,7 @@ def main():
         "outcome": outcome,
         "cause": cause,
         "attempts": attempts,
-        "grant_page": "https://github.com/orgs/dreamference/packages/container/"
-        + row["target"].rsplit("/", 1)[1]
-        + "/settings",
+        "grant_page": grant_page(row),
     }
     try:
         _save(path, record)

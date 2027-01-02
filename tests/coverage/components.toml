@@ -114,7 +114,7 @@ paths = ["website/src/"]
 [python."py:release-rights"]
 class = "S"
 teams = ["release", "security"]
-paths = ["scripts/rights_manifest.py", "scripts/rights_image.py"]
+paths = ["scripts/rights_manifest.py", "scripts/rights_image.py", "scripts/rights_night.py"]
 
 [python."py:scripts"]
 class = "T"

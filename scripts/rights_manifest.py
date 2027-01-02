@@ -71,6 +71,12 @@ def _row_id(row, rows):
     return key
 
 
+def grant_page(row):
+    """Resolve the container-settings page of a validated inventory row."""
+    package = row["target"].rsplit("/", 1)[1]
+    return f"https://github.com/orgs/dreamference/packages/container/{package}/settings"
+
+
 def load(path=DEFAULT):
     """Return all required rights keyed by their verified symbolic names."""
     data = _document(path)

@@ -1,0 +1,74 @@
+name: Release package rights
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+# Update with the model registry image pins. Unknown digests have no write trial.
+env:
+  RIGHTS_IMAGE_TYPES: >-
+    {
+      "sha256:db7750eeba4681d8bbff67669fbe97ef839c9ef13dc2ef1dadf59006337dacae": "application/vnd.oci.image.index.v1+json",
+      "sha256:76999a2f50bdc67aa290902ccba8d7afadfeb95ad71d067103af4e6dc614204a": "application/vnd.oci.image.manifest.v1+json"
+    }
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    steps:
+      - name: Require a protected release branch
+        if: github.repository != 'dreamference/ragon' || github.ref_type != 'branch' || !github.ref_protected
+        run: |
+          printf '%s\n' 'image-write-gb10 not known (untrusted ref)' 'image-write-hip not known (untrusted ref)' >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check for a release before taking the trial group
+        id: admission
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +x
+          python3 scripts/rights_night.py check --receipt "$RUNNER_TEMP/night.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure() && steps.admission.outcome == 'failure'
+        with:
+          name: rights-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/night.json
+          if-no-files-found: error
+
+  try:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    concurrency:
+      group: release-rights-try-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Try each existing image hash tag
+        id: probe
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +x
+          python3 scripts/rights_night.py run --receipt "$RUNNER_TEMP/night.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() && (steps.probe.outcome == 'success' || steps.probe.outcome == 'failure') }}
+        with:
+          name: rights-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/night.json
+          if-no-files-found: error

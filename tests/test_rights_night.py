@@ -1,17 +1,16 @@
 """Exercise the protected workflow's commands with both services on loopback."""
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
-
 from test_rights_image import CANARY, MEDIA, PACKAGES, ROOT, ROWS, TAG, Handler, registry  # noqa: F401
 
 NIGHT = ROOT / "scripts/rights_night.py"
@@ -20,34 +19,7 @@ STATES = {"in_progress", "queued", "waiting", "pending", "requested"}
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 
 
-@pytest.fixture
-def night(registry, tmp_path, monkeypatch):  # noqa: F811
-    start, _, tags, _, puts, faults, reached, resume, dest, pin, _ = registry
-    wrapper = tmp_path / "loopback.py"
-    source = wrapper.read_text().replace(
-        'assert self.host == "ghcr.io"',
-        'assert self.host in {"api.github.com", "ghcr.io"}',
-    ).replace('os.environ["FIXTURE_PORT"]', 'os.environ[self.host]')
-    wrapper.write_text(source)
-    template = json.loads(pin.read_bytes())
-    template["model"]["engines"]["ragon"]["image_media_types"] = {
-        "gb10": MEDIA, "strix-halo-linux": MANIFEST
-    }
-    pin.write_text(json.dumps(template))
-    # The shared registry fixture normally serves both images as OCI indices.
-    reply = Handler.reply
-    def reply_by_platform(self, status, raw, media=MEDIA, **headers):
-        if "/ragon-serve-hip/manifests/" in self.path and media == MEDIA:
-            media = MANIFEST
-        return reply(self, status, raw, media, **headers)
-    monkeypatch.setattr(Handler, "reply", reply_by_platform)
-    monkeypatch.setattr(Handler, "handle_manifest", _platform_handler(Handler.handle_manifest))
-    # Discover the fixture port without sending another request.
-    port = start.__closure__
-    registry_port = next(c.cell_contents.server_port for c in port
-                         if isinstance(c.cell_contents, ThreadingHTTPServer))
-    calls = []
-    state = {"active": False, "page": False, "fail": False}
+def api_handler(state, calls):
     class Api(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -60,56 +32,232 @@ def night(registry, tmp_path, monkeypatch):  # noqa: F811
             calls.append((url.path.split("/")[-2], query["status"][0], page))
             self.send_response(503 if state["fail"] or page == 2 else 200)
             active = state["active"]
-            if state["page"] and page == 1:
-                self.send_header("Link", '<https://api.github.com' + self.path + '>; rel="next"')
+            if state.get("malformed_link"):
+                self.send_header("Link", "invalid")
+            elif state["page"] and page == 1:
+                self.send_header(
+                    "Link",
+                    "<https://api.github.com"
+                    + self.path.replace("page=1&", "page=2&")
+                    + '>; rel="next"',
+                )
             self.end_headers()
-            self.wfile.write(json.dumps({"total_count": int(active), "workflow_runs":
-                                         [{"id": 2}] if active else []}).encode())
+            if state.get("ambiguous"):
+                self.wfile.write(b'{"workflow_runs":[],"total_count":1,"total_count":0}')
+                return
+            self.wfile.write(
+                json.dumps(
+                    {"total_count": int(active), "workflow_runs": [{"id": 2}] if active else []}
+                ).encode()
+            )
+
+    return Api
+
+
+def workflow_shell(folder, env, pin, wrapper, job):
+    shim = folder / "python3"
+    shim.write_text(
+        '#!/bin/sh\nexec "$FIXTURE_PYTHON" "$FIXTURE_WRAPPER" "$@" --pin "$FIXTURE_PIN"\n'
+    )
+    shim.chmod(0o700)
+    env.update(
+        PATH=str(folder) + os.pathsep + env["PATH"],
+        FIXTURE_PYTHON=sys.executable,
+        FIXTURE_WRAPPER=str(wrapper),
+        FIXTURE_PIN=str(pin),
+        RUNNER_TEMP=str(folder),
+        GITHUB_STEP_SUMMARY=str(folder / "summary"),
+    )
+    steps = yaml.safe_load((WORKFLOWS / "release-rights.yml").read_text())["jobs"][job]["steps"]
+    command = next(step["run"] for step in steps if step.get("id") in {"probe", "admission"})
+    return ["bash", "-xc", command]
+
+
+@pytest.fixture
+def night(registry, tmp_path):  # noqa: F811
+    _, _, tags, blobs, puts, faults, reached, resume, dest, pin, _ = registry
+    wrapper = tmp_path / "loopback.py"
+    source = (
+        wrapper.read_text()
+        .replace(
+            'assert self.host == "ghcr.io"',
+            'assert self.host in {"api.github.com", "ghcr.io"}',
+        )
+        .replace(
+            'os.environ["FIXTURE_PORT"]',
+            'os.environ["FIXTURE_API_PORT" if self.host == "api.github.com" else "FIXTURE_PORT"]',
+        )
+    )
+    hooks = """
+import json, pathlib
+original_response = http.client.HTTPConnection.getresponse
+responses = 0
+def response(conn):
+    global responses
+    answer = original_response(conn)
+    if conn.host == 'ghcr.io':
+        responses += 1
+        if responses == 1 and os.getenv('RAISE_PRIVATE'):
+            raise RuntimeError(os.environ['GITHUB_TOKEN'])
+        if str(responses) == os.environ.get('STOP_AFTER_RESPONSE'):
+            os._exit(73)
+    return answer
+http.client.HTTPConnection.getresponse = response
+original_replace = pathlib.Path.replace
+def replace(src, dst):
+    value = original_replace(src, dst)
+    if dst.name == os.environ.get('STOP_AFTER_RECEIPT'):
+        os._exit(73)
+    if dst.name == os.environ.get('FALSE_GREEN'):
+        record = json.loads(dst.read_bytes())
+        dst.write_text(json.dumps(dict(record, outcome="green", cause="verified")))
+    if dst.name == os.environ.get('BREAK_RECEIPT'):
+        dst.unlink()
+    return value
+pathlib.Path.replace = replace
+"""
+    wrapper.write_text(source.replace("runpy.run_path", hooks + "\nrunpy.run_path"))
+    image_types = {
+        hashlib.sha256(blobs[pkg]).hexdigest(): kind
+        for pkg, kind in zip(PACKAGES, (MEDIA, MANIFEST), strict=True)
+    }
+    types_json = json.dumps({"sha256:" + digest: kind for digest, kind in image_types.items()})
+    state = {"active": False, "page": False, "fail": False}
+    calls = []
+
+    class Registry(Handler):
+        def do_GET(self):  # noqa: N802 - standard library handler
+            if self.path.startswith("/token?"):
+                return self.session()
+            self.manifest()
+            return None
+
+        def do_PUT(self):  # noqa: N802 - standard library handler
+            self.manifest()
+
+        def manifest(self):
+            _, _, _, pkg, _, ref = self.path.split("/")
+            assert self.headers["Authorization"] == "Bearer " + CANARY
+            media = MANIFEST if pkg == PACKAGES[1] else MEDIA
+            body = blobs[pkg]
+            if self.command == "PUT":
+                assert self.headers["Content-Type"] == media
+                assert ref == TAG and self.rfile.read(int(self.headers["Content-Length"])) == body
+                puts.append((pkg, ref, body))
+                if state.pop("start_release_before_apply", False):
+                    state["active"] = True
+                tags[pkg][ref] = body
+            fault = faults.get((pkg, self.command, ref))
+            if fault:
+                return self.fault_reply((pkg, self.command, ref), fault, body, body)
+            self.reply(201 if self.command == "PUT" else 200, body, media)
+            return None
+
+    Registry.faults, Registry.tags = faults, tags
+    Registry.reached, Registry.resume = reached, resume
 
     from socket import INADDR_LOOPBACK, inet_ntoa
-    with ThreadingHTTPServer((inet_ntoa(INADDR_LOOPBACK.to_bytes(4, "big")), 0), Api) as server:
+
+    addr = (inet_ntoa(INADDR_LOOPBACK.to_bytes(4, "big")), 0)
+    with (
+        ThreadingHTTPServer(addr, api_handler(state, calls)) as server,
+        ThreadingHTTPServer(addr, Registry) as images,
+    ):
+        registry_port = images.server_port
+        image_thread = threading.Thread(target=images.serve_forever)
+        image_thread.start()
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
-        def run(mode="run", *, line="release/one", folder=dest, wait=True, **extra):
-            env = dict(os.environ, GITHUB_REPOSITORY="dreamference/ragon", GITHUB_REF="refs/heads/"+line,
-                       GITHUB_SHA="b"*40, GITHUB_RUN_ID="12", GITHUB_RUN_ATTEMPT="1",
-                       GITHUB_ACTOR="fixture", GITHUB_TOKEN=CANARY, **extra)
-            env.update({"api.github.com": str(server.server_port), "ghcr.io": str(registry_port)})
-            args = [sys.executable, str(wrapper), str(NIGHT), mode, "--pin", str(pin),
-                    "--receipt", str(folder/"night.json")]
-            proc = subprocess.Popen(["bash", "-xc", 'set +x; exec "$@"', "fixture", *args],
-                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        def run(
+            mode="run",
+            *,
+            line="release/one",
+            folder=dest,
+            wait=True,
+            options=(),
+            workflow=None,
+            **extra,
+        ):
+            env = dict(
+                {
+                    k: os.environ[k]
+                    for k in (
+                        "PATH",
+                        "PYTHONPATH",
+                        "TMPDIR",
+                        "COVERAGE_PROCESS_START",
+                        "COVERAGE_FILE",
+                    )
+                    if k in os.environ
+                },
+                GITHUB_REPOSITORY="dreamference/ragon",
+                GITHUB_REF="refs/heads/" + line,
+                GITHUB_SHA="b" * 40,
+                GITHUB_RUN_ID="12",
+                GITHUB_RUN_ATTEMPT="1",
+                RIGHTS_IMAGE_TYPES=types_json,
+                GITHUB_ACTOR="fixture",
+                GITHUB_TOKEN=CANARY,
+            )
+            env.update(extra)
+            env.update(
+                {"FIXTURE_API_PORT": str(server.server_port), "FIXTURE_PORT": str(registry_port)}
+            )
+            args = [
+                sys.executable,
+                str(wrapper),
+                str(NIGHT),
+                mode,
+                "--pin",
+                str(pin),
+                "--receipt",
+                str(folder / "night.json"),
+                *options,
+            ]
+            shell = (
+                workflow_shell(folder, env, pin, wrapper, workflow)
+                if workflow
+                else ["bash", "-xc", 'set +x; exec "$@"', "fixture", *args]
+            )
+            proc = subprocess.Popen(
+                shell,
+                cwd=ROOT,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
             if not wait:
                 return proc
             out, err = proc.communicate(timeout=20)
-            raw = (folder/"night.json").read_bytes() if (folder/"night.json").exists() else b"null"
+            raw = (
+                (folder / "night.json").read_bytes()
+                if (folder / "night.json").exists()
+                else b"null"
+            )
             assert CANARY.encode() not in out + err + raw
             return proc.returncode, out.decode(), json.loads(raw)
+
         try:
             yield run, state, calls, puts, tags, faults, reached, resume, pin, dest
         finally:
             resume.set()
             server.shutdown()
             thread.join()
-
-
-def _platform_handler(original):
-    def handle(self):
-        if self.command == "PUT" and "/ragon-serve-hip/" in self.path:
-            assert self.headers["Content-Type"] == MANIFEST
-            self.headers.replace_header("Content-Type", MEDIA)
-        return original(self)
-    return handle
+            images.shutdown()
+            image_thread.join()
 
 
 def test_try_defers_to_real_release_without_deadlock(night):
     run, state, calls, puts, *_ = night
     assert run("check")[0] == 0
     assert {s for _, s, _ in calls} == STATES
-    for subject in ("active", "page", "fail"):
+    assert len(calls) == 3 * len(STATES)
+    for subject in ("active", "page", "fail", "ambiguous", "malformed_link"):
         state[subject] = True
         for mode in ("check", "run"):
             status, _, receipt = run(mode)
+            assert {r["control"] for r in receipt["rows"]} == {"matched"}
             assert status and {r["cause"] for r in receipt["rows"]} == {"deferred"}
         state[subject] = False
     assert any(page == 2 for _, _, page in calls)
@@ -117,17 +265,11 @@ def test_try_defers_to_real_release_without_deadlock(night):
 
 
 def test_release_starting_between_check_and_put_is_unharmed(night):
-    run, state, _, puts, tags, faults, reached, resume, *_ = night
+    run, state, _, puts, tags, *_ = night
     original = {pkg: dict(values) for pkg, values in tags.items()}
-    faults[PACKAGES[0], "PUT", TAG] = "pause"
-    proc = run(wait=False)
-    try:
-        assert reached.wait(5)
-        state["active"] = True
-    finally:
-        resume.set()
-    proc.communicate(timeout=10)
-    assert proc.returncode and tags == original and len(puts) == 1
+    state["start_release_before_apply"] = True
+    assert run()[0] != 0
+    assert tags == original and len(puts) == 1
 
 
 def test_night_reports_each_denial_before_any_release(night):
@@ -140,19 +282,42 @@ def test_night_reports_each_denial_before_any_release(night):
         assert {r["outcome"] for r in record["rows"]} == {"green", "red"}
         faults.clear()
     assert run(FIXTURE_ERROR="tls")[0] != 0
+    status, _, receipt = run(RAISE_PRIVATE="yes")
+    assert status and [r["outcome"] for r in receipt["rows"]] == ["missing", "green"]
 
 
 def test_receipt_binding_and_independent_lines(night, tmp_path):
-    run, _, _, puts, tags, _, _, _, pin, dest = night
+    run, _, _, puts, tags, faults, reached, resume, pin, dest = night
     other = tmp_path / "other"
     other.mkdir()
+    faults[PACKAGES[0], "PUT", TAG] = "pause"
     proc = run(folder=other, line="release/two", wait=False)
-    assert run()[0] == 0
+    try:
+        assert reached.wait(5) and run()[0] == 0
+    finally:
+        resume.set()
     proc.communicate(timeout=10)
     assert proc.returncode == 0 and len(puts) == 4 and all(list(t) == [TAG] for t in tags.values())
     assert run("verify")[0] == 0 and run("verify", line="release/two")[0] != 0
+    assert run("verify", options=("--not-before", "2999-01-01T00:00:00+00:00"))[0] != 0
     path = dest / "night.json"
     original = path.read_bytes()
+    sources = (
+        NIGHT,
+        ROOT / "scripts/rights_image.py",
+        ROOT / "scripts/rights_manifest.py",
+        WORKFLOWS / "release-rights.toml",
+        pin,
+        WORKFLOWS / "release-rights.yml",
+    )
+    expected = hashlib.sha256(b"".join(hashlib.sha256(p.read_bytes()).digest() for p in sources))
+    refs = json.loads(pin.read_bytes())["model"]["engines"]["ragon"]["images"]
+    types = {
+        ref.partition("@")[2]: kind
+        for ref, kind in zip(refs.values(), (MEDIA, MANIFEST), strict=True)
+    }
+    expected.update(hashlib.sha256(json.dumps(types).encode()).digest())
+    assert json.loads(original)["digest"] == expected.hexdigest()
     for change in ({"time": "2999-01-01T00:00:00+00:00"}, {"rows": []}):
         path.write_text(json.dumps(dict(json.loads(original), **change)))
         assert run("verify")[0] != 0
@@ -162,21 +327,37 @@ def test_receipt_binding_and_independent_lines(night, tmp_path):
 
 
 def test_workflow_question_covers_all_publish_callers(monkeypatch):
-    flow = yaml.safe_load((WORKFLOWS/"release-rights.yml").read_text())
+    flow = yaml.safe_load((WORKFLOWS / "release-rights.yml").read_text())
     assert (flow.get("on") or flow.get(True)) == {"workflow_dispatch": None}
     check, write = (flow["jobs"][k] for k in ("check", "try"))
     assert write["needs"] == "check" and write["environment"] == "release"
-    assert write["concurrency"] == {"group": "release-rights-try-${{ github.ref }}",
-                                    "cancel-in-progress": False}
+    assert write["concurrency"] == {
+        "group": "release-rights-try-${{ github.ref }}",
+        "cancel-in-progress": False,
+    }
     assert write["permissions"] == dict(check["permissions"], packages="write")
     assert set(check["permissions"].values()) == {"read"}
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     from rights_night import RELEASE_WORKFLOWS
-    paths = list(WORKFLOWS.glob("*.yml"))
-    needed = {"release.yml", "release-promote.yml", "resign-sources.yml"}
+
+    paths = [*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]
+    publishers = {"release-promote.yml": "publish", "release.yml": "release"}
+    for workflow, key in publishers.items():
+        doc = yaml.safe_load((WORKFLOWS / workflow).read_text())
+        job = doc["jobs"][key]
+        assert job["environment"] == "release" and job["permissions"]["contents"] == "write"
+        assert write["concurrency"] != job.get("concurrency")
+        assert write["concurrency"] != doc.get("concurrency")
+    needed = set(publishers) | {"resign-sources.yml"}
     while True:
-        callers = {p.name for p in paths if any(j.get("uses","").split("/")[-1] in needed
-                   for j in yaml.safe_load(p.read_text())["jobs"].values())}
+        callers = {
+            p.name
+            for p in paths
+            if any(
+                j.get("uses", "").partition("@")[0].split("/")[-1] in needed
+                for j in yaml.safe_load(p.read_text())["jobs"].values()
+            )
+        }
         if callers <= needed:
             break
         needed |= callers
@@ -194,8 +375,9 @@ def test_http_session_never_creates_keylog(registry, tmp_path):  # noqa: F811
 def test_inventory_parser_bounds_have_closed_errors(tmp_path, value):
     path = tmp_path / "inventory.toml"
     path.write_text("version = " + value)
-    result = subprocess.run([sys.executable, ROOT/"scripts/rights_manifest.py", path],
-                            capture_output=True)
+    result = subprocess.run(
+        [sys.executable, ROOT / "scripts/rights_manifest.py", path], capture_output=True
+    )
     assert result.returncode == 2 and result.stderr == b"invalid TOML syntax\n"
 
 
@@ -223,3 +405,80 @@ def test_unwritable_receipt_refuses_before_registry_access(registry, tmp_path): 
     proc = start(0, "--receipts", str(folder))
     _, err = proc.communicate(timeout=5)
     assert proc.returncode == 2 and err == b"receipt unavailable\n" and not puts
+
+
+def test_release_question_is_repeated_before_retry(night):
+    run, state, _, puts, _, faults, *_ = night
+    state["start_release_before_apply"] = True
+    faults[PACKAGES[0], "PUT", TAG] = "lost"
+    status, _, receipt = run()
+    assert status and len(puts) == 1
+    assert [row["cause"] for row in receipt["rows"]] == ["deferred", "deferred"]
+
+
+def test_wrong_media_or_bad_pin_keeps_other_result(night):
+    run, _, _, puts, _, _, _, _, pin, _ = night
+    config = json.loads(pin.read_bytes())
+    refs = config["model"]["engines"]["ragon"]["images"]
+    for bad in ("unknown", MANIFEST, None):
+        settings = {
+            refs["gb10"].partition("@")[2]: bad,
+            refs["strix-halo-linux"].partition("@")[2]: MANIFEST,
+        }
+        status, _, receipt = run(RIGHTS_IMAGE_TYPES=json.dumps(settings))
+        assert status and [r["outcome"] for r in receipt["rows"]] == ["missing", "green"]
+    assert {pkg for pkg, _, _ in puts} == {PACKAGES[1]}
+
+
+def test_malformed_binding_refused_without_writes(night):
+    run, _, _, puts, *_ = night
+    status, summary, record = run(GITHUB_SHA=CANARY)
+    assert status and record is None and summary.count("not known") == 2 and not puts
+
+
+def test_interrupted_at_each_registry_step_or_receipt(night):
+    run, _, _, _, tags, _, _, _, _, dest = night
+    original = {pkg: dict(values) for pkg, values in tags.items()}
+    stops = [{"STOP_AFTER_RESPONSE": str(n)} for n in range(1, 11)]
+    stops += [{"STOP_AFTER_RECEIPT": name + ".json"} for name in (*ROWS, "night")]
+    for stop in stops:
+        assert run(**stop)[0] == 73
+        assert run()[0] == 0
+        assert tags == original and list(dest.iterdir()) == [dest / "night.json"]
+
+
+def test_this_attempt_requires_both_receipt_and_exit(night):
+    run, _, _, _, _, faults, *_ = night
+    assert run()[0] == 0
+    status, _, receipt = run(BREAK_RECEIPT=ROWS[0] + ".json")
+    assert status and [row["cause"] for row in receipt["rows"]] == ["receipt", "verified"]
+    faults[PACKAGES[0], "PUT", TAG] = (403, "DENIED")
+    status, _, receipt = run(FALSE_GREEN=ROWS[0] + ".json")
+    assert status and [row["cause"] for row in receipt["rows"]] == ["receipt", "verified"]
+
+
+def test_workflow_shell_redacts_private_exception_and_denial(night):
+    run, state, _, _, _, faults, _, _, _, dest = night
+    state["active"] = True
+    assert run(workflow="check")[0] != 0
+    state["active"] = False
+    faults[PACKAGES[1], "PUT", TAG] = (403, "DENIED")
+    status, stdout, receipt = run(workflow="try", RAISE_PRIVATE="yes")
+    summary = (dest / "summary").read_text()
+    assert status and not stdout and CANARY not in summary
+    assert [r["outcome"] for r in receipt["rows"]] == ["missing", "red"]
+    assert summary.count("not known") == 3 and summary.count("denied") == 1
+
+
+def test_workflow_pins_have_reviewed_registry_media_types():
+    workflow = yaml.safe_load((WORKFLOWS / "release-rights.yml").read_text())
+    refs = json.loads((ROOT / "ragon-rs/vectors/model-registry.json").read_bytes())["model"][
+        "engines"
+    ]["ragon"]["images"]
+    expected = {
+        refs["gb10"].partition("@")[2]: MEDIA,
+        refs["strix-halo-linux"].partition("@")[2]: MANIFEST,
+    }
+    assert json.loads(workflow["env"]["RIGHTS_IMAGE_TYPES"]) == expected, (
+        "Review the registry media types and update the release-rights workflow with the image pins"
+    )
