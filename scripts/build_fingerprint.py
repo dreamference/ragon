@@ -217,9 +217,9 @@ def machine_id(commands):
                 command, capture_output=True, timeout=30, stdin=subprocess.DEVNULL, env=env
             )
         except (OSError, ValueError, subprocess.TimeoutExpired):
-            raise FingerprintError(name) from None
+            raise FingerprintError(f"{name}: {command[0]}") from None
         if proc.returncode or not (proc.stdout + proc.stderr).strip():
-            raise FingerprintError(name)
+            raise FingerprintError(f"{name}: {command[0]}")
         fields.extend((name, proc.stdout, proc.stderr))
     return digest(*fields)
 
