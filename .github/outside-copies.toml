@@ -1,0 +1,894 @@
+# Release-train §18.10 inputs refreshed by the copy job.
+# Pin locations refer to the product tree. Each OCI pin covers the full index/manifest
+# and its referenced content. An upstream version or commit alone never pins an archive.
+# The licence field describes the input. Redistribution also requires licence compliance.
+# Caches without a complete SHA-256 lock or redistribution clearance fail closed.
+
+[[copy]]
+name = "codex-linux-arm64"
+source = "https://github.com/openai/codex/releases/download/rust-v0.158.0/codex-aarch64-unknown-linux-musl.tar.gz"
+version = "rust-v0.158.0"
+platform = "linux-arm64"
+sha256 = "91e3fafe5ff845a8f685a05d04919146fb30fdc9245af1a42a2f7f239959e90c"
+pin = ".github/workflows/release-check-suites.yml:108"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "codex-linux-x86_64"
+source = "https://github.com/openai/codex/releases/download/rust-v0.158.0/codex-x86_64-unknown-linux-musl.tar.gz"
+version = "rust-v0.158.0"
+platform = "linux-x86_64"
+sha256 = "af9f5aa6e6662accf9d707cef0d9ca083880a173a9c2b6c22947edb7830e5778"
+pin = ".github/workflows/release-check-suites.yml:109"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "keycloak-image"
+source = "https://quay.io/v2/keycloak/keycloak"
+version = "26.8.3"
+platform = "oci-index/platforms pinned transitively"
+sha256 = "d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222"
+pin = "tests/test_accounts_enterprise_keycloak.py:36"
+licence = "Keycloak Apache-2.0; base and bundled packages vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31"]
+kind = "oci"
+
+[[copy]]
+name = "forgejo-image"
+source = "https://codeberg.org/v2/forgejo/forgejo"
+version = "15.0.11-rootless"
+platform = "oci-index/platforms pinned transitively"
+sha256 = "3cd6bc2b74c87cbde0a0fd527c9665cb416f5a0540dee54fe5afb3fa2df9f40c"
+pin = "dreamference/forge/forge_settings.py:27"
+licence = "Forgejo GPL-3.0-or-later; base and bundled packages vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31"]
+kind = "oci"
+
+[[copy]]
+name = "image-search-base"
+source = "https://registry-1.docker.io/v2/library/python"
+version = "3-slim"
+platform = "oci-index/platforms pinned transitively"
+sha256 = "ce40764625a4ff50df3548277632e7f96c4e77fe75fa848aae9885476e7df5a4"
+pin = "dreamference/chat/image_search_sidecar.py:44"
+licence = "Python PSF-2.0; base and bundled packages vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31"]
+kind = "oci"
+
+[[copy]]
+name = "netbird-client-image"
+source = "https://registry-1.docker.io/v2/netbirdio/netbird"
+version = "0.80.0"
+platform = "oci-index/platforms pinned transitively"
+sha256 = "4976692ea44bb93871743d0b742b4a8f97f6425bfc458ca2d78e28fdb8bdf4ad"
+pin = ".github/workflows/release-check-suites.yml:148"
+licence = "NetBird BSD-3-Clause; base and bundled packages vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31"]
+kind = "oci"
+
+[[copy]]
+name = "netbird-server-image"
+source = "https://registry-1.docker.io/v2/netbirdio/netbird-server"
+version = "0.80.0"
+platform = "oci-index/platforms pinned transitively"
+sha256 = "05b3d8d6d056e5062a2965d4d6e5d6d83f09f2bf9133947a8e5972e0e0e7a261"
+pin = ".github/workflows/release-check-suites.yml:149"
+licence = "NetBird BSD-3-Clause and AGPL-3.0; base and bundled packages vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31"]
+kind = "oci"
+
+[[copy]]
+name = "ubuntu-base-image"
+source = "https://registry-1.docker.io/v2/library/ubuntu"
+version = "24.04"
+platform = "oci-index/platforms pinned transitively"
+sha256 = "541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09"
+pin = ".github/workflows/release-build.yml:931"
+licence = "Per bundled Ubuntu package"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31"]
+kind = "oci"
+
+[[copy]]
+name = "searxng-image"
+source = "https://registry-1.docker.io/v2/searxng/searxng"
+version = "latest"
+platform = "linux"
+sha256 = "unpinned"
+pin = "dreamference/chat/searxng_sidecar.py:28"
+licence = "SearXNG AGPL-3.0-or-later; bundled packages vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31"]
+kind = "oci"
+
+[[copy]]
+name = "speech-image"
+source = "https://ghcr.io/v2/speaches-ai/speaches"
+version = "latest-cpu"
+platform = "linux"
+sha256 = "unpinned"
+pin = "dreamference/chat/speech_sidecar.py:31"
+licence = "Speaches MIT; bundled packages vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31"]
+kind = "oci"
+
+[[copy]]
+name = "siglip-runtime-image"
+source = "https://registry-1.docker.io/v2/michaelf34/infinity"
+version = "latest-cpu"
+platform = "linux"
+sha256 = "unpinned"
+pin = "dreamference/chat/image_search_sidecar.py:63"
+licence = "Infinity MIT; bundled packages vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+kind = "oci"
+
+[[copy]]
+name = "signed-update-base-image"
+source = "https://registry-1.docker.io/v2/library/python"
+version = "3.12-slim-trixie"
+platform = "linux"
+sha256 = "unpinned"
+pin = "scripts/ci/node_update_container.py:111"
+licence = "Python PSF-2.0; bundled packages vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F31"]
+kind = "oci"
+
+[[copy]]
+name = "faster-whisper-model"
+source = "https://huggingface.co/Systran/faster-whisper-small"
+version = "unpinned"
+platform = "any"
+sha256 = "unpinned"
+pin = "dreamference/chat/speech_model_fetch.py:15"
+licence = "MIT"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "kokoro-model"
+source = "https://huggingface.co/speaches-ai/Kokoro-82M-v1.0-ONNX"
+version = "unpinned"
+platform = "any"
+sha256 = "unpinned"
+pin = "dreamference/chat/speech_model_fetch.py:22"
+licence = "Apache-2.0"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "siglip-model"
+source = "https://huggingface.co/google/siglip-base-patch16-224"
+version = "unpinned"
+platform = "any"
+sha256 = "unpinned"
+pin = "dreamference/chat/image_search_sidecar.py:64"
+licence = "Apache-2.0"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "pdfium-linux-arm64"
+source = "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8076/pdfium-linux-arm64.tgz"
+version = "chromium/8076"
+platform = "linux-arm64"
+sha256 = "d7247b33ae5545615a5e877235dd97afc879e3a8805689684f528cae3339d352"
+pin = "dreamference/runner/docs_index_setup.py:61"
+licence = "BSD-3-Clause"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "onnxruntime-linux-arm64"
+source = "https://files.pythonhosted.org/packages/16/bd/cbc5b8f91963689fdd622f463508c01d0aa95d3f944747b1e0b1eb2160b8/onnxruntime-1.30.0-cp312-cp312-manylinux_2_28_aarch64.whl"
+version = "1.30.0"
+platform = "linux-arm64"
+sha256 = "6c32a000d5139a38ba9349030b0032e3331acb559d596b22738d9d2b343a2b83"
+pin = "dreamference/runner/docs_index_setup.py:61"
+licence = "MIT"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "pdfium-linux-x86_64"
+source = "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8076/pdfium-linux-x64.tgz"
+version = "chromium/8076"
+platform = "linux-x86_64"
+sha256 = "d9d67bc40af03aef4fe28a60b19b1086f28ace019c8c9caf19cb7fe3d14ceca3"
+pin = "dreamference/runner/docs_index_setup.py:61"
+licence = "BSD-3-Clause"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "onnxruntime-linux-x86_64"
+source = "https://files.pythonhosted.org/packages/34/35/e7f862dbacbc99fadd9b14a614e49c99bf0f35fd9927a82f096e3de33531/onnxruntime-1.30.0-cp312-cp312-manylinux_2_28_x86_64.whl"
+version = "1.30.0"
+platform = "linux-x86_64"
+sha256 = "fa688e7891a6aa206636fe7372e27ee75fd17713289f6b4fc7b190e0a7de9328"
+pin = "dreamference/runner/docs_index_setup.py:61"
+licence = "MIT"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "embedding-onnx"
+source = "https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0/resolve/95c2741480856aa9666782eb4afe11959938017f/onnx/model_int8.onnx"
+version = "95c2741480856aa9666782eb4afe11959938017f"
+platform = "any"
+sha256 = "03d923bb1850ebdccb068e2f3abd8aa43fe81c50d07d037ef103fe3d0fb78e3b"
+pin = "dreamference/runner/docs_index_setup.py:181"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "embedding-tokenizer"
+source = "https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0/resolve/95c2741480856aa9666782eb4afe11959938017f/tokenizer.json"
+version = "95c2741480856aa9666782eb4afe11959938017f"
+platform = "any"
+sha256 = "f1cc44ad7faaeec47241864835473fd5403f2da94673f3f764a77ebcb0a803ec"
+pin = "dreamference/runner/docs_index_setup.py:181"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "ocr-pp-ocrv6-det-small-onnx"
+source = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.9.2/onnx/PP-OCRv6/det/PP-OCRv6_det_small.onnx"
+version = "3.9.2"
+platform = "any"
+sha256 = "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f"
+pin = "dreamference/runner/docs_index_setup.py:101"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "ocr-pp-ocrv6-rec-small-onnx"
+source = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.9.2/onnx/PP-OCRv6/rec/PP-OCRv6_rec_small.onnx"
+version = "3.9.2"
+platform = "any"
+sha256 = "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884"
+pin = "dreamference/runner/docs_index_setup.py:101"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "ocr-ch-ppocr-mobile-v2-0-cls-mobile-onnx"
+source = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.9.2/onnx/PP-OCRv4/cls/ch_ppocr_mobile_v2.0_cls_mobile.onnx"
+version = "3.9.2"
+platform = "any"
+sha256 = "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c"
+pin = "dreamference/runner/docs_index_setup.py:101"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "ocr-ch-pp-ocrv5-det-mobile-onnx"
+source = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.9.2/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx"
+version = "3.9.2"
+platform = "any"
+sha256 = "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae"
+pin = "dreamference/runner/docs_index_setup.py:101"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "ocr-eslav-pp-ocrv5-rec-mobile-onnx"
+source = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.9.2/onnx/PP-OCRv5/rec/eslav_PP-OCRv5_rec_mobile.onnx"
+version = "3.9.2"
+platform = "any"
+sha256 = "08705d6721849b1347d26187f15a5e362c431963a2a62bfff4feac578c489aab"
+pin = "dreamference/runner/docs_index_setup.py:101"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "ocr-korean-pp-ocrv5-rec-mobile-onnx"
+source = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.9.2/onnx/PP-OCRv5/rec/korean_PP-OCRv5_rec_mobile.onnx"
+version = "3.9.2"
+platform = "any"
+sha256 = "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b"
+pin = "dreamference/runner/docs_index_setup.py:101"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "ocr-arabic-pp-ocrv5-rec-mobile-onnx"
+source = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.9.2/onnx/PP-OCRv5/rec/arabic_PP-OCRv5_rec_mobile.onnx"
+version = "3.9.2"
+platform = "any"
+sha256 = "c1192e632d0baa9146ae5b756a0e635e3dc63c1733737ebfd1629e87144e9295"
+pin = "dreamference/runner/docs_index_setup.py:101"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "ocr-tessdata-osd-traineddata"
+source = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/osd.traineddata"
+version = "87416418657359cb625c412a48b6e1d6d41c29bd"
+platform = "any"
+sha256 = "9cf5d576fcc47564f11265841e5ca839001e7e6f38ff7f7aacf46d15a96b00ff"
+pin = "dreamference/runner/docs_index_setup.py:101"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "leptonica-linux-arm64"
+source = "https://ports.ubuntu.com/ubuntu-ports/pool/universe/l/leptonlib/liblept5_1.82.0-3build4_arm64.deb"
+version = "1.82.0-3build4"
+platform = "linux-arm64"
+sha256 = "ade7e6886511ab34b36ce5207ce4f00f1b030a6939fcdac4a9c1d6eaf3d83284"
+pin = "dreamference/runner/docs_index_setup.py:150"
+licence = "BSD-2-Clause"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "tesseract-linux-arm64"
+source = "https://ports.ubuntu.com/ubuntu-ports/pool/universe/t/tesseract/libtesseract5_5.3.4-1build5_arm64.deb"
+version = "5.3.4-1build5"
+platform = "linux-arm64"
+sha256 = "e0c53e9b7f5b42f0250b288d5a4d3590ea5bf09ab5e937a8b05a0fbc56d63eea"
+pin = "dreamference/runner/docs_index_setup.py:150"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "leptonica-linux-x86_64"
+source = "https://archive.ubuntu.com/ubuntu/pool/universe/l/leptonlib/liblept5_1.82.0-3build4_amd64.deb"
+version = "1.82.0-3build4"
+platform = "linux-x86_64"
+sha256 = "c2bb81d58f032b09917c0d50994cce905287a1596304a4e99681a03601456ea8"
+pin = "dreamference/runner/docs_index_setup.py:150"
+licence = "BSD-2-Clause"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "tesseract-linux-x86_64"
+source = "https://archive.ubuntu.com/ubuntu/pool/universe/t/tesseract/libtesseract5_5.3.4-1build5_amd64.deb"
+version = "5.3.4-1build5"
+platform = "linux-x86_64"
+sha256 = "a38438115dc203b5abc1e6a6b24eb5273ba82161a11faa2f619bf5f7622efb14"
+pin = "dreamference/runner/docs_index_setup.py:150"
+licence = "Apache-2.0"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "pillow-sidecar-wheel-1"
+source = "https://pypi.org/pypi/pillow/13.0.0/json"
+version = "13.0.0"
+platform = "CPython 3.14 Linux arm64 or x86_64 (resolved by wheel hash)"
+sha256 = "5933fcea5a5ba64c686f55c886a115cbfd92f2900460784a1e79909fdbafd7b6"
+pin = "dreamference/chat/image_search_sidecar.py:108"
+licence = "HPND"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "pillow-sidecar-wheel-2"
+source = "https://pypi.org/pypi/pillow/13.0.0/json"
+version = "13.0.0"
+platform = "CPython 3.14 Linux arm64 or x86_64 (resolved by wheel hash)"
+sha256 = "e91c2b1cbeae768c98752e67e717e283d68dae45717b41f2d91eaee648e37b7d"
+pin = "dreamference/chat/image_search_sidecar.py:108"
+licence = "HPND"
+redistributable = true
+max_age_days = 30
+pieces = ["F29", "F31"]
+kind = "pypi-wheel"
+
+[[copy]]
+name = "playwright-chromium"
+source = "https://cdn.playwright.dev/"
+version = "1.63.0 (Playwright package)"
+platform = "per runner"
+sha256 = "unpinned"
+pin = "desktop/electron/package-lock.json:2947; .github/workflows/release-build.yml:1634; .github/workflows/release-check-suites.yml:136"
+licence = "Per browser and bundled components"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "playwright-firefox"
+source = "https://cdn.playwright.dev/"
+version = "1.63.0 (Playwright package)"
+platform = "per runner"
+sha256 = "unpinned"
+pin = "desktop/electron/package-lock.json:2947; .github/workflows/release-build.yml:1634; .github/workflows/release-check-suites.yml:136"
+licence = "Per browser and bundled components"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "playwright-webkit"
+source = "https://cdn.playwright.dev/"
+version = "1.63.0 (Playwright package)"
+platform = "per runner"
+sha256 = "unpinned"
+pin = "desktop/electron/package-lock.json:2947; .github/workflows/release-build.yml:1634; .github/workflows/release-check-suites.yml:136"
+licence = "Per browser and bundled components"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "python-wheel-cache"
+source = "https://pypi.org/simple/"
+version = "unpinned"
+platform = "per runner"
+sha256 = "unpinned"
+pin = ".github/workflows/release-check-suites.yml:144; .github/scripts/release_check_machine.sh:284; .github/workflows/launcher-macos.yml:58; .github/workflows/windows.yml:279"
+licence = "Per wheel"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "pytorch-cpu-wheel-cache"
+source = "https://download.pytorch.org/whl/cpu"
+version = "unpinned"
+platform = "linux"
+sha256 = "unpinned"
+pin = "scripts/ci/node_update_container.py:114"
+licence = "Per wheel"
+redistributable = false
+max_age_days = 30
+pieces = ["F31"]
+
+[[copy]]
+name = "npm-cache"
+source = "https://registry.npmjs.org/"
+version = "per package lock"
+platform = "per runner"
+sha256 = "unpinned"
+pin = "desktop/electron/package-lock.json:1; tests/claude_sessions/package-lock.json:1; ide/vscode/package-lock.json:1; .github/workflows/release-check-suites.yml:135"
+licence = "Per package"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31", "F32", "F40"]
+
+[[copy]]
+name = "ubuntu-system-packages"
+source = "https://archive.ubuntu.com/ubuntu/"
+version = "Ubuntu 24.04"
+platform = "linux"
+sha256 = "unpinned"
+pin = ".github/scripts/release_check_machine.sh:114; .github/workflows/release-candidate.yml:105"
+licence = "Per package"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32"]
+
+[[copy]]
+name = "mac-system-packages"
+source = "https://formulae.brew.sh/"
+version = "unpinned"
+platform = "macos-arm64"
+sha256 = "unpinned"
+pin = ".github/workflows/mac-engine.yml:108; .github/workflows/build-clients.yml:527"
+licence = "Per formula"
+redistributable = false
+max_age_days = 30
+pieces = ["F32"]
+
+
+[[copy]]
+name = "rust-toolchain"
+source = "https://static.rust-lang.org/dist/"
+version = "1.95.0"
+platform = "per runner"
+sha256 = "unpinned"
+pin = "ragon-web-rs/rust-toolchain.toml:2; .github/workflows/rust-lint.yml:51"
+licence = "Rust Apache-2.0 OR MIT; components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "python-toolchain"
+source = "https://www.python.org/downloads/"
+version = "3.12"
+platform = "per runner"
+sha256 = "unpinned"
+pin = ".github/workflows/launcher-macos.yml:54; .github/workflows/windows.yml:271"
+licence = "PSF-2.0"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "node-linux-arm64"
+source = "https://nodejs.org/dist/v24.19.0/node-v24.19.0-linux-arm64.tar.xz"
+version = "v24.19.0"
+platform = "linux-arm64"
+sha256 = "01443c1e1a29e531ccad5a46fefa6df490d2189c49f7955904aecdbb0fe86fdc"
+pin = ".github/scripts/release_check_machine.sh:40"
+licence = "Node MIT; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "node-other-platforms"
+source = "https://nodejs.org/dist/"
+version = "22 (runner setup)"
+platform = "per runner"
+sha256 = "unpinned"
+pin = ".github/workflows/release-build.yml:451; .github/workflows/windows.yml:296"
+licence = "Node MIT; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "gradle"
+source = "https://services.gradle.org/distributions/gradle-9.9.3-bin.zip"
+version = "9.9.3"
+platform = "any"
+sha256 = "4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b"
+pin = "ide/jetbrains/gradle/wrapper/gradle-wrapper.properties:3,10"
+licence = "Gradle Apache-2.0; bundled components vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F31"]
+
+[[copy]]
+name = "v8-checksums-aarch64-apple-darwin"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/rusty_v8_ptrcomp_sandbox_release_aarch64-apple-darwin.sha256"
+version = "150.4.0"
+platform = "aarch64-apple-darwin"
+sha256 = "4079b4b84a8b4fcf34a2a5ca7f080dffd0e1b53404b0032087b821e247febb43"
+pin = "codex/third_party/v8/rusty_v8_150_4_0_release_manifests.sha256:1"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-checksums-aarch64-pc-windows-msvc"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/rusty_v8_ptrcomp_sandbox_release_aarch64-pc-windows-msvc.sha256"
+version = "150.4.0"
+platform = "aarch64-pc-windows-msvc"
+sha256 = "9d153e6534d50961329132a64dd7f7cd18ba96501a4a43c1a6d8bfaeec454b2b"
+pin = "codex/third_party/v8/rusty_v8_150_4_0_release_manifests.sha256:2"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-checksums-aarch64-unknown-linux-gnu"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/rusty_v8_ptrcomp_sandbox_release_aarch64-unknown-linux-gnu.sha256"
+version = "150.4.0"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "4ee879a8bc7b0f482cac891415e22300dff4429a28897fddac88bb296ce07920"
+pin = "codex/third_party/v8/rusty_v8_150_4_0_release_manifests.sha256:3"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-checksums-aarch64-unknown-linux-musl"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/rusty_v8_ptrcomp_sandbox_release_aarch64-unknown-linux-musl.sha256"
+version = "150.4.0"
+platform = "aarch64-unknown-linux-musl"
+sha256 = "9c40a51e4d5fcedaec527757b8660115b2a10ca3e2ddacadc3075924ad005b66"
+pin = "codex/third_party/v8/rusty_v8_150_4_0_release_manifests.sha256:4"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-checksums-x86_64-apple-darwin"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/rusty_v8_ptrcomp_sandbox_release_x86_64-apple-darwin.sha256"
+version = "150.4.0"
+platform = "x86_64-apple-darwin"
+sha256 = "d85c7ae0cf437a4415376c4b5b7daba50b0dcbe30f52612d21df8ce52eb8ada0"
+pin = "codex/third_party/v8/rusty_v8_150_4_0_release_manifests.sha256:5"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-checksums-x86_64-pc-windows-msvc"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/rusty_v8_ptrcomp_sandbox_release_x86_64-pc-windows-msvc.sha256"
+version = "150.4.0"
+platform = "x86_64-pc-windows-msvc"
+sha256 = "a4d6221dddb4b5724b23411eaac47caf6095489fbf9d126f65b33cef96a0a8ef"
+pin = "codex/third_party/v8/rusty_v8_150_4_0_release_manifests.sha256:6"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-checksums-x86_64-unknown-linux-gnu"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/rusty_v8_ptrcomp_sandbox_release_x86_64-unknown-linux-gnu.sha256"
+version = "150.4.0"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "6774b42c9424c098c72a805c08d4e94be17c591cf02b1dc2633060255a8a61be"
+pin = "codex/third_party/v8/rusty_v8_150_4_0_release_manifests.sha256:7"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-checksums-x86_64-unknown-linux-musl"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/rusty_v8_ptrcomp_sandbox_release_x86_64-unknown-linux-musl.sha256"
+version = "150.4.0"
+platform = "x86_64-unknown-linux-musl"
+sha256 = "9bd5beb3a7bfa4f95bc887476ec3e4d564254c1815efe63296740e09bcc8665b"
+pin = "codex/third_party/v8/rusty_v8_150_4_0_release_manifests.sha256:8"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-library-aarch64-apple-darwin"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/librusty_v8_ptrcomp_sandbox_release_aarch64-apple-darwin.a.gz"
+version = "150.4.0"
+platform = "aarch64-apple-darwin"
+sha256 = "00adbb48798848c77550441c68673a5e8529b8e1b73eabcdee232cb39b40f4a1"
+pin = "codex/third_party/v8/rusty_v8_150_4_0.sha256:3"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-bindings-aarch64-apple-darwin"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/src_binding_ptrcomp_sandbox_release_aarch64-apple-darwin.rs"
+version = "150.4.0"
+platform = "aarch64-apple-darwin"
+sha256 = "ca5adf0cf89c9a70ad460ae73648b2fe89b74aa113b3cb7f757b6a02b758394f"
+pin = "codex/third_party/v8/rusty_v8_150_4_0.sha256:4"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-library-aarch64-unknown-linux-gnu"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/librusty_v8_ptrcomp_sandbox_release_aarch64-unknown-linux-gnu.a.gz"
+version = "150.4.0"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "d1517eed405468537029b005d5fe997ec74d5c8d351f916b3a6df20b7d2811ba"
+pin = "codex/third_party/v8/rusty_v8_150_4_0.sha256:5"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-bindings-aarch64-unknown-linux-gnu"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/src_binding_ptrcomp_sandbox_release_aarch64-unknown-linux-gnu.rs"
+version = "150.4.0"
+platform = "aarch64-unknown-linux-gnu"
+sha256 = "7727826ae479bdb645e807239fb12d1f8e2e23de7a6cf16f5ee592690d1d8506"
+pin = "codex/third_party/v8/rusty_v8_150_4_0.sha256:6"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-library-x86_64-apple-darwin"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/librusty_v8_ptrcomp_sandbox_release_x86_64-apple-darwin.a.gz"
+version = "150.4.0"
+platform = "x86_64-apple-darwin"
+sha256 = "e0d9bb64e8b3a034c2930c83972f3f35760211148342fa0407b38250ef330856"
+pin = "codex/third_party/v8/rusty_v8_150_4_0.sha256:7"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-bindings-x86_64-apple-darwin"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/src_binding_ptrcomp_sandbox_release_x86_64-apple-darwin.rs"
+version = "150.4.0"
+platform = "x86_64-apple-darwin"
+sha256 = "ca5adf0cf89c9a70ad460ae73648b2fe89b74aa113b3cb7f757b6a02b758394f"
+pin = "codex/third_party/v8/rusty_v8_150_4_0.sha256:8"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-library-x86_64-unknown-linux-gnu"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/librusty_v8_ptrcomp_sandbox_release_x86_64-unknown-linux-gnu.a.gz"
+version = "150.4.0"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "a35c75d1f26e6a983885a45b33490a4ebe54f05050568b32b89cfb421b30b583"
+pin = "codex/third_party/v8/rusty_v8_150_4_0.sha256:9"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "v8-bindings-x86_64-unknown-linux-gnu"
+source = "https://github.com/openai/codex/releases/download/rusty-v8-v150.4.0/src_binding_ptrcomp_sandbox_release_x86_64-unknown-linux-gnu.rs"
+version = "150.4.0"
+platform = "x86_64-unknown-linux-gnu"
+sha256 = "7727826ae479bdb645e807239fb12d1f8e2e23de7a6cf16f5ee592690d1d8506"
+pin = "codex/third_party/v8/rusty_v8_150_4_0.sha256:10"
+licence = "V8 BSD-3-Clause; dependency licences vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[copy]]
+name = "vscode-editor"
+source = "https://update.code.visualstudio.com/1.96.0/linux-x64/stable"
+version = "1.96.0"
+platform = "linux-x86_64"
+sha256 = "unpinned"
+pin = ".github/workflows/ide-extension.yml:132"
+licence = "Microsoft Visual Studio Code product licence; redistribution restricted"
+redistributable = false
+max_age_days = 30
+pieces = ["F31"]
+
+[[copy]]
+name = "scoop"
+source = "https://github.com/ScoopInstaller/Scoop.git"
+version = "b588a06e41d920d2123ec70aee682bae14935939"
+platform = "windows"
+sha256 = "unpinned"
+pin = ".github/workflows/windows.yml:624"
+licence = "Unlicense"
+redistributable = false
+max_age_days = 30
+pieces = ["F40"]
+
+[[copy]]
+name = "scoop-main"
+source = "https://github.com/ScoopInstaller/Main.git"
+version = "984f1f490e003ad5cdf44561335d36548ae0fd46"
+platform = "windows"
+sha256 = "unpinned"
+pin = ".github/workflows/windows.yml:625"
+licence = "Unlicense"
+redistributable = false
+max_age_days = 30
+pieces = ["F40"]
+
+[[copy]]
+name = "vulkan-sdk-windows"
+source = "https://sdk.lunarg.com/sdk/download/1.4.328.1/windows/vulkansdk-windows-X64-1.4.328.1.exe"
+version = "1.4.328.1"
+platform = "windows-x86_64"
+sha256 = "a8675df6d538079c2a719a9373994948091db785b48f142e024254e76348d16c"
+pin = ".github/workflows/windows-sidecars.yml:61"
+licence = "LunarG Vulkan SDK installer and bundled licences"
+redistributable = false
+max_age_days = 30
+pieces = ["F40"]
+
+[[copy]]
+name = "windows-vcpkg"
+source = "https://github.com/microsoft/vcpkg"
+version = "66c0373dc7fca549e5803087b9487edfe3aca0a1"
+platform = "windows-x86_64"
+sha256 = "unpinned"
+pin = ".github/workflows/windows-sidecars.yml:87; sidecars/voice/vcpkg.json"
+licence = "MIT; ports vary"
+redistributable = false
+max_age_days = 30
+pieces = ["F40"]
+
+[[cargo_lock]]
+path = "codex-patches/Cargo.lock"
+licence = "Per crate archive, redistribution clearance not recorded here"
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[cargo_lock]]
+path = "ragon-code-rs/Cargo.lock"
+licence = "Per crate archive, redistribution clearance not recorded here"
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[cargo_lock]]
+path = "ragon-docs-rs/Cargo.lock"
+licence = "Per crate archive, redistribution clearance not recorded here"
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[cargo_lock]]
+path = "ragon-web-rs/Cargo.lock"
+licence = "Per crate archive, redistribution clearance not recorded here"
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[cargo_lock]]
+path = "ragon-rs/image-search/Cargo.lock"
+licence = "Per crate archive, redistribution clearance not recorded here"
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[cargo_lock]]
+path = "ragon-rs/search-service/Cargo.lock"
+licence = "Per crate archive, redistribution clearance not recorded here"
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[cargo_lock]]
+path = "ragon-rs/update-rollback/Cargo.lock"
+licence = "Per crate archive, redistribution clearance not recorded here"
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]
+
+[[cargo_lock]]
+path = "forge/windows/ragon-forge/Cargo.lock"
+licence = "Per crate archive, redistribution clearance not recorded here"
+max_age_days = 30
+pieces = ["F29", "F30", "F31", "F32", "F40"]

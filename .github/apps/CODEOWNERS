@@ -4209,3 +4209,6 @@
 /runs/4965.sh                                   @dreamference/quality
 
 /tests/test_outside_copies.py @dreamference/release
+/.github/outside-copies.toml @dreamference/release
+/scripts/outside_copies.py @dreamference/release
+/runs/7274-wave-a3.sh @dreamference/release
