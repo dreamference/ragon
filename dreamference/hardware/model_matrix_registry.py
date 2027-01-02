@@ -502,7 +502,7 @@ ENGINE_RAGON: Final[str] = "ragon"
 # tool_choice, parallel_tool_calls) is enforced unless the container has RAGON_STRUCTURED=0. An
 # ordinary request that only offers tools (tool_choice auto) runs without a grammar.
 # scripts/pin_ragon_serve_image.py rewrites this, the features and the image digest together.
-QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "56c8d07cd8a24f55fe6be603b587198612ec76ac"
+QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "43373cc6e86300c4b76f1c0810bfbc8b953993a0"
 
 # What the engine at that commit has that an asset or a launch may depend on, so the runtime asks
 # a list rather than git: "sparse-head" (the drafter's sparse head, read from a file beside the
@@ -625,17 +625,17 @@ QWEN38_DEFAULT_ENGINE: Final[str] = ENGINE_RAGON
 # ragon-serve's image (docker/ragon-serve/Dockerfile, built by scripts/build_ragon_serve_image.sh on an
 # aarch64 machine from QWEN38_RAGON_ENGINE_COMMIT), pinned by the digest GHCR gave the push (linux/arm64).
 QWEN38_RAGON_IMAGE: Final[str] = (
-    "ghcr.io/dreamference/ragon-serve@sha256:db7750eeba4681d8bbff67669fbe97ef839c9ef13dc2ef1dadf59006337dacae"
+    "ghcr.io/dreamference/ragon-serve@sha256:a06b0032c0ac102d2ccded0a3a4b0b75eeee4fd86886588b9cbaed3da338478f"
 )
 
 # HIP build for the Strix Halo's gfx1151 GPU, built from QWEN38_RAGON_HIP_ENGINE_COMMIT and pinned by its
 # GHCR manifest digest.
 QWEN38_RAGON_HIP_IMAGE: Final[str] = (
-    "ghcr.io/dreamference/ragon-serve-hip@sha256:76999a2f50bdc67aa290902ccba8d7afadfeb95ad71d067103af4e6dc614204a"
+    "ghcr.io/dreamference/ragon-serve-hip@sha256:2bf3d46cd1caaaa171d1dba56c2c99d64ed42ffdcdd3e61d590af4d35ffa8e50"
 )
 # The published engine commit with the HIP image's source tree, and whether that engine takes
 # `--telemetry`. scripts/pin_ragon_serve_image.py --platform strix-halo-linux rewrites both with the digest.
-QWEN38_RAGON_HIP_ENGINE_COMMIT: Final[str] = "56c8d07cd8a24f55fe6be603b587198612ec76ac"
+QWEN38_RAGON_HIP_ENGINE_COMMIT: Final[str] = "43373cc6e86300c4b76f1c0810bfbc8b953993a0"
 QWEN38_RAGON_HIP_TELEMETRY: Final[bool] = True
 
 # Whether each pinned image's engine takes `--telemetry`. The two pins move apart, and a user can name

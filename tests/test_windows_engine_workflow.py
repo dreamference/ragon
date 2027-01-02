@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PIN = ROOT / ".github" / "release-engine-windows.json"
 PACKAGER = ROOT / "scripts" / "package_windows_engine.ps1"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
-SIGNED_OFF_EXE = "71467593beb7eb80e179aa59f11fd85995d8f7ddcaeb2c4ca49ec245bedee21e"
+SIGNED_OFF_EXE = "0000000000000000000000000000000000000000000000000000000000000000"
 # The engine of 0.9.11 refuses the model under the release runner's service account (tracker #2400).
 REFUSED_ENGINE = "7014eb5d68c24d7551055a6594c162b21624be55"
 
