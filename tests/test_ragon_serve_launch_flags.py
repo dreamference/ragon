@@ -127,7 +127,7 @@ def test_the_spark_grammar_default_matches_the_pinned_engine(monkeypatch):
     expected = {
         "242c6dde6bea2b5109533d5bc8df8a0d813cb55c": ("RAGON_STRUCTURED=0",),
         "56c8d07cd8a24f55fe6be603b587198612ec76ac": (),
-        "07c3104b283c48fc7b6a7ac608354c48040142fc": (),
+        "43373cc6e86300c4b76f1c0810bfbc8b953993a0": (),
     }
     assert (
         tuple(e for e in env if e.partition("=")[0] == "RAGON_STRUCTURED")
