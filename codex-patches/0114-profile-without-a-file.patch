@@ -1,24 +1,51 @@
+diff --git a/codex-rs/config/src/loader/local.rs b/codex-rs/config/src/loader/local.rs
+--- a/codex-rs/config/src/loader/local.rs
++++ b/codex-rs/config/src/loader/local.rs
+@@ -120,6 +120,6 @@
+     let system =
+-        load_config_toml_for_required_layer_raw(fs, &system_file, /*strict_config*/ false).await?;
++        load_config_toml_for_required_layer_raw(fs, &system_file, /*selected*/ None, /*strict_config*/ false).await?;
+     let user_file = codex_home.join(CONFIG_TOML_FILE);
+     let user =
+-        load_config_toml_for_required_layer_raw(fs, &user_file, /*strict_config*/ false).await?;
++        load_config_toml_for_required_layer_raw(fs, &user_file, /*selected*/ None, /*strict_config*/ false).await?;
+ 
 diff --git a/codex-rs/config/src/loader/mod.rs b/codex-rs/config/src/loader/mod.rs
-index 615d394..83d4a5a 100644
 --- a/codex-rs/config/src/loader/mod.rs
 +++ b/codex-rs/config/src/loader/mod.rs
-@@ -321,6 +321,19 @@ pub async fn load_config_layers_state(
-     layers.push(base_user_layer);
+@@ -271,2 +271,3 @@
+         &system_config_toml_file,
++        /*selected*/ None,
+         strict_config,
+@@ -509,2 +510,3 @@
+ ) -> io::Result<ConfigLayerEntry> {
++    let selected = profile;
+     let profile = profile.map(ToString::to_string);
+@@ -520,3 +522,3 @@
  
-     if active_user_file != base_user_file {
-+        // A selected profile has to exist: a mistyped name must not start with the default settings.
-+        if let Some(profile) = active_user_profile.as_ref()
-+            && !ignore_user_config
-+            && let Err(err) = fs
-+                .get_metadata(&PathUri::from_abs_path(&active_user_file), Default::default(), /*sandbox*/ None)
-+                .await
-+            && err.kind() == io::ErrorKind::NotFound
-+        {
-+            return Err(io::Error::new(
-+                io::ErrorKind::InvalidData,
-+                format!("--profile `{profile}`: {} does not exist", active_user_file.as_path().display()),
-+            ));
-+        }
-         layers.push(
-             load_user_config_layer(
-                 fs,
+-    load_config_toml_for_required_layer(fs, user_file, strict_config, |config_toml| {
++    load_config_toml_for_required_layer(fs, user_file, selected, strict_config, |config_toml| {
+         ConfigLayerEntry::new(
+@@ -552,2 +554,3 @@
+     toml_file: &AbsolutePathBuf,
++    selected: Option<&ProfileV2Name>,
+     strict_config: bool,
+@@ -555,3 +558,3 @@
+ ) -> io::Result<ConfigLayerEntry> {
+-    let loaded = load_config_toml_for_required_layer_raw(fs, toml_file, strict_config).await?;
++    let loaded = load_config_toml_for_required_layer_raw(fs, toml_file, selected, strict_config).await?;
+     let toml_value = resolve_relative_paths_in_config_toml(loaded.toml, loaded.base_dir.as_path())?;
+@@ -570,2 +573,3 @@
+     toml_file: &AbsolutePathBuf,
++    selected: Option<&ProfileV2Name>,
+     strict_config: bool,
+@@ -605,2 +609,9 @@
+             if e.kind() == io::ErrorKind::NotFound {
++                // A selected profile has to exist: a mistyped name must not start with the default settings.
++                if let Some(profile) = selected {
++                    return Err(io::Error::new(
++                        io::ErrorKind::InvalidData,
++                        format!("--profile `{profile}`: {} does not exist", toml_file.as_path().display()),
++                    ));
++                }
+                 Ok(TomlValue::Table(toml::map::Map::new()))

@@ -3278,7 +3278,6 @@ mod tests {
 
     /// Tracker #5965: the read of a selected profile decides whether it is there, not a look at the file before it.
     #[test]
-    #[ignore = "bug #5965"]
     async fn a_profile_removed_before_its_read_is_refused() {
         use codex_config::{LoaderOverrides, NoopThreadConfigLoader, loader::load_config_layers_state};
         use codex_exec_server::ExecutorFileSystem;
