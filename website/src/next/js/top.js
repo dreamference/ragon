@@ -1,4 +1,4 @@
-// Top bar dropdowns (<details>): click, Enter or hover opens; leaving or Escape closes.
+// Top bar dropdowns: click, Enter or hover opens; leaving or Escape closes.
 (function () {
   "use strict";
   var finePointer = window.matchMedia && window.matchMedia("(hover: hover)");
@@ -39,9 +39,9 @@
     var hoverOpened = false;
     sync(menu);
 
-    // Open or close at once (no delay, no animation). Opening by click or key puts focus on the first item.
+    // At once, no animation. A click or key focuses the first item.
     function toggle(focusItem) {
-      // A click on a menu the pointer opened by hovering pins it open instead of closing it.
+      // A click pins a menu opened by hovering.
       var pin = hoverOpened && menu.open;
       hoverOpened = false;
       menu.open = pin ? true : !menu.open;
@@ -80,7 +80,7 @@
         }
       }
     });
-    // Arrow keys move through the open panel; Escape is handled for the whole page below.
+    // Arrow keys move through the open panel.
     menu.addEventListener("keydown", function (event) {
       if (menu.classList.contains("top-langmenu")) {
         return; // lang.js moves through the language list

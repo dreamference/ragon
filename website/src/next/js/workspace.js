@@ -1,4 +1,4 @@
-/* A local sample workspace. Scenario prose comes from the translated document. */
+/* A local sample; its prose is in the translated page. */
 (() => {
   const root = document.getElementById("hero-demo");
   if (!root) return;

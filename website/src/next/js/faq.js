@@ -1,5 +1,5 @@
-// FAQ: every entry starts closed. Opening one eases in unless the visitor asks for reduced motion;
-// closing and the no-motion path use the browser's own toggle.
+// FAQ: entries start closed and ease in; closing and reduced motion
+// use the browser's own toggle.
 (function () {
   "use strict";
   var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;

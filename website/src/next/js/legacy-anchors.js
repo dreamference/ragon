@@ -1,4 +1,4 @@
-// Old install links (/#install, /#install-macos, ...) now open the install page in the docs.
+// Old /#install links open the docs.
 (function () {
   "use strict";
   var MAP = {

@@ -1,5 +1,5 @@
-// Theme switch. The page is light by default; the top bar's switch sets data-theme on <html>.
-// The choice is kept in localStorage under front.theme, on the device. No cookie is set.
+// Theme switch: light by default; sets data-theme on <html>.
+// Kept in localStorage (front.theme). No cookie.
 (function () {
   "use strict";
   var KEY = "front.theme";

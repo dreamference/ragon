@@ -1,4 +1,4 @@
-// Language menu: remembers a picked language, redirects the root keeping query and fragment.
+// Language menu: keeps the picked language, redirects the root.
 (function () {
   "use strict";
   var menu = document.querySelector(".top-langmenu");
@@ -23,7 +23,7 @@
     var prefs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ""];
     var tags = (saved ? [saved] : []).concat(prefs);
     var tail = (window.location.search || "") + (window.location.hash || "");
-    // An old install link is legacy-anchors.js's to forward: one navigation, not two.
+    // legacy-anchors.js forwards these.
     var legacy = /^#install(-linux-node|-linux-client|-macos|-windows)?$/.test(window.location.hash || "");
     for (var i = 0; !legacy && i < tags.length; i++) {
       var primary = String(tags[i]).replace("_", "-").split("-")[0].toLowerCase();

@@ -1,4 +1,4 @@
-/* All samples are local to this page. Both network views show the same session setting. */
+/* Local samples. Both network views show one setting. */
 (() => {
   const views = document.querySelectorAll(".live-window");
   if (!views.length) return;
@@ -83,7 +83,7 @@
       }
     });
     views.forEach(view => observer.observe(view));
-    // Keyboard or pointer input can arrive before the first intersection callback.
+    // Input can come before the first intersection callback.
     for (const event of ["focusin", "click"]) {
       document.addEventListener(event, e => {
         const view = e.target.closest(".live-window");

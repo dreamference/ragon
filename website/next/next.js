@@ -23,8 +23,8 @@
     });
   });
 })();
-// FAQ: every entry starts closed. Opening one eases in unless the visitor asks for reduced motion;
-// closing and the no-motion path use the browser's own toggle.
+// FAQ: entries start closed and ease in; closing and reduced motion
+// use the browser's own toggle.
 (function () {
   "use strict";
   var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -53,7 +53,7 @@
     });
   });
 })();
-// Language menu: remembers a picked language, redirects the root keeping query and fragment.
+// Language menu: keeps the picked language, redirects the root.
 (function () {
   "use strict";
   var menu = document.querySelector(".top-langmenu");
@@ -78,7 +78,7 @@
     var prefs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ""];
     var tags = (saved ? [saved] : []).concat(prefs);
     var tail = (window.location.search || "") + (window.location.hash || "");
-    // An old install link is legacy-anchors.js's to forward: one navigation, not two.
+    // legacy-anchors.js forwards these.
     var legacy = /^#install(-linux-node|-linux-client|-macos|-windows)?$/.test(window.location.hash || "");
     for (var i = 0; !legacy && i < tags.length; i++) {
       var primary = String(tags[i]).replace("_", "-").split("-")[0].toLowerCase();
@@ -110,7 +110,7 @@
     move(event.target, keys[event.key]);
   });
 })();
-// Old install links (/#install, /#install-macos, ...) now open the install page in the docs.
+// Old /#install links open the docs.
 (function () {
   "use strict";
   var MAP = {
@@ -125,7 +125,7 @@
     window.location.replace("/docs/get-started/installation/" + (window.location.search || "") + MAP[hash]);
   }
 })();
-/* All samples are local to this page. Both network views show the same session setting. */
+/* Local samples. Both network views show one setting. */
 (() => {
   const views = document.querySelectorAll(".live-window");
   if (!views.length) return;
@@ -210,7 +210,7 @@
       }
     });
     views.forEach(view => observer.observe(view));
-    // Keyboard or pointer input can arrive before the first intersection callback.
+    // Input can come before the first intersection callback.
     for (const event of ["focusin", "click"]) {
       document.addEventListener(event, e => {
         const view = e.target.closest(".live-window");
@@ -256,8 +256,8 @@
     activate(tabs[next]);
   });
 })();
-// Theme switch. The page is light by default; the top bar's switch sets data-theme on <html>.
-// The choice is kept in localStorage under front.theme, on the device. No cookie is set.
+// Theme switch: light by default; sets data-theme on <html>.
+// Kept in localStorage (front.theme). No cookie.
 (function () {
   "use strict";
   var KEY = "front.theme";
@@ -303,7 +303,7 @@
     sync();
   });
 })();
-// Top bar dropdowns (<details>): click, Enter or hover opens; leaving or Escape closes.
+// Top bar dropdowns: click, Enter or hover opens; leaving or Escape closes.
 (function () {
   "use strict";
   var finePointer = window.matchMedia && window.matchMedia("(hover: hover)");
@@ -344,9 +344,9 @@
     var hoverOpened = false;
     sync(menu);
 
-    // Open or close at once (no delay, no animation). Opening by click or key puts focus on the first item.
+    // At once, no animation. A click or key focuses the first item.
     function toggle(focusItem) {
-      // A click on a menu the pointer opened by hovering pins it open instead of closing it.
+      // A click pins a menu opened by hovering.
       var pin = hoverOpened && menu.open;
       hoverOpened = false;
       menu.open = pin ? true : !menu.open;
@@ -385,7 +385,7 @@
         }
       }
     });
-    // Arrow keys move through the open panel; Escape is handled for the whole page below.
+    // Arrow keys move through the open panel.
     menu.addEventListener("keydown", function (event) {
       if (menu.classList.contains("top-langmenu")) {
         return; // lang.js moves through the language list
@@ -545,7 +545,7 @@
     }
   });
 })();
-/* A local sample workspace. Scenario prose comes from the translated document. */
+/* A local sample; its prose is in the translated page. */
 (() => {
   const root = document.getElementById("hero-demo");
   if (!root) return;
