@@ -458,9 +458,14 @@ def test_our_list_names_every_input_of_the_contract(made: MadeUp, target: str) -
         inside = git(ROOT, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", path).split("\0")
         assert inside[:-1], f"{path} is not in this commit"
         assert sorted(set(inside[:-1]) - files)[:5] == []
-    assert sorted(
-        f for f in files - set(CHECKOUT_ATTRIBUTES) if f.startswith(("tests/", "docs/", "specs/"))
-    )[:5] == []
+    assert (
+        sorted(
+            f
+            for f in files - set(CHECKOUT_ATTRIBUTES)
+            if f.startswith(("tests/", "docs/", "specs/"))
+        )[:5]
+        == []
+    )
     assert tomllib.loads((ROOT / LIST).read_text(encoding="utf-8"))["shown_id"] is True
 
 
