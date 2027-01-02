@@ -288,6 +288,19 @@ def test_restored_account_has_its_own_settings_again(node: Node) -> None:
     assert GROUP not in answer["summary"]
 
 
+def test_a_restore_makes_no_deleted_group_again(node: Node) -> None:
+    """The person's group was deleted in the keep; they come back with their own limits only."""
+    node.give_settings()
+    node.ok("node.user.remove", name=NAME)
+    node.ok("node.group.remove", group=GROUP)
+
+    answer = node.ok("node.user.restore", name=NAME)
+
+    assert node.person(node.first) == {"group": None, "limits": OWN, "effectiveLimits": OWN}
+    assert GROUP not in answer["summary"]
+    assert node.ok("node.group.list")["fields"]["groups"] == []
+
+
 # -- a groups file of 0.9.12 ----------------------------------------------------------------------
 
 
@@ -359,7 +372,36 @@ def assert_taken_over(node: Node, old: bytes) -> None:
     old_program_opens(pair / "accounts.db")
 
 
-@pytest.mark.parametrize("cut", ["copy", "pair", "fence", "convert", "sync"])
+def stop(*_args: Any) -> None:
+    raise Stop
+
+
+def stop_at(patch: pytest.MonkeyPatch, cut: str, groups: Path) -> None:
+    """Ends the process at one step of the first open."""
+    cutover = accounts_cutover.AccountsCutover
+    keep, sync = cutover._keep_pair, AccountsGroups.sync
+
+    def after_the_pair(*args: Any) -> None:
+        keep(*args)
+        raise Stop
+
+    def at_the_groups_file(path: Path) -> None:
+        if path == groups:
+            raise Stop
+        sync(path)
+
+    if cut == "copy":  # a killed process also leaves its half copy
+        patch.setattr(accounts_cutover.shutil, "rmtree", lambda *_args, **_more: None)
+    owner, name, double = {
+        "copy": (Path, "rename", stop),
+        "pair": (AccountsGroups, "sync", staticmethod(stop)),
+        "fence": (cutover, "_keep_pair", after_the_pair),
+        "convert": (AccountsGroups, "convert", stop),
+    }.get(cut, (AccountsGroups, "sync", staticmethod(at_the_groups_file)))
+    patch.setattr(owner, name, double)
+
+
+@pytest.mark.parametrize("cut", ["copy", "pair", "fence", "convert", "sync", "lost"])
 def test_a_stop_in_the_first_open_loses_nothing_and_gives_nobody_a_setting(
     node: Node, cut: str
 ) -> None:
@@ -367,41 +409,16 @@ def test_a_stop_in_the_first_open_loses_nothing_and_gives_nobody_a_setting(
     node.old_file()
     as_0_9_12(node.path)
     old = node.groups.read_bytes()
-    cutover = accounts_cutover.AccountsCutover
-
-    def stop(*_args: Any) -> None:
-        raise Stop
-
     with pytest.MonkeyPatch.context() as patch:
-        if cut == "copy":  # a killed process also leaves its half copy
-            patch.setattr(Path, "rename", stop)
-            patch.setattr(accounts_cutover.shutil, "rmtree", lambda *_args, **_more: None)
-        elif cut == "pair":
-            patch.setattr(AccountsGroups, "sync", stop)
-        elif cut == "fence":
-            keep = cutover._keep_pair
-
-            def then_stop(*args: Any) -> None:
-                keep(*args)
-                raise Stop
-
-            patch.setattr(cutover, "_keep_pair", then_stop)
-        elif cut == "convert":
-            patch.setattr(AccountsGroups, "convert", stop)
-        else:
-            sync = AccountsGroups.sync
-
-            def stop_at_the_file(path: Path) -> None:
-                if path == node.groups:
-                    raise Stop
-                sync(path)
-
-            patch.setattr(AccountsGroups, "sync", staticmethod(stop_at_the_file))
+        stop_at(patch, cut, node.groups)
         with pytest.raises(Stop), node.open():
             pass
     if cut in ("copy", "pair", "fence"):
         assert node.groups.read_bytes() == old
         old_program_opens(node.path)  # not fenced yet: 0.9.12 goes on with its own files
+    if cut == "lost":  # the power went before the disk kept the replacement
+        assert node.groups.read_bytes() != old
+        node.groups.write_bytes(old)
 
     with node.open():
         pass

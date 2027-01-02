@@ -127,7 +127,8 @@ impl Limits {
         }
         for (name, e) in &raw.set_aside {
             let pair = Pair { sessions: e.sessions, tokens_per_day: e.tokens_per_day };
-            if !valid_user(name) || !in_range(&pair) || e.group.as_ref().is_some_and(|g| !valid_user(g)) {
+            let group = e.group.as_ref();
+            if !valid_user(name) || !in_range(&pair) || group.is_some_and(|g| !valid_user(g)) {
                 return Err("limits table is malformed");
             }
         }

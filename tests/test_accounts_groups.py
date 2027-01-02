@@ -261,6 +261,7 @@ def test_an_edit_and_an_erasure_leave_other_peoples_set_aside_settings(groups):
     old_file(groups, {"ann": {"sessions": 7}, "bob": {"sessions": 1}}, team=["ann"])
     groups.edit_group("team", {"tokensPerDay": 5})
     groups.set_user_limits(ZED, sessions=1)
+    groups.edit_user_limits(ANN, {"tokensPerDay": 4})  # one field of the same person
     groups.erase(BOB)
     assert sorted(groups.read()["setAside"]) == ["ann", "bob"]
     groups.erase(BOB, "bob")
