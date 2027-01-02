@@ -290,7 +290,11 @@ pub fn certificate_names(label: &str, held: Result<Option<String>, String>, tls_
 /// The overlay name in the certificate that is in `tls_dir` now.
 fn kept_overlay_name(tls_dir: &Path) -> Option<String> {
     let kept = |name: &String| name.contains('.') && !name.ends_with(".local");
-    crate::node_tls::certified_names(tls_dir).into_iter().find(kept)
+    // Both writers put it after loopback; a name with a domain before that is the computer's own.
+    crate::node_tls::certified_names(tls_dir)
+        .into_iter()
+        .skip_while(|name| name != crate::node_tls::LOOPBACK_NAME)
+        .find(kept)
 }
 
 /// What a starting server says about its overlay name.
@@ -369,8 +373,14 @@ pub fn node_label() -> String {
     host_label(&name.unwrap_or_default())
 }
 
-/// The name this node's certificate is made for.
+/// The name this node's certificate is made for. Where the gate writes certificates too (Linux) it is
+/// the computer's name as the gate reads it, domain included: with another one the two would issue the
+/// certificate again in turn. Elsewhere it is the [`node_label`].
 pub fn certificate_host() -> String {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Some(name) = posix_hostname() {
+        return name.trim().to_lowercase().trim_end_matches('.').to_string();
+    }
     node_label()
 }
 
@@ -1552,31 +1562,42 @@ pub struct OpenListeners {
     names: Vec<String>,
 }
 
-/// Prepare TLS before binding, with `names` giving what the certificate covers. An existing Linux
-/// node keeps its gate's CA and leaf.
+/// Prepare TLS before binding, with `names` giving what the certificate covers. An authority that
+/// is there, the gate's or ours, is looked at now and every 12 hours while the listeners' TLS is in
+/// use; none is made for a node that serves no LAN.
 pub async fn open_listeners(
     port: u16,
     lan: bool,
     own_certificate: bool,
     tls_dir: &Path,
-    label: &str,
+    host: &str,
     names: impl Fn() -> Vec<String> + Send + Sync + 'static,
     clock: &crate::node_tls::Clock,
 ) -> Result<OpenListeners, String> {
     let have_dir = tls_dir.exists();
     let generation = (lan || have_dir).then(|| crate::node_tls::lock_generation(tls_dir)).transpose()
         .map_err(|err| format!("Could not lock the node certificate in {} ({err}).", tls_dir.display()))?;
-    let names = names();
-    if lan && (own_certificate || !have_dir) {
-        crate::node_tls::ensure_locked(tls_dir, label, &names, clock.now()).map_err(|err| {
-            format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} could not be made or renewed ({err}).", tls_dir.display())
-        })?;
+    let wanted = names();
+    let certificate_missing = tls_dir.join(crate::node_tls::SERVER_CERT).symlink_metadata().is_err();
+    let required = lan && (own_certificate || !have_dir);
+    let renewed = required || (lan && certificate_missing) || crate::node_tls::known(tls_dir);
+    if renewed {
+        match crate::node_tls::ensure_locked(tls_dir, host, &wanted, clock.now()) {
+            Ok(looked) => if let Some(warning) = looked.warning {
+                eprintln!("ragon web: {warning}");
+            },
+            Err(err) if required => return Err(format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} could not be made or renewed ({err}).", tls_dir.display())),
+            Err(err) => eprintln!("The node's certificate in {} could not be renewed ({err}).", tls_dir.display()),
+        }
     }
-    let (tls, names) = if lan {
-        let (tls, names) = crate::tls::load_lan(tls_dir, &names, clock).map_err(|err| {
+    let (tls, served) = if lan {
+        // The certificate covers the computer's name with its domain, but the server does not answer to it.
+        let own_domain = |name: &String| name == host && host.contains('.') && !host.ends_with(".local");
+        let lan_names: Vec<_> = wanted.into_iter().filter(|name| !own_domain(name)).collect();
+        let (tls, served) = crate::tls::load_lan(tls_dir, &lan_names, clock).map_err(|err| {
             format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} is not usable ({err}).", tls_dir.display())
         })?;
-        (Some(tls), names)
+        (Some(tls), served)
     } else {
         let tls = crate::tls::load_at(tls_dir, clock).unwrap_or_else(|err| {
             eprintln!("The node's certificate could not be read ({err}); serving plain HTTP only.");
@@ -1584,9 +1605,13 @@ pub async fn open_listeners(
         });
         (tls, vec!["localhost".to_string()])
     };
+    if let Some(tls) = tls.as_ref().filter(|_| renewed) {
+        let serving = std::sync::Arc::downgrade(&tls.cert_resolver);
+        crate::node_tls::keep_renewed(serving, tls_dir.to_path_buf(), host.to_string(), std::sync::Arc::new(names), clock.clone());
+    }
     drop(generation);
     let listeners = bind(port, lan).await.map_err(|err| ragon_supervisor::firewall::listener_error(port, err))?;
-    Ok(OpenListeners { listeners, tls, names })
+    Ok(OpenListeners { listeners, tls, names: served })
 }
 
 /// The requests to stop a server: Ctrl-C; SIGTERM on Unix (systemd, launchd); on Windows the
@@ -1782,23 +1807,36 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let node_dir = crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR));
     // The supervisor should only see an open LAN port after TLS is ready.
     let tls_dir = environment.home.join(crate::tls::TLS_DIR);
-    let label = node_label();
-    let start = start_names(&environment.home, &label, || held_overlay_name(&environment.home));
-    let names = start.certificate;
-    let OpenListeners { listeners, tls, names } = match open_listeners(port, lan, makes_own_certificate(std::env::consts::OS, lan), &tls_dir, &label, move || names.clone(), &crate::node_tls::Clock::machine()).await {
+    let host = certificate_host();
+    // The first names are read once the certificate's lock is held, and the whole start goes by them.
+    let started = std::sync::Arc::new(std::sync::OnceLock::new());
+    let names = {
+        let (started, home, host, tls_dir) = (started.clone(), environment.home.clone(), host.clone(), tls_dir.clone());
+        move || match started.get() {
+            Some(_) => certificate_names(&host, held_overlay_name(&home), &tls_dir),
+            None => {
+                let start = start_names(&home, &host, || held_overlay_name(&home));
+                started.get_or_init(|| start).certificate.clone()
+            }
+        }
+    };
+    let clock = crate::node_tls::Clock::machine();
+    let own_certificate = makes_own_certificate(std::env::consts::OS, lan);
+    let OpenListeners { listeners, tls, names } = match open_listeners(port, lan, own_certificate, &tls_dir, &host, names, &clock).await {
         Ok(opened) => opened,
         Err(why) => {
             eprintln!("{why}");
             return 1;
         }
     };
+    let start = started.get().expect("the listeners' names were read");
     let port = listeners[0].local_addr().map_or(port, |addr| addr.port());
     // Match the router's allowed addresses to the port the listener actually bound.
     let config = Config {
         codex_home: environment.codex_home.clone(),
         state_dir: state.clone(),
         port,
-        lan_names: if lan { start.lan } else { Vec::new() },
+        lan_names: if lan { start.lan.clone() } else { Vec::new() },
         public_names: ragon_airgapped::user_config_file()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|text| crate::telegram_app::front_authorities(&text))

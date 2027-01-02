@@ -1,26 +1,42 @@
-//! The node's own CA and server certificate, made in Rust where no gate makes them (a Windows node).
+//! The node's own CA and server certificate, written in Rust by `ragon web`.
 //!
-//! A Linux node's `ragon-admin` makes them with the gate's `ModelGateTls`
-//! (`dreamference/vllm_server/model_gate_tls.py`, specs/DREAMFERENCE_AUTH.md §6); a Windows node has
-//! no Python and no gate, so `ragon web serve --lan` makes the same files itself, in the same folder
-//! ([`crate::tls::TLS_DIR`] under the web home) and the same shape: an ECDSA P-256 CA named
-//! `Ragon node CA <host>`, valid ten years, `path_length=0`; a server certificate for the node's
-//! names plus `127.0.0.1` and `::1`, valid 825 days, issued again by the same CA when its names
-//! changed or 30 days are left. Files a gate made are kept as long as they fit: the rule that
-//! decides ([`needs_server_certificate`]) is the gate's.
+//! The gate's `ModelGateTls` (`dreamference/vllm_server/model_gate_tls.py`) writes the same folder,
+//! and the disk protocol stands in that module's opening text. This writer follows it step by step:
+//! the same lock, generations, flush order, switch of `current`, records and compatibility links, so
+//! either writer continues what the other left, and two that start together issue one certificate.
+//! On a Linux node both run; a Windows or macOS node has this one alone.
+//!
+//! The CA is named `Ragon node CA <host>` and lasts 30 years; the same key, subject and constraints
+//! are issued again when at most 855 days are left. The server certificate covers the node's names
+//! plus `127.0.0.1` and `::1`, lasts 825 days and never longer than the CA, and is issued again when
+//! its names changed or 30 days are left ([`needs_server_certificate`]).
 
+use std::io;
 use std::path::Path;
+use std::path::PathBuf;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use rcgen::BasicConstraints;
 use rcgen::CertificateParams;
+use rcgen::CustomExtension;
 use rcgen::DistinguishedName;
 use rcgen::DnType;
+use rcgen::DnValue;
 use rcgen::ExtendedKeyUsagePurpose;
 use rcgen::IsCa;
 use rcgen::Issuer;
+use rcgen::KeyIdMethod;
 use rcgen::KeyPair;
 use rcgen::KeyUsagePurpose;
+use rcgen::PublicKeyData;
 use rcgen::SanType;
+use rcgen::SerialNumber;
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
+use time::OffsetDateTime;
+use x509_parser::prelude::FromDer;
+use x509_parser::prelude::X509Certificate;
 
 use crate::auth;
 
@@ -28,7 +44,7 @@ pub const CA_CERT: &str = "ca.pem";
 pub const CA_KEY: &str = "ca.key";
 pub const SERVER_CERT: &str = "server.pem";
 pub const SERVER_KEY: &str = "server.key";
-pub const CA_DAYS: i64 = 3650;
+pub const CA_YEARS: i32 = 30;
 pub const SERVER_DAYS: i64 = 825;
 /// A server certificate this close to its end is issued again.
 pub const RENEW_DAYS: i64 = 30;
@@ -37,21 +53,37 @@ pub const LOOPBACK_NAME: &str = "localhost";
 const LOOPBACK_ADDRESSES: [std::net::IpAddr; 2] =
     [std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)];
 
+/// How long a running server waits between two looks at its certificate.
+const LOOK_EVERY: Duration = Duration::from_secs(12 * 60 * 60);
+
+const HOST_FILES: [&str; 4] = [CA_KEY, SERVER_KEY, CA_CERT, SERVER_CERT];
+const GENERATIONS: &str = "generations";
+const CURRENT: &str = "current";
+const ROLLBACK: &str = ".current.rollback";
+const PREVIOUS: &str = "previous";
+const VALIDITY: &str = "validity";
+const LAST_LOOK: &str = "last-look";
+const AUTHORITY_COMMIT: &str = "authority-commit";
+/// 2027-01-01T00:00:00Z: a clock before this date is wrong (the gate's `BUILD_NOT_BEFORE`).
+const BUILD_NOT_BEFORE: i64 = 1_798_761_600;
+const BEFORE_THE_BUILD: &str = "the certificate was not renewed: the clock is before the build date";
+const BEFORE_THE_LAST_LOOK: &str = "the certificate was not renewed: the clock is earlier than the last look";
+
 /// The time the certificate work goes by, and how often a waiting look asks for it. The program
 /// always uses [`Clock::machine`]; only tests build another one, and nothing outside the process
 /// can set it.
 #[derive(Clone)]
 pub struct Clock {
-    now: std::sync::Arc<dyn Fn() -> time::OffsetDateTime + Send + Sync>,
-    wake: std::time::Duration,
+    now: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
+    wake: Duration,
 }
 
 impl Clock {
     pub fn machine() -> Self {
-        Self { now: std::sync::Arc::new(time::OffsetDateTime::now_utc), wake: std::time::Duration::from_secs(60) }
+        Self { now: Arc::new(OffsetDateTime::now_utc), wake: Duration::from_secs(60) }
     }
 
-    pub(crate) fn now(&self) -> time::OffsetDateTime {
+    pub(crate) fn now(&self) -> OffsetDateTime {
         (self.now)()
     }
 }
@@ -62,23 +94,27 @@ impl std::fmt::Debug for Clock {
     }
 }
 
+/// What gives the names the certificate is to cover, asked again at each look.
+pub(crate) type Names = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
 /// What one look at the folder did.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Looked {
-    /// Whether the certificates are other ones now.
+    /// Whether another generation is current now.
     pub changed: bool,
     /// Why nothing was renewed although the look was made: the clock.
     pub warning: Option<&'static str>,
 }
 
-/// The names the server certificate covers, as the gate's `ModelGateTls.names`: `<label>.local`,
-/// the label, `localhost`, then the overlay name when the node is a remote-access peer. `label`
-/// is [`crate::cli::host_label`] of the computer's name, the name the node advertises.
-pub fn names(label: &str, overlay: Option<&str>) -> Vec<String> {
+/// The names the server certificate covers, as the gate's `ModelGateTls.names`: `<short>.local`,
+/// the computer's name as it is, `localhost`, then the overlay name when the node is a
+/// remote-access peer. `host` may carry a domain; the short name is its first label.
+pub fn names(host: &str, overlay: Option<&str>) -> Vec<String> {
     let mut wanted = Vec::new();
-    if !label.is_empty() {
-        wanted.push(format!("{label}.local"));
-        wanted.push(label.to_string());
+    let short = host.split('.').next().unwrap_or_default();
+    if !short.is_empty() {
+        wanted.push(format!("{short}.local"));
+        wanted.push(host.to_string());
     }
     wanted.push(LOOPBACK_NAME.to_string());
     if let Some(overlay) = overlay.filter(|name| !name.is_empty()) {
@@ -90,13 +126,17 @@ pub fn names(label: &str, overlay: Option<&str>) -> Vec<String> {
 }
 
 /// Makes the CA once and a server certificate for `names` when there is none that fits.
-/// Returns whether anything was written.
+/// Returns whether another generation is current now.
 pub fn ensure(dir: &Path, host_label: &str, names: &[String]) -> Result<bool, String> {
-    Ok(ensure_at(dir, host_label, &|| names.to_vec(), &Clock::machine())?.changed)
+    let looked = ensure_at(dir, host_label, &|| names.to_vec(), &Clock::machine())?;
+    if let Some(warning) = looked.warning {
+        eprintln!("ragon web: {warning}");
+    }
+    Ok(looked.changed)
 }
 
 /// One look under the generation lock. The names and the time are read after the lock is held:
-/// a writer that waited for another one decides on what is true then.
+/// a writer that waited for another one decides on what is true then, and finds nothing to do.
 pub(crate) fn ensure_at(
     dir: &Path,
     host_label: &str,
@@ -107,9 +147,46 @@ pub(crate) fn ensure_at(
     ensure_locked(dir, host_label, &names(), clock.now())
 }
 
+/// Looks at the folder again every [`LOOK_EVERY`] for as long as `serving` is in use, so a server
+/// that runs for years renews its certificate by itself. The wait is for the clock on the wall: a
+/// computer that slept looks soon after it wakes. Each look has a thread of its own, for it may
+/// wait for another writer's lock, and no handshake or stop of the server waits for it.
+pub(crate) fn keep_renewed(
+    serving: Weak<dyn rustls::server::ResolvesServerCert>,
+    dir: PathBuf,
+    host_label: String,
+    names: Names,
+    clock: Clock,
+) {
+    let mut looked = (clock.now(), Instant::now());
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(clock.wake).await;
+            if serving.strong_count() == 0 {
+                return;
+            }
+            let now = clock.now();
+            if (now - looked.0).unsigned_abs() < LOOK_EVERY && looked.1.elapsed() < LOOK_EVERY {
+                continue;
+            }
+            looked = (now, Instant::now());
+            let (done, result) = tokio::sync::oneshot::channel();
+            let (dir, host_label, names, clock) = (dir.clone(), host_label.clone(), names.clone(), clock.clone());
+            std::thread::spawn(move || {
+                let _ = done.send(ensure_at(&dir, &host_label, &*names, &clock));
+            });
+            match result.await {
+                Ok(Ok(Looked { warning: Some(warning), .. })) => eprintln!("ragon web: {warning}"),
+                Ok(Err(err)) => eprintln!("The node's certificate could not be renewed ({err}); the one in use stays."),
+                _ => {}
+            }
+        }
+    });
+}
+
 /// Serializes the web server's certificate writers and readers across processes.
 pub(crate) fn lock_generation(dir: &Path) -> Result<std::fs::File, String> {
-    if !dir.exists() {
+    if !dir.is_dir() {
         auth::private_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
     }
     let path = dir.join("generation.lock");
@@ -122,81 +199,709 @@ pub(crate) fn lock_generation(dir: &Path) -> Result<std::fs::File, String> {
     }
     let lock = options.open(&path).map_err(|err| format!("{}: {err}", path.display()))?;
     lock.lock().map_err(|err| format!("{}: {err}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let open = std::fs::metadata(dir).is_ok_and(|meta| meta.permissions().mode() & 0o077 != 0);
+        if open {
+            auth::private_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+        }
+    }
     Ok(lock)
 }
 
-/// Renews the certificate under the generation lock, which the caller keeps through loading.
-pub(crate) fn ensure_locked(dir: &Path, host_label: &str, names: &[String], now: time::OffsetDateTime) -> Result<Looked, String> {
-    auth::private_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-    let mut wrote = false;
-    if ca_pem(dir).is_none() || KeyPair::from_pem(&std::fs::read_to_string(dir.join(CA_KEY)).unwrap_or_default()).is_err() {
-        create_ca(dir, host_label, now)?;
-        wrote = true;
-    }
-    if needs_server_certificate(dir, names, now) {
-        create_server_certificate(dir, names, now)?;
-        wrote = true;
-    }
-    Ok(Looked { changed: wrote, warning: None })
+/// The look itself, under the generation lock that the caller keeps.
+pub(crate) fn ensure_locked(
+    dir: &Path,
+    host_label: &str,
+    wanted: &[String],
+    now: OffsetDateTime,
+) -> Result<Looked, String> {
+    let before = current_snapshot(dir);
+    let warning = look(dir, host_label, wanted, now)?;
+    Ok(Looked { changed: current_snapshot(dir) != before, warning })
 }
 
-/// Every write passes here first, so a test can end the process's work at each of them.
-fn step() -> std::io::Result<()> {
+fn look(dir: &Path, host_label: &str, wanted: &[String], now: OffsetDateTime) -> Result<Option<&'static str>, String> {
+    let stable = snapshots(dir).into_iter().find(|path| usable_pair(dir, path));
+    let source = match &stable {
+        Some(source) => source.clone(),
+        None => authority_source(dir, now)?,
+    };
+    let epoch = now.unix_timestamp();
+    // A machine that never had an authority gets its first one whatever the clock says.
+    if (source.join(CA_KEY).is_file() || epoch >= BUILD_NOT_BEFORE)
+        && let Some(warning) = clock_holds(dir, epoch)?
+    {
+        return Ok(Some(warning));
+    }
+    let renew_ca = authority_due(&source, now)?;
+    let mut source = source;
+    if stable.is_some() {
+        if source.parent() == Some(&dir.join(GENERATIONS)) {
+            restore_pointer(dir, &source)?;
+        } else {
+            source = adopt(dir, &source)?;
+        }
+    }
+    if !renew_ca && !needs_server_certificate(&source, wanted, now) {
+        return Ok(None);
+    }
+    let snapshot = new_generation(dir)?;
+    if renew_ca {
+        create_ca(&snapshot, host_label, &source, now)?;
+    } else {
+        copy_files(&source, &snapshot, &[CA_CERT, CA_KEY])?;
+    }
+    create_server_certificate(&snapshot, wanted, now)?;
+    publish(dir, &snapshot, stable.is_some().then_some(source.as_path()))?;
+    Ok(None)
+}
+
+// ---- the folder -----------------------------------------------------------------------------
+
+/// Whether folders have the Windows form: a regular `current` file and copies for links.
+pub(crate) fn windows_form() -> bool {
+    #[cfg(test)]
+    if tests::WINDOWS_FORM.get() {
+        return true;
+    }
+    cfg!(windows)
+}
+
+/// Every write, flush and rename below passes here first, so a test can end the process's work at
+/// each of them.
+fn step() -> io::Result<()> {
     #[cfg(test)]
     tests::cut()?;
     Ok(())
 }
 
-fn write(dir: &Path, name: &str, text: &str) -> Result<(), String> {
-    step().map_err(|err| format!("{}: {err}", dir.join(name).display()))?;
-    auth::write_private(&dir.join(name), text).map_err(|err| format!("{}: {err}", dir.join(name).display()))
+fn at(path: &Path) -> impl Fn(io::Error) -> String {
+    let path = path.display().to_string();
+    move |err| format!("{path}: {err}")
+}
+
+fn generation_name(name: &str) -> bool {
+    name.len() == 32 && name.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A folder itself, not a link or a junction to one.
+fn real_directory(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !reparse_point(&meta))
+}
+
+#[cfg(windows)]
+fn reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn reparse_point(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
+fn is_link(path: &Path) -> bool {
+    path.is_symlink()
+}
+
+/// Whether `path` is the link that the protocol puts beside `current` for the file of that name.
+pub(crate) fn is_alias(path: &Path) -> bool {
+    let Some(name) = path.file_name() else { return false };
+    std::fs::read_link(path).is_ok_and(|target| target == Path::new(CURRENT).join(name))
+}
+
+/// The generation ID in a record file.
+fn recorded_name(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+
+    let mut text = String::new();
+    std::fs::File::open(path).ok()?.take(34).read_to_string(&mut text).ok()?;
+    Some(text.strip_suffix('\n').unwrap_or(&text).to_string())
+}
+
+fn generation_path(dir: &Path, name: &str) -> Option<PathBuf> {
+    let parent = dir.join(GENERATIONS);
+    let path = parent.join(name);
+    (generation_name(name) && real_directory(&parent) && real_directory(&path)).then_some(path)
+}
+
+/// The generation `current` names; a `current` that a backup brought back as a folder is one itself.
+pub(crate) fn current_snapshot(dir: &Path) -> Option<PathBuf> {
+    let current = dir.join(CURRENT);
+    if real_directory(&current) {
+        return Some(current);
+    }
+    let meta = std::fs::symlink_metadata(&current).ok()?;
+    let name = if meta.is_symlink() {
+        let target = std::fs::read_link(&current).ok()?;
+        if target.parent() != Some(Path::new(GENERATIONS)) {
+            return None;
+        }
+        target.file_name()?.to_str()?.to_string()
+    } else if meta.is_file() {
+        recorded_name(&current)?
+    } else {
+        return None;
+    };
+    generation_path(dir, &name)
+}
+
+fn previous_name(snapshot: &Path) -> String {
+    let record = snapshot.join(PREVIOUS);
+    if is_link(&record) { String::new() } else { recorded_name(&record).unwrap_or_default() }
+}
+
+/// `snapshot` and the generations before it, until one is missing or comes again.
+fn history(dir: &Path, snapshot: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut chain = Vec::new();
+    let mut next = snapshot;
+    while let Some(snapshot) = next.filter(|snapshot| !chain.contains(snapshot)) {
+        next = generation_path(dir, &previous_name(&snapshot));
+        chain.push(snapshot);
+    }
+    chain
+}
+
+fn generation_dirs(dir: &Path) -> Vec<PathBuf> {
+    let parent = dir.join(GENERATIONS);
+    if !real_directory(&parent) {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(&parent) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(generation_name))
+        .map(|entry| entry.path())
+        .filter(|path| real_directory(path))
+        .collect()
+}
+
+fn recovery_candidates(dir: &Path) -> Vec<PathBuf> {
+    let candidates = generation_dirs(dir);
+    let parents: std::collections::HashSet<String> = candidates.iter().map(|path| previous_name(path)).collect();
+    let name = |path: &Path| path.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
+    let mut ordered: Vec<_> = candidates
+        .into_iter()
+        .map(|path| {
+            let (validity, name) = (validity(&path), name(&path));
+            ((validity.is_some(), !parents.contains(&name), validity.unwrap_or((0, 0)), name), path)
+        })
+        .collect();
+    ordered.sort();
+    ordered.into_iter().rev().map(|(_, path)| path).collect()
+}
+
+/// Whether a certificate file stands beside `current` itself, not as the link to it.
+fn has_flat_files(dir: &Path) -> bool {
+    HOST_FILES.iter().any(|name| {
+        let path = dir.join(name);
+        path.is_file() && !is_link(&path)
+    })
+}
+
+/// The places a pair can be in, best first: flat files (a 0.9.12 writer's), then the current
+/// generation and the ones before it, or every generation when `current` is lost.
+pub(crate) fn snapshots(dir: &Path) -> Vec<PathBuf> {
+    let current = current_snapshot(dir);
+    let mut places = Vec::new();
+    // The Windows copies beside `current` are refreshed after the switch, so they come after it.
+    if (!windows_form() || current.is_none()) && has_flat_files(dir) {
+        places.push(dir.to_path_buf());
+    }
+    places.extend(if current.is_none() { recovery_candidates(dir) } else { history(dir, current) });
+    places
+}
+
+/// Whether `dir` holds a node authority or a trace of one, so that its certificate is ours to renew.
+pub(crate) fn known(dir: &Path) -> bool {
+    [CA_CERT, CA_KEY, CURRENT, ROLLBACK, AUTHORITY_COMMIT]
+        .iter()
+        .any(|name| dir.join(name).symlink_metadata().is_ok())
+        || !generation_dirs(dir).is_empty()
+}
+
+fn flush_directory(path: &Path) -> Result<(), String> {
+    step().map_err(at(path))?;
+    #[cfg(unix)]
+    std::fs::File::open(path).and_then(|folder| folder.sync_all()).map_err(at(path))?;
+    Ok(())
+}
+
+fn temporary(path: &Path) -> PathBuf {
+    path.with_file_name(format!(".{}.new", path.file_name().unwrap_or_default().to_string_lossy()))
+}
+
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
+fn rename(from: &Path, to: &Path) -> Result<(), String> {
+    step().map_err(at(to))?;
+    // A reader that opened the old file without sharing its removal blocks the replacement on
+    // Windows for as long as it reads.
+    #[cfg(windows)]
+    for _ in 0..50 {
+        match std::fs::rename(from, to) {
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(32) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result.map_err(at(to)),
+        }
+    }
+    std::fs::rename(from, to).map_err(at(to))
+}
+
+/// A whole file, flushed, under its name or not at all.
+fn write_durable(path: &Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+
+    let staging = temporary(path);
+    let write = || -> io::Result<()> {
+        step()?;
+        remove_if_there(&staging)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&staging)?;
+        step()?;
+        file.write_all(data)?;
+        step()?;
+        file.sync_all()
+    };
+    write().map_err(at(path))?;
+    rename(&staging, path)
+}
+
+fn make_directory(path: &Path) -> io::Result<()> {
+    step()?;
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+/// 32 lowercase hex digits of a random UUID, as the gate writes them.
+fn new_name() -> String {
+    let mut bytes: [u8; 16] = rand::random();
+    bytes[6] = bytes[6] & 0x0f | 0x40;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn new_generation(dir: &Path) -> Result<PathBuf, String> {
+    let generations = dir.join(GENERATIONS);
+    if !generations.is_dir() {
+        make_directory(&generations).map_err(at(&generations))?;
+    }
+    let snapshot = generations.join(new_name());
+    make_directory(&snapshot).map_err(at(&snapshot))?;
+    Ok(snapshot)
+}
+
+fn copy_files(source: &Path, target: &Path, files: &[&str]) -> Result<(), String> {
+    for name in files {
+        let data = std::fs::read(source.join(name)).map_err(at(&source.join(name)))?;
+        write_durable(&target.join(name), &data)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn link(path: &Path, target: &Path) -> Result<(), String> {
+    if std::fs::read_link(path).is_ok_and(|old| old == target) {
+        return Ok(());
+    }
+    let staging = temporary(path);
+    step()
+        .and_then(|()| remove_if_there(&staging))
+        .and_then(|()| std::os::unix::fs::symlink(target, &staging))
+        .map_err(at(path))?;
+    rename(&staging, path)
+}
+
+/// Only the Windows form exists on Windows.
+#[cfg(not(unix))]
+fn link(path: &Path, _target: &Path) -> Result<(), String> {
+    Err(format!("{}: links are not used here", path.display()))
+}
+
+/// The files under the names 0.9.12 and other readers know, once their generation is current.
+fn aliases(dir: &Path, snapshot: &Path) -> Result<(), String> {
+    for name in HOST_FILES {
+        let alias = dir.join(name);
+        if windows_form() {
+            let data = std::fs::read(snapshot.join(name)).map_err(at(&snapshot.join(name)))?;
+            if is_link(&alias) || !alias.is_file() || std::fs::read(&alias).map_err(at(&alias))? != data {
+                write_durable(&alias, &data)?;
+            }
+        } else {
+            link(&alias, &Path::new(CURRENT).join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves a pointer that a backup brought back as a folder among the generations.
+fn save_materialized(dir: &Path, pointer: &Path) -> Result<Option<PathBuf>, String> {
+    if !real_directory(pointer) {
+        return Ok(None);
+    }
+    let restored = dir.join(GENERATIONS).join(new_name());
+    rename(pointer, &restored)?;
+    Ok(Some(restored))
+}
+
+fn point_to(dir: &Path, pointer: &str, snapshot: &Path) -> Result<(), String> {
+    let pointer = dir.join(pointer);
+    save_materialized(dir, &temporary(&pointer))?;
+    let name = snapshot.file_name().unwrap_or_default();
+    if windows_form() {
+        write_durable(&pointer, format!("{}\n", name.to_string_lossy()).as_bytes())
+    } else {
+        link(&pointer, &Path::new(GENERATIONS).join(name))
+    }
+}
+
+/// Makes `snapshot` the current generation. Readers see the old one or the new one, whole.
+fn switch(dir: &Path, snapshot: &Path, previous: Option<&Path>) -> Result<(), String> {
+    let (current, rollback, marker) = (dir.join(CURRENT), dir.join(ROLLBACK), dir.join(AUTHORITY_COMMIT));
+    if marker.symlink_metadata().is_err() {
+        // From here on a folder without a usable authority is a fault, not a first start.
+        flush_directory(snapshot)?;
+        flush_directory(&dir.join(GENERATIONS))?;
+        write_durable(&marker, b"1\n")?;
+        flush_directory(dir)?;
+    }
+    let restored = save_materialized(dir, &current)?;
+    let previous = previous.map(Path::to_path_buf).or(restored);
+    if let Some(previous) = &previous {
+        save_materialized(dir, &rollback)?;
+        point_to(dir, ROLLBACK, previous)?;
+    }
+    point_to(dir, CURRENT, snapshot)?;
+    flush_directory(dir).inspect_err(|_| {
+        // The switch may not last: go back to what does, as far as the disk still lets us.
+        let _ = match previous {
+            Some(_) => rename(&rollback, &current),
+            None => step().and_then(|()| std::fs::remove_file(&current)).map_err(at(&current)),
+        };
+    })
+}
+
+fn publish(dir: &Path, snapshot: &Path, previous: Option<&Path>) -> Result<(), String> {
+    let pair = checked_pair(snapshot)?;
+    let (start, end) = (pair.ca.0.max(pair.leaf.0), pair.ca.1.min(pair.leaf.1));
+    let record = format!("{} {}\n", start.unix_timestamp(), end.unix_timestamp());
+    write_durable(&snapshot.join(VALIDITY), record.as_bytes())?;
+    if let Some(name) = previous.and_then(Path::file_name) {
+        write_durable(&snapshot.join(PREVIOUS), format!("{}\n", name.to_string_lossy()).as_bytes())?;
+    }
+    flush_directory(snapshot)?;
+    flush_directory(&dir.join(GENERATIONS))?;
+    switch(dir, snapshot, previous)?;
+    aliases(dir, snapshot)
+}
+
+/// Brings a checked pair from outside the generations among them, before its files are replaced.
+fn adopt(dir: &Path, source: &Path) -> Result<PathBuf, String> {
+    let previous = history(dir, current_snapshot(dir))
+        .into_iter()
+        .find(|path| path.parent() == Some(&dir.join(GENERATIONS)) && usable_pair(dir, path));
+    if let Some(previous) = &previous {
+        let same = |name: &&str| {
+            let read = |place: &Path| std::fs::read(place.join(name)).ok();
+            read(source).is_some_and(|data| read(previous) == Some(data))
+        };
+        if HOST_FILES.iter().all(same) {
+            restore_pointer(dir, previous)?;
+            return Ok(previous.clone());
+        }
+    }
+    let snapshot = new_generation(dir)?;
+    copy_files(source, &snapshot, &HOST_FILES)?;
+    publish(dir, &snapshot, previous.as_deref())?;
+    Ok(snapshot)
+}
+
+fn restore_pointer(dir: &Path, source: &Path) -> Result<(), String> {
+    if current_snapshot(dir).as_deref() != Some(source) {
+        switch(dir, source, Some(source))?;
+    }
+    aliases(dir, source)
+}
+
+// ---- the clock ------------------------------------------------------------------------------
+
+/// Two decimal numbers of a record file.
+fn two_numbers(path: &Path) -> io::Result<Option<(i64, i64)>> {
+    let bytes = std::fs::read(path)?;
+    let Ok(text) = std::str::from_utf8(&bytes) else { return Ok(None) };
+    let mut fields = text.split_ascii_whitespace().map(|field| field.parse().ok());
+    Ok(match (fields.next(), fields.next(), fields.next()) {
+        (Some(Some(first)), Some(Some(second)), None) => Some((first, second)),
+        _ => None,
+    })
+}
+
+/// The dates in which both certificates of a generation hold, in UTC seconds.
+fn validity(snapshot: &Path) -> Option<(i64, i64)> {
+    two_numbers(&snapshot.join(VALIDITY)).ok().flatten().filter(|(start, end)| start <= end)
+}
+
+/// Why the clock cannot be trusted for a renewal. One backward look is held and noted; the next
+/// look takes the new time.
+fn clock_holds(dir: &Path, epoch: i64) -> Result<Option<&'static str>, String> {
+    if epoch < BUILD_NOT_BEFORE {
+        return Ok(Some(BEFORE_THE_BUILD));
+    }
+    let path = dir.join(LAST_LOOK);
+    let record = match two_numbers(&path) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(at(&path)(err)),
+        record => record.ok().flatten().filter(|(last, held)| *last >= 0 && matches!(held, 0 | 1)),
+    };
+    let note = |text: String| write_durable(&path, text.as_bytes()).and_then(|()| flush_directory(dir));
+    if let Some((last, 0)) = record
+        && epoch < last
+    {
+        note(format!("{last} 1\n"))?;
+        return Ok(Some(BEFORE_THE_LAST_LOOK));
+    }
+    if record != Some((epoch, 0)) {
+        note(format!("{epoch} 0\n"))?;
+    }
+    Ok(None)
+}
+
+// ---- the certificates -----------------------------------------------------------------------
+
+type Dates = (OffsetDateTime, OffsetDateTime);
+
+/// A pair whose certificates and keys were checked against each other.
+struct Pair {
+    ca: Dates,
+    leaf: Dates,
+    names: Option<Vec<String>>,
 }
 
 fn days(n: i64) -> time::Duration {
     time::Duration::days(n)
 }
 
-/// A new CA: an earlier server certificate is removed with it, since nobody could verify it.
-fn create_ca(dir: &Path, host_label: &str, now: time::OffsetDateTime) -> Result<(), String> {
-    let key = KeyPair::generate().map_err(|err| err.to_string())?;
+fn dates(certificate: &X509Certificate) -> Dates {
+    (certificate.validity().not_before.to_datetime(), certificate.validity().not_after.to_datetime())
+}
+
+fn read_certificate(path: &Path) -> Result<CertificateDer<'static>, String> {
+    let data = std::fs::read(path).map_err(at(path))?;
+    CertificateDer::from_pem_slice(&data).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+fn parse<'a>(path: &Path, der: &'a CertificateDer) -> Result<X509Certificate<'a>, String> {
+    X509Certificate::from_der(der).map(|(_, certificate)| certificate).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+/// The key in `path`, which must be the one `certificate` was made for.
+fn matching_key(path: &Path, certificate: &X509Certificate) -> Result<KeyPair, String> {
+    let text = std::fs::read_to_string(path).map_err(at(path))?;
+    let key = KeyPair::from_pem(&text).map_err(|err| format!("{}: {err}", path.display()))?;
+    if key.der_bytes() != certificate.public_key().subject_public_key.data.as_ref() {
+        return Err(format!("{}: does not match its certificate", path.display()));
+    }
+    Ok(key)
+}
+
+fn check_authority(path: &Path, ca: &X509Certificate) -> Result<(), String> {
+    let signed = ca.issuer().as_raw() == ca.subject().as_raw() && ca.verify_signature(None).is_ok();
+    if signed && ca.is_ca() { Ok(()) } else { Err(format!("{}: is not a node authority", path.display())) }
+}
+
+fn checked_pair(dir: &Path) -> Result<Pair, String> {
+    let (ca_path, leaf_path) = (dir.join(CA_CERT), dir.join(SERVER_CERT));
+    let (ca_der, leaf_der) = (read_certificate(&ca_path)?, read_certificate(&leaf_path)?);
+    let (ca, leaf) = (parse(&ca_path, &ca_der)?, parse(&leaf_path, &leaf_der)?);
+    check_authority(&ca_path, &ca)?;
+    if leaf.issuer().as_raw() != ca.subject().as_raw() || leaf.verify_signature(Some(ca.public_key())).is_err() {
+        return Err(format!("{}: was not issued by the node authority", leaf_path.display()));
+    }
+    matching_key(&dir.join(SERVER_KEY), &leaf)?;
+    if dir.join(CA_KEY).exists() {
+        matching_key(&dir.join(CA_KEY), &ca)?;
+    }
+    Ok(Pair { ca: dates(&ca), leaf: dates(&leaf), names: dns_names(&leaf) })
+}
+
+/// Whether `files` of `source` are regular files, or the links the protocol makes to such files.
+fn identity_files(dir: &Path, source: &Path, files: &[&str]) -> bool {
+    files.iter().all(|name| {
+        let mut path = source.join(name);
+        if is_link(&path) {
+            let expected = source == dir && is_alias(&path);
+            let Some(current) = current_snapshot(dir).filter(|_| expected) else { return false };
+            path = current.join(name);
+            if is_link(&path) {
+                return false;
+            }
+        }
+        path.is_file()
+    })
+}
+
+fn usable_pair(dir: &Path, source: &Path) -> bool {
+    identity_files(dir, source, &HOST_FILES) && checked_pair(source).is_ok()
+}
+
+/// Where the authority is when no whole pair is left; `dir` itself on a first start. An authority
+/// that was published and cannot be read is an error: a new one would lock every client out.
+fn authority_source(dir: &Path, now: OffsetDateTime) -> Result<PathBuf, String> {
+    let chain = history(dir, current_snapshot(dir));
+    let found = std::iter::once(dir.to_path_buf())
+        .chain(chain)
+        .find(|source| identity_files(dir, source, &[CA_CERT, CA_KEY]) && authority_due(source, now).is_ok());
+    if let Some(source) = found {
+        return Ok(source);
+    }
+    let there = |path: PathBuf| path.symlink_metadata().is_ok();
+    let published = [AUTHORITY_COMMIT, CURRENT, ROLLBACK, CA_CERT, CA_KEY].iter().any(|name| there(dir.join(name)))
+        || generation_dirs(dir).iter().any(|snapshot| there(snapshot.join(VALIDITY)) || there(snapshot.join(PREVIOUS)));
+    if published {
+        return Err(format!("{}: no usable node TLS authority key and certificate", dir.display()));
+    }
+    Ok(dir.to_path_buf())
+}
+
+/// Whether the authority in `source` is to be issued (again) at `now`.
+fn authority_due(source: &Path, now: OffsetDateTime) -> Result<bool, String> {
+    let path = source.join(CA_CERT);
+    if !path.exists() {
+        return Ok(true);
+    }
+    let der = read_certificate(&path)?;
+    let ca = parse(&path, &der)?;
+    matching_key(&source.join(CA_KEY), &ca)?;
+    check_authority(&path, &ca)?;
+    let (start, end) = dates(&ca);
+    Ok(start > now || end - now <= days(SERVER_DAYS + RENEW_DAYS))
+}
+
+/// A random serial number: an authority that signs again with the same key never repeats one.
+fn serial_number() -> SerialNumber {
+    let mut bytes: [u8; 20] = rand::random();
+    bytes[0] = bytes[0] & 0x7f | 0x40;
+    SerialNumber::from_slice(&bytes)
+}
+
+fn write_pair(dir: &Path, key: (&str, &str), certificate: (&str, String)) -> Result<(), String> {
+    write_durable(&dir.join(key.0), key.1.as_bytes())?;
+    write_durable(&dir.join(certificate.0), certificate.1.as_bytes())
+}
+
+/// Issues the authority into `dir`: the one in `previous` again, with its key, subject and
+/// constraints, or a first one named for `host_label`.
+fn create_ca(dir: &Path, host_label: &str, previous: &Path, now: OffsetDateTime) -> Result<(), String> {
+    let (old_cert, old_key) = (previous.join(CA_CERT), previous.join(CA_KEY));
     let mut params = CertificateParams::default();
-    let mut name = DistinguishedName::new();
-    let common: String = format!("{CA_NAME} {host_label}").trim().chars().take(64).collect();
-    name.push(DnType::CommonName, common);
-    params.distinguished_name = name;
-    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    params.not_before = now - time::Duration::minutes(5);
-    params.not_after = now + days(CA_DAYS);
+    let prior = if old_cert.exists() { Some(read_certificate(&old_cert)?) } else { None };
+    let prior = prior.as_ref().map(|der| parse(&old_cert, der)).transpose()?;
+    let (key, key_text) = match &prior {
+        Some(prior) => {
+            let key = matching_key(&old_key, prior)?;
+            (key, std::fs::read_to_string(&old_key).map_err(at(&old_key))?)
+        }
+        None if old_key.exists() => {
+            let text = std::fs::read_to_string(&old_key).map_err(at(&old_key))?;
+            (KeyPair::from_pem(&text).map_err(|err| format!("{}: {err}", old_key.display()))?, text)
+        }
+        None => {
+            let key = KeyPair::generate().map_err(|err| err.to_string())?;
+            let text = key.serialize_pem();
+            (key, text)
+        }
+    };
+    match &prior {
+        Some(prior) => {
+            params.distinguished_name = same_subject(prior)?;
+            params.is_ca = IsCa::NoCa; // The extensions are the prior certificate's own bytes.
+            params.custom_extensions = prior.extensions().iter().map(same_extension).collect::<Result<_, _>>()?;
+        }
+        None => {
+            let host = host_label.split('.').next().unwrap_or_default();
+            let common: String = format!("{CA_NAME} {host}").chars().take(64).collect();
+            params.distinguished_name.push(DnType::CommonName, common);
+            params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+            params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+            // The identifier the gate derives for the same key: its leaves name the authority by it.
+            let id = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, key.der_bytes());
+            params.key_identifier_method = KeyIdMethod::PreSpecified(id.as_ref().to_vec());
+        }
+    }
+    params.serial_number = Some(serial_number());
+    params.not_before = now - days(1);
+    let year = now.year() + CA_YEARS;
+    params.not_after = now
+        .replace_year(year)
+        .or_else(|_| now.replace_day(28).and_then(|now| now.replace_year(year)))
+        .map_err(|err| err.to_string())?;
     let certificate = params.self_signed(&key).map_err(|err| err.to_string())?;
-    write(dir, CA_KEY, &key.serialize_pem())?;
-    write(dir, CA_CERT, &certificate.pem())?;
-    let _ = std::fs::remove_file(dir.join(SERVER_CERT));
-    Ok(())
+    if let Some(prior) = &prior {
+        let issued = parse(&dir.join(CA_CERT), certificate.der())?;
+        let parts = |ca: &X509Certificate| {
+            ca.extensions().iter().map(|one| (one.oid.to_id_string(), one.critical, one.value.to_vec())).collect::<Vec<_>>()
+        };
+        if issued.subject().as_raw() != prior.subject().as_raw() || parts(&issued) != parts(prior) {
+            return Err(format!("{}: the authority could not be issued again unchanged", old_cert.display()));
+        }
+    }
+    write_pair(dir, (CA_KEY, &key_text), (CA_CERT, certificate.pem()))
+}
+
+fn oid(parts: &x509_parser::der_parser::oid::Oid) -> Result<Vec<u64>, String> {
+    parts.iter().map(Iterator::collect).ok_or_else(|| format!("{parts}: an unreadable object identifier"))
+}
+
+fn same_subject(prior: &X509Certificate) -> Result<DistinguishedName, String> {
+    use x509_parser::der_parser::asn1_rs::Tag;
+
+    let mut subject = DistinguishedName::new();
+    for attribute in prior.subject().iter_attributes() {
+        let text = attribute.as_str().map_err(|err| err.to_string())?;
+        let value = match attribute.attr_value().header.tag() {
+            Tag::PrintableString => DnValue::PrintableString(text.try_into().map_err(|err: rcgen::Error| err.to_string())?),
+            Tag::Ia5String => DnValue::Ia5String(text.try_into().map_err(|err: rcgen::Error| err.to_string())?),
+            _ => DnValue::Utf8String(text.to_string()),
+        };
+        subject.push(DnType::from_oid(&oid(attribute.attr_type())?), value);
+    }
+    Ok(subject)
+}
+
+fn same_extension(prior: &x509_parser::extensions::X509Extension) -> Result<CustomExtension, String> {
+    let mut extension = CustomExtension::from_oid_content(&oid(&prior.oid)?, prior.value.to_vec());
+    extension.set_criticality(prior.critical);
+    Ok(extension)
 }
 
 /// Whether to issue the server certificate again (the gate's rule): missing, not issued by this
-/// CA, covering other DNS names, or under [`RENEW_DAYS`] from its end at `now`.
-pub fn needs_server_certificate(dir: &Path, names: &[String], now: time::OffsetDateTime) -> bool {
-    let read = |file: &str| std::fs::read(dir.join(file)).ok();
-    let (Some(server), Some(ca), true) = (read(SERVER_CERT), read(CA_CERT), dir.join(SERVER_KEY).exists()) else {
-        return true;
-    };
-    let (Ok((_, server)), Ok((_, ca))) = (x509_parser::pem::parse_x509_pem(&server), x509_parser::pem::parse_x509_pem(&ca)) else {
-        return true;
-    };
-    let (Ok(server), Ok(ca)) = (server.parse_x509(), ca.parse_x509()) else {
-        return true;
-    };
-    let Some(covered) = dns_names(&server) else { return true };
+/// CA, covering other DNS names, outliving the CA, or outside its dates but for [`RENEW_DAYS`].
+pub fn needs_server_certificate(dir: &Path, names: &[String], now: OffsetDateTime) -> bool {
+    let Ok(Pair { ca, leaf, names: Some(covered) }) = checked_pair(dir) else { return true };
     let covered: std::collections::BTreeSet<String> = covered.into_iter().collect();
     let wanted: std::collections::BTreeSet<String> = names.iter().cloned().collect();
-    let left = server.validity().not_after.to_datetime() - now;
-    server.issuer() != ca.subject() || covered != wanted || left < days(RENEW_DAYS)
-        || !matches!(crate::tls::load(dir), Ok(Some(_)))
+    covered != wanted || leaf.1 > ca.1 || leaf.0 > now || leaf.1 - now <= days(RENEW_DAYS)
 }
 
-fn dns_names(certificate: &x509_parser::certificate::X509Certificate) -> Option<Vec<String>> {
+fn dns_names(certificate: &X509Certificate) -> Option<Vec<String>> {
     let names = certificate.subject_alternative_name().ok()??.value.general_names.iter();
     Some(
         names
@@ -210,17 +915,25 @@ fn dns_names(certificate: &x509_parser::certificate::X509Certificate) -> Option<
 
 /// The names the server certificate in `dir` covers; none when it cannot be read.
 pub fn certified_names(dir: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read(dir.join(SERVER_CERT)) else { return Vec::new() };
-    let Ok((_, pem)) = x509_parser::pem::parse_x509_pem(&text) else { return Vec::new() };
-    pem.parse_x509().ok().and_then(|certificate| dns_names(&certificate)).unwrap_or_default()
+    let read = |place: PathBuf| {
+        let path = place.join(SERVER_CERT);
+        dns_names(&parse(&path, &read_certificate(&path).ok()?).ok()?)
+    };
+    places(dir).find_map(read).unwrap_or_default()
+}
+
+/// Where a reader looks for a file of the folder: the pairs, then the names beside them.
+fn places(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    snapshots(dir).into_iter().chain(std::iter::once(dir.to_path_buf()))
 }
 
 /// The server certificate for `names` (and loopback by address), signed by the CA in `dir`.
-fn create_server_certificate(dir: &Path, names: &[String], now: time::OffsetDateTime) -> Result<(), String> {
-    let ca_key_pem = std::fs::read_to_string(dir.join(CA_KEY)).map_err(|err| format!("{CA_KEY}: {err}"))?;
-    let ca_pem = std::fs::read_to_string(dir.join(CA_CERT)).map_err(|err| format!("{CA_CERT}: {err}"))?;
-    let ca_key = KeyPair::from_pem(&ca_key_pem).map_err(|err| format!("{CA_KEY}: {err}"))?;
-    let issuer = Issuer::from_ca_cert_pem(&ca_pem, ca_key).map_err(|err| format!("{CA_CERT}: {err}"))?;
+fn create_server_certificate(dir: &Path, names: &[String], now: OffsetDateTime) -> Result<(), String> {
+    let (ca_path, key_path) = (dir.join(CA_CERT), dir.join(CA_KEY));
+    let ca_der = read_certificate(&ca_path)?;
+    let ca = parse(&ca_path, &ca_der)?;
+    let ca_key = matching_key(&key_path, &ca)?;
+    let issuer = Issuer::from_ca_cert_der(&ca_der, ca_key).map_err(|err| format!("{}: {err}", ca_path.display()))?;
     let key = KeyPair::generate().map_err(|err| err.to_string())?;
     let mut params = CertificateParams::default();
     let mut subject = DistinguishedName::new();
@@ -228,6 +941,7 @@ fn create_server_certificate(dir: &Path, names: &[String], now: time::OffsetDate
     subject.push(DnType::CommonName, first.chars().take(64).collect::<String>());
     params.distinguished_name = subject;
     params.is_ca = IsCa::ExplicitNoCa;
+    params.use_authority_key_identifier_extension = true;
     let mut alternatives = Vec::new();
     for name in names {
         alternatives.push(SanType::DnsName(name.clone().try_into().map_err(|err| format!("{name}: {err}"))?));
@@ -235,17 +949,18 @@ fn create_server_certificate(dir: &Path, names: &[String], now: time::OffsetDate
     alternatives.extend(LOOPBACK_ADDRESSES.iter().map(|address| SanType::IpAddress(*address)));
     params.subject_alt_names = alternatives;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    params.not_before = now - time::Duration::minutes(5);
-    params.not_after = now + days(SERVER_DAYS);
+    params.serial_number = Some(serial_number());
+    params.not_before = now - days(1);
+    params.not_after = (now + days(SERVER_DAYS)).min(dates(&ca).1);
     let certificate = params.signed_by(&key, &issuer).map_err(|err| err.to_string())?;
-    // The key first: a certificate whose key is missing is issued again at the next start.
-    write(dir, SERVER_KEY, &key.serialize_pem())?;
-    write(dir, SERVER_CERT, &certificate.pem())
+    write_pair(dir, (SERVER_KEY, &key.serialize_pem()), (SERVER_CERT, certificate.pem()))
 }
 
 /// The CA certificate clients pin (`/ragon/v1/ca.pem`), when the node has one.
 pub fn ca_pem(dir: &Path) -> Option<String> {
-    std::fs::read_to_string(dir.join(CA_CERT)).ok().filter(|text| text.contains("BEGIN CERTIFICATE"))
+    places(dir).find_map(|place| {
+        std::fs::read_to_string(place.join(CA_CERT)).ok().filter(|text| text.contains("BEGIN CERTIFICATE"))
+    })
 }
 
 #[cfg(test)]
@@ -255,12 +970,11 @@ pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use rustls::pki_types::pem::PemObject as _;
     use rustls::pki_types::{CertificateDer, UnixTime};
     use time::OffsetDateTime;
     use tokio::net::TcpStream;
     use tokio_rustls::client::TlsStream;
-    use x509_parser::prelude::{FromDer as _, X509Certificate};
+    use x509_parser::prelude::X509Certificate;
 
     use super::*;
 

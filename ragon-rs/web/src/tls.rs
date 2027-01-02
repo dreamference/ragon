@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
-use crate::node_tls::Clock;
+use crate::node_tls::{self, Clock};
 use crate::public_cert::{MAX_PEM, Stamp, read_input, stamp};
 
 /// The node's certificate files, under the home directory (`model_gate_tls.py`'s `TLS_DIR`).
@@ -39,6 +39,8 @@ const SNIFF_TIMEOUT: Duration = Duration::from_secs(30);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often at most a handshake looks at the certificate files again.
 const CERTIFICATE_LOOK: Duration = Duration::from_secs(1);
+/// The certificate and its key, in the order [`NodeCertificate`] has them.
+const PAIR: [&str; 2] = [SERVER_CERT, SERVER_KEY];
 /// Connections sorted but not yet taken by the server.
 const BACKLOG: usize = 64;
 
@@ -65,8 +67,9 @@ pub(crate) fn load_lan(
     let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
     let pair = certificate.current();
     let (_, leaf) = X509Certificate::from_der(&pair.cert[0]).map_err(|_| invalid("invalid certificate"))?;
-    if !within(&leaf, clock) {
-        return Err(invalid("certificate is expired or not yet valid"));
+    // One that is not valid yet was made by this node before its clock went back: it still serves.
+    if leaf.validity().not_after.timestamp() < clock.now().unix_timestamp() {
+        return Err(invalid("certificate is expired"));
     }
     let dns_names = dns_names(&leaf)?;
     let mut covered: Vec<_> = lan_names.iter()
@@ -119,8 +122,10 @@ fn serve_with(certificate: NodeCertificate) -> io::Result<Arc<rustls::ServerConf
 /// handshake gets the new leaf, a connection already open keeps the one it started with.
 #[derive(Debug)]
 struct NodeCertificate {
-    /// The chain and the key. A link is followed once, at start; one that appears later is not.
-    files: [PathBuf; 2],
+    dir: PathBuf,
+    /// Where the links of somebody else's making led at start, for the chain and the key. A link
+    /// that appears later, or leads elsewhere then, is not followed.
+    linked: [Option<PathBuf>; 2],
     /// The DNS names the listener was announced with; a replacement must cover them all. Empty for
     /// a listener that announces none.
     advertised: Vec<String>,
@@ -133,27 +138,45 @@ struct NodeCertificate {
 
 #[derive(Debug)]
 struct Look {
-    /// The versions of the certificate and the key the served pair was read from.
-    seen: [Stamp; 2],
+    /// The certificate and the key the served pair was read from, and their versions.
+    seen: ([PathBuf; 2], [Stamp; 2]),
     at: Instant,
 }
 
 impl NodeCertificate {
     /// None when the certificate or the key is missing.
     fn open(dir: &Path, clock: &Clock) -> io::Result<Option<Self>> {
-        let [cert, key] = [SERVER_CERT, SERVER_KEY].map(|name| dir.join(name));
-        if !cert.is_file() || !key.is_file() {
-            return Ok(None);
+        let linked = PAIR.map(|name| {
+            let path = dir.join(name);
+            (path.is_symlink() && !node_tls::is_alias(&path)).then(|| path.canonicalize().ok()).flatten()
+        });
+        let mut opened: Option<Self> = None;
+        let mut failed = None;
+        for files in candidates(dir, &linked).into_iter().filter(|files| files.iter().all(|file| file.is_file())) {
+            let (pair, versions) = match Self::read(&files) {
+                Ok(read) => read,
+                Err(err) => {
+                    failed.get_or_insert(err);
+                    continue;
+                }
+            };
+            let certificate = Self {
+                dir: dir.to_path_buf(),
+                linked: linked.clone(),
+                advertised: Vec::new(),
+                pair: RwLock::new(Arc::new(pair)),
+                look: Mutex::new(Look { seen: (files, versions), at: Instant::now() }),
+                clock: clock.clone(),
+            };
+            if certificate.in_dates(&certificate.served()) {
+                return Ok(Some(certificate));
+            }
+            opened.get_or_insert(certificate);
         }
-        let files = [cert.canonicalize()?, key.canonicalize()?];
-        let (pair, seen) = Self::read(&files)?;
-        Ok(Some(Self {
-            files,
-            advertised: Vec::new(),
-            pair: RwLock::new(Arc::new(pair)),
-            look: Mutex::new(Look { seen, at: Instant::now() }),
-            clock: clock.clone(),
-        }))
+        match (opened, failed) {
+            (None, Some(err)) => Err(err),
+            (opened, _) => Ok(opened),
+        }
     }
 
     /// The chain and its key with the versions of the two files they came from. An error when one
@@ -174,35 +197,38 @@ impl NodeCertificate {
         Ok((pair, [stamp(&cert_meta)?, stamp(&key_meta)?]))
     }
 
-    /// Whether the files are other ones than `seen`; not while one of them is missing.
-    fn changed(&self, seen: &[Stamp; 2]) -> bool {
-        let now = |file: &PathBuf| std::fs::symlink_metadata(file).and_then(|meta| stamp(&meta)).ok();
-        matches!((now(&self.files[0]), now(&self.files[1])), (Some(cert), Some(key)) if [cert, key] != *seen)
+    fn served(&self) -> Arc<rustls::sign::CertifiedKey> {
+        self.pair.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Whether a replacement may be served: a leaf within its dates that covers every advertised name.
-    fn usable(&self, pair: &rustls::sign::CertifiedKey) -> bool {
+    fn in_dates(&self, pair: &rustls::sign::CertifiedKey) -> bool {
         use x509_parser::prelude::{FromDer, X509Certificate};
 
-        X509Certificate::from_der(&pair.cert[0]).is_ok_and(|(_, leaf)| {
-            within(&leaf, &self.clock)
-                && (self.advertised.is_empty()
-                    || dns_names(&leaf).is_ok_and(|dns_names| {
-                        self.advertised.iter().all(|name| dns_names.iter().any(|dns| dns.eq_ignore_ascii_case(name)))
-                    }))
-        })
+        X509Certificate::from_der(&pair.cert[0]).is_ok_and(|(_, leaf)| within(&leaf, &self.clock))
     }
 
-    /// The pair to serve now. The key and the certificate are two files, so a look between their
-    /// two renames finds a pair that does not match: it, like one that is not [`Self::usable`], is
-    /// left alone, the old pair stays and the next look tries again.
+    fn covers_advertised(&self, pair: &rustls::sign::CertifiedKey) -> bool {
+        use x509_parser::prelude::{FromDer, X509Certificate};
+
+        self.advertised.is_empty()
+            || X509Certificate::from_der(&pair.cert[0]).is_ok_and(|(_, leaf)| {
+                dns_names(&leaf).is_ok_and(|dns_names| {
+                    self.advertised.iter().all(|name| dns_names.iter().any(|dns| dns.eq_ignore_ascii_case(name)))
+                })
+            })
+    }
+
+    /// The pair to serve now. A pair that does not match (two files can be read between their two
+    /// renames), is outside its dates or lacks an advertised name is left alone: the old pair stays
+    /// and the next look tries again. Only when the old pair is itself outside its dates do the
+    /// generations before the current one count too, and a name may be lacking.
     fn current(&self) -> Arc<rustls::sign::CertifiedKey> {
         self.current_with(Self::read)
     }
 
     fn current_with(
         &self,
-        read: impl FnOnce(&[PathBuf; 2]) -> io::Result<(rustls::sign::CertifiedKey, [Stamp; 2])>,
+        read: impl Fn(&[PathBuf; 2]) -> io::Result<(rustls::sign::CertifiedKey, [Stamp; 2])>,
     ) -> Arc<rustls::sign::CertifiedKey> {
         let look = match self.look.try_lock() {
             Ok(look) => Some(look),
@@ -210,16 +236,55 @@ impl NodeCertificate {
             Err(TryLockError::WouldBlock) => None,
         };
         if let Some(mut look) = look.filter(|look| look.at.elapsed() >= CERTIFICATE_LOOK) {
-            if self.changed(&look.seen)
-                && let Some((pair, seen)) = read(&self.files).ok().filter(|(pair, _)| self.usable(pair))
-            {
-                *self.pair.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(pair);
-                look.seen = seen;
+            let good = self.in_dates(&self.served());
+            for files in candidates(&self.dir, &self.linked).into_iter().take(if good { 1 } else { usize::MAX }) {
+                let Some(versions) = versions(&files) else { continue };
+                if look.seen == (files.clone(), versions) {
+                    continue;
+                }
+                if let Ok((pair, versions)) = read(&files)
+                    && self.in_dates(&pair)
+                    && (!good || self.covers_advertised(&pair))
+                {
+                    *self.pair.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(pair);
+                    look.seen = (files, versions);
+                    break;
+                }
             }
             look.at = Instant::now();
         }
-        self.pair.read().unwrap_or_else(PoisonError::into_inner).clone()
+        self.served()
     }
+}
+
+/// The certificate and key files to read, best first: the two in the folder itself unless they are
+/// the node writers' links into `current`, then the generations (node_tls.rs). The files of a
+/// generation never change, so a pair read there is whole.
+fn candidates(dir: &Path, linked: &[Option<PathBuf>; 2]) -> Vec<[PathBuf; 2]> {
+    let current = node_tls::current_snapshot(dir);
+    let alias = PAIR.map(|name| node_tls::is_alias(&dir.join(name)));
+    let mut found = Vec::new();
+    // The copies Windows has for links are refreshed one by one after the switch.
+    if alias != [true, true] && !(node_tls::windows_form() && current.is_some()) {
+        let file = |index: usize| {
+            let path = dir.join(PAIR[index]);
+            match (&current, &linked[index]) {
+                (Some(current), _) if alias[index] => current.join(PAIR[index]),
+                (_, Some(target)) if path.canonicalize().is_ok_and(|now| now == *target) => target.clone(),
+                _ => path,
+            }
+        };
+        found.push([file(0), file(1)]);
+    }
+    let generations = node_tls::snapshots(dir).into_iter().filter(|place| place != dir);
+    found.extend(generations.map(|place| PAIR.map(|name| place.join(name))));
+    found
+}
+
+/// The versions of two files; none while one of them is missing.
+fn versions(files: &[PathBuf; 2]) -> Option<[Stamp; 2]> {
+    let now = |file: &PathBuf| std::fs::symlink_metadata(file).and_then(|meta| stamp(&meta)).ok();
+    Some([now(&files[0])?, now(&files[1])?])
 }
 
 impl rustls::server::ResolvesServerCert for NodeCertificate {
