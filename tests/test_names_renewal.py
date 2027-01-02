@@ -162,6 +162,7 @@ def test_ct5_names_renews_through_dns_and_authority_failures(
             "'--dns.propagation.disable-ans', '--dns.propagation.disable-rns']\n"
             f" os.environ['CLOUDFLARE_BASE_URL'] = {acme.BASE + '/cf'!r}\n"
             f" os.environ['LEGO_CA_CERTIFICATES'] = {str(listener.ca_file)!r}\n"
+            f" os.environ['SSL_CERT_FILE'] = {str(listener.ca_file)!r}\n"
             f"os.execv({release_lego!r}, [{release_lego!r}, *args])\n",
             encoding="ascii",
         )
