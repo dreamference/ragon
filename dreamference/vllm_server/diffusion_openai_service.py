@@ -24,10 +24,9 @@ import sys
 import threading
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from typing import TYPE_CHECKING, Any, Final, Protocol
-
-from dreamference.numeric_http_server import NumericHTTPServer
 
 if TYPE_CHECKING:
     import torch
@@ -488,10 +487,21 @@ def main() -> None:  # pragma: no cover - the container entrypoint
         raise SystemExit(f"{MODEL_ID_ENV} is not set")
     port = int(os.environ.get(PORT_ENV, str(SERVICE_PORT)))
 
+    # As NumericHTTPServer, which the container does not have: this file is mounted alone.
+    class Server(ThreadingHTTPServer):
+        """Report the bound address without consulting reverse DNS during startup."""
+
+        def server_bind(self) -> None:
+            """Bind the socket and publish its numeric address and actual port."""
+            TCPServer.server_bind(self)
+            host, bound_port = self.server_address[:2]
+            self.server_name = str(host)
+            self.server_port = int(bound_port)
+
     runner = DiffusionModelRunner(model_id)
     # The port first: without it nothing is loaded.
     try:
-        server = NumericHTTPServer((BIND_ADDRESS, port), build_handler(runner))
+        server = Server((BIND_ADDRESS, port), build_handler(runner))
     except OSError as error:
         if error.errno == errno.EADDRINUSE:
             target = f"port {port} is already in use" if port else "no free port is left"

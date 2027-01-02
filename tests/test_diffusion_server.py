@@ -56,9 +56,6 @@ def test_launch_command_hardens_the_container_and_names_the_model():
     assert "/root/.cache/huggingface" in joined
     # The serving script is bind-mounted read-only and run as the entrypoint.
     assert f"diffusion_openai_service.py:{CONTAINER_SERVICE_PATH}:ro" in joined
-    assert (
-        "numeric_http_server.py:/opt/dreamference/dreamference/numeric_http_server.py:ro" in joined
-    )
     assert cmd[-1] == CONTAINER_SERVICE_PATH
     assert cmd[cmd.index("--entrypoint") + 1] == "python3"
     assert (
