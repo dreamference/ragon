@@ -71,6 +71,9 @@ def _stage_keygen(tool_dir):
     keygen = tool_dir / "ssh-keygen.exe"
     shutil.copyfile(shutil.which("ssh-keygen"), keygen)
     keygen.chmod(0o755)
+    cmd = tool_dir / "cmd.exe"
+    cmd.write_text('#!/bin/sh\nexec /bin/sh -c "$RAGON_VERIFY"\n', encoding="utf-8")
+    cmd.chmod(0o755)
 
 
 @pytest.mark.parametrize("fault", [None, *PUBLIC_REFUSALS])
@@ -88,6 +91,7 @@ def test_powershell_names_only_a_verified_public_release(tmp_path, release_serve
     text = text.replace("https://api.github.com", api.url).replace("https://github.com", public.url)
     if sys.platform != "win32":
         text = text.replace("$Build = [Environment]::OSVersion.Version.Build", "$Build = 22631")
+        text = text.replace("[Environment]::SystemDirectory", "$env:SystemRoot")
     # End at the release announcement, before the Windows registry or installation is touched.
     marker = '    Say "Installing Ragon $Tag for $Target (preview)"'
     assert marker in text
@@ -108,7 +112,7 @@ def test_powershell_names_only_a_verified_public_release(tmp_path, release_serve
         "GITHUB_TOKEN": "",
         "PROCESSOR_ARCHITECTURE": "AMD64",
         "PROCESSOR_ARCHITEW6432": "",
-        "SystemRoot": os.environ.get("SystemRoot", str(tmp_path)),
+        "SystemRoot": os.environ.get("SYSTEMROOT", str(tool_dir)),
         "PATH": f"{tool_dir}{os.pathsep}{os.environ['PATH']}",
     }
     result = subprocess.run(
