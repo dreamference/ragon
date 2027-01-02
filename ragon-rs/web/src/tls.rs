@@ -668,6 +668,42 @@ mod tests {
         assert_eq!(served.expect("the advertised name is no longer covered"), old);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn listener_certificate_only_follows_the_committed_generation_alias() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let relative = Path::new("generations/0123456789abcdef0123456789abcdef");
+        let snapshot = dir.join(relative);
+        std::fs::create_dir_all(&snapshot).unwrap();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let pem = cert.cert.pem();
+        std::fs::write(snapshot.join(SERVER_CERT), &pem).unwrap();
+        symlink(relative, dir.join("current")).unwrap();
+        let alias = dir.join(SERVER_CERT);
+        symlink("current/server.pem", &alias).unwrap();
+        assert!(matches!(
+            read_listener_certificate(dir),
+            ListenerCertificate::Available { chain_len: 1, .. }
+        ));
+
+        std::fs::remove_file(&alias).unwrap();
+        symlink(relative.join(SERVER_CERT), &alias).unwrap();
+        assert_eq!(read_listener_certificate(dir), ListenerCertificate::Invalid);
+        std::fs::remove_file(&alias).unwrap();
+        symlink("current/server.pem", &alias).unwrap();
+        std::fs::remove_file(dir.join("current")).unwrap();
+        symlink(&snapshot, dir.join("current")).unwrap();
+        assert_eq!(read_listener_certificate(dir), ListenerCertificate::Invalid);
+        std::fs::remove_file(dir.join("current")).unwrap();
+        symlink(relative, dir.join("current")).unwrap();
+        std::fs::rename(snapshot.join(SERVER_CERT), dir.join("other.pem")).unwrap();
+        symlink(dir.join("other.pem"), snapshot.join(SERVER_CERT)).unwrap();
+        assert_eq!(read_listener_certificate(dir), ListenerCertificate::Invalid);
+    }
+
     #[test]
     fn listener_certificate_distinguishes_absent_invalid_and_available_without_key() {
         let dir = std::env::temp_dir().join(format!("ragon-tls-meta-{}", std::process::id()));
