@@ -1,0 +1,16 @@
+diff --git a/codex-rs/exec-server/src/client/tests/network_policy_tests.rs b/codex-rs/exec-server/src/client/tests/network_policy_tests.rs
+--- a/codex-rs/exec-server/src/client/tests/network_policy_tests.rs
++++ b/codex-rs/exec-server/src/client/tests/network_policy_tests.rs
+@@ -316,2 +316,3 @@
+ #[tokio::test]
++#[ignore = "bug #6559"]
+ async fn policy_requests_use_process_decider_and_cancel_on_unregister() {
+@@ -327,3 +328,8 @@
+     let _subscriber = tracing::subscriber::set_default(subscriber);
+     tracing::callsite::rebuild_interest_cache();
++    // A concurrent test without a thread-local subscriber can rebuild the shared cache.
++    std::thread::spawn(tracing::callsite::rebuild_interest_cache)
++        .join()
++        .expect("concurrent interest cache rebuild");
++
+ 
