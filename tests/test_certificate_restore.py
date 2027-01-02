@@ -147,6 +147,12 @@ LOST: dict[str, Callable[[Path], object]] = {
     "index lost": lambda ca: (ca / "index.txt").unlink(),
     "index empty": lambda ca: (ca / "index.txt").write_bytes(b""),
 }
+SAID = {
+    "certificate": "certificate is missing",
+    "key": "key is missing",
+    "both": "key is missing",
+    "index": "database is missing",
+}
 
 
 @pytest.mark.parametrize("marked", [False, True], ids=["", "marked"])
@@ -163,8 +169,9 @@ def test_half_an_authority_is_refused_and_its_backup_repairs_it(cluster, lost, m
     trust = ClusterAuthority.revoke_node(NODE)
     LOST[lost](ca)
     half = _live(ca)
+    said = "damaged" if "damaged" in lost else SAID[lost.split()[0]]
     for ask in (ClusterAuthority.ensure, lambda: cluster.sign(NEW_KEY())):
-        with pytest.raises(ClusterAuthorityError, match="from the backup"):
+        with pytest.raises(ClusterAuthorityError, match=f"{said}.*from the backup"):
             ask()
     assert _live(ca) == half
 
@@ -364,11 +371,15 @@ def test_a_damaged_backup_is_refused_and_the_authority_here_stays(cluster, damag
     opener, sealed = _back_up(cluster)
     bad = _changed(cluster, sealed, DAMAGE[damage])
     good = _changed(cluster, sealed, lambda files: None)
+    # The reason shows which check it was: a path must be refused before it is opened.
+    said = {"revoked": "a revoked certificate", "a": "do not fit", "another": "do not fit"}
     cluster.move("second")
     ClusterAuthority.ensure()
     here = _live(cluster.made.ca)
     for ask in (ClusterAuthority.check_import, ClusterAuthority.restore):
-        with pytest.raises(ClusterAuthorityError, match="damaged"):
+        with pytest.raises(
+            ClusterAuthorityError, match=f"damaged: .*{said.get(damage.split()[0], 'its index')}"
+        ):
             ask(opener, bad)
         assert _live(cluster.made.ca) == here
         assert not list(cluster.made.ca.glob("replaced.*"))
