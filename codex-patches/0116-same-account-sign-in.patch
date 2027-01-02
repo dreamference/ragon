@@ -7,7 +7,7 @@ diff --git a/codex-rs/core/src/responses_retry.rs b/codex-rs/core/src/responses_
  use codex_http_client::RetryAfter;
 +use codex_login::CodexAuth;
  use codex_protocol::error::CodexErr;
-@@ -19,2 +21,65 @@ const INITIAL_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
+@@ -19,2 +21,76 @@ const INITIAL_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
  const MAX_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(60);
 +/// The longest a turn waits for the network policy of a new sign-in.
 +const NETWORK_POLICY_WAIT: Duration = Duration::from_secs(30);
@@ -24,8 +24,8 @@ diff --git a/codex-rs/core/src/responses_retry.rs b/codex-rs/core/src/responses_
 +}
 +
 +/// Whether a request that the network policy ended may be sent again: the account of the turn signed
-+/// in once more, and the policy of that sign-in is published. The new request has to pass it. Moves
-+/// `before` on, so that one sign-in gives one more request.
++/// in once more, and the policy of that sign-in is published. The new request has to pass it. Forgets
++/// the sign-in of `before` then, so that a turn gets one more request at most.
 +pub(crate) async fn same_account_signed_in_again(
 +    err: &CodexErr,
 +    before: &mut (Option<CodexAuth>, u64),
@@ -69,34 +69,73 @@ diff --git a/codex-rs/core/src/responses_retry.rs b/codex-rs/core/src/responses_
 +    if !published || !same_account(&now) {
 +        return false;
 +    }
-+    *before = now;
++    before.0 = None;
 +    true
++}
++
++/// The error of a request that ended with its permission and is not sent again says what to do.
++pub(crate) fn ask_for_the_message_again(err: CodexErr) -> CodexErr {
++    let revoked = NetworkPolicyDenied::Revoked.to_string();
++    match err.details() {
++        CodexErrorDetails::Fatal(message) if *message == revoked => {
++            CodexErr::Fatal(format!("{revoked}; send the message again"))
++        }
++        _ => err,
++    }
 +}
  
 diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
 --- a/codex-rs/core/src/session/turn.rs
 +++ b/codex-rs/core/src/session/turn.rs
-@@ -34,3 +34,5 @@ use crate::responses_retry::ResponsesStreamRequest;
+@@ -34,3 +34,6 @@ use crate::responses_retry::ResponsesStreamRequest;
  use crate::responses_retry::ResponsesStreamRetryState;
++use crate::responses_retry::ask_for_the_message_again;
 +use crate::responses_retry::current_sign_in;
  use crate::responses_retry::handle_response_stream_error;
 +use crate::responses_retry::same_account_signed_in_again;
  use crate::session::PreviousTurnSettings;
-@@ -173,2 +175,3 @@ pub(crate) async fn run_turn(
+@@ -173,2 +176,3 @@ pub(crate) async fn run_turn(
      }
 +    let mut signed_in = current_sign_in(&sess);
      // Record results from hooks that finished after the previous turn before this turn's user prompt.
-@@ -527,2 +530,3 @@ pub(crate) async fn run_turn(
+@@ -527,2 +531,3 @@ pub(crate) async fn run_turn(
                  sampling_request_input,
 +                &mut signed_in,
                  cancellation_token.child_token(),
-@@ -1591,2 +1595,3 @@ async fn run_sampling_request(
+@@ -1591,2 +1596,3 @@ async fn run_sampling_request(
      input: Vec<ResponseItem>,
 +    signed_in: &mut (Option<codex_login::CodexAuth>, u64),
      cancellation_token: CancellationToken,
-@@ -1678,2 +1683,5 @@ async fn run_sampling_request(
+@@ -1642,2 +1648,3 @@ async fn run_sampling_request(
+         }
++        let mut has_output = false;
+         let err = match try_run_sampling_request(
+@@ -1651,2 +1658,3 @@ async fn run_sampling_request(
+             &prompt,
++            &mut has_output,
+             cancellation_token.child_token(),
+@@ -1678,2 +1686,8 @@ async fn run_sampling_request(
  
-+        if same_account_signed_in_again(&err, signed_in, &sess, &turn_context).await {
++        // After output a second request would write or do the same again.
++        if !has_output && same_account_signed_in_again(&err, signed_in, &sess, &turn_context).await
++        {
 +            continue;
 +        }
++        let err = ask_for_the_message_again(err);
          handle_response_stream_error(
+@@ -2479,2 +2494,3 @@ async fn try_run_sampling_request(
+     prompt: &Prompt,
++    has_output: &mut bool,
+     cancellation_token: CancellationToken,
+@@ -2595,2 +2611,11 @@ async fn try_run_sampling_request(
+         record_turn_ttft_metric(&turn_context, &event).await;
++        // Everything else reaches the client or starts work.
++        *has_output |= !matches!(
++            event,
++            ResponseEvent::Created { .. }
++                | ResponseEvent::ServerModel(_)
++                | ResponseEvent::ServerReasoningIncluded(_)
++                | ResponseEvent::RateLimits(_)
++                | ResponseEvent::ModelsEtag(_)
++        );
+ 

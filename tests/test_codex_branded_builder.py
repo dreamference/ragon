@@ -681,7 +681,7 @@ def test_the_patches_stay_small():
         ("0111-ide-context-workspace-sockets.patch", 6_350),
         ("0114-profile-without-a-file.patch", 2_514),
         ("0115-cut-edit.patch", 10_674),
-        ("0116-same-account-sign-in.patch", 4_406),
+        ("0116-same-account-sign-in.patch", 6_037),
     ):
         assert sizes.pop(name) <= allowed
     # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before
