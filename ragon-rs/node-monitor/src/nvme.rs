@@ -224,4 +224,36 @@ mod tests {
         let no_attrs = host("not json");
         assert_eq!(probe(&no_attrs)[0].state, State::Unknown);
     }
+
+    #[test]
+    #[cfg(unix)]
+    fn controllers_reads_large_busctl_output() {
+        use crate::host::RealHost;
+
+        let mut objects = serde_json::Map::new();
+        for index in 0..1100 {
+            objects.insert(
+                format!("/org/freedesktop/UDisks2/block_devices/fixture{index:04}"),
+                serde_json::json!({"org.freedesktop.UDisks2.Block": {}}),
+            );
+        }
+        let drive = "/org/freedesktop/UDisks2/drives/fixture_nvme";
+        objects.insert(
+            drive.into(),
+            serde_json::json!({CONTROLLER: {"SmartUpdated": {"type": "t", "data": 42}}}),
+        );
+        let recorded = serde_json::json!({"data": [objects]}).to_string();
+        assert!(recorded.len() > 65_536);
+        let fixture = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(fixture.path(), recorded).unwrap();
+        let output = RealHost::new("/".into())
+            .run(
+                "cat",
+                &[fixture.path().to_str().unwrap()],
+                Duration::from_secs(2),
+            )
+            .unwrap();
+        assert!(output.success);
+        assert_eq!(controllers(&output.stdout), Some(vec![(drive.into(), 42)]));
+    }
 }

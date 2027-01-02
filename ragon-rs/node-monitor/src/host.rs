@@ -453,7 +453,11 @@ impl RealHost {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn connect_model(&self, address: SocketAddr, deadline: Instant) -> io::Result<TcpStream> {
+    pub(crate) fn connect_model(
+        &self,
+        address: SocketAddr,
+        deadline: Instant,
+    ) -> io::Result<TcpStream> {
         let ip = address.ip().to_string();
         let interface = scope_interface(address)?;
         let mut args = vec!["-j", "route", "get", "fibmatch", &ip];
@@ -499,7 +503,11 @@ impl RealHost {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub(crate) fn connect_model(&self, _address: SocketAddr, _deadline: Instant) -> io::Result<TcpStream> {
+    pub(crate) fn connect_model(
+        &self,
+        _address: SocketAddr,
+        _deadline: Instant,
+    ) -> io::Result<TcpStream> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
@@ -550,7 +558,10 @@ impl Host for RealHost {
             File::open(&target)?
         };
         let metadata = file.metadata()?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > max_bytes as u64 {
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.len() > max_bytes as u64
+        {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut contents = String::new();
@@ -659,7 +670,10 @@ impl Host for RealHost {
     }
 
     fn home(&self) -> Option<String> {
-        ragon_node_locator::home_dir()?.into_os_string().into_string().ok()
+        ragon_node_locator::home_dir()?
+            .into_os_string()
+            .into_string()
+            .ok()
     }
 
     fn env(&self, name: &str) -> Option<String> {
@@ -809,6 +823,85 @@ fn native_statvfs(_path: &str) -> io::Result<FsStat> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    fn run_shell(script: &str, timeout: Duration) -> io::Result<CmdOutput> {
+        RealHost::new("/".into()).run("sh", &["-c", script], timeout)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn command_drains_large_stdout() {
+        let start = Instant::now();
+        let output = run_shell("exec head -c 200000 /dev/zero", Duration::from_secs(2)).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(output.success);
+        assert_eq!(output.stdout.as_bytes(), vec![0; 200_000]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn command_reports_output_limit_before_deadline() {
+        let start = Instant::now();
+        let error = run_shell("exec yes", Duration::from_secs(2)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("output limit"), "{error}");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn command_reports_deadline_for_a_slow_writer() {
+        let error = run_shell(
+            "printf still-running; exec sleep 3",
+            Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("timed out"), "{error}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn command_deadline_includes_pipe_inherited_by_grandchild() {
+        let start = Instant::now();
+        let result = run_shell("sleep 2 &", Duration::from_millis(150));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn command_preserves_invalid_utf8_error() {
+        let error = run_shell(r"printf '\377'", Duration::from_secs(2)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn resolver_reports_its_smaller_output_limit() {
+        let host = RealHost::new("/".into());
+        let error = host
+            .run_model_resolver("yes", &[], Duration::from_secs(2))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("output limit"), "{error}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn disk_probe_reports_output_limit_before_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let executable = fixture.path().join("monitor");
+        std::fs::write(&executable, "#!/bin/sh\nexec yes\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let host = RealHost::new(fixture.path().into()).with_backup_probe_exe(executable);
+        let error = host.statvfs("/").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("output limit"), "{error}");
+    }
+
     #[test]
     #[cfg(unix)]
     fn a_stalled_volume_does_not_block_other_disk_reads() {
@@ -938,7 +1031,10 @@ esac
         let started = Instant::now();
         let err = resolver(&["-c", "sleep 30"], 200).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        assert!(started.elapsed() < Duration::from_secs(10), "the child must be killed, not awaited");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the child must be killed, not awaited"
+        );
         let missing = RealHost::new(PathBuf::from("/"))
             .run_model_resolver("/nonexistent/resolver", &[], Duration::from_secs(1))
             .unwrap_err();
@@ -955,9 +1051,18 @@ esac
         std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
         let host = RealHost::new(dir.clone());
         assert_eq!(host.read_regular_file("/real", 5).unwrap(), "12345");
-        assert!(host.read_regular_file("/real", 4).is_err(), "one byte over the cap");
-        assert!(host.read_regular_file("/link", 100).is_err(), "a symlink is never followed");
-        assert!(host.read_regular_file("/", 100).is_err(), "a directory is not a regular file");
+        assert!(
+            host.read_regular_file("/real", 4).is_err(),
+            "one byte over the cap"
+        );
+        assert!(
+            host.read_regular_file("/link", 100).is_err(),
+            "a symlink is never followed"
+        );
+        assert!(
+            host.read_regular_file("/", 100).is_err(),
+            "a directory is not a regular file"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -1178,14 +1283,8 @@ fn windows_statvfs(path: &Path) -> io::Result<FsStat> {
     let mut avail = 0u64;
     let mut total = 0u64;
     // SAFETY: `wide` is NUL-terminated UTF-16 and the out-pointers are valid u64s.
-    if unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut avail,
-            &mut total,
-            std::ptr::null_mut(),
-        )
-    } == 0
+    if unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, std::ptr::null_mut()) }
+        == 0
     {
         return Err(io::Error::last_os_error());
     }

@@ -198,4 +198,25 @@ mod tests {
             .file("/etc/group", "");
         assert_eq!(xid_item(&no_cmd).state, State::Unknown);
     }
+
+    #[test]
+    #[cfg(unix)]
+    fn xids_reads_large_kernel_journal() {
+        use crate::host::RealHost;
+
+        let mut recorded = "{\"MESSAGE\":\"fixture: ordinary kernel event\"}\n".repeat(2000);
+        recorded.push_str("{\"MESSAGE\":\"NVRM: Xid (fixture): 79, pid=1\"}\n");
+        assert!(recorded.len() > 65_536);
+        let fixture = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(fixture.path(), recorded).unwrap();
+        let output = RealHost::new("/".into())
+            .run(
+                "cat",
+                &[fixture.path().to_str().unwrap()],
+                Duration::from_secs(2),
+            )
+            .unwrap();
+        assert!(output.success);
+        assert_eq!(xids_in(&output.stdout), vec![79]);
+    }
 }
