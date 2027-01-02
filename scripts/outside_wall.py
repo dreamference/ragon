@@ -22,7 +22,8 @@ a suite only if the call names them: with `--allow-local` those alone, else `loc
 with a port, or `localhost PORT` in the command. For a command that says only `localhost`, the first
 port that it asks is open, and told as not declared.
 
-`report` and a plain `down` change nothing that they cannot read; `down --force` is the way out then.
+`report` and a plain `down` make nothing, and change nothing that they cannot read; `down --force` is
+the way out then, and of these it alone makes a missing lock file again.
 
 The lines at the end of `run` are for people, and a suite can print the same ones. A program takes the
 exit status, and `report` with the mark that it gave to `run`.
@@ -182,6 +183,7 @@ HOME_DEPTH: Final = 4
 SEARCH_S: Final = 60.0
 MOST_BYTES: Final = 1 << 24
 PROXY: Final = "proxy"
+NO_PROXY: Final = "no_proxy"  # so end the settings that name what does not go through a proxy
 PROXY_NAME: Final = re.compile(
     r"(https?|ftp|all|wss?|rsync|npm_config(_https)?|.*_https?)_proxy", re.IGNORECASE | re.DOTALL
 )
@@ -1097,13 +1099,17 @@ def _came_back(before: dict[str, tuple[int, int]]) -> list[str]:
 def _proxies() -> list[str]:
     """Name the inherited settings that send requests to somebody who asks the outside for them.
 
-    The usual ones are known by name, any other by a value that holds an endpoint.
+    The usual ones are known by name, any other by a value that holds an endpoint. One that names
+    what goes past a proxy is none of them, also when its value holds a port.
     """
     return sorted(
         name
         for name, value in os.environ.items()
-        if (value and PROXY_NAME.fullmatch(name))
-        or (PROXY in name.lower() and ENDPOINT.search(value))
+        if not name.lower().endswith(NO_PROXY)
+        and (
+            (value and PROXY_NAME.fullmatch(name))
+            or (PROXY in name.lower() and ENDPOINT.search(value))
+        )
     )
 
 
@@ -1559,7 +1565,11 @@ def _stop(pid: int, suite: os.stat_result, wall: os.stat_result, number: signal.
 
 
 def _begin_force(state: State) -> None:
-    """Say that the wall goes, tell what cannot be read, and take the policy away by its name."""
+    """Say that the wall goes, tell what cannot be read, and take the policy away by its name.
+
+    A missing lock file is made again, which `report` and a plain `down` never do: without it no run
+    could be held off.
+    """
 
     def tell(why: object) -> None:
         sys.stderr.write(f"outside wall: could not be read: {why}\n")
@@ -1701,7 +1711,9 @@ def _parser() -> argparse.ArgumentParser:
             )
     down = actions.add_parser("down", allow_abbrev=False, help="take the wall down")
     down.add_argument(
-        "--force", action="store_true", help="also end running suites, and a damaged state"
+        "--force",
+        action="store_true",
+        help="also end running suites, and a damaged state; makes a missing lock file again",
     )
     return parser
 
