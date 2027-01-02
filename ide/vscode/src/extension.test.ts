@@ -1195,6 +1195,36 @@ describe("native IDE diffs and undo", () => {
     path: file, kind: { type: "update", move_path: null }, diff: `@@ -1 +1 @@\n-${oldText}\n+${newText}\n`,
   });
 
+  test.fails("bug #5866: panel file undo confirms and skips later edits without rewinding", async () => {
+    const fixture = withSurface(null);
+    try {
+      const current = path.join(fixture.root, "current.txt");
+      const later = path.join(fixture.root, "later.txt");
+      fs.writeFileSync(current, "after\n");
+      fs.writeFileSync(later, "after\n");
+      const editor = fixture.open("current.txt", "after\n");
+      fixture.start();
+      fixture.item([update("current.txt"), update("later.txt")], true);
+      fixture.finish();
+      fs.writeFileSync(later, "after\nmy later edit\n");
+
+      const undo = () => fixture.bridge.sendMessageFromView({ type: "work/undo-files", threadId: "thread", turnId: "turn" });
+      registered.confirm = false;
+      await undo();
+      expect(registered.warnings.at(-1)).toContain("Undo changes from turn turn?");
+      expect(editor.document.getText()).toBe("after\n");
+
+      registered.confirm = true;
+      await undo();
+      expect(editor.document.getText()).toBe("before\n");
+      expect(fs.readFileSync(later, "utf8")).toBe("after\nmy later edit\n");
+      expect(registered.warnings.at(-1)).toContain("later.txt");
+      expect(fixture.child.written.some(({ method }) => method === "thread/revert")).toBe(false);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
   test("a requirements file that cannot be read is said when the extension starts", () => {
     const fixture = withSurface(enabled, undefined, undefined, "[features\n");
     try {

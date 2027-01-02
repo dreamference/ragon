@@ -222,6 +222,50 @@ it("the path menu opens any other file in its folder (bug #5892)", async () => {
     .toEqual([["C:\\docs", "notes.md"], ["/work/project", "notes.md"], ["/", "notes.md"]]);
 });
 
+it.fails("bug #5866: edit-card Undo and Rewind thread are separate in an IDE webview", async () => {
+  contextFixture = true;
+  await submit("Change the file");
+  const threadId = exampleThread.id;
+  const turnId = "test-turn";
+  const item = {
+    id: "patch", type: "fileChange", status: "completed",
+    changes: [{ path: "edit.txt", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-before\n+after\n" }],
+  };
+  const emit = (method: string, params: object) => window.dispatchEvent(new MessageEvent("message", {
+    data: { channel: "work://message", payload: { method, params } },
+  }));
+  await act(async () => {
+    emit("turn/started", { threadId, turn: { id: turnId } });
+    emit("item/completed", { threadId, turnId, item });
+    emit("turn/diff/updated", { threadId, turnId, diff: "diff --git a/edit.txt b/edit.txt\n" + item.changes[0].diff });
+    emit("turn/completed", { threadId, turn: { id: turnId, status: "completed", items: [item] } });
+  });
+  const button = (label: string, scope: ParentNode = host) =>
+    [...scope.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === label)!;
+  const rewinds = () => messages.filter(({ message }) => message?.method === "thread/revert");
+  const blocked = vi.fn(() => false);
+  vi.stubGlobal("confirm", blocked);
+  try {
+    await act(async () => button("Undo").click());
+    expect(messages).toContainEqual({ type: "work/undo-files", threadId, turnId });
+    expect(rewinds()).toEqual([]);
+    expect(host.textContent).toContain("edit.txt");
+
+    await act(async () => button("Rewind thread").click());
+    const dialog = () => host.querySelector<HTMLDialogElement>('dialog[aria-label="Rewind thread"]')!;
+    await act(async () => button("Cancel", dialog()).click());
+    expect(rewinds()).toEqual([]);
+    await act(async () => button("Rewind thread").click());
+    await act(async () => button("Rewind thread", dialog()).click());
+    expect(rewinds()).toHaveLength(1);
+    expect(rewinds()[0].message?.params).toEqual({ threadId, beforeTurnId: turnId });
+    expect(messages.filter(({ type }) => type === "work/undo-files")).toHaveLength(1);
+    expect(blocked).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 /** A turn that changed `files`, then for each a right-click on its path and "Open in the editor": the folder and name asked for. */
 async function openedFromPathMenu(files: string[]): Promise<unknown[]> {
   contextFixture = true;
