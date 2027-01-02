@@ -201,8 +201,21 @@ test("ragon update turns the signed-in packaged app into the next release", asyn
   await stopApp(app.child);
   await app.browser.close().catch(() => undefined);
   app = null;
+  const codexHome = path.join(person, ".ragon");
+  const nodes = path.join(codexHome, "nodes");
+  const pins = fs.readdirSync(nodes, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(nodes, entry.name, "ca.pem"))
+    .filter((pin) => fs.existsSync(pin));
+  expect(pins, "the scratch profile has a primary CA pin").toHaveLength(1);
+  const auth = path.join(codexHome, "auth.json");
+  const pinBefore = sha256(pins[0]);
+  const authBefore = sha256(auth);
+
   const closed = await update();
   expect(closed.code, closed.said).toBe(0);
+  expect(sha256(pins[0]) === pinBefore, "the update preserves the primary CA pin").toBe(true);
+  expect(sha256(auth) === authBefore, "the update preserves the stored sign-in").toBe(true);
   expect(versionOf(exe), closed.said).toBe(next);
   expect(fs.readFileSync(record, "utf8")).toContain(`version=v${next}\n`);
   for (const name of ["ragon", HELPER, "app.asar"]) {
