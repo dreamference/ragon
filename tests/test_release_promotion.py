@@ -1655,3 +1655,29 @@ def test_marketplace_smokes_the_approved_input_on_each_platform_before_upload():
     assert smoke["steps"][-1]["run"] == main["steps"][-1]["run"].replace(
         '"dist/ragon-jetbrains-$VERSION.zip"', "plugin-signed.zip"
     )
+
+
+@linux_only
+@pytest.mark.parametrize("case", ["approved", "wrong-bytes", "wrong-head", "wrong-version", "empty"])
+def test_candidate_collects_only_the_approved_signed_plugin(tmp_path, case):
+    candidate = jobs("release-candidate.yml")
+    step = next(s for s in candidate["stage"]["steps"] if s.get("id") == "signed-plugin")
+    assert step["if"] == "${{ !(inputs.version == '0.9.12') }}"
+    assert step not in candidate["stage-trial"]["steps"]
+    assert candidate["stage"]["steps"].index(step) < next(
+        i for i, s in enumerate(candidate["stage"]["steps"]) if "stage_candidate.sh" in s.get("run", "")
+    )
+    program(
+        tmp_path, "gh",
+        'test "$*" = "api -H Accept:application/octet-stream repos/example/product/releases/assets/17" || exit 3\necho -n plugin',
+    )
+    version = "0.9.12" if case == "wrong-version" else "0.9.13"
+    head = ("a" if case == "wrong-head" else "b") * 40
+    digest = hashlib.sha256(b"wrong" if case == "wrong-bytes" else b"plugin").hexdigest()
+    result = bash(
+        ["-ec", step["run"]], tmp_path, "0.9.13", GITHUB_REPOSITORY="example/product",
+        APPROVAL="" if case == "empty" else f"{version} {head} 17 {digest}",
+    )
+    assert (result.returncode == 0) == (case in {"approved", "empty"})
+    zip_path = tmp_path / "builds/approved-plugin/ragon-jetbrains-0.9.13-signed.zip"
+    assert zip_path.is_file() == (case == "approved")
