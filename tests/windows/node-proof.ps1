@@ -32,6 +32,7 @@ param(
     # hosted: break the installer copy's rollback; the proof must then fail (the negative control).
     [ValidateSet("none", "lose-data", "leave-node")][string]$Control = "none",
     [switch]$AllowPartial,
+    [switch]$RequireSidecars,
     [string]$Installer = (Join-Path $PSScriptRoot "..\..\install.ps1"),
     [string]$FitFixtures = (Join-Path $PSScriptRoot "..\fixtures\fit-win\amd395-64")
 )
@@ -51,6 +52,21 @@ function Get-ArchiveEngineSha256([string]$Path) {
         $Stream = $Entry.Open()
         try { return (Get-FileHash -Algorithm SHA256 -InputStream $Stream).Hash.ToLowerInvariant() }
         finally { $Stream.Dispose() }
+    } finally { $Zip.Dispose() }
+}
+
+function Get-ArchiveSidecarHashes([string]$Path) {
+    $Zip = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        $Hashes = @{}
+        foreach ($Entry in $Zip.Entries) {
+            if ($Entry.FullName -cnotmatch '^bin/sidecars/[^/\\]+\.json$') { continue }
+            $Stream = $Entry.Open()
+            try { $Hashes[$Entry.Name] = (Get-FileHash -InputStream $Stream).Hash }
+            finally { $Stream.Dispose() }
+        }
+        if ($Hashes.Count -eq 0) { throw "The sidecar archive has no descriptors" }
+        return $Hashes
     } finally { $Zip.Dispose() }
 }
 
@@ -1641,6 +1657,10 @@ if ($MyInvocation.InvocationName -ne ".") {
         }
         $EngineName = "ragon-engine-$CleanVer-windows-gfx1151.zip"
         $ArchiveExeSha = Get-ArchiveEngineSha256 (Join-Path $ReleaseDir $EngineName)
+        if ($RequireSidecars) {
+            $SidecarArchive = Join-Path $ReleaseDir "ragon-sidecars-$CleanVer-windows-x86_64.zip"
+            $ExpectedSidecars = Get-ArchiveSidecarHashes $SidecarArchive
+        }
         $DrillInstaller = Join-Path $RunWork "install-drill.ps1"
         $InstText = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Installer).Path)
         [IO.File]::WriteAllText($DrillInstaller, (Add-RollbackSabotage $InstText $Control))
@@ -1708,8 +1728,23 @@ if ($MyInvocation.InvocationName -ne ".") {
                 $Resp = Invoke-WebRequest -Uri $HttpUrl -UseBasicParsing -TimeoutSec 5
                 $HttpCode = [int]$Resp.StatusCode; $HttpBody = [string]$Resp.Content
             } catch { }
+            $SidecarErrors = @()
+            if ($RequireSidecars) {
+                $SidecarDir = Join-Path $ProgramRoot "current\bin\sidecars"
+                foreach ($Name in $ExpectedSidecars.Keys) {
+                    $Path = Join-Path $SidecarDir $Name
+                    if (-not (Test-Path -LiteralPath $Path -PathType Leaf) -or
+                        (Get-FileHash -LiteralPath $Path).Hash -cne $ExpectedSidecars[$Name]) {
+                        $SidecarErrors += $Name
+                    }
+                }
+            }
             $Removed = Invoke-LiveStep "uninstall" $WinPs @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $DrillInstaller, "-Role", "node", "-Uninstall") $InstallMinutes
             if ($Removed.ExitCode -ne 0) { Write-Host (Hide-JobPassword $Removed.Output); throw "The positive node uninstall failed (exit $($Removed.ExitCode))" }
+            if ($SidecarErrors.Count -gt 0) {
+                throw "Installed sidecar descriptors missing or different from the archive: $($SidecarErrors -join ', ')"
+            }
+            if ($RequireSidecars) { Write-Host "Installed sidecar descriptors match the signed archive" }
             if ($Hosted) { $AfterUninstall = (Get-NodeProofInventory $LiveSpec).preserved_files }
             $env:RAGON_NODE_SSHD_CONFIG = $FailureConfig
             $PairingSetting = Set-ProofPairingOptOut $env:USERPROFILE

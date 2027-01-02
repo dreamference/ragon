@@ -3955,6 +3955,7 @@
 /runs/6881.sh @dreamference/quality
 /runs/6886.sh @dreamference/release
 /runs/6880.sh @dreamference/release
+/runs/6880.ps1 @dreamference/release
 /runs/6885.sh @dreamference/quality
 /runs/7152.sh @dreamference/quality
 /runs/4675.ps1                                  @dreamference/quality
