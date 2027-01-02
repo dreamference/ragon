@@ -1083,18 +1083,30 @@ account from the sign-in; adoption (UK-5) therefore ends before `ragon web` acce
 **Adopting a 0.9.11.1 sign-in.** One function in `ragon-rs/primary-store`, called under the store's
 lock by `ragon web` and by the launcher at their start:
 
-1. Act only when there is no `primary.json`. In a `version: 2` file take the `active` entry only.
+1. The store's own crash recovery (`recover`) runs first. Act only when there is then no `primary.json`:
+   once a record exists, a file that it does not bind is never adopted. In a `version: 2` file take the
+   `active` entry only. A single entry, also one left by an interrupted 0.9.12 sign-in, needs steps 2 and 3.
 2. The `org` in the entry's id token names the primary, and must equal the id under which a `version: 2`
    file holds the entry. An API key has no id token: it is adopted only from such a file, by that id.
 3. That primary must prove its authority, with no token sent. On the primary's own machine the proof is
    the machine's own authority on disk. On any other machine it is the authority that was already pinned in
-   `nodes/<id>/` before the update. A pin made after the update does not count.
+   `nodes/<id>/` before the update. A pin made after the update does not count (step 7).
 4. Write the single entry and its record with the store's normal crash-safe replacement. The refresh
    token is not used during adoption: a spent one presented again ends the session.
 5. The other entries go to `auth-other-primaries.json` (`0600`). Nothing reads or sends it; signing out
    deletes it. The adopted entry is not copied there.
 6. A failed check in 1 to 3 is final and means UK-6. A primary that does not answer is not a failed
    check: the function tries again every 30 s, and the surfaces say that the primary is not reached.
+7. Before the first check the function writes `<home>/sign-in-update.json` (`0600`, no secret): the release,
+   the user id, the SHA-256 of the pin as found then, and the result `open`. Every retry compares the pin
+   with that hash. The result becomes `adopted`, `refused` (UK-6) or `ended`. `ended` comes from a constant
+   in `primary-store` that names the release of a UK-3 decision; it is empty by default. `refused` and
+   `ended` give `sign_in_after_update`; the next sign-in removes the file.
+
+**Not settled: a sign-in made only in the web page.** 0.9.12 and 0.9.11.1 hold that hand-over in the memory
+of `ragon web`; only newer code keeps it on disk (§5.8, `ragon-rs/web/src/kept_sign_ins.rs`). By reading, it is
+lost at the update's restart, and that person's bridge waits until their browser opens the page again. The
+writer of UK-5 first shows this with a test. If it is so, it breaks UK-1 and the owner decides (UK-3).
 
 **Two special accounts**
 
@@ -1107,18 +1119,19 @@ lock by `ragon web` and by the launcher at their start:
 **The release check.** Suite `update-keeps-sign-ins` in `scripts/release_check_suites.py`; each step is
 `runs/7303.sh <step>`. It runs for 0.9.12 and for 0.9.11.1 as the old release, each from a fresh install.
 Persons A and B each have an account, a Signal instance under its own system account and one other bridge
-(A Telegram, B Matrix). C has an empty password set on the older version. D was reset by an admin and has
-signed in since; E was reset and has not. C, D and E have one Telegram chat each. Each of the five has
-their own operating-system user and home on the node.
+(A Telegram, B Matrix). C has an empty password set on the older version. D, the account #7303 names, was
+reset by an admin and has signed in since, in the web page only. E, for #7302, was reset and has not. C, D and
+E have one Telegram chat each. A uses the node's first Ragon home; each of the others has an own Ragon home and
+an own `ragon web` on its own port, with its own `served-account.json` (SIGNAL §20).
 
 | Step | What it does | Passes when |
 |---|---|---|
-| **UC-1** | installs the old release, makes the five accounts, signs in on terminal, desktop and web, pairs all bridges, sync, one automation and one remote session | each bridge of A to D answers a sum; E's does not |
+| **UC-1** | installs the old release, makes the five accounts, signs in on terminal, desktop and web (D: web only), pairs all bridges, sync, one automation and one remote session | each bridge of A to D answers a sum; E's does not |
 | **UC-2** | notes the hash of each credential file and the rows of sessions and keys at the primary | the list has every row of the table above |
 | **UC-3** | updates with the normal command; from here no step signs in, pairs or types a password | the update ends with success; the old model server answered until the download was proven |
 | **UC-4** | asks each bridge of A to D a new sum from its owner's test account | each right answer arrives within 5 minutes of the end of the update, in the right chat only |
 | **UC-5** | sends a message to E's bridge | the sentence of `sign_in_after_reset` comes within one minute, and no answer |
-| **UC-6** | terminal, desktop and web for A to D | each shows the same account as in UC-1 and answers, without a sign-in page |
+| **UC-6** | each surface that A to D signed in on in UC-1 | each shows the same account as in UC-1 and answers, without a sign-in page |
 | **UC-7** | changes a synced file, waits for the automation, attaches the remote session again | all three work under the same account |
 | **UC-8** | compares with UC-2 | no session or key ended; from 0.9.12 the credential files are unchanged, except for a normal renewal |
 | **UC-9** | 0.9.11.1 only: a home whose pinned authority is not the primary's, with a listener in its place | the listener receives no token, and the home is as UK-6 says |
@@ -1132,9 +1145,9 @@ their own operating-system user and home on the node.
 - **Results** follow #6836: pass, product failed, or inconclusive. A failure in UC-1 or UC-2 is
   inconclusive. Inconclusive is not a pass and holds the release.
 - **The trial that makes it red.** `runs/7303.sh --lose sign-in:A` removes A's `auth.json` after UC-3;
-  `--lose bridge:B` removes the key from B's Signal `binding.json`. The first must fail UC-4 and UC-6 for A, the second
-  UC-4 for B, and each must name the person and the surface. The suite runs both with stand-ins each time
-  and fails when a trial passes. The switch is in the script only, never in the product.
+  `--lose bridge:B` removes `binding.json` and `device-cookie` from B's Signal state folder (with one of them
+  left the bridge still works). The first must fail UC-4 and UC-6 for A, the second UC-4 for B, and each must
+  name the person and the surface. The suite runs both with stand-ins each time and fails when a trial passes. The switch is in the script only, never in the product.
 
 ## 19. Out of scope, and the 3.0 list
 
