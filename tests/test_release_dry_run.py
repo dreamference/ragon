@@ -219,9 +219,9 @@ def test_the_extension_reaches_the_marketplaces_only_after_a_published_release()
     assert extension["open-vsx"]["if"] == "${{ inputs.publish }}"
     assert extension["open-vsx"]["uses"] == "./.github/workflows/publish-editor-package.yml"
     assert workflow("publish-editor-package.yml")["jobs"]["open-vsx"]["environment"] == "release"
-    assert "uses: actions/download-artifact" in (WORKFLOWS / "publish-editor-package.yml").read_text(
-        encoding="utf-8"
-    )
+    assert "uses: actions/download-artifact" in (
+        WORKFLOWS / "publish-editor-package.yml"
+    ).read_text(encoding="utf-8")
     # One asset name in the script that packs it, the workflow that uploads it and the command that
     # downloads it (`ragon ide install`), and one extension id in the manifest and that command.
     root = WORKFLOWS.parent.parent
