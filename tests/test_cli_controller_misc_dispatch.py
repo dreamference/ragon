@@ -1,5 +1,6 @@
 """`logs mcp`, `desktop`, `gmail`, `run`, `clear` and `status` dispatch through run_cli, mocked."""
 
+import os
 import sqlite3
 from pathlib import PurePosixPath, PureWindowsPath
 from unittest.mock import MagicMock
@@ -61,6 +62,8 @@ def test_logs_mcp_lists_lifecycle_entries(monkeypatch, tmp_path, capsys):
         (PureWindowsPath(r"C:\Users\a b\l.db"), "file:///C:/Users/a%20b/l.db?mode=ro"),
         # SQLite refuses a server name in the address, so a network path is all path.
         (PureWindowsPath(r"\\box\share\l.db"), "file:////box/share/l.db?mode=ro"),
+        # A Linux folder name may hold bytes that are no UTF-8; they reach SQLite as they are.
+        (PurePosixPath(os.fsdecode(b"/h/\xff/l.db")), "file:///h/%FF/l.db?mode=ro"),
     ],
 )
 def test_the_log_database_is_opened_read_only_wherever_it_is(path, uri):
