@@ -33,6 +33,12 @@ for name in 'test_the_same_verifier_serves_a_version[draft-0.9.13]' \
     'test_an_older_version_never_takes_the_stable_channel[0.9.12-v0.9.13---latest=false]' \
     'test_an_unknown_stable_release_stops_the_publish_step[]' \
     'test_a_newer_release_is_not_the_one_before_a_candidate[0.9.12-v0.9.13]' \
+    'test_interrupted_digest_publication[0]' \
+    'test_interrupted_digest_publication[1]' \
+    'test_separate_promotion_requires_exact_amd_install[head]' \
+    'test_separate_promotion_package_checks[0.9.13-success-False-True]' \
+    'test_legacy_dispatch_keeps_the_base_jobs_rights_and_steps' \
+    'test_legacy_promotion_keeps_the_carried_jobs_rights_and_steps' \
     'test_promotions_of_different_versions_take_turns'; do
     case "$log" in *"$name PASSED"*) ;; *) echo "not green: $name"; result=FAIL ;; esac
 done

@@ -1197,6 +1197,7 @@ case "$1 $2" in
       cp "$file" "$dest"
       test "$(ls remote | wc -l)" != "${STOP_AT:-0}" || exit 78
     done;;
+  'attestation verify') echo "$3" >> verified; test -s "$3";;
   'release edit') test ! -f public; touch public;;
   'api repos/dreamference/ragon/releases/latest') echo v0.9.12;;
   'api repos/dreamference/ragon/commits/v0.9.13') echo "$CANDIDATE_SHA";;
@@ -1248,9 +1249,22 @@ esac
         result = step("Verify the signed manifest digest")
         assert result.returncode == 0, result.stderr
         sums = {"SHA256SUMS" + suffix for suffix in ("", ".sig", ".digest", ".digest.sig")}
-        assert sums <= {
-            line.split()[1] for line in (tmp_path / "subjects").read_text().splitlines()
+        attestation = next(s for s in publish if s.get("name") == "Attest the final candidate")
+        assert attestation["uses"] == next(
+            s["uses"]
+            for s in jobs("release.yml")["release"]["steps"]
+            if s.get("name") == "Attest build provenance"
+        )
+        subjects = tmp_path / attestation["with"]["subject-checksums"]
+        hashes = {
+            name: digest
+            for digest, name in (line.split() for line in subjects.read_text().splitlines())
         }
+        for name in sums:
+            assert (
+                hashes[name]
+                == hashlib.sha256((tmp_path / "candidate" / name).read_bytes()).hexdigest()
+            )
         if attempt or uploaded:
             result = step("Upload missing checksum files", STOP_AT="3" if not attempt else "0")
             assert result.returncode == (0 if attempt else 78), result.stderr
@@ -1264,6 +1278,12 @@ esac
     assert run("bash scripts/verify_promotion.sh resume completed").returncode == 0
     assert (tmp_path / "outputs").read_text().splitlines()[-1] == "phase=published"
     assert signed_bytes == {p.name: p.read_bytes() for p in remote.iterdir()}
+    assert (
+        step("Reserve the single attestation or verify the prior one", PHASE="published").returncode
+        == 0
+    )
+    assert step("Verify the remaining signing files against the prior attestation").returncode == 0
+    assert {Path(f).name for f in (tmp_path / "verified").read_text().splitlines()} == sums
     attach = next(s for s in publish if s.get("name") == "Upload missing checksum files")
     assert "steps.receipt.outputs.phase == 'draft'" in attach["if"]
     for index, name in enumerate(sorted(sums)):
