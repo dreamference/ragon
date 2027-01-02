@@ -1,6 +1,6 @@
 A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
 
-API support varies by endpoint and field. See the [compatibility table](https://ragon.dreamference.ai/docs/reference/claude-api/) for supported requests and known gaps.
+API support varies by endpoint and field. See the [compatibility table](docs/reference/claude-api.md) for supported requests and known gaps.
 
 <div align="center">
 

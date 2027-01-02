@@ -113,7 +113,7 @@ def test_every_requirement_of_the_api_spec_stands_on_its_own_line():
 def test_public_introductions_link_the_api_limits_beside_the_product_claim():
     """Readers of each introduction can follow the claim to the endpoint and field table."""
     links = {
-        "README.md": "https://ragon.dreamference.ai/docs/reference/claude-api/",
+        "README.md": "docs/reference/claude-api.md",
         "docs/index.md": "reference/claude-api.md",
     }
     links["docs/local-coding-agent.md"] = "reference/claude-api.md"
