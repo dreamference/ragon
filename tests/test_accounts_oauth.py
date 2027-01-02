@@ -668,13 +668,18 @@ def test_the_setup_route_says_whether_the_first_account_is_still_to_make(oauth, 
             "company": False,
             "accounts": True,
             "password_login": True,
+            "create_account": False,
         },
     )
-    assert oauth.handle("GET", "/ragon/v1/setup", LOCAL, b"")[2]["local"] is True
+    local_setup = oauth.handle("GET", "/ragon/v1/setup", LOCAL, b"")[2]
+    assert local_setup["local"] is True
+    assert local_setup["create_account"] is True
     store.ensure_service_account("node-1")  # `node migrate` alone leaves the first account to make
     assert oauth.handle("GET", "/ragon/v1/setup", {}, b"")[2]["setup"] is True
     store.create_user("t-alice", ALICE_PW)
-    assert oauth.handle("GET", "/ragon/v1/setup", {}, b"")[2]["setup"] is False
+    ready = oauth.handle("GET", "/ragon/v1/setup", {}, b"")[2]
+    assert ready["setup"] is False
+    assert ready["create_account"] is True
 
 
 def test_the_first_account_is_refused_from_another_machine_with_a_plain_message(oauth, store):

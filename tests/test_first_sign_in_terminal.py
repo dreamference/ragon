@@ -45,6 +45,7 @@ NODE_ID = "node-1"
 USER = "alice"
 COMPANY_USER = "dana"
 PICKER = "Sign in with a device code"
+OTHER_WAYS = "Esc: other ways to sign in"
 COMPOSER = (
     "default · ~/project"  # the loaded session; the empty composer shows before the folder question
 )
@@ -216,11 +217,16 @@ class Computer:
         return terminal.text()
 
     def first_screen(self, terminal):
-        """Confirms the primary's fingerprint and returns at the choice of sign-in methods."""
+        """Confirms the primary's fingerprint and returns at the password form."""
         shown = self.see(terminal, "Trust it? [y/N]")
         assert self.primary.fingerprint in shown, "the terminal shows another fingerprint"
         assert not (self.codex_home / "auth.json").exists()
         terminal.child.send("y\r")
+        self.see(terminal, OTHER_WAYS)
+
+    def other_ways(self, terminal):
+        """Opens the picker from the password form."""
+        terminal.child.send("\x1b")
         self.see(terminal, PICKER)
 
     def credential(self):
@@ -316,18 +322,18 @@ def computer(tmp_path):
 
 
 def choose(computer, terminal, number):
-    """Picks a line of the first screen."""
+    """Opens the password form or picks another sign-in method."""
     computer.first_screen(terminal)
-    if isinstance(terminal, WindowsTerminal):
-        terminal.pause(0.5)
-        if number == "1":
-            number = "\r"
-    terminal.child.send(number)
+    if number != "1":
+        computer.other_ways(terminal)
+        if isinstance(terminal, WindowsTerminal):
+            terminal.pause(0.5)
+        terminal.child.send(number)
 
 
-def shown_code(computer, terminal):
+def shown_code(computer, terminal, number="3"):
     """The one-time code on the terminal's own screen, whose link leads to the primary's page."""
-    choose(computer, terminal, "3")
+    choose(computer, terminal, number)
     terminal.wait_for(lambda: CODE.search(terminal.text()), "one-time code", 40)
     primary = computer.primary
     link = f"{primary.url}/codex/device"
@@ -460,7 +466,7 @@ def test_a_first_sign_in_by_the_company_account_holds_after_a_restart(
     primary, computer = company_primary, computer(company_primary)
     web = primary.web
     with computer.terminal() as terminal:
-        code = shown_code(computer, terminal)
+        code = shown_code(computer, terminal, "5")
         done = drive(web, "device-company", USER_CODE=code, FIRST_NAME=COMPANY_USER)
         assert web["seen"], "the browser never went to the company's provider"
         assert done["code"].replace("-", "") == code.replace("-", "") and done["requestInfo"]
@@ -510,4 +516,6 @@ def test_a_code_that_is_denied_or_runs_out_signs_nobody_in(primary, computer, en
     assert computer.credential() is None
     assert not primary.model.requests
     with computer.terminal() as again:
+        computer.see(again, OTHER_WAYS)
+        computer.other_ways(again)
         computer.see(again, PICKER)

@@ -211,6 +211,8 @@ pub struct Setup {
     pub password_login: bool,
     /// Company sign-in can be started here (the mode is on and the provider is set up).
     pub company: bool,
+    /// A password account can be created from this connection.
+    pub create_account: bool,
 }
 
 /// Reads the setup document; `None` when it is not one (an older node has no such route).
@@ -218,7 +220,14 @@ pub fn parse_setup(text: &str) -> Option<Setup> {
     let json: serde_json::Value = serde_json::from_str(text).ok()?;
     let open = json.get("setup")?.as_bool()?;
     let flag = |name: &str| json.get(name).and_then(serde_json::Value::as_bool).unwrap_or(false);
-    Some(Setup { open, local: flag("local"), company: flag("company"), password_login: json.get("password_login").and_then(serde_json::Value::as_bool).unwrap_or_else(|| flag("local")) })
+    let local = flag("local");
+    Some(Setup {
+        open,
+        local,
+        company: flag("company"),
+        password_login: json.get("password_login").and_then(serde_json::Value::as_bool).unwrap_or(local),
+        create_account: json.get("create_account").and_then(serde_json::Value::as_bool).unwrap_or(!open || local),
+    })
 }
 
 /// What an interactive start does on a node with accounts (§8.6): `Create` opens the sign-in
@@ -1533,7 +1542,7 @@ pub(crate) fn user_feature(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn client_password_only() -> bool {
+fn client_password_first() -> bool {
     !ragon_node_locator::is_node() && node_pairing_v2()
 }
 
@@ -1607,7 +1616,9 @@ pub(crate) async fn start_session(gate: &str, home: &Path, interactive: bool) ->
         gate: gate.clone(), node_name: primary.node_name(), primary_name: primary.primary_name(),
         primary_id: primary.info.as_ref().map(|i| i.primary_id.clone()).unwrap_or_default(),
         ca: ca.clone(), codex_home: home.to_owned(), upgrade: screen::used_before(home),
-        first: first == FirstRun::Create, client_password_only: accounts && interactive && client_password_only(),
+        first: first == FirstRun::Create, client_password_first: accounts && interactive && client_password_first(),
+        hide_create_account: setup.as_ref().is_some_and(|setup| !setup.create_account),
+        company: setup.as_ref().is_some_and(|setup| setup.company),
     });
     unsafe {
         std::env::set_var(store::SESSION_ENV, session);

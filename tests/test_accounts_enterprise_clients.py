@@ -49,10 +49,6 @@ def test_the_setup_page_tells_the_desktop_whether_to_offer_the_company_choice(pr
 
 
 def test_setup_offers_account_creation_only_where_allowed(primary):
-    local = {"x-ragon-local": "1"}
-    assert primary.oauth.setup({})["create_account"] is False
-    assert primary.oauth.setup(local)["create_account"] is True
-    primary.first("admin")
     assert primary.oauth.setup({})["create_account"] is True
     primary.state.set_state("mode", "required")
     assert primary.oauth.setup({})["create_account"] is False

@@ -19,17 +19,21 @@ a secondary's web address sends your browser on to the primary's page.
   first see an upgrade note. Your repositories and settings stay as they were, and phones need to
   pair again. Press Enter to open the sign-in screen.
 
-The sign-in screen has four choices:
+The terminal shows the choices the primary offers:
 
 | Choice | Use it when |
 |---|---|
 | Sign in to *node* | you have an account: type the username and the password |
-| Create an account on *node* | you are new: username, password, and the password again |
-| Sign in with a device code | the machine has no keyboard to hand: you approve a one-time code from another device |
+| Create an account on *node* | the primary allows new password accounts, and you want to make one |
+| Sign in with a device code | you want to approve a one-time code from another device |
 | Provide your own API key | you hold an `sk-ragon-` key (see [API keys](#api-keys)) |
+| Sign in with company account | your primary has [company sign-in](enterprise-sign-in.md) set up, and you want to approve the terminal’s code with that account |
 
-A computer that is not a node skips these choices and opens the username and password form directly. With
-`node_pairing_v2 = false` under `[features]` in `~/.config/dreamference/config.toml`, it shows them.
+On a computer that is not a node, Ragon opens the username and password form with
+**Esc: other ways to sign in** below it. Press Esc to see the choices. Press Esc again
+to return to the form with your username still filled in and the password cleared.
+With `node_pairing_v2 = false` under `[features]` in `~/.config/dreamference/config.toml`,
+Ragon opens the choices first.
 
 A username is 1 to 32 characters using letters A-Z and a-z, digits, `.`, `_` or `-`. A password cannot be empty: creating an
 account or changing a password with an empty one is refused, in the terminal as well. An account that

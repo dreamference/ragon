@@ -91,7 +91,7 @@ fn the_picker_keeps_codexs_four_lines_and_keys() {
 #[test]
 fn the_client_starts_in_the_password_form_and_stays_there_after_refusal() {
     let mut client = node("prime", false);
-    client.client_password_only = true;
+    client.client_password_first = true;
     let mut screen = Screen::new(&client);
     assert!(matches!(&screen.view, View::Form(form) if form.kind == Kind::SignIn));
 
@@ -109,13 +109,15 @@ fn the_client_starts_in_the_password_form_and_stays_there_after_refusal() {
     assert!(!text(&screen).contains("Password: •"));
 
     assert_eq!(press(&mut screen, KeyCode::Esc), Step::Redraw);
-    assert!(matches!(&screen.view, View::Form(form) if form.kind == Kind::SignIn && form.fields[0] == "t-client"));
+    assert_eq!(screen.view, View::Pick);
+    assert_eq!(press(&mut screen, KeyCode::Esc), Step::Redraw);
+    assert!(matches!(&screen.view, View::Form(form) if form.kind == Kind::SignIn && form.fields[0] == "t-client" && form.fields[1].is_empty()));
 }
 
 #[test]
 fn an_offline_client_can_edit_and_retry_without_losing_its_username() {
     let mut client = node("prime", false);
-    client.client_password_only = true;
+    client.client_password_first = true;
     let mut screen = Screen::new(&client);
     typed(&mut screen, "t-client");
     assert_eq!(press(&mut screen, KeyCode::Enter), Step::Redraw);
@@ -131,7 +133,10 @@ fn an_offline_client_can_edit_and_retry_without_losing_its_username() {
 
     assert_eq!(press(&mut screen, KeyCode::Esc), Step::Redraw);
     assert_eq!(press(&mut screen, KeyCode::Esc), Step::Redraw);
-    assert!(!text(&screen).contains("Esc to go back"));
+    assert_eq!(screen.view, View::Pick);
+    assert_eq!(press(&mut screen, KeyCode::Esc), Step::Redraw);
+    assert!(matches!(&screen.view, View::Form(form) if form.fields[0] == "t-client" && form.fields[1].is_empty()));
+    typed(&mut screen, "fixture-secret");
     assert_eq!(press(&mut screen, KeyCode::Enter), Step::Send(grant));
 }
 
@@ -185,7 +190,7 @@ fn strike(code: KeyCode) {
 
 #[test]
 fn short_terminal_keeps_focused_field_and_error_visible_after_paste() {
-    screen::set_node(Node { client_password_only: true, ..node("box", false) });
+    screen::set_node(Node { client_password_first: true, ..node("box", false) });
     pasted_name_is_refused_in_sight(&["Password"]);
 }
 

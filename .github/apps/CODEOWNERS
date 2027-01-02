@@ -4268,3 +4268,4 @@
 /runs/7318.sh                                      @dreamference/nodes
 /ragon-rs/primary-store/tests/ @dreamference/security
 /runs/7303-store.sh @dreamference/security
+/runs/7290.sh                                     @dreamference/security

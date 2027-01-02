@@ -133,6 +133,13 @@ table! {
     FieldConfirm => ["Confirm", "Confirmar", "Confirmar", "Bestätigen", "Confirmer"],
     SignInTitle => [
         "Sign in to {0}", "Entrar em {0}", "Iniciar sesión en {0}", "Bei {0} anmelden", "Se connecter à {0}"],
+    OtherSignInWays => [
+        "Esc: other ways to sign in", "Esc: outras formas de entrar", "Esc: otras formas de iniciar sesión",
+        "Esc: andere Anmeldeoptionen", "Échap : autres modes de connexion"],
+    BackToPassword => [
+        "Esc: back to password sign-in", "Esc: voltar à entrada com senha",
+        "Esc: volver al inicio de sesión con contraseña", "Esc: zurück zur Anmeldung mit Passwort",
+        "Échap : revenir à la connexion par mot de passe"],
     CompanySignIn => [
         "Sign in with company account",
         "Entrar com a conta da empresa",

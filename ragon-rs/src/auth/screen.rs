@@ -1,9 +1,9 @@
 //! The sign-in step (specs/DREAMFERENCE_AUTH.md §8): the screen Codex's onboarding shows while its
 //! sign-in widget is at the picker, drawn here and reached through patch `0038`.
 //!
-//! Codex's layout and keys stay: four numbered lines, arrows or the number, Enter. Lines 1 and 2
+//! The picker uses numbered lines, arrows or the number, and Enter. Lines 1 and 2
 //! open this module's forms (sign in, create an account on the primary); lines 3 and 4 hand back to
-//! Codex's device-code flow and key entry. A password grant goes to the node's gate, which forwards
+//! Codex's device-code flow and key entry. Company sign-in uses the same device-code flow. A password grant goes to the node's gate, which forwards
 //! it to the primary; its tokens are written with `codex_login::save_auth` and every registered
 //! auth manager reloads them, after which Codex's onboarding continues with its next step.
 //!
@@ -65,7 +65,11 @@ pub struct Node {
     /// form for its first account (§8.6).
     pub first: bool,
     /// Start a terminal client directly in the username and password form.
-    pub client_password_only: bool,
+    pub client_password_first: bool,
+    /// The accounts service does not allow making a password account here.
+    pub hide_create_account: bool,
+    /// The accounts service has an active company provider.
+    pub company: bool,
 }
 
 /// What a grant asks of the primary.
@@ -186,7 +190,7 @@ pub struct Screen {
     pub primary_name: String,
     /// The current view.
     pub view: View,
-    /// The highlighted line of the picker, 0-3.
+    /// The highlighted line of the picker, zero-based.
     pub highlight: usize,
     /// The error under the form or the picker.
     pub error: Option<String>,
@@ -194,7 +198,10 @@ pub struct Screen {
     pub upgrade: bool,
     /// The node has no account yet: the create form is for its first (§8.6).
     pub first: bool,
-    client_password_only: bool,
+    client_password_first: bool,
+    hide_create_account: bool,
+    company: bool,
+    sign_in_form: Option<Form>,
 }
 
 /// `[A-Za-z0-9._-]{1,32}`, the store's rule.
@@ -324,7 +331,7 @@ impl Screen {
             primary_name: node.primary_name.clone(),
             view: if node.first {
                 View::Form(Form::new(Kind::Create))
-            } else if node.client_password_only {
+            } else if node.client_password_first {
                 View::Form(Form::new(Kind::SignIn))
             } else if node.upgrade {
                 View::Note
@@ -335,7 +342,10 @@ impl Screen {
             error: None,
             upgrade: node.upgrade,
             first: node.first,
-            client_password_only: node.client_password_only,
+            client_password_first: node.client_password_first,
+            hide_create_account: node.hide_create_account,
+            company: node.company,
+            sign_in_form: None,
         }
     }
 
@@ -407,30 +417,53 @@ impl Screen {
         }
     }
 
+    fn picker_offers(&self, line: usize) -> bool {
+        match line {
+            1 => !self.hide_create_account,
+            4 => self.company,
+            _ => true,
+        }
+    }
+
+    fn sign_in_form(&mut self) -> View {
+        View::Form(self.sign_in_form.take().unwrap_or_else(|| Form::new(Kind::SignIn)))
+    }
+
     fn pick_key(&mut self, code: KeyCode) -> Step {
         let chosen = match code {
+            KeyCode::Esc if self.client_password_first => {
+                self.view = self.sign_in_form();
+                return Step::Redraw;
+            }
             KeyCode::Up | KeyCode::Char('k') => {
-                self.highlight = self.highlight.saturating_sub(1);
+                if let Some(line) = (0..self.highlight).rev().find(|line| self.picker_offers(*line)) {
+                    self.highlight = line;
+                }
                 None
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.highlight = (self.highlight + 1).min(3);
+                if let Some(line) = (self.highlight + 1..5).find(|line| self.picker_offers(*line)) {
+                    self.highlight = line;
+                }
                 None
             }
             KeyCode::Char('1' | 'y') => Some(0),
             KeyCode::Char('2' | 'n') => Some(1),
             KeyCode::Char('3') => Some(2),
             KeyCode::Char('4') => Some(3),
+            KeyCode::Char('5') => Some(4),
             KeyCode::Enter => Some(self.highlight),
             _ => None,
         };
-        let Some(line) = chosen else { return Step::Redraw };
+        let Some(line) = chosen.filter(|line| self.picker_offers(*line)) else {
+            return Step::Redraw;
+        };
         self.highlight = line;
         self.error = None;
         match line {
-            0 => self.view = View::Form(Form::new(Kind::SignIn)),
+            0 => self.view = self.sign_in_form(),
             1 => self.view = View::Form(Form::new(Kind::Create)),
-            2 => return Step::DeviceCode,
+            2 | 4 => return Step::DeviceCode,
             _ => return Step::ApiKey,
         }
         Step::Redraw
@@ -441,8 +474,10 @@ impl Screen {
         match code {
             KeyCode::Esc => {
                 self.error = None;
-                if self.client_password_only {
-                    self.view = View::Form(form);
+                if self.client_password_first && matches!(form.kind, Kind::SignIn) {
+                    form.clear_passwords();
+                    self.sign_in_form = Some(form);
+                    self.highlight = 0;
                 }
                 return Step::Redraw;
             }
@@ -574,8 +609,12 @@ impl Screen {
                     (strings::fmt(Key::CreateTitle, &[&self.primary_name]), strings::t(Key::CreateHint).to_string()),
                     (strings::t(Key::DeviceTitle).to_string(), strings::t(Key::DeviceHint).to_string()),
                     (strings::t(Key::ApiKeyTitle).to_string(), strings::t(Key::ApiKeyHint).to_string()),
+                    (strings::t(Key::CompanySignIn).to_string(), strings::t(Key::DeviceHint).to_string()),
                 ];
                 for (index, (text, description)) in items.into_iter().enumerate() {
+                    if !self.picker_offers(index) {
+                        continue;
+                    }
                     if index == self.highlight {
                         lines.push(Line::from(vec![format!("> {}. ", index + 1).cyan().dim(), text.cyan()]));
                         lines.push(Line::from(format!("     {description}")).fg(Color::Cyan).add_modifier(Modifier::DIM));
@@ -583,9 +622,14 @@ impl Screen {
                         lines.push(format!("  {}. {text}", index + 1).into());
                         lines.push(Line::from(format!("     {description}")).style(Style::default().add_modifier(Modifier::DIM)));
                     }
-                    lines.push("".into());
+                    if !self.client_password_first && !self.company {
+                        lines.push("".into());
+                    }
                 }
                 lines.push(press("to continue"));
+                if self.client_password_first {
+                    lines.push(format!("  {}", strings::t(Key::BackToPassword)).dim().into());
+                }
             }
             View::Form(form) | View::AskEmpty(form) | View::Working(form) | View::Offline(form) => {
                 if self.first && matches!(form.kind, Kind::Create) {
@@ -613,17 +657,21 @@ impl Screen {
                     View::AskEmpty(_) => lines.push("  Continue without a password? (y/n)".into()),
                     View::Working(_) => lines.push(format!("  {}", strings::t(Key::SigningIn)).dim().into()),
                     View::Offline(_) => {
-                        let after_escape = if self.client_password_only { " to edit your credentials" } else { " to go back" };
+                        let after_escape = if self.client_password_first { " to edit your credentials" } else { " to go back" };
                         lines.push(Line::from(vec!["  Press ".dim(), "r".into(), " to try again, ".dim(), "Esc".into(), after_escape.dim()]));
                     }
                     _ => {
                         let mut help = vec!["  Press ".dim(), "Enter".into(), " to continue, ".dim(), "Tab".into()];
-                        if self.client_password_only {
+                        let other_ways = self.client_password_first && matches!(form.kind, Kind::SignIn);
+                        if other_ways {
                             help.push(" for the next field".dim());
                         } else {
                             help.extend([" for the next field, ".dim(), "Esc".into(), " to go back".dim()]);
                         }
                         lines.push(Line::from(help));
+                        if other_ways {
+                            lines.push(format!("  {}", strings::t(Key::OtherSignInWays)).dim().into());
+                        }
                     }
                 }
             }
@@ -844,7 +892,7 @@ mod tests {
         Screen::new(&Node {
             node_name: "Primary".into(),
             primary_name: "Primary".into(),
-            client_password_only: true,
+            client_password_first: true,
             ..Node::default()
         })
     }
@@ -897,6 +945,33 @@ mod tests {
         let View::Form(form) = &screen.view else { panic!("expected the password form") };
         assert_eq!(form.kind, Kind::SignIn);
         assert_eq!(form.fields, ["typed-user", ""]);
+    }
+
+    #[test]
+    fn picker_offers_company_and_hides_creation_when_the_primary_says_so() {
+        let mut screen = Screen::new(&Node {
+            company: true,
+            hide_create_account: true,
+            ..Node::default()
+        });
+        let picker = draw(&screen, 80, 18).join("\n");
+        assert!(picker.contains("Sign in with company account"));
+        assert!(!picker.contains("Create an account"));
+        key(&mut screen, KeyCode::Char('2'));
+        assert!(matches!(screen.view, View::Pick));
+        key(&mut screen, KeyCode::Down);
+        assert_eq!(screen.highlight, 2);
+        assert!(matches!(key(&mut screen, KeyCode::Char('5')), Step::DeviceCode));
+    }
+
+    #[test]
+    fn legacy_clients_start_at_the_picker_without_a_password_shortcut() {
+        let mut screen = Screen::new(&Node::default());
+        let picker = draw(&screen, 80, 18).join("\n");
+        assert!(picker.contains("Sign in with a device code"));
+        assert!(!picker.contains("Sign in with company account"));
+        key(&mut screen, KeyCode::Esc);
+        assert!(matches!(screen.view, View::Pick));
     }
 
     #[test]

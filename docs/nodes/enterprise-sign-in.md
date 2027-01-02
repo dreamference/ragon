@@ -39,6 +39,10 @@ Before you can choose Required, the page shows the **activation preview**: local
 
 **The web page.** When company sign-in is Optional or Required, Ragon's front page in the browser offers **Sign in with company account** beside the name and password. It opens only for the person whose web page the node serves. Anyone else is told so, and a new company identity gets an account but no web page. An administrator can open Admin this way; changes there still ask for the local password.
 
+**The terminal.** From the username and password form, press Esc at **Esc: other ways to sign in**.
+When the primary offers company sign-in, choose **Sign in with company account** and approve
+the one-time code on the primary’s verification page using your company account.
+
 **Switching to Required keeps everything.** No session, refresh token, key, pairing or pending approval is ended. Local administrators keep signing in with their password in every mode.
 
 **Going back** to Optional or Off needs the second step and an acknowledgement that local sign-in becomes available again. Open company sign-ins are cancelled and the change is audited. A company-only person has no password fallback while the provider is down.

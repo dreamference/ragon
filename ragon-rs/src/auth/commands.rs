@@ -1046,21 +1046,33 @@ pub async fn run_login(primary: &Primary, cmd: Cmd, io: &mut Io<'_>) -> anyhow::
             if primary.primary_name() != primary.node_name() {
                 writeln!(io.out, "(accounts kept by {})", primary.primary_name())?;
             }
-            if super::client_password_only() {
-                return Ok(Outcome::done(account_form(primary, io, false).await?));
-            }
+            let setup = primary.setup().await;
+            let create = setup.as_ref().is_none_or(|setup| setup.create_account);
+            let company = setup.as_ref().is_some_and(|setup| setup.company);
             writeln!(io.out, "  1. Sign in to {}", primary.primary_name())?;
-            writeln!(io.out, "  2. Create an account on {}", primary.primary_name())?;
+            if create {
+                writeln!(io.out, "  2. Create an account on {}", primary.primary_name())?;
+            }
             writeln!(io.out, "  3. Sign in with a device code (ragon login --device-auth)")?;
             writeln!(io.out, "  4. Provide your own API key (ragon login --with-api-key)")?;
-            let choice = prompt(io.out, io.input, "Choose 1-4: ", false, io.tty)?;
+            if company {
+                writeln!(io.out, "  5. {}", strings::t(Key::CompanySignIn))?;
+            }
+            let choices = match (create, company) {
+                (true, false) => "1-4",
+                (true, true) => "1-5",
+                (false, false) => "1, 3 or 4",
+                (false, true) => "1, 3, 4 or 5",
+            };
+            let choice = prompt(io.out, io.input, &format!("Choose {choices}: "), false, io.tty)?;
             match choice.trim() {
                 "1" => account_form(primary, io, false).await?,
-                "2" => account_form(primary, io, true).await?,
+                "2" if create => account_form(primary, io, true).await?,
                 "3" => return login::device(primary, io).await.map(Outcome::done),
                 "4" => return login::key(primary, io).await.map(Outcome::done),
+                "5" if company => return login::device(primary, io).await.map(Outcome::done),
                 _ => {
-                    writeln!(io.out, "Choose 1, 2, 3 or 4.")?;
+                    writeln!(io.out, "Choose one of the listed sign-in methods.")?;
                     1
                 }
             }

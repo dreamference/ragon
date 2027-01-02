@@ -250,8 +250,9 @@ unless you agree; saying no leaves your SSH settings as they are.
 
 ### A computer that only uses the node
 
-A client needs no pairing. With the switch on, its first `ragon` opens the username and password form
-directly; see [First sign-in](accounts.md#first-sign-in).
+A client needs no pairing. With the switch on, its first `ragon` opens the username and password form.
+Press Esc at **Esc: other ways to sign in** to see the primary’s other choices.
+See [First sign-in](accounts.md#first-sign-in).
 
 ### Undoing a pairing
 
