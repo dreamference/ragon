@@ -706,7 +706,6 @@ where
     if end.state == RunState::Done && !ctx.rec.findings
         && let (Some((dest, branch)), Some(head)) = (managed.as_ref(), original_head.as_ref())
     {
-        drop(client);
         return ctx.end_with_cleanup(end.state, end.error, Some(|record: &mut RunRecord| {
             if worktree::remove_quiet(project, dest, branch, head, &record.checkout_id()) {
                 record.worktree = None;
