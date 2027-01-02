@@ -944,6 +944,7 @@ Measured with the same question through `ragon exec` and the `chat` prompt in a 
 
 **The bridge with a binding** (`signal/src/state.rs`, `serve.rs`, `agent.rs`):
 - `binding.json` (`username`, `key`, `identity`; `0600` in the state folder) wins over `device-cookie`. Every call to `ragon web` carries `Authorization: Bearer <key>` instead of the cookie.
+- When the account waits for a sign-in, the bridge says so as in [CHAT, Waiting for a sign-in](./DREAMFERENCE_RAGON_CHAT.md#waiting-for-a-sign-in) (0.9.13, #7302).
 - If `ragon web` refuses the key (401), the bridge answers with the device cookie while it still has one, and says so in `lastError`. It deletes nothing.
 - `status.json` gains `credential` (`binding` or `device`) and `bindingAnsweredMs`: when the bridge last answered the owner through the binding.
 - New bridge-account commands: `account-bind --state DIR` (the binding on stdin; refused when its identity is not the bridge's number), `account-unbind`, `forget-cookie`, `credential` (the binding's user, never the key; whether a cookie is left; the number; the port), `probe` (the binding opens `/ws`, initializes and lists the current thread's last turn, writing nothing), and `set-port`.

@@ -699,6 +699,51 @@ The current hub owns a per-chat thread map and silence clock. Signal has its own
 | WeChat | `ragon-rs/chat/src/wechat_ilink.rs` (`handle`, `read_approval_reply`) maps chat-local open approval codes to choices and passes input to the hub. Move pending decisions and the hub's private-session state. |
 | WeCom | `ragon-rs/chat/src/wecom.rs` (`handle`, `read_approval_reply`, `send_to_hub`) distinguishes group and private input and maps open approval codes. Move session bindings and pending decisions, keeping the group isolated. |
 
+## Waiting for a sign-in
+
+**Status:** specified for 0.9.13 (tracker #7302), nothing built. It binds the six adapters of `ragon chat`
+and every Signal instance. An update should not cause this state at all
+([AUTH §18.2](./DREAMFERENCE_AUTH.md#182-an-update-keeps-every-sign-in-and-every-bridge-release-gate-from-0913)).
+
+**Today** the person gets nothing, a general error line, or a wrong text: Signal's line for a changed
+account (`NOT_SERVED`, `ragon-rs/signal/src/bridge.rs:2052`) also comes when nobody is signed in.
+
+| Code | When | The sentence |
+|---|---|---|
+| `sign_in_after_update` | an update ended or could not take over the sign-in (AUTH UK-3, UK-6) | "I cannot answer yet: after an update, you need to sign in to Ragon again on the computer this bridge runs on." |
+| `sign_in_after_reset` | an admin reset the password and the person has not signed in since | "I cannot answer yet: your password was reset, so sign in to Ragon on the computer this bridge runs on with the password from your administrator." |
+| `sign_in_ended` | the sign-in was ended in any other way, or the reason is not known | "I cannot answer yet: your sign-in has ended, so sign in to Ragon again on the computer this bridge runs on." |
+| back | the sign-in works again | "I can answer again. Please send your question once more." |
+
+| Rule | Text |
+|---|---|
+| **SW-1** | **One place decides.** `ragon web` works out the code and gives it to the bridge at `GET /api/bridge/sign-in`: `{"state": "ok"}`, or `{"state": "wait", "code", "since"}`. No bridge works it out or makes its own text. |
+| **SW-2** | **Who may ask.** The route takes the credential that the bridge uses for `/ws`, checked with the accounts service. It answers `wait` only when the sign-in that is missing belongs to the same user as the credential. For any other user it answers 403, as `/ws` does today, with no code. So that this is known after a sign-out too, `ragon web` keeps the user id (no name, no secret) of the account it served last in `last-account.json` in its state folder. |
+| **SW-3** | **When it is a wait.** Nobody is served, or the served account's session is refused by the primary and cannot be renewed. A primary that does not answer, a stopped model and a refused bridge key (401) are not waits; they keep their own states and lines. |
+| **SW-4** | **The reason.** The primary stores with each ended session why it ended: `reset`, `signed_out`, `removed` or `replaced`. `ragon web` asks for it with the session's own refresh token, without spending it. The primary answers only the holder of that token. A session that ended before this was stored counts as `reset` while its account must still choose a new password. A sign-in file that the update did not adopt gives `sign_in_after_update`. |
+| **SW-5** | **When the bridge asks:** when `/ws` refuses it, when a turn fails because of the sign-in, and every 30 s while it waits. A working bridge makes no extra request for a message. The sentence arrives within one minute of the message, in place of any general error line. |
+| **SW-6** | **Once an hour for each conversation,** whatever the code. A restart of the bridge does not reset the hour. The time is written before the sentence is sent, so a crash can lose one sentence but never repeats it. |
+| **SW-7** | **What is stored:** the conversation's id, the code and the time, in `sign-in-wait.json` (`0600`) in the bridge's state folder. Nothing of the message is stored, logged or forwarded, and its attachments are not fetched. Unpairing removes the entry. |
+| **SW-8** | **Who gets it.** Only a conversation that is paired to the waiting account. A stranger gets what AUTH §14.1 gives them and no word about a sign-in. A person whose own account works gets their answer as usual. No sentence names an account, a person or a computer. |
+| **SW-9** | **In a group** that is paired, the line is only "I cannot answer at the moment.", because the reason is private. SW-6 counts it. |
+| **SW-10** | **Back.** When the route says `ok` again, each conversation in `sign-in-wait.json` gets the "back" line once, and its entry is removed first. A bridge that may not send first (WeChat, WeCom, KakaoTalk) puts the line before its next answer. |
+| **SW-11** | **No late answers.** A message that came during the wait is dropped, also one that was already queued. This differs from an outage, where the newest waiting message is answered ([BRIDGES_ON_PRIMARY §9](./DREAMFERENCE_RAGON_BRIDGES_ON_PRIMARY.md), point 3). |
+| **SW-12** | **Another account took over.** If the computer is then signed in to another account or primary, the entries are removed without the "back" line, and today's text for that case stays. |
+| **SW-13** | **The same reason everywhere.** The three codes are rows of ST-42. Admin, `ragon chat status`, `ragon signal status` and the person's own view in the app show state, code and next step from there, with the time since when. Only an admin and the person see it. |
+| **SW-14** | **Languages:** English, Portuguese, Spanish, German, French, Korean and Chinese, all fixed texts in one table that both bridge programs use. The choice, in this order: Korean or Chinese by the script of the message at hand; the language that the messenger sends with the message (Telegram); the node's language; English. The choice is not stored, so the "back" line uses the node's language, else English. |
+
+**Tests.** Each bridge kind runs against its stand-in server, with a clock that the test sets:
+- **SW-T1** each of the three codes gives exactly its sentence within one minute, for all seven bridges;
+- **SW-T2** five messages in one hour give one sentence, also with a restart between them; the next hour gives one more;
+- **SW-T3** after the sign-in comes one "back" line, no answer to the earlier messages, and a right answer to the next one;
+- **SW-T4** two people, one waiting: the other gets answers only, and a stranger and a group learn no reason;
+- **SW-T5** the message's text is in no file, log or request after the wait;
+- **SW-T6** Admin and both status commands show the same code as the sentence;
+- **SW-T7** a primary that does not answer, and a 401 on the key, give none of the three sentences.
+
+The release check runs T1 and T3 after a real update (AUTH UC-5); the nightly run with real messenger
+accounts runs T1 and T3 with a reset account.
+
 ## Self-test
 
 **Status:** specified for 0.9.13 (tracker #6846), nothing built. The hidden account behind it is in [AUTH §13.1](./DREAMFERENCE_AUTH.md#131-the-hidden-test-account). The node's other user paths follow in 0.9.14 (#6848).
@@ -769,6 +814,9 @@ The current hub owns a per-chat thread map and silence clock. Signal has its own
 | paused | `air_gap` | ST-29 | It starts again when the air gap goes off. |
 | signed out | `signed_out` | the messenger ended or refused the bridge's sign-in: a bad bot token, a removed device, another connection that took over | An administrator sets up this messenger again. |
 | messenger unreachable | `service_not_reached` | `not_reached` for any other reason (ST-15) | Check the node's internet connection. The bridge tries again by itself. |
+| waits for a sign-in, after an update | `sign_in_after_update` | SW-1 ([Waiting for a sign-in](#waiting-for-a-sign-in)) | Sign in to Ragon on this computer. |
+| waits for a sign-in, after a password reset | `sign_in_after_reset` | SW-1 ([Waiting for a sign-in](#waiting-for-a-sign-in)) | Sign in to Ragon on this computer with the password from your administrator. |
+| waits for a sign-in, sign-in ended | `sign_in_ended` | SW-1 ([Waiting for a sign-in](#waiting-for-a-sign-in)) | Sign in to Ragon on this computer. |
 | refused by the node | `links_refused` | ST-16: `ragon web` refuses every link that was seen | Pair the phone again. |
 | node not reached | `web_not_reached` | `ragon web` does not answer the bridge | An administrator starts Ragon on the node. |
 | connecting | `connecting` | the bridge started less than 5 minutes ago and nothing was seen yet | Wait a moment. |

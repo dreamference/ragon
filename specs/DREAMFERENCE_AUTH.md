@@ -530,7 +530,7 @@ The launcher stops refusing `login` and `logout` (`ragon-rs/src/lib.rs:148-154`,
 - `/delete-account`: §12.
 
 **One sign-in, for one primary** (owner 2026-12-27, from 0.9.12; it replaces the account switcher of 2026-11-19, which kept one entry per primary). The limit holds for each operating-system user of a machine, and there is no way to hold a second one.
-- **The file.** `~/.ragon/auth.json` is Codex's own single entry (`AuthDotJson`): one account or one API key, never both; mode `0600`, replaced whole under a lock. A record without a secret beside it names the primary (id, name, confirmed authority). A sign-in that does not match its record is no sign-in. The older file with several entries reads as signed out; nothing is migrated.
+- **The file.** `~/.ragon/auth.json` is Codex's own single entry (`AuthDotJson`): one account or one API key, never both; mode `0600`, replaced whole under a lock. A record without a secret beside it names the primary (id, name, confirmed authority). A sign-in that does not match its record is no sign-in. The older file with several entries reads as signed out; nothing is migrated. From 0.9.13 one update step adopts its active entry (§18.2, UK-5).
 - **Shared.** The terminal, the desktop app and the editor extension use the one sign-in; signing out in one signs out in all.
 - **Another cluster** in sight is shown as "another cluster" with the way to sign in there instead (`ragon node list`, Settings › Connections). Nothing is sent to it before that.
 - **The primary does not answer.** The client waits, says why, keeps the sign-in and offers "Sign in at another primary" as a choice of the user's.
@@ -1047,6 +1047,94 @@ from the first 0.9.13 candidate: an unwritten script or unavailable runner
 holds the release and the refusal names its row. Only the six explicitly
 unoffered cells are outside the list. When a surface offers one of them,
 add its row and receipt requirement in the same change.
+
+### 18.2 An update keeps every sign-in and every bridge (release gate from 0.9.13)
+
+**Status:** specified for 0.9.13 (tracker #7303), nothing built. "Sign-in" here is the stored
+session of one person. What a bridge says when it must wait for one is in
+[CHAT, Waiting for a sign-in](./DREAMFERENCE_RAGON_CHAT.md#waiting-for-a-sign-in) (#7302).
+
+| Rule | Text |
+|---|---|
+| **UK-1** | **Nobody acts.** An update from either of the two releases before keeps every person's sign-in on every surface, every paired messenger, sync, automations and remote sessions. No command, no sign-in, no pairing. For 0.9.13 the two releases are 0.9.12 and 0.9.11.1. |
+| **UK-2** | **Security comes first.** A sign-in is sent only to the primary it was made at, and only after that primary has proven its authority (§11, `ragon-rs/src/auth/prove.rs`). Where that proof is missing, UK-1 gives way and UK-6 applies. |
+| **UK-3** | **Ending sign-ins is the owner's decision**, for one release at a time. The first lines of its release notes say it, and the bridges say `sign_in_after_update`. Without that decision a lost sign-in is a fault that holds the release. |
+| **UK-4** | **From 0.9.12** `auth.json` and `primary.json` are read as they are. The update does not rewrite, move or renew them. A later change of either format must read the formats of the two releases before. |
+| **UK-5** | **From 0.9.11.1** the older `auth.json` (`version: 2` with several entries, or one entry) is adopted once, as below. This replaces "nothing is migrated" in §11 for this one step. |
+| **UK-6** | **Not adopted** means: the file stays on disk unchanged, nothing of it is sent anywhere, the person signs in once, and the bridges say `sign_in_after_update`. |
+| **UK-7** | **The update tool never starts or stops a sign-in, a pairing or a key.** It restarts services only. The download is proven before the model server stops (#7292). |
+
+**What is kept, for each surface**
+
+| Surface | What holds it | After the update |
+|---|---|---|
+| terminal, desktop app, editor | `auth.json` and `primary.json` in the Ragon home | UK-4, UK-5. One adoption serves all three |
+| web page | `<web state>/served-account.json`, the browser's cookie, its row at the primary | all three kept; the page opens without a sign-in |
+| Signal, each instance | its state folder under its own system account: `binding.json` or the older `device-cookie` | kept; the instance's service starts again by itself |
+| the other messengers | `<home>/chat/bindings.json` and each messenger's own file | kept |
+| sync | `<home>/sync/device.toml`, its own secret | kept; pairing and folders unchanged |
+| automations | the account in `served-account.json`, else the bound sign-in | the next planned run starts under the same account |
+| remote sessions | the home's sign-in and the pinned authority in `<home>/nodes/<id>/` | an open session may drop; attaching again asks for nothing |
+
+A bridge's own key opens `ragon web`, but the answer is made with the sign-in of the served account.
+So a bridge is kept only when both are. Where `served-account.json` is missing, `ragon web` takes the
+account from the sign-in; adoption (UK-5) therefore ends before `ragon web` accepts a bridge.
+
+**Adopting a 0.9.11.1 sign-in.** One function in `ragon-rs/primary-store`, called under the store's
+lock by `ragon web` and by the launcher at their start:
+
+1. Act only when there is no `primary.json`. In a `version: 2` file take the `active` entry only.
+2. The `org` in the entry's id token names the primary, and must equal the id under which a `version: 2`
+   file holds the entry. An API key has no id token: it is adopted only from such a file, by that id.
+3. That primary must prove its authority, with no token sent. On the primary's own machine the proof is
+   the machine's own authority on disk. On any other machine it is the authority that was already pinned in
+   `nodes/<id>/` before the update. A pin made after the update does not count.
+4. Write the single entry and its record with the store's normal crash-safe replacement. The refresh
+   token is not used during adoption: a spent one presented again ends the session.
+5. The other entries go to `auth-other-primaries.json` (`0600`). Nothing reads or sends it; signing out
+   deletes it. The adopted entry is not copied there.
+6. A failed check in 1 to 3 is final and means UK-6. A primary that does not answer is not a failed
+   check: the function tries again every 30 s, and the surfaces say that the primary is not reached.
+
+**Two special accounts**
+
+- **Empty password.** The update does not ask for a password. Its sessions and keys stay. Only the next
+  sign-in by password asks for a new one, as today.
+- **After an admin reset.** The reset itself ends the person's sessions and keeps the binding keys. The
+  update changes neither. If the person has signed in since the reset, everything is kept as in UK-1. If
+  not, the bridge was waiting before the update and still waits, with `sign_in_after_reset`.
+
+**The release check.** Suite `update-keeps-sign-ins` in `scripts/release_check_suites.py`; each step is
+`runs/7303.sh <step>`. It runs for 0.9.12 and for 0.9.11.1 as the old release, each from a fresh install.
+Persons A and B each have an account, a Signal instance under its own system account and one other bridge
+(A Telegram, B Matrix). C has an empty password set on the older version. D was reset by an admin and has
+signed in since; E was reset and has not. C, D and E have one Telegram chat each. Each of the five has
+their own operating-system user and home on the node.
+
+| Step | What it does | Passes when |
+|---|---|---|
+| **UC-1** | installs the old release, makes the five accounts, signs in on terminal, desktop and web, pairs all bridges, sync, one automation and one remote session | each bridge of A to D answers a sum; E's does not |
+| **UC-2** | notes the hash of each credential file and the rows of sessions and keys at the primary | the list has every row of the table above |
+| **UC-3** | updates with the normal command; from here no step signs in, pairs or types a password | the update ends with success; the old model server answered until the download was proven |
+| **UC-4** | asks each bridge of A to D a new sum from its owner's test account | each right answer arrives within 5 minutes of the end of the update, in the right chat only |
+| **UC-5** | sends a message to E's bridge | the sentence of `sign_in_after_reset` comes within one minute, and no answer |
+| **UC-6** | terminal, desktop and web for A to D | each shows the same account as in UC-1 and answers, without a sign-in page |
+| **UC-7** | changes a synced file, waits for the automation, attaches the remote session again | all three work under the same account |
+| **UC-8** | compares with UC-2 | no session or key ended; from 0.9.12 the credential files are unchanged, except for a normal renewal |
+| **UC-9** | 0.9.11.1 only: a home whose pinned authority is not the primary's, with a listener in its place | the listener receives no token, and the home is as UK-6 says |
+
+- **Stand-ins** replace the messengers' servers and the model, on a hosted machine, for every candidate.
+  They cover UC-1 to UC-9 except the real services and the real model server.
+- **A real fleet node** is required for UC-1 to UC-8 once per release candidate and old release: the system
+  services, the separate system accounts, the real updater and the model server. Messengers may be
+  stand-ins there; the nightly run with real messenger accounts covers their servers. The remote session
+  needs a second machine.
+- **Results** follow #6836: pass, product failed, or inconclusive. A failure in UC-1 or UC-2 is
+  inconclusive. Inconclusive is not a pass and holds the release.
+- **The trial that makes it red.** `runs/7303.sh --lose sign-in:A` removes A's `auth.json` after UC-3;
+  `--lose bridge:B` removes the key from B's Signal `binding.json`. The first must fail UC-4 and UC-6 for A, the second
+  UC-4 for B, and each must name the person and the surface. The suite runs both with stand-ins each time
+  and fails when a trial passes. The switch is in the script only, never in the product.
 
 ## 19. Out of scope, and the 3.0 list
 
