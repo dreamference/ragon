@@ -683,6 +683,8 @@ def test_the_patches_stay_small():
         ("0103-sandbox-on-older-macos.patch", 440),
         ("0117-defaults-of-an-unsaved-config.patch", 1_282),
         ("0111-ide-context-workspace-sockets.patch", 6_350),
+        ("0112-project-doc-utf16.patch", 1_436),
+        ("0113-hooks-json-bom.patch", 655),
         ("0114-profile-without-a-file.patch", 2_514),
         ("0115-cut-edit.patch", 10_674),
         ("0116-same-account-sign-in.patch", 6_037),
@@ -789,8 +791,6 @@ def test_the_patches_stay_small():
     # 136,179 after. Raised from 136,180, by what was needed, for 0047's growth (1,138 bytes,
     # #6013), 0087 (601 bytes, #6229) and 0088 (1,121 bytes, #6464); 139,039 after.
     # Raised from 139,040, by what was needed, for 0040 (243 bytes, #4938); 139,282 after.
-    assert sizes.pop("0112-project-doc-utf16.patch") <= 1_436
-    assert sizes.pop("0113-hooks-json-bom.patch") <= 655
     assert sum(sizes.values()) - sign_in_growth - log_growth < 139_283
 
 
