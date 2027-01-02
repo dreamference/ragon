@@ -2361,6 +2361,44 @@ def test_server_status_projects_aggregate_monitor_fields_only(monkeypatch):
     assert answer["log"] == []
 
 
+def test_server_status_survives_slow_hardware_probe(monkeypatch, tmp_path):
+    import subprocess
+    import sys
+
+    from dreamference.cli.monitor_command import MonitorCommand
+    from dreamference.node.node_advertiser import NodeAdvertiser
+
+    stand_in = tmp_path / "monitor.py"
+    stand_in.write_text(
+        """import json, sys, time
+args = sys.argv[1:]
+if args[0] == "status":
+    if "--server" not in args:
+        time.sleep(20)
+    print(json.dumps({"items": [
+        {"name": "engine_health", "state": "ok"},
+        {"name": "engine_counters", "values": {"sessions_resident": 3}},
+    ]}))
+else:
+    print(json.dumps({"current": {"tokens_per_sec": 32.5}}))
+""",
+        encoding="utf-8",
+    )
+    real_run = subprocess.run
+
+    def monitor(argv, **kwargs):
+        # Scale the deadline for the fixture while exercising the real timeout path.
+        kwargs["timeout"] = min(kwargs["timeout"], 2)
+        return real_run([sys.executable, str(stand_in), *argv[1:]], **kwargs)
+
+    monkeypatch.setattr(MonitorCommand, "executable", lambda: "sample-monitor")
+    monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: 9123)
+    monkeypatch.setattr(AdminRunner, "_page_pool", lambda _port: {})
+    monkeypatch.setattr("dreamference.admin.runner.subprocess.run", monitor)
+    answer = AdminRunner.run({"action": "status", "inputs": {}}, platform="linux", airgapped=False)
+    assert answer["fields"] == {"port": 9123, "health": "ok", "sessions": 3, "tokens_per_sec": 32.5}
+
+
 def test_server_logs_are_bounded_and_contain_only_selected_container_events(monkeypatch):
     from dreamference.node.node_advertiser import NodeAdvertiser
 
