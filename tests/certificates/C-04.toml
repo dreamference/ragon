@@ -13,4 +13,4 @@ clock_test = "tests/test_certificate_authority_life.py::test_node_authority_keep
 at = "ragon-rs/web/src/node_tls.rs::create_ca"
 call = "self_signed"
 role = "Rust node authority"
-owed = "step 7"
+clock_test = "ragon-rs/web/src/node_tls.rs::the_certificate_past_its_end_is_renewed_while_serving"
