@@ -197,3 +197,19 @@ def test_inventory_parser_bounds_have_closed_errors(tmp_path, value):
     result = subprocess.run([sys.executable, ROOT/"scripts/rights_manifest.py", path],
                             capture_output=True)
     assert result.returncode == 2 and result.stderr == b"invalid TOML syntax\n"
+
+
+def test_tag_lookup_accepts_alternative_manifest_types(registry, monkeypatch):  # noqa: F811
+    start, finish, _, _, puts, *_ = registry
+    original = Handler.handle_manifest
+
+    def moved(self):
+        if self.path.endswith("/" + TAG):
+            if MANIFEST not in self.headers["Accept"]:
+                return self.reply(404, b"")
+            return self.reply(200, b"other bytes", MANIFEST)
+        return original(self)
+
+    monkeypatch.setattr(Handler, "handle_manifest", moved)
+    assert finish(start(), expected="red")["cause"] == "digest-mismatch"
+    assert not puts

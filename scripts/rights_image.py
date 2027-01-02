@@ -180,7 +180,7 @@ class _Registry:
             or not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", bearer)
         ):
             raise ProbeError("missing", "credential")
-        self.headers = {"Authorization": "Bearer " + bearer, "Accept": self.media}
+        self.headers = {"Authorization": "Bearer " + bearer, "Accept": ", ".join(sorted(MEDIA))}
 
     def manifest(self, reference, stage, expected=None):
         kind, raw = self.read(stage, self.base + reference)
