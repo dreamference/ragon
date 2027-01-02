@@ -93,17 +93,25 @@ fn storable(node_id: &str, pem: &str) -> anyhow::Result<()> {
 /// The store cannot be written, or the certificate is too large for it.
 pub fn check_or_pin(codex_home: &Path, node_id: &str, presented: &str) -> anyhow::Result<Outcome> {
     storable(node_id, presented)?;
-    let target = path(codex_home, node_id);
+    let outcome = check_or_pin_without_copies(codex_home, node_id, presented)?;
+    if matches!(outcome, Outcome::Known(_)) {
+        refresh_copies(codex_home, &[node_id], presented);
+    }
+    Ok(outcome)
+}
+
+fn check_or_pin_without_copies(home: &Path, id: &str, presented: &str) -> anyhow::Result<Outcome> {
+    let target = path(home, id);
     let _lock = lock_pins(&target)?;
     match held_authority_matches(&target, presented)? {
         Some(true) => {
-            renew_pin_locked(codex_home, &target, node_id, presented)?;
+            renew_pin_locked(home, &target, presented)?;
             Ok(Outcome::Known(target))
         }
         Some(false) => Ok(Outcome::Changed),
         None => {
             // What was proven by a pin now gone counts for nothing.
-            remove_beside(codex_home, node_id)?;
+            remove_beside(home, id)?;
             write_private(&target, presented.as_bytes())?;
             Ok(Outcome::Pinned(target))
         }
@@ -164,11 +172,11 @@ pub(super) fn bound_authority(home: &Path, id: &str, digest: &str) -> anyhow::Re
     Ok(None)
 }
 
-fn renew_pin_locked(home: &Path, target: &Path, name: &str, presented: &str) -> anyhow::Result<()> {
-    let Some(old) = read_file(target).map_err(anyhow::Error::msg)? else { return Ok(()) };
+fn renew_pin_locked(home: &Path, target: &Path, presented: &str) -> anyhow::Result<bool> {
+    let Some(old) = read_file(target).map_err(anyhow::Error::msg)? else { return Ok(false) };
     let old = std::str::from_utf8(&old)?;
     if !same_authority(old, presented) {
-        return Ok(());
+        return Ok(false);
     }
     if !same(old, presented) {
         // Keep the original DER reachable by the old binding if the process stops here.
@@ -176,23 +184,34 @@ fn renew_pin_locked(home: &Path, target: &Path, name: &str, presented: &str) -> 
         write_private(&archive, old.as_bytes())?;
         write_private(target, presented.as_bytes())?;
     }
-    refresh_copies(home, name, presented);
+    Ok(true)
+}
+
+fn refresh_known_pin(home: &Path, file: &Path, presented: &str) -> anyhow::Result<()> {
+    let _lock = lock_pins(file)?;
+    anyhow::ensure!(renew_pin_locked(home, file, presented)?, "The pinned authority changed. Try again.");
     Ok(())
 }
 
 pub(super) fn refresh_known(home: &Path, id: &str, file: &Path, presented: &str) -> anyhow::Result<()> {
-    let _lock = lock_pins(file)?;
-    anyhow::ensure!(held_authority_matches(file, presented)? == Some(true), "The pinned authority changed. Try again.");
+    refresh_known_pin(home, file, presented)?;
     let name = if is_of_door(file) { format!("{id}-door") } else { id.to_string() };
-    renew_pin_locked(home, file, &name, presented)
+    refresh_copies(home, &[&name], presented);
+    Ok(())
 }
 
 pub(super) fn renew_held(home: &Path, id: &str, presented: &str) -> anyhow::Result<()> {
     let primary = path(home, id);
-    let _lock = lock_pins(&primary)?;
-    renew_pin_locked(home, &primary, id, presented)?;
-    renew_pin_locked(home, &door_path(home, id), &format!("{id}-door"), presented)?;
-    renew_pin_locked(home, &machine_path(home, id), id, presented)
+    let lock = lock_pins(&primary)?;
+    let main = renew_pin_locked(home, &primary, presented)?;
+    let door = renew_pin_locked(home, &door_path(home, id), presented)?;
+    let machine = renew_pin_locked(home, &machine_path(home, id), presented)?;
+    drop(lock);
+    let door_id = format!("{id}-door");
+    let names: Vec<_> = [(main || machine, id), (door, door_id.as_str())].into_iter()
+        .filter_map(|(matched, name)| matched.then_some(name)).collect();
+    refresh_copies(home, &names, presented);
+    Ok(())
 }
 
 /// Who holds `id` here, for a refusal: the node's name when `node.json` is for that id, else the id.
@@ -377,10 +396,13 @@ pub(crate) fn meet_beside(codex_home: &Path, gate: &str, host: &str, node_id: &s
     }
     let kept = known_beside(codex_home, gate, node_id, presented)?;
     if let Some(path) = &kept {
-        refresh_known(codex_home, node_id, path, presented)?;
+        refresh_known_pin(codex_home, path, presented)?;
         if trusted.as_deref() != Some(node_id) {
             write_private(&record, node_id.as_bytes())?;
         }
+        drop(_names);
+        let name = if is_of_door(path) { format!("{node_id}-door") } else { node_id.to_string() };
+        refresh_copies(codex_home, &[&name], presented);
     }
     Ok(kept)
 }
@@ -738,9 +760,13 @@ pub fn meet(codex_home: &Path, host: &str, node_id: &str, presented: &str) -> an
     if replaces(codex_home, trusted.as_deref(), node_id, presented)? {
         return Ok(Outcome::Changed);
     }
-    let outcome = check_or_pin(codex_home, node_id, presented)?;
+    let outcome = check_or_pin_without_copies(codex_home, node_id, presented)?;
     if outcome != Outcome::Changed && trusted.as_deref() != Some(node_id) {
         write_private(&record, node_id.as_bytes())?;
+    }
+    drop(_names);
+    if matches!(outcome, Outcome::Known(_)) {
+        refresh_copies(codex_home, &[node_id], presented);
     }
     Ok(outcome)
 }
@@ -752,12 +778,11 @@ fn bundle_pins_locked(home: &Path, id: &str, gate: &str, web: &str, store: bool)
     storable(id, gate)?;
     storable(id, web)?;
     let target = path(home, id);
-    let _lock = lock_pins(&target)?;
-    let pairs = [(&target, gate), (&target.with_file_name("web-ca.pem"), web)];
-    // Of a primary first met at its door the pin is the cluster's authority; the file names the machine's.
-    let known = !gate.is_empty() && held_authority_matches(&of_machine(home, id), gate)? == Some(true);
-    for (path, pem) in &pairs {
-        if !(pem.is_empty() || known && *path == &target) && held_authority_matches(path, pem)? == Some(false) {
+    let lock = lock_pins(&target)?;
+    let machine = of_machine(home, id);
+    let pairs = [(&machine, gate), (&target.with_file_name("web-ca.pem"), web)];
+    for (file, pem) in &pairs {
+        if !pem.is_empty() && held_authority_matches(file, pem)? == Some(false) {
             anyhow::bail!(
                 "The join file's certificate for {id} differs from the one this computer holds for {}. Nothing was changed; \
                  if that node was set up again, run `ragon node remote reset-pin --node {id}` first, otherwise ask the node's owner.",
@@ -765,20 +790,25 @@ fn bundle_pins_locked(home: &Path, id: &str, gate: &str, web: &str, store: bool)
             );
         }
     }
+    let mut refresh = Vec::new();
     if store {
-        for (path, pem) in &pairs {
-            if pem.is_empty() || known && *path == &target {
+        for (file, pem) in pairs {
+            if pem.is_empty() {
                 continue;
             }
-            if held_matches(path, pem)?.is_none() {
-                if *path == &target {
+            if held_matches(file, pem)?.is_none() {
+                if *file == target {
                     remove_beside(home, id)?;
                 }
-                write_private(path, pem.as_bytes())?;
-            } else {
-                renew_pin_locked(home, path, id, pem)?;
+                write_private(file, pem.as_bytes())?;
+            } else if renew_pin_locked(home, file, pem)? {
+                refresh.push(pem);
             }
         }
+    }
+    drop(lock);
+    for pem in refresh {
+        refresh_copies(home, &[id], pem);
     }
     Ok(())
 }
@@ -928,43 +958,102 @@ fn copy_warning(
     copy_notice(&path.display().to_string(), std::str::from_utf8(&copy).ok()?, presented, now, remedy)
 }
 
-#[cfg(any(test, not(target_os = "linux")))]
+/// Serializes a native store attempt for one certificate across starts. A declined prompt is
+/// remembered in the launcher home. A failed operation or a stopped process can be retried.
 fn refresh_user_store(
-    _home: &Path,
-    _presented: &str,
-    _can_ask: bool,
-    _wait: std::time::Duration,
+    home: &Path,
+    presented: &str,
+    can_ask: bool,
+    wait: std::time::Duration,
     work: impl FnOnce() -> anyhow::Result<bool> + Send + 'static,
 ) -> bool {
-    if let Err(why) = work() {
-        eprintln!("Could not refresh the authority copy in this account's trust store: {why:#}. Retry on the next connection.");
+    if !can_ask {
+        return true;
     }
-    true
+    let dir = home.join("trust-store-renewals");
+    let digest = fingerprint(presented);
+    at_most(wait, std::thread::Builder::new(), move || {
+        std::fs::create_dir_all(&dir)?;
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
+            .open(dir.join(format!("{digest}.lock")))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+            Err(std::fs::TryLockError::Error(why)) => return Err(why.into()),
+        }
+        let refused = dir.join(format!("{digest}.declined"));
+        if !refused.try_exists()? && !work()? {
+            write_private(&refused, b"declined\n")?;
+            eprintln!("The renewed authority was declined in this account's trust store. A browser may warn about the node's page.");
+        }
+        Ok(())
+    }, |why| {
+        eprintln!("Could not refresh the authority copy in this account's trust store: {why}. Retry on the next connection.");
+    })
 }
 
-fn refresh_copies(_codex_home: &Path, id: &str, presented: &str) {
+/// The platform decides how to read or add a certificate. Only a matching old copy authorizes
+/// an update, and the new text must read back before the update counts. False records a refusal.
+fn update_user_store(
+    presented: &str,
+    mut read: impl FnMut() -> anyhow::Result<Vec<String>>,
+    add: impl FnOnce() -> anyhow::Result<bool>,
+) -> anyhow::Result<bool> {
+    let copies = read()?;
+    if copies.iter().any(|copy| same(copy, presented))
+        || !copies.iter().any(|copy| same_authority(copy, presented))
+    {
+        return Ok(true);
+    }
+    if !add()? {
+        return Ok(false);
+    }
+    anyhow::ensure!(read()?.iter().any(|copy| same(copy, presented)), "the store did not read back the renewed certificate");
+    Ok(true)
+}
+
+fn refresh_copies(codex_home: &Path, ids: &[&str], presented: &str) {
+    if ids.is_empty() || check_authority_dates(presented).is_err() {
+        return;
+    }
     // Unit tests explicitly place stand-ins under their private launcher home.
     #[cfg(test)]
-    let home = _codex_home.to_path_buf();
+    let home = codex_home.to_path_buf();
     #[cfg(not(test))]
     let Some(home) = ragon_node_locator::home_dir() else { return };
 
-    let name: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let names: Vec<String> = ids.iter().map(|id| id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()).collect();
     if cfg!(target_os = "linux") {
-        let copy = user_certificate_copy(&home, &name);
-        if let Err(why) = refresh_file_copy(&copy, presented) {
-            eprintln!("Could not refresh the authority copy in {}: {why:#}. Retry on the next connection.", copy.display());
+        for name in &names {
+            let copy = user_certificate_copy(&home, name);
+            if copy.is_file()
+                && let Err(why) = lock_pins(&copy).and_then(|_lock| refresh_file_copy(&copy, presented))
+            {
+                eprintln!("Could not refresh the authority copy in {}: {why:#}. Retry on the next connection.", copy.display());
+            }
         }
     }
 
     #[cfg(not(test))]
     {
-        if let Err(why) = refresh_native_copy(&home, &name, presented) {
-            eprintln!("Could not refresh the authority copy in this account's trust store: {why:#}. Retry on the next connection.");
+        if !(cfg!(windows) && std::env::var_os("RAGON_TEST_CASE_FILE").is_some()) && is_certificate(presented) {
+            let pem = presented.to_string();
+            refresh_user_store(codex_home, presented, true, TRUST_STORE_WAIT, move || {
+                if can_ask_about_store() {
+                    for name in names {
+                        if !refresh_native_copy(&home, &name, &pem)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                Ok(true)
+            });
         }
-        if let Some(copy) = crate::remote_join::system_store().and_then(|store| store.file_for(id)) {
-            if let Some(notice) = copy_warning(&copy, presented, chrono::Utc::now(), "To refresh the system store, run ragon node remote trust-ca (asks for sudo).") {
-                eprintln!("{notice}");
+        for id in ids {
+            if let Some(copy) = crate::remote_join::system_store().and_then(|store| store.file_for(id)) {
+                if let Some(notice) = copy_warning(&copy, presented, chrono::Utc::now(), "To refresh the system store, run ragon node remote trust-ca (asks for sudo).") {
+                    eprintln!("{notice}");
+                }
             }
         }
         for var in ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE"] {
@@ -977,16 +1066,50 @@ fn refresh_copies(_codex_home: &Path, id: &str, presented: &str) {
     }
 }
 
+#[cfg(not(test))]
+fn can_ask_about_store() -> bool {
+    use std::io::IsTerminal as _;
+
+    cfg!(target_os = "linux") || std::io::stdin().is_terminal() || desktop_session()
+}
+
+#[cfg(all(not(test), target_os = "macos"))]
+fn desktop_session() -> bool {
+    std::process::Command::new("/bin/launchctl").arg("managername")
+        .output().is_ok_and(|answer| answer.status.success() && answer.stdout.trim_ascii() == b"Aqua")
+}
+
+#[cfg(all(not(test), windows))]
+fn desktop_session() -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
+    };
+
+    let mut flags: USEROBJECTFLAGS = unsafe { std::mem::zeroed() };
+    let mut needed = 0;
+    // SAFETY: the station belongs to this process and both output buffers have the given sizes.
+    let read = unsafe {
+        GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, (&mut flags as *mut USEROBJECTFLAGS).cast(),
+            std::mem::size_of::<USEROBJECTFLAGS>() as u32, &mut needed)
+    };
+    read != 0 && crate::winsta::is_visible(flags.dwFlags)
+}
+
+#[cfg(all(not(test), not(any(target_os = "macos", windows))))]
+fn desktop_session() -> bool {
+    false
+}
+
 #[cfg(all(not(test), not(windows)))]
-fn refresh_native_copy(home: &Path, name: &str, presented: &str) -> anyhow::Result<()> {
+fn refresh_native_copy(home: &Path, name: &str, presented: &str) -> anyhow::Result<bool> {
     let os = std::env::consts::OS;
     let commands = trust_commands(os, home, name);
-    let Some((program, add)) = commands.first().and_then(|command| command.split_first()) else { return Ok(()) };
+    let Some((program, add)) = commands.first().and_then(|command| command.split_first()) else { return Ok(true) };
+    if os == "linux" && !home.join(".pki/nssdb/cert9.db").is_file() {
+        return Ok(true);
+    }
     let executable = || ragon_safegit::programs::given(program)?.into_program();
-    let read = || -> anyhow::Result<String> {
-        if os == "linux" && !home.join(".pki/nssdb/cert9.db").is_file() {
-            return Ok(String::new());
-        }
+    let read = || -> anyhow::Result<Vec<String>> {
         let mut command = executable()?;
         if os == "linux" {
             let store = &add[1];
@@ -996,46 +1119,45 @@ fn refresh_native_copy(home: &Path, name: &str, presented: &str) -> anyhow::Resu
         }
         let output = command.output()?;
         if !output.status.success() {
-            return Ok(String::new());
+            return Ok(Vec::new());
         }
-        Ok(String::from_utf8(output.stdout)?)
-    };
-    let certificates = |text: &str| {
-        text.split_inclusive("-----END CERTIFICATE-----")
+        Ok(std::str::from_utf8(&output.stdout)?.split_inclusive("-----END CERTIFICATE-----")
             .filter_map(|block| block.find("-----BEGIN CERTIFICATE-----").map(|start| block[start..].to_string()))
-            .collect::<Vec<_>>()
+            .collect())
     };
-    let copies = certificates(&read()?);
-    if copies.iter().any(|copy| same(copy, presented))
-        || !copies.iter().any(|copy| same_authority(copy, presented))
-    {
-        return Ok(());
-    }
-    let mut command = executable()?;
-    command.args(add);
-    run_with_input(command, presented, std::io::pipe()?, os == "macos")?;
-    anyhow::ensure!(certificates(&read()?).iter().any(|copy| same(copy, presented)), "the store did not read back the renewed certificate");
-    Ok(())
+    update_user_store(presented, read, || {
+        let mut command = executable()?;
+        command.args(add).env("LC_ALL", "C");
+        let output = run_certificate_command(command, presented, std::io::pipe()?, os == "macos")?;
+        if output.status.success() {
+            return Ok(true);
+        }
+        let error = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+        if os == "macos" && (error.contains("canceled by the user") || error.contains("cancelled by the user")
+            || error.contains("user canceled") || error.contains("user cancelled"))
+        {
+            return Ok(false);
+        }
+        anyhow::bail!("the trust store command ended with {}", output.status)
+    })
 }
 
 #[cfg(all(not(test), windows))]
-fn refresh_native_copy(_home: &Path, _name: &str, presented: &str) -> anyhow::Result<()> {
+fn refresh_native_copy(_home: &Path, _name: &str, presented: &str) -> anyhow::Result<bool> {
+    use base64::Engine as _;
+    use windows_sys::Win32::Foundation::{ERROR_CANCELLED, E_ABORT};
+
     let store = root_store::Store::user_root()?;
     let der = der(presented).context(NOT_A_CERTIFICATE)?;
-    let held = store.certificates();
-    if held.contains(&der) {
-        return Ok(());
-    }
-    use base64::Engine as _;
-    if held.iter().any(|bytes| {
+    let read = || Ok(store.certificates().iter().map(|bytes| {
         let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-        let pem = format!("-----BEGIN CERTIFICATE-----\n{encoded}\n-----END CERTIFICATE-----");
-        same_authority(&pem, presented)
-    }) {
-        store.add(&der)?;
-        anyhow::ensure!(store.certificates().contains(&der), "the store did not read back the renewed certificate");
-    }
-    Ok(())
+        format!("-----BEGIN CERTIFICATE-----\n{encoded}\n-----END CERTIFICATE-----")
+    }).collect());
+    update_user_store(presented, read, || match store.add(&der) {
+        Ok(()) => Ok(true),
+        Err(why) if why.raw_os_error().is_some_and(|code| code == ERROR_CANCELLED as i32 || code == (0x8007_0000 | ERROR_CANCELLED) as i32 || code == E_ABORT) => Ok(false),
+        Err(why) => Err(why.into()),
+    })
 }
 
 /// How long a start waits for the user's trust store to take the CA.
@@ -1117,9 +1239,22 @@ fn import_certificate(pem: &str, node_id: &str) -> anyhow::Result<()> {
 fn run_with_input(
     command: std::process::Command,
     input: &str,
-    (reader, mut writer): (std::io::PipeReader, std::io::PipeWriter),
+    (reader, writer): (std::io::PipeReader, std::io::PipeWriter),
     first: bool,
 ) -> anyhow::Result<()> {
+    let program = command.get_program().to_os_string();
+    let output = run_certificate_command(command, input, (reader, writer), first)?;
+    anyhow::ensure!(output.status.success(), "{} ended with {}", program.display(), output.status);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn run_certificate_command(
+    command: std::process::Command,
+    input: &str,
+    (reader, mut writer): (std::io::PipeReader, std::io::PipeWriter),
+    first: bool,
+) -> anyhow::Result<std::process::Output> {
     use std::io::Write;
     use std::os::fd::AsRawFd;
     use std::process::Stdio;
@@ -1134,8 +1269,8 @@ fn run_with_input(
         writer.write_all(input.as_bytes()).with_context(|| format!("the pipe to {} does not hold it", program.display()))?;
     }
     // By value: a reader kept here would let the write below wait for a command that has ended.
-    let start = |mut command: std::process::Command| command.stdin(reader).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-    let (mut child, written) = if first {
+    let start = |mut command: std::process::Command| command.stdin(reader).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    let (child, written) = if first {
         drop(writer);
         (start(command), Ok(()))
     } else {
@@ -1144,9 +1279,11 @@ fn run_with_input(
         drop(writer);
         (child, written)
     };
-    let status = child.as_mut().map_err(|why| anyhow::anyhow!("{} did not start: {why}", program.display()))?.wait()?;
-    anyhow::ensure!(status.success(), "{} ended with {status}", program.display());
-    written.with_context(|| format!("{} did not read it whole", program.display()))
+    let output = child.with_context(|| format!("{} did not start", program.display()))?.wait_with_output()?;
+    if output.status.success() {
+        written.with_context(|| format!("{} did not read it whole", program.display()))?;
+    }
+    Ok(output)
 }
 
 /// The largest certificate a command is given: less than a pipe holds on macOS (64 KiB), where it
@@ -1351,11 +1488,22 @@ mod name_tests {
             Ok(false)
         }));
         assert!(result.try_recv().is_err(), "asked again for a refused authority");
-        assert!(refresh_user_store(home.path(), NEW, true, TRUST_STORE_WAIT, move || {
-            store.lock().unwrap().push(NEW);
-            Ok(store.lock().unwrap().contains(&NEW))
+
+        let mut params = rcgen::CertificateParams::default();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        let key = rcgen::KeyPair::generate().unwrap();
+        let old = params.clone().self_signed(&key).unwrap().pem();
+        params.not_after = rcgen::date_time_ymd(2055, 1, 1);
+        let renewed = params.self_signed(&key).unwrap().pem();
+        *accepted.lock().unwrap() = vec![old];
+        let pem = renewed.clone();
+        assert!(refresh_user_store(home.path(), &renewed, true, TRUST_STORE_WAIT, move || {
+            update_user_store(&pem, || Ok(store.lock().unwrap().clone()), || {
+                *store.lock().unwrap() = vec![pem.clone()];
+                Ok(true)
+            })
         }));
-        assert_eq!(*accepted.lock().unwrap(), [NEW]);
+        assert_eq!(*accepted.lock().unwrap(), [renewed]);
     }
 
     #[test]

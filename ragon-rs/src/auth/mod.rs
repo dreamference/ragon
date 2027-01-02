@@ -690,12 +690,15 @@ impl Door {
     async fn attested_machine(&self, primary_id: &str) -> anyhow::Result<String> {
         anyhow::ensure!(self.info.node_id == primary_id && self.info.primary_id == primary_id && self.info.follows.is_none(),
             "The cluster does not confirm this primary.");
-        let name = format!("{}{NODE_SUFFIX}", primary_id.to_ascii_lowercase());
-        let client = self.named(&name, &self.presented, true).await.context("The cluster door is unreachable.")?;
-        let own = fetch(&client, &format!("https://{name}/ragon/v1/machine-ca.pem")).await
-            .filter(|pem| pin::is_certificate(pem)).context("Cannot check the primary at its cluster door.")?;
-        anyhow::ensure!(self.vouched_by(&own).await, "The primary did not confirm this cluster authority. Sign in again to confirm its identity.");
-        Ok(own)
+        let own = self.machine_at_door().await.context("Cannot check the primary at its cluster door.")?;
+        self.vouching_machine(&own).await.context("The primary did not confirm this cluster authority. Sign in again to confirm its identity.")
+    }
+
+    async fn machine_at_door(&self) -> Option<String> {
+        let name = format!("{}{NODE_SUFFIX}", self.info.node_id.to_ascii_lowercase());
+        let client = self.named(&name, &self.presented, true).await?;
+        fetch(&client, &format!("https://{name}/ragon/v1/machine-ca.pem")).await
+            .filter(|pem| pin::is_certificate(pem))
     }
 
     /// A client that trusts what the door presents and nothing else: no authority of the system, and no
@@ -727,7 +730,8 @@ impl Door {
     /// `Some(None)` when none is held (first contact), `None` when it does not prove it, or when it took
     /// the place of another primary at its name ([`pin::replaces`]). A pin that is
     /// the cluster's authority itself was proven when the door was reached by name under it alone
-    /// ([`door`]); any other only by [`Door::vouched_by`]. Nothing is written.
+    /// ([`door`]); any other only by [`Door::vouched_by`]. An ended machine pin is refreshed only
+    /// after its successor proves the association.
     ///
     /// # Errors
     /// The pin, or the record of its name, cannot be read.
@@ -741,8 +745,15 @@ impl Door {
             self.confirm_renewal(codex_home).await?;
             return Ok(Some(Some(held)));
         }
-        let proven = pin::same(&held, &self.presented) || self.vouched_by(&held).await;
-        Ok(proven.then_some(Some(held)))
+        if pin::same(&held, &self.presented) {
+            return Ok(pin::check_authority_dates(&held).is_ok().then_some(Some(held)));
+        }
+        let Some(machine) = self.vouching_machine(&held).await else { return Ok(None) };
+        if !pin::same(&held, &machine) {
+            let file = pin::path(codex_home, &self.info.node_id);
+            pin::refresh_known(codex_home, &self.info.node_id, &file, &machine)?;
+        }
+        Ok(Some(Some(machine)))
     }
 
     /// Keeps the authority of this door, proven by the pin `held`, beside that pin. Returns its file.
@@ -778,7 +789,8 @@ impl Door {
         let own = fetch(&client, &format!("https://{by_id}/ragon/v1/machine-ca.pem")).await;
         let Some(own) = own.filter(|pem| pin::is_certificate(pem) && !pin::same(pem, held)) else { return Ok(()) };
         let kept = pin::read_file(&pin::of_machine(codex_home, &self.info.node_id)).ok().flatten();
-        if kept.is_some_and(|kept| pin::same(&String::from_utf8_lossy(&kept), &own)) || !self.vouched_by(&own).await {
+        let Some(own) = self.vouching_machine(&own).await else { return Ok(()) };
+        if kept.is_some_and(|kept| pin::same(&String::from_utf8_lossy(&kept), &own)) {
             return Ok(());
         }
         pin::keep_machine(codex_home, &node_label(&self.gate), &self.info.node_id, held, &own).map(drop)
@@ -789,9 +801,21 @@ impl Door {
     /// (`ClusterTls.door_server_context` in dreamference/node/cluster_tls.py): only who holds that key
     /// gets through this handshake, and what it answers there is that machine's word.
     async fn vouched_by(&self, held: &str) -> bool {
-        let Some(client) = self.named("localhost", held, false).await else { return false };
+        self.vouching_machine(held).await.is_some()
+    }
+
+    async fn vouching_machine(&self, held: &str) -> Option<String> {
+        // The cluster can show us a candidate successor. It cannot vouch for the machine pin:
+        // the successor must match that pin and the machine must confirm the cluster at localhost.
+        let authority = if pin::check_authority_dates(held).is_ok() {
+            held.to_string()
+        } else {
+            self.machine_at_door().await.filter(|pem| !pin::same(held, pem) && pin::same_authority(held, pem))?
+        };
+        let client = self.named("localhost", &authority, false).await?;
         let named = fetch_info(&client, "https://localhost").await.is_some_and(|info| info.node_id == self.info.node_id);
-        named && fetch(&client, "https://localhost/ragon/v1/ca.pem").await.is_some_and(|pem| pin::fingerprint(&pem) == pin::fingerprint(&self.presented))
+        let vouched = named && fetch(&client, "https://localhost/ragon/v1/ca.pem").await.is_some_and(|pem| pin::fingerprint(&pem) == pin::fingerprint(&self.presented));
+        vouched.then_some(authority)
     }
 
     /// A client that reaches this door by the name `asked` and trusts `authority` alone; `at_door` for a name
@@ -902,6 +926,7 @@ pub(crate) async fn door_gate(host: &str, codex_home: &Path, node_id: &str, node
 /// that of the primary it says it is ([`fetch_proven`]), which is no question either: that primary is
 /// another machine.
 pub(crate) async fn meet_at(codex_home: &Path, gate: &str, info: &Info, presented: &str, confirmed: bool) -> anyhow::Result<Option<PathBuf>> {
+    pin::check_authority_dates(presented)?;
     let door = Door { gate: gate.to_string(), info: info.clone(), presented: presented.to_string() };
     if let Ok(client) = door.client(codex_home, Duration::from_secs(5))
         && let Err(error) = fetch_proven(&client, &format!("{gate}/ragon/v1/info")).await
@@ -1370,7 +1395,7 @@ pub(crate) async fn prove_overlay_under(resolver: Resolver<'_>, overlay: &str, p
             if !named && model_port_silent {
                 return Err(OverlayProof::NoAnswer(NOT_AT_THE_DOOR.to_string()));
             }
-            Err(if named { OverlayProof::Outdated } else { failed(format!("does not present a certificate of the CA pinned for node {node_id}")) })
+            Err(if named { OverlayProof::Outdated } else { failed(format!("does not present a certificate of the CA pinned for node {node_id}. If the node was set up anew, confirm it with ragon login --replace on the home network, or import a new join file.")) })
         }
     }
 }

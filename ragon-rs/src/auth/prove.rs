@@ -26,8 +26,17 @@ pub struct Candidate {
 impl Candidate {
     /// Read the public identity, then read it again over TLS under the presented CA alone.
     pub async fn discover(home: &Path, gate: &str) -> anyhow::Result<Self> {
-        let overlay = crate::proxy::overlay_binding();
-        Self::discover_with_overlay(home, gate, overlay).await
+        let overlay = crate::proxy::overlay_binding().filter(|bound| bound.covers(gate));
+        let candidate = Self::discover_with_overlay(home, gate, overlay.clone()).await?;
+        if let Some(mut bound) = overlay
+            && !pin::same(&String::from_utf8_lossy(&bound.ca_pem), &candidate.machine)
+            && crate::proxy::overlay_binding().as_ref() == Some(&bound)
+            && pin::read_file(&bound.ca_path).ok().flatten().is_some_and(|pem| pin::same(&String::from_utf8_lossy(&pem), &candidate.machine))
+        {
+            bound.ca_pem = candidate.machine.as_bytes().to_vec();
+            crate::proxy::bind_overlay(Some(bound));
+        }
+        Ok(candidate)
     }
 
     async fn discover_with_overlay(home: &Path, gate: &str, overlay: Option<crate::proxy::OverlayBinding>) -> anyhow::Result<Self> {
@@ -51,15 +60,18 @@ impl Candidate {
         pin::check_authority_dates(&machine)?;
         let builder = match &overlay {
             Some(bound) => {
-                anyhow::ensure!(pin::same(&String::from_utf8_lossy(&bound.ca_pem), &machine), "The primary's identity changed.");
-                bound.apply(base())
+                anyhow::ensure!(pin::same_authority(&String::from_utf8_lossy(&bound.ca_pem), &machine),
+                    "The primary's identity changed. If it was set up anew, confirm it with ragon login --replace on the home network, or import a new join file.");
+                let current = crate::proxy::OverlayBinding { ca_pem: machine.as_bytes().to_vec(), ..bound.clone() };
+                current.apply(base())
             }
             None => crate::proxy::trusting(base(), &pin::trust(machine.as_bytes(), &info.node_id, gate)),
         };
         let client = builder.build()?;
         let verified = super::fetch_info(&client, gate).await
             .with_context(|| format!("The primary could not prove its authority.{}", pin::by_name_hint(&super::node_label(gate))))?;
-        anyhow::ensure!(verified.node_id == info.node_id && verified.primary_id == info.primary_id, "The primary's identity changed.");
+        anyhow::ensure!(verified.node_id == info.node_id && verified.primary_id == info.primary_id
+            && overlay.as_ref().is_none_or(|bound| bound.node_id == verified.node_id), "The primary's identity changed.");
         anyhow::ensure!(verified.node_id == verified.primary_id && verified.follows.is_none(), "This node follows another primary.");
         let previous = store::primary(home)?;
         let id = previous.as_ref().filter(|p| p.primary_id == verified.primary_id)
@@ -91,27 +103,37 @@ impl Candidate {
         if let Some(previous) = previous.filter(|p| p.primary_id == candidate.info.node_id) {
             candidate.renew_binding(home, previous).await?;
         }
+        if let Some(bound) = overlay
+            && !pin::same(&String::from_utf8_lossy(&bound.ca_pem), &candidate.machine)
+            && candidate.renewed.is_none()
+        {
+            candidate.confirm_machine().await?;
+            pin::refresh_known(home, &candidate.info.node_id, &bound.ca_path, &candidate.machine)?;
+        }
         Ok(candidate)
     }
 
     async fn renew_binding(&mut self, home: &Path, previous: store::Primary) -> anyhow::Result<()> {
-        if self.overlay {
-            return Ok(());
-        }
-        let machine = self.attested_machine.as_deref().or_else(|| (!pin::shows_door(&self.gate)).then_some(self.machine.as_str()));
+        let machine = self.attested_machine.as_deref().or_else(|| (self.overlay || !pin::shows_door(&self.gate)).then_some(self.machine.as_str()));
         let advances = |digest: &str, presented: &str| -> anyhow::Result<bool> {
             Ok(pin::bound_authority(home, &previous.primary_id, digest)?
                 .is_some_and(|held| !pin::same(&held, presented) && pin::same_authority(&held, presented)))
         };
-        let authority = pin::fingerprint(&self.authority);
-        let authority_advanced = !authority.eq_ignore_ascii_case(&previous.authority_sha256)
+        let presented = pin::fingerprint(&self.authority);
+        let authority_advanced = !presented.eq_ignore_ascii_case(&previous.authority_sha256)
             && advances(&previous.authority_sha256, &self.authority)?;
         let machine_advanced = match (&previous.machine_sha256, machine) {
             (Some(digest), Some(presented)) => advances(digest, presented)?,
             _ => false,
         };
+        // The VPN proves the machine. A cluster digest stays bound to its own authority.
+        let authority = if self.overlay && !authority_advanced {
+            previous.authority_sha256.clone()
+        } else {
+            presented
+        };
         if !authority_advanced && !machine_advanced {
-            if authority.eq_ignore_ascii_case(&previous.authority_sha256) && self.matches(&previous) {
+            if !self.overlay && authority.eq_ignore_ascii_case(&previous.authority_sha256) && self.matches(&previous) {
                 for pem in [Some(self.authority.as_str()), machine].into_iter().flatten() {
                     pin::renew_held(home, &previous.primary_id, pem)?;
                 }
@@ -126,8 +148,7 @@ impl Candidate {
         }
 
         // The text used to establish this connection must still be the text the gate shows.
-        let shown = super::fetch(&self.client, &format!("{}/ragon/v1/ca.pem", self.gate)).await;
-        anyhow::ensure!(shown.is_some_and(|pem| pin::same(&pem, &self.machine)), "The primary changed its authority during the connection. Try again.");
+        self.confirm_machine().await?;
         for pem in [Some(self.authority.as_str()), machine].into_iter().flatten() {
             Proven::cache_certificate(home, pem)?;
             pin::renew_held(home, &previous.primary_id, pem)?;
@@ -146,6 +167,12 @@ impl Candidate {
             }
         };
         self.renewed = Some((previous, updated));
+        Ok(())
+    }
+
+    async fn confirm_machine(&self) -> anyhow::Result<()> {
+        let shown = super::fetch(&self.client, &format!("{}/ragon/v1/ca.pem", self.gate)).await;
+        anyhow::ensure!(shown.is_some_and(|pem| pin::same(&pem, &self.machine)), "The primary changed its authority during the connection. Try again.");
         Ok(())
     }
 
@@ -246,6 +273,8 @@ impl Candidate {
             anyhow::ensure!(!unseen, "Cannot check the primary while its cluster door is unreachable; the machine there shows {}. If the primary was set up anew, confirm it with ragon login --replace.", self.fingerprint());
             bail!("The cluster's identity changed: {}. If the primary was set up anew, confirm it with ragon login --replace.", self.fingerprint());
         }
+        let binding = self.renewed.as_ref().filter(|(former, _)| former == &binding)
+            .map_or(binding, |(_, updated)| updated.clone());
         Ok(Proven { peer: self, binding: Arc::new(RwLock::new(binding)) })
     }
 }
