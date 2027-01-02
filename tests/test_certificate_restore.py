@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from certificate_clock import certificate_clock as certificate_clock
 from cryptography import x509
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
@@ -216,6 +216,32 @@ def test_a_lost_number_of_the_list_does_not_fall(cluster):
     assert _number(ClusterAuthority.revoke_node(NODE)) > before
 
 
+@pytest.mark.parametrize("left", ["its number", "its last list", "both"])
+def test_an_older_backup_and_a_clock_put_back_do_not_lower_the_number(cluster, left):
+    """The time is no help then: what this machine still holds of the lost authority is."""
+    ClusterAuthority.sign_node(NODE, REQUEST(NEW_KEY()))
+    backup = _back_up(cluster)
+    cluster.clock.advance(YEAR)
+    cluster.move("restored")
+    before = _number(ClusterAuthority.restore(*backup))
+    ca = cluster.made.ca
+    (ca / "index.txt").unlink()
+    if left != "both":
+        (ca / {"its number": "crl.pem", "its last list": "crlnumber"}[left]).unlink()
+    cluster.clock.advance(-YEAR)
+    assert _number(ClusterAuthority.restore(*backup)) > before
+
+
+def test_a_lost_number_and_a_clock_put_back_do_not_lower_the_number(cluster):
+    """Nothing is restored here: the last list alone says how far it was."""
+    ClusterAuthority.sign_node(NODE, REQUEST(NEW_KEY()))
+    cluster.clock.advance(YEAR)
+    before = _restored_number(cluster)
+    (cluster.made.ca / "crlnumber").unlink()
+    cluster.clock.advance(-YEAR)
+    assert _number(ClusterAuthority.revoke_node(NODE)) > before
+
+
 def _restored_number(cluster: Cluster) -> int:
     """The number after a restore, which starts at the time."""
     backup = _back_up(cluster)
@@ -323,6 +349,23 @@ def _other_certificate(files: Files) -> None:
     files[name] = files["ca.pem"]
 
 
+def _foreign_certificate(files: Files) -> None:
+    """The same serial, names and dates, signed by another authority of the same name."""
+    (name,) = (name for name in files if name.startswith("issued/"))
+    own = x509.load_pem_x509_certificate(files[name])
+    made = (
+        x509.CertificateBuilder()
+        .serial_number(own.serial_number)
+        .subject_name(own.subject)
+        .issuer_name(own.issuer)
+        .not_valid_before(own.not_valid_before_utc)
+        .not_valid_after(own.not_valid_after_utc)
+        .public_key(own.public_key())
+        .sign(ec.generate_private_key(ec.SECP256R1()), hashes.SHA256())
+    )
+    files[name] = made.public_bytes(serialization.Encoding.PEM)
+
+
 def _no_certificate(files: Files) -> None:
     (name,) = (name for name in files if name.startswith("issued/"))
     del files[name]
@@ -358,6 +401,10 @@ DAMAGE: dict[str, Callable[[Files], object]] = {
     ),
     "revoked one missing": _no_certificate,
     "revoked one is another": _other_certificate,
+    "revoked one of another authority": _foreign_certificate,
+    "number too long": lambda files: files.update({"crlnumber": b"01" * 7 + b"\n"}),
+    "number of no kind": lambda files: files.update({"crlnumber": b"x1\n"}),
+    "number empty": lambda files: files.update({"crlnumber": b""}),
     "another key": lambda files: files.update({"ca.key": NEW_KEY()}),
     "a key with a foreign public half": _foreign_public_key,
 }
@@ -372,7 +419,12 @@ def test_a_damaged_backup_is_refused_and_the_authority_here_stays(cluster, damag
     bad = _changed(cluster, sealed, DAMAGE[damage])
     good = _changed(cluster, sealed, lambda files: None)
     # The reason shows which check it was: a path must be refused before it is opened.
-    said = {"revoked": "a revoked certificate", "a": "do not fit", "another": "do not fit"}
+    said = {
+        "revoked": "a revoked certificate",
+        "number": "the number of its list",
+        "a": "do not fit",
+        "another": "do not fit",
+    }
     cluster.move("second")
     ClusterAuthority.ensure()
     here = _live(cluster.made.ca)
@@ -405,3 +457,32 @@ def test_a_certificate_signed_while_the_clock_was_ahead_never_outlives_its_signe
         trust = ClusterAuthority.ensure()
         assert cluster.refusal(trust, leaf) == ""
         assert _read(trust).end > _end(leaf)
+
+
+@pytest.mark.parametrize("state", ["here", "restored"])
+def test_an_authority_never_ends_before_a_certificate_that_is_out(cluster, state):
+    """A clock that is 40 years ahead and then only partly put back: 30 years are too few."""
+    ClusterAuthority.ensure()
+    backup = _back_up(cluster)
+    cluster.clock.advance(40 * YEAR)
+    leaf = cluster.sign(NEW_KEY())
+    cluster.clock.advance(-29 * YEAR)
+    if state == "restored":
+        # The backup's authority is good for 19 more years, the leaf in the index for 31.
+        (cluster.made.ca / "ca.pem").unlink()
+        ClusterAuthority.restore(*backup)
+    trust = ClusterAuthority.ensure()
+    assert _read(trust).end >= _end(leaf)
+    assert ClusterAuthority.ensure() == trust
+    # Nobody asks for the trust again until the leaf's last day.
+    cluster.clock.advance(29 * YEAR + 824 * DAY)
+    assert cluster.refusal(trust, leaf) == ""
+
+
+def test_a_revoked_certificate_does_not_make_an_authority_longer(cluster):
+    ClusterAuthority.ensure()
+    cluster.clock.advance(40 * YEAR)
+    leaf = cluster.sign(NEW_KEY())
+    ClusterAuthority.revoke_node(NODE)
+    cluster.clock.advance(-29 * YEAR)
+    assert _read(ClusterAuthority.ensure()).end < _end(leaf)
