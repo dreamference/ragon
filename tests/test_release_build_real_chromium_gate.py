@@ -44,7 +44,7 @@ def test_the_crate_tests_are_a_job_the_release_needs_and_build_the_same_ragon() 
     ragon, crates = jobs["ragon"], jobs["ragon-crates"]
     assert {"ragon", "ragon-crates"} <= set(jobs["required-jobs"]["needs"])
     for key in ("needs", "if", "runs-on", "env"):
-        assert crates[key] == ragon[key], key
+        assert crates.get(key) == ragon.get(key), key
     built = _index("Build ragon")
     assert built == _index("Build ragon", "ragon")
     assert crates["steps"][: built + 1] == ragon["steps"][: built + 1]

@@ -3,6 +3,7 @@
 `scripts/claude_conformance_node.py` runs as its own process and knows the gate only by its address.
 """
 
+import copy
 import hashlib
 import importlib.util
 import json
@@ -25,6 +26,7 @@ from test_model_gate_claude import KEY as SUITES_KEY  # noqa: E402
 from test_model_gate_claude import Gate  # noqa: E402
 
 import conformance  # noqa: E402
+from dreamference.hardware.metal_recipes import MetalRecipes  # noqa: E402
 from dreamference.vllm_server import model_gate_claude, model_gate_claude_route  # noqa: E402
 from dreamference.vllm_server.model_gate_claude_images import ModelGateClaudeImages  # noqa: E402
 from dreamference.vllm_server.model_gate_claude_route import ModelGateClaudeRoute  # noqa: E402
@@ -110,8 +112,10 @@ def test_a_node_that_does_what_the_table_says_passes(gate, tmp_path, monkeypatch
 
     monkeypatch.setattr(ModelGateClaudeImages, "resolve", classmethod(resolve))
     before = sorted(path.name for path in gate.state.rglob("*"))
-    path = tmp_path / "macos.json"
-    code, said = command(gate.port, "--out", str(path), "--platform", "macos", "--counts", "100")
+    path = tmp_path / "dgx-spark.json"
+    code, said = command(
+        gate.port, "--out", str(path), "--platform", "dgx-spark", "--counts", "100"
+    )
     assert code == 0, said
     report = json.loads(path.read_text())
     observed = ("HTTP", "header", "x-api-key")
@@ -121,7 +125,7 @@ def test_a_node_that_does_what_the_table_says_passes(gate, tmp_path, monkeypatch
     ).splitlines()
     assert fields == [
         "where\tkind\tname\tstatus\tproven",
-        "HTTP\theader\tx-api-key\tWorks\tmacos",
+        "HTTP\theader\tx-api-key\tWorks\tdgx-spark",
         "HTTP\terror-type\toverloaded_error\tWorks\t-",
     ]
     for changed in ({"inventory_sha256": ""}, {"rows": {"disagree": 1}}, {"checks": {}}):
@@ -168,11 +172,10 @@ def test_a_platform_that_has_image_input_fails_without_it(gate, tmp_path):
     assert "does not take images" in said and " 0 disagree" not in said
 
 
-def test_a_mac_whose_recipe_takes_images_fails_when_its_engine_refuses_them(gate, tmp_path):
-    gate.engine.server.vision = False
+def test_a_mac_that_takes_images_fails_since_its_recipe_is_text_only(gate, tmp_path):
     code, said = command(gate.port, "--out", str(tmp_path / "x"), "--platform", "macos")
     assert code == 1, said
-    assert "does not take images" in said and " 0 disagree" not in said
+    assert "The recipe takes no images, but the node says its model takes them." in said
 
 
 def test_a_run_that_names_no_platform_asks_for_images(gate):
@@ -182,11 +185,19 @@ def test_a_run_that_names_no_platform_asks_for_images(gate):
     assert "does not take images" in said and " 0 disagree" not in said
 
 
-def test_the_recipe_says_which_platform_takes_images():
+def test_the_recipe_says_which_platform_takes_images(monkeypatch):
     asked = {platform: picture_recipe.takes_images(platform) for platform in public_table.PLATFORMS}
     without = {platform for platform, images in asked.items() if not images}
-    assert without == {"linux-amd", "windows-amd"}, "the HIP build has no vision tower"
-    macs = {memory: picture_recipe.takes_images("macos", memory) for memory in (16, 36, 48, 128)}
+    # The HIP build has no vision tower; a Mac takes pictures only when its owner turns them on.
+    assert without == {"linux-amd", "windows-amd", "macos"}
+    sizes = (16, 36, 48, 128)
+    assert not any(picture_recipe.takes_images("macos", memory) for memory in sizes)
+    # Once a size's recipe takes images, the answer follows that Mac's memory.
+    export = copy.deepcopy(MetalRecipes.export())
+    for recipe in export["recipes"]:
+        recipe["vision"] = recipe["memory_gb"] >= 48
+    monkeypatch.setattr(MetalRecipes, "export", classmethod(lambda cls: export))
+    macs = {memory: picture_recipe.takes_images("macos", memory) for memory in sizes}
     assert macs == {16: False, 36: False, 48: True, 128: True}
 
 
@@ -277,7 +288,7 @@ def test_a_node_that_takes_images_against_its_recipe_fails(gate, tmp_path):
         {"recipe": False, "node": False, "memory_gb": 128},
         {"recipe": True, "node": False, "memory_gb": 128},
         {"recipe": True, "node": None, "memory_gb": 128},
-        {"recipe": False, "node": False, "memory_gb": "36"},
+        {"recipe": True, "node": True, "memory_gb": "36"},
     ],
 )
 def test_a_receipt_that_does_not_fit_the_recipe_is_no_proof(tmp_path, images):
@@ -286,7 +297,7 @@ def test_a_receipt_that_does_not_fit_the_recipe_is_no_proof(tmp_path, images):
     names += ("a thinking block verifies on its way back",)
     names += ("the token count is the engine's (100 prompts)",)
     report = {
-        "platform": "macos",
+        "platform": "dgx-spark",
         "inventory_sha256": public_table.inventory_digest(),
         "rows": {"agree": len(conformance.load_rows())},
         "disagreements": [],
@@ -294,9 +305,9 @@ def test_a_receipt_that_does_not_fit_the_recipe_is_no_proof(tmp_path, images):
         "checks": dict.fromkeys(names, ""),
     }
     good = report | {"images": {"recipe": True, "node": True, "memory_gb": 128}}
-    (tmp_path / "macos.json").write_text(json.dumps(good))
-    assert public_table.native_proof(tmp_path) == {("HTTP", "header", "x-api-key"): ["macos"]}
-    (tmp_path / "macos.json").write_text(
+    (tmp_path / "dgx-spark.json").write_text(json.dumps(good))
+    assert public_table.native_proof(tmp_path) == {("HTTP", "header", "x-api-key"): ["dgx-spark"]}
+    (tmp_path / "dgx-spark.json").write_text(
         json.dumps(report if images is None else report | {"images": images})
     )
     with pytest.raises(ValueError, match="native conformance run"):

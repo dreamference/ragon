@@ -1981,6 +1981,7 @@
 /scripts/required_ci_jobs.py                 @dreamference/release
 /tests/test_required_ci_jobs.py              @dreamference/release
 /scripts/release_check_suites.py              @dreamference/release
+/scripts/suite_parts.py                       @dreamference/release
 /scripts/name_red_steps.py                    @dreamference/release
 /.github/workflows/release-check-suites.yml   @dreamference/release
 /.github/workflows/managed-browser.yml        @dreamference/quality @dreamference/release
@@ -4278,3 +4279,9 @@
 
 /tests/test_code_index_session_built.py @dreamference/code-index
 /runs/7233.sh @dreamference/code-index
+
+/tests/test_release_build_order.py @dreamference/release
+/tests/test_release_check_steps.py @dreamference/release
+/tests/test_suite_parts.py @dreamference/release
+/tests/test_suite_parts_workflow.py @dreamference/release
+/runs/7274-wave-a1.sh @dreamference/release

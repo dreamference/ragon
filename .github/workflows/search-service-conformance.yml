@@ -10,6 +10,15 @@ on:
       full:
         type: boolean
         default: true
+      # The part of the release check this call is (scripts/suite_parts.py): then the job keeps its own row.
+      # A caller that names none gets none; two calls in one run must not name the same.
+      part:
+        type: string
+        default: ""
+    outputs:
+      attempt:
+        description: "The attempt in which the check last ran"
+        value: ${{ jobs.conformance.outputs.attempt }}
   pull_request:
   merge_group:
     branches: ["next/0.9.12"]
@@ -36,10 +45,25 @@ jobs:
     if: needs.select.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      # Before setup-python: the list of parts needs the YAML reader of the host's own Python.
+      - name: Begin the row of this part
+        if: inputs.part != ''
+        env:
+          PART: ${{ inputs.part }}
+        run: |
+          set -euo pipefail
+          parts="$RUNNER_TEMP/suite-parts"
+          mkdir -p "$parts"
+          python3 scripts/suite_parts.py list > "$RUNNER_TEMP/suite-parts-list.json"
+          python3 scripts/suite_parts.py key --manifest "$RUNNER_TEMP/suite-parts-list.json" \
+            --run "$GITHUB_RUN_ID" --commit "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" > "$parts/key.json"
+          python3 scripts/suite_parts.py record --folder "$parts" "job:$PART" begin
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
@@ -117,3 +141,19 @@ jobs:
           )
           python tests/sidecar_conformance_live.py "${gate_args[@]}"
           python tests/sidecar_conformance_controls.py -- "${gate_args[@]}"
+      # Its own end, whatever it is: a job that stops before this leaves the red row of its begin, or none.
+      - name: End the row of this part
+        if: always() && inputs.part != ''
+        env:
+          PART: ${{ inputs.part }}
+          STATUS: ${{ job.status }}
+        run: |
+          state=red
+          [[ "$STATUS" != success ]] || state=green
+          python3 scripts/suite_parts.py record --folder "$RUNNER_TEMP/suite-parts" "job:$PART" "$state" --cause "$STATUS"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && inputs.part != ''
+        with:
+          name: suite-parts-${{ github.run_attempt }}-${{ inputs.part }}
+          path: ${{ runner.temp }}/suite-parts/rows.jsonl
+          if-no-files-found: error

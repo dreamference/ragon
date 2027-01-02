@@ -38,7 +38,11 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from pathlib import Path
+from random import uniform
+from time import sleep, time
 from typing import Any, BinaryIO
 
 ARCHIVE_NAME = "plugins-mirror.tar.zst"
@@ -46,7 +50,10 @@ EGRESS_NOTES_NAME = "plugins-mirror-egress.txt"
 CATALOGUE_NAME = "catalogue.json"
 DEFAULT_PINS_PATH = Path(".github/release-plugins-mirror.json")
 DEFAULT_UPSTREAM_REPO = "openai/plugins"
-MAX_REDIRECTS = 3
+MAX_REQUESTS = 4
+RETRY_STATUSES = frozenset({429, 502, 503, 504})
+RETRY_DELAYS = (5, 15, 45)
+MAX_RETRY_AFTER = 60
 MANIFEST_NAME = "manifest.json"
 SCHEMA = 1
 
@@ -103,6 +110,7 @@ class Response:
     stream: BinaryIO
     location: str | None = None
     content_length: int | None = None
+    retry_after: str | None = None
 
 
 Transport = Callable[[str], Response]
@@ -149,15 +157,31 @@ def read_limited(stream: BinaryIO, limit: int, content_length: int | None = None
         chunks.append(chunk)
 
 
+def _retry_delay(header: str | None, fallback: int) -> float:
+    if header is not None:
+        value = header.strip()
+        if re.fullmatch(r"[0-9]+", value):
+            return min(MAX_RETRY_AFTER, float(value))
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=UTC)
+            return max(0, min(MAX_RETRY_AFTER, date.timestamp() - time()))
+        except (ValueError, OverflowError):
+            pass
+    return fallback + uniform(0, fallback / 5)
+
+
 def checked_fetch(
     url: str, transport: Transport, allowed_hosts: frozenset[str], limit: int
 ) -> bytes:
-    """Fetch ``url`` through ``transport``: every address (and redirect target) is checked first."""
+    """Fetch through a checked transport, sharing the request cap with redirects."""
     try:
         current = check_url(url, allowed_hosts)
     except MirrorError as error:
         raise UnapprovedSource(str(error)) from error
-    for _ in range(MAX_REDIRECTS + 1):
+    delays = iter(RETRY_DELAYS)
+    for attempt in range(MAX_REQUESTS):
         response = transport(current)
         try:
             if 300 <= response.status < 400:
@@ -165,12 +189,16 @@ def checked_fetch(
                     raise MirrorError(f"redirect from {current!r} without a location")
                 current = check_url(urllib.parse.urljoin(current, response.location), allowed_hosts)
                 continue
-            if response.status != 200:
-                raise MirrorError(f"{current!r} answered {response.status}")
-            return read_limited(response.stream, limit, response.content_length)
+            if response.status == 200:
+                return read_limited(response.stream, limit, response.content_length)
+            service = urllib.parse.urlsplit(current).hostname
+            if response.status not in RETRY_STATUSES or attempt == MAX_REQUESTS - 1:
+                raise MirrorError(f"{service} answered {response.status}")
         finally:
             response.stream.close()
-    raise MirrorError(f"more than {MAX_REDIRECTS} redirects from {url!r}")
+        sys.stderr.write(f"plugin mirror: retrying {service} HTTP {response.status}\n")
+        sleep(_retry_delay(response.retry_after, next(delays)))
+    raise MirrorError("too many redirects within the plugin mirror request limit")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -200,7 +228,7 @@ def http_transport(url: str, opener: urllib.request.OpenerDirector | None = None
     except urllib.error.HTTPError as error:
         if 300 <= error.code < 400:
             return Response(error.code, error, error.headers.get("Location"))
-        return Response(error.code, error)
+        return Response(error.code, error, retry_after=error.headers.get("Retry-After"))
     length = answer.headers.get("Content-Length")
     return Response(
         answer.status, answer, None, int(length) if length and length.isdigit() else None
