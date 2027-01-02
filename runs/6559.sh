@@ -14,6 +14,10 @@ sys.exit(0 if CodexTestRunner.apply_test_overlay(sys.argv[1]) else 1)
 PY
 )
 cd "$fixture/src/codex-rs"
+# The reproduction and its repair share one patch: require both, so a lost patch cannot pass.
+test_file=exec-server/src/client/tests/network_policy_tests.rs
+grep -Fq 'concurrent interest cache rebuild' "$test_file"
+grep -Fq 'set_global_default(subscriber)' "$test_file"
 export CODEX_SKIP_BWRAP_BUILD=1
 name=client::tests::network_policy_tests::policy_requests_use_process_decider_and_cancel_on_unregister
 cargo test --release -p codex-exec-server --lib "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/tests.log"
