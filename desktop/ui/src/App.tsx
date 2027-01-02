@@ -754,9 +754,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // the server does not serve, from a stale catalog or a model switch, counts as none.
   const pickerModels = servedModels(models, servedModel);
   const chosenModel = modelChoice && isServed(modelChoice, models, servedModel) ? modelChoice : null;
-  const servedEntry = pickerModels.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? pickerModels[0];
-  const modalities = servedEntry?.inputModalities;
-  const textOnly = modalities !== undefined && !modalities.includes("image");
   const modelFor = (thread: { model?: string | null } | null | undefined) => turnModel(modelChoice, thread?.model ?? null, models, servedModel);
   const [picker, setPicker] = useState<"closed" | "open" | "recent">("closed");
   const [skills, setSkills] = useState<Record<string, SkillMetadata[]>>({});
@@ -2394,12 +2391,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     for (const file of files) {
       const name = attachmentName(file.name, file.type, index);
       const kind = attachmentKind(file.type, name);
-      const path = paths[index++] ?? null;
-      if (kind === "image" && textOnly) {
-        notice("The served model reads text only. Picture attachments are unavailable.");
-        continue;
-      }
-      added.push({ id: nextPendingId++, file, name, kind, preview: kind === "image" ? URL.createObjectURL(file) : null, path });
+      added.push({ id: nextPendingId++, file, name, kind, preview: kind === "image" ? URL.createObjectURL(file) : null, path: paths[index] ?? null });
+      index++;
     }
     if (added.length) setFilesFor(draftKeyRef.current, (list) => [...list, ...added]);
   };
@@ -3021,9 +3014,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }
     }
     const waiting = attachedRef.current[from] ?? NO_FILES;
-    if (!shell && textOnly && waiting.some((item) => item.kind === "image")) {
-      return notice("The served model reads text only. Remove picture attachments to send this message.");
-    }
     if (!shell && !message && !waiting.length) return;
     const to = selected?.thread ?? null;
     const question = view === "ask" || (!shell && sendsAsAsk && !(startingInCloud && newChoice.cloudEnvironment));
@@ -5267,6 +5257,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** Summaries of finished chats (DESKTOP §16 B43): shown while Settings has them on. */
   const summaryShown = (thread: Thread) => (prefs.summarizeThreads ? summaryOf(prefs.threadSummaries, thread) : null);
   const queue: QueuedSubmission[] = selected ? state.queues[selected.thread.id] ?? [] : [];
+  // The served model may read text only (`inputModalities`): an image chip says it will not be seen (B13).
+  const servedEntry = pickerModels.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? pickerModels[0] ?? null;
+  const textOnly = servedEntry !== null && !(servedEntry.inputModalities ?? []).includes("image");
   const attachments: ComposerAttachment[] = pending.map((item) => ({
     id: item.id, name: item.text !== undefined ? pasteLabel(item.text) : item.name, preview: item.preview, title: item.text?.slice(0, 600),
     warning: item.kind === "image" && textOnly ? "The served model reads text only: it will not see this image." : undefined,
