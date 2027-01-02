@@ -2003,11 +2003,13 @@ fn short_context_tight_budget_retains_the_evidence_or_returns_an_error() {
 /// `released` git can go on: a git that nobody ends then fails the test instead of hanging it.
 #[cfg(target_os = "linux")]
 fn git_stops_at_a_pipe(dir: &Path, released: Duration) -> PathBuf {
-    git(dir, &["init", "--quiet"]);
+    git(dir, &["init", "--quiet", "--template="]);
     let path = dir.join("tracked.txt");
     std::fs::write(&path, "original\n").unwrap();
     git(dir, &["add", "--", "tracked.txt"]);
     std::fs::write(&path, "changed\n").unwrap();
+    // git makes this folder only from its template, and a machine can have a template without it.
+    std::fs::create_dir_all(dir.join(".git/info")).unwrap();
     let pipe = dir.join(".git/info/attributes");
     let _ = std::fs::remove_file(&pipe);
     assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
@@ -2287,7 +2289,7 @@ fn session_starts(b: &Box_, source: &str) {
 
 /// A checkout with `edited.txt` changed, `docs/gone.txt` deleted and `data.bin` changed, none of it committed.
 fn inherited_changes(dir: &Path) {
-    git(dir, &["init", "--quiet"]);
+    git(dir, &["init", "--quiet", "--template="]);
     std::fs::create_dir(dir.join("docs")).unwrap();
     for (name, bytes) in [("edited.txt", &b"original\n"[..]), ("docs/gone.txt", b"old\n"), ("data.bin", b"\0one"), ("same.txt", b"same\n")] {
         std::fs::write(dir.join(name), bytes).unwrap();
@@ -2336,6 +2338,7 @@ fn an_inherited_deletion_is_no_change_to_review_when_its_folder_is_written() {
     inherited_changes(&b.dir);
     git(&b.dir, &["checkout", "--quiet", "--", "edited.txt", "data.bin"]);
     session_starts(&b, "startup");
+    std::fs::create_dir_all(b.dir.join(".git/info")).unwrap();
     std::fs::write(b.dir.join(".git/info/exclude"), "docs/untracked.tmp\n").unwrap();
     std::fs::write(b.dir.join("docs/untracked.tmp"), "").unwrap();
     read_only_turn_ends(&b, written(&b.dir.join("docs")));

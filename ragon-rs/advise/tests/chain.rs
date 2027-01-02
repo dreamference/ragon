@@ -162,10 +162,12 @@ fn a_pair_stays_silent_as_before() {
 #[cfg(target_os = "linux")]
 fn git_stops_at_a_pipe(dir: &Path, released: Duration) {
     let run = |program: &str, args: &[&str]| assert!(std::process::Command::new(program).args(args).current_dir(dir).status().unwrap().success());
-    run("git", &["init", "--quiet"]);
+    run("git", &["init", "--quiet", "--template="]);
     std::fs::write(dir.join("tracked.txt"), "one\n").unwrap();
     run("git", &["add", "--", "tracked.txt"]);
     std::fs::write(dir.join("tracked.txt"), "two\n").unwrap();
+    // git makes this folder only from its template, and a machine can have a template without it.
+    std::fs::create_dir_all(dir.join(".git/info")).unwrap();
     let pipe = dir.join(".git/info/attributes");
     let _ = std::fs::remove_file(&pipe);
     run("mkfifo", &[pipe.to_str().unwrap()]);
