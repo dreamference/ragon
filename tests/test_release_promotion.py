@@ -64,7 +64,7 @@ def test_release_cannot_build():
         ):  # A checkout there may hold CRLF; the pin is of the committed text.
             data = data.replace(b"\r\n", b"\n")
         digest.update(data)
-    assert digest.hexdigest() == "6ebb04b083de310b610925ac8f9d3f421ed2ab1d6931f038aad5a48f86dd159c"
+    assert digest.hexdigest() == "6e339be074114902955f3f685e4e8da3ff47e65e42565860706872968061ce91"
 
 
 @pytest.mark.skipif(
@@ -602,7 +602,6 @@ def bash(command, cwd, version, **env):
             "PATH": f"{cwd}:{os.environ['PATH']}",
             "GH_REPO": "dreamference/ragon",
             "RELEASE_VERSION": version,
-            "LEGACY_VERSION": "0.9.12",
             "CANDIDATE_SHA": "b" * 40,
             "GITHUB_SHA": "b" * 40,
             "GITHUB_OUTPUT": str(cwd / "outputs"),
@@ -1243,15 +1242,17 @@ esac
     for attempt in range(2):
         result = run("bash scripts/verify_promotion.sh resume candidate")
         assert result.returncode == 0, result.stderr
-        assert step("Sign the proven manifest").returncode == 0
+        assert step("Sign missing checksum files").returncode == 0
         result = step("Verify the detached signature against the trusted release key")
+        assert result.returncode == 0, result.stderr
+        result = step("Verify the signed manifest digest")
         assert result.returncode == 0, result.stderr
         sums = {"SHA256SUMS" + suffix for suffix in ("", ".sig", ".digest", ".digest.sig")}
         assert sums <= {
             line.split()[1] for line in (tmp_path / "subjects").read_text().splitlines()
         }
         if attempt or uploaded:
-            result = step("Attach the detached signature", STOP_AT="3" if not attempt else "0")
+            result = step("Upload missing checksum files", STOP_AT="3" if not attempt else "0")
             assert result.returncode == (0 if attempt else 78), result.stderr
         if not attempt:
             (tmp_path / "candidate").rename(tmp_path / "interrupted")
@@ -1263,8 +1264,8 @@ esac
     assert run("bash scripts/verify_promotion.sh resume completed").returncode == 0
     assert (tmp_path / "outputs").read_text().splitlines()[-1] == "phase=published"
     assert signed_bytes == {p.name: p.read_bytes() for p in remote.iterdir()}
-    attach = next(s for s in publish if s.get("name") == "Attach the detached signature")
-    assert attach["if"] == "steps.receipt.outputs.phase == 'draft'"
+    attach = next(s for s in publish if s.get("name") == "Upload missing checksum files")
+    assert "steps.receipt.outputs.phase == 'draft'" in attach["if"]
     for index, name in enumerate(sorted(sums)):
         asset = remote / name
         asset.unlink()
@@ -1275,11 +1276,11 @@ esac
     (tmp_path / "candidate/assets/cli.gz").write_bytes(b"packaged")
     signature = tmp_path / "candidate/SHA256SUMS.digest.sig"
     signature.write_bytes(b"invalid")
-    assert step("Verify the detached signature against the trusted release key").returncode != 0
+    assert step("Verify the signed manifest digest").returncode != 0
     signature.write_bytes(signed_bytes[signature.name])
     digest = tmp_path / "candidate/SHA256SUMS.digest"
     digest.write_bytes(b"changed\n")
-    assert step("Verify the detached signature against the trusted release key").returncode != 0
+    assert step("Verify the signed manifest digest").returncode != 0
 
 
 @linux_only
@@ -1500,8 +1501,11 @@ def test_legacy_promotion_keeps_the_carried_jobs_rights_and_steps():
                 continue
             prefix = "${{ inputs.version == '0.9.12' && "
             if condition.startswith(prefix) and condition.endswith(" }}"):
-                step["if"] = condition[len(prefix):-3]
+                step["if"] = condition[len(prefix) : -3]
             steps.append(step)
         job["steps"] = steps
     data = json.dumps([workflow["permissions"], plan], sort_keys=True).encode()
-    assert hashlib.sha256(data).hexdigest() == "a9b9c39c8a6b6b2bbb4085cc16dd23e5603cc3450217e3b6e448ccba1674fd6a"
+    assert (
+        hashlib.sha256(data).hexdigest()
+        == "a9b9c39c8a6b6b2bbb4085cc16dd23e5603cc3450217e3b6e448ccba1674fd6a"
+    )
