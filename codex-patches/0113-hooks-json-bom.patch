@@ -1,0 +1,15 @@
+diff --git a/codex-rs/hooks/src/engine/discovery.rs b/codex-rs/hooks/src/engine/discovery.rs
+index 5003dbd..fd83dca 100644
+--- a/codex-rs/hooks/src/engine/discovery.rs
++++ b/codex-rs/hooks/src/engine/discovery.rs
+@@ -356,7 +356,9 @@ fn load_hooks_json(
+         }
+     };
+ 
+-    let parsed: HooksFile = match serde_json::from_str(&contents) {
++    // Windows PowerShell's `-Encoding UTF8` starts the file with a byte order mark.
++    let json = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
++    let parsed: HooksFile = match serde_json::from_str(json) {
+         Ok(parsed) => parsed,
+         Err(err) => {
+             warnings.push(format!(

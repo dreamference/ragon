@@ -776,6 +776,7 @@ def test_the_patches_stay_small():
     # #6013), 0087 (601 bytes, #6229) and 0088 (1,121 bytes, #6464); 139,039 after.
     # Raised from 139,040, by what was needed, for 0040 (243 bytes, #4938); 139,282 after.
     assert sizes.pop("0112-project-doc-utf16.patch") <= 1_436
+    assert sizes.pop("0113-hooks-json-bom.patch") <= 655
     assert sum(sizes.values()) - sign_in_growth - log_growth < 139_283
 
 
