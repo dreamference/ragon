@@ -126,14 +126,15 @@ fn scope_available() -> bool {
         let Ok(nothing) = ragon_safegit::programs::find("true") else {
             return false;
         };
-        ragon_safegit::programs::start("systemd-run")
-            .args(["--user", "--scope", "--quiet"])
+        let mut look = ragon_safegit::programs::start("systemd-run");
+        look.args(["--user", "--scope", "--quiet"])
             .arg(format!("--slice={BATCH_SLICE}"))
             .arg(nothing)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
+            .stderr(Stdio::null());
+        ragon_safegit::starting(|| look.spawn())
+            .and_then(|mut look| look.wait())
             .is_ok_and(|s| s.success())
     })
 }
