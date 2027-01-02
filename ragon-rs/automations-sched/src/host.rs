@@ -1124,6 +1124,9 @@ impl HostMachine {
                                 entry.early_stderr.as_mut().and_then(stderr_tail)
                                     .unwrap_or_else(|| format!("{runner} exited with {status}")),
                             );
+                            if !entry.night {
+                                rec.report_eligible = false;
+                            }
                         }
                         Ok(rec)
                     });
