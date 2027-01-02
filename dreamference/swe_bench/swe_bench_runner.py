@@ -1344,9 +1344,6 @@ class SweBenchRunner:
         """
         model_url = route.url
         run_prompt = str(manifest.get("prompt") or DEFAULT_RUN_PROMPT)
-        for lane in lanes:
-            if lane["node"] is None:
-                lane["fingerprint"] = route.fingerprint
         for note in lane_notes:
             _say(f"   {note}")
         extra_env = cls._session_env(manifest, settings, run_prompt)
@@ -1377,7 +1374,9 @@ class SweBenchRunner:
             + left_out
             + f"; up to {parallel} at once on {served[0]}."
         )
-        relays = cls.lane_relays(gateway, lanes, model_url, vllm_host if remote else None)
+        relays = cls.lane_relays(
+            gateway, lanes, model_url, vllm_host if remote else None, fingerprint=route.fingerprint
+        )
         interrupted = False
         previous = signal.getsignal(signal.SIGTERM)
         if threading.current_thread() is threading.main_thread():
@@ -1965,6 +1964,8 @@ class SweBenchRunner:
         lanes: list[dict[str, Any]],
         model_url: str,
         remote_host: str | None,
+        *,
+        fingerprint: str | None = None,
     ) -> list[SweBenchRelay]:
         """Points each lane's containers at their model server, through a relay where they need one.
 
@@ -1977,6 +1978,7 @@ class SweBenchRunner:
             lanes: The run's lanes; the one without a `node` is the configured server's.
             model_url: This machine's server as the containers reach it.
             remote_host: The other machine's server when the run is served from there, else None.
+            fingerprint: The certificate authority fingerprint for this machine's server.
 
         Returns:
             list[SweBenchRelay]: The relays opened.
@@ -1991,6 +1993,7 @@ class SweBenchRunner:
             return cls.open_relays(gateway, lanes)
         for lane in configured:
             lane["model_url"] = model_url
+            lane["fingerprint"] = fingerprint
         return cls.open_relays(gateway, [lane for lane in lanes if lane["node"] is not None])
 
     @classmethod
