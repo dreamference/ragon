@@ -150,6 +150,19 @@ def test_the_tests_see_an_empty_home_and_no_model_server(tmp_path):
     assert environment["RUSTY_V8_ARCHIVE"] == "a"
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6647: arm64 tests do not see the built host")
+def test_arm64_test_environment_uses_the_built_code_mode_host(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr("platform.machine", lambda: "aarch64")
+    monkeypatch.setattr(runner_module, "TEST_TARGET_DIR", str(tmp_path))
+    key = "CARGO_BIN_EXE_codex_code_mode_host"
+    monkeypatch.setenv(key, "stale-host")
+
+    environment = CodexTestRunner.environment({}, "/tools", 6, str(tmp_path))
+
+    assert environment.get(key) == str(tmp_path / runner_module.CARGO_PROFILE / "codex-code-mode-host")
+
+
 @pytest.mark.skipif(os.name == "nt", reason="the runner uses POSIX flock")
 def test_the_tests_see_no_certificate_override_from_the_shell_or_from_cargo(tmp_path, monkeypatch):
     # A certificate override makes Codex choose rustls where its TLS tests need the native client.
