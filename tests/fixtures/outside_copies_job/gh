@@ -1,35 +1,237 @@
 #!/usr/bin/env python3
-"""File-backed code host for outside-copy action tests."""
+"""File-backed code host for outside-copy workflow and action tests."""
 
+import json
 import os
 import shutil
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 
-args = sys.argv[1:]
-host = Path(os.environ["FAKE_HOST"])
 
-
-def option(flag):
+def option(args, flag):
     return args[args.index(flag) + 1]
 
 
-if args[:2] == ["run", "list"] and option("--workflow") == "outside-copies.yml":
-    print((host / "runs.json").read_text())
-elif args[:2] == ["run", "download"] and args[2] == "101":
-    if option("--name") != "outside-copies":
+def bump_counter(path):
+    current = int(path.read_text()) if path.is_file() else 0
+    current += 1
+    path.write_text(str(current))
+    return current
+
+
+def write_api_stderr(host, extra=b""):
+    stderr_file = host / "api-stderr"
+    if stderr_file.is_file():
+        sys.stderr.buffer.write(stderr_file.read_bytes())
+    if extra:
+        sys.stderr.buffer.write(extra)
+
+
+def expected_target(host):
+    target_file = host / "private-target"
+    return target_file.read_text() if target_file.is_file() else "example/vault"
+
+
+def handle_run_list(host):
+    assert os.environ.get("GH_TOKEN") != "fixture-private-token"
+    status_file = host / "run-list-status"
+    if status_file.is_file() and (code := int(status_file.read_text())):
+        sys.exit(code)
+    sys.stdout.write((host / "runs.json").read_text())
+
+
+def handle_run_download(host, args):
+    assert os.environ.get("GH_TOKEN") != "fixture-private-token"
+    if option(args, "--name") != "outside-copies":
         sys.exit("unknown artifact")
-    destination = Path(option("--dir"))
+    destination = Path(option(args, "--dir"))
     if os.environ.get("FAKE_CUT_DOWNLOAD"):
         destination.mkdir(parents=True, exist_ok=True)
         (destination / "unfinished").write_text("interrupted artifact transfer")
         sys.exit(1)
-    shutil.copytree(host / "artifact", destination, dirs_exist_ok=True)
-elif args[:3] == ["release", "upload", "outside-copies"] and option("--repo") == "example/vault":
+    run_id = args[2]
+    per_run = host / "artifacts" / run_id
+    source = per_run if per_run.is_dir() else (host / "artifact" if run_id == "101" else None)
+    if source is None or not source.is_dir():
+        sys.exit(f"unknown run {run_id}")
+    shutil.copytree(source, destination, dirs_exist_ok=True)
+
+
+def handle_repo_api(host, endpoint):
     assert os.environ.get("GH_TOKEN") == "fixture-private-token"
-    if os.environ.get("FAKE_FAIL_PRIVATE_UPLOAD"):
-        (host / "private-upload.part").write_bytes(Path(args[3]).read_bytes()[:32])
+    if endpoint != (host / "api-endpoint").read_text():
+        sys.exit(f"unexpected api endpoint: {endpoint}")
+    call_number = bump_counter(host / "api-repo-calls")
+    flip_file = host / "api-flip-after"
+    if flip_file.is_file() and call_number > int(flip_file.read_text()):
+        sys.stdout.buffer.write((host / "api-flip-body").read_bytes())
+        write_api_stderr(host)
+        sys.exit(int((host / "api-flip-status").read_text()))
+    sys.stdout.buffer.write((host / "api-body").read_bytes())
+    write_api_stderr(host)
+    sys.exit(int((host / "api-status").read_text()))
+
+
+def handle_release_api(host, endpoint):
+    assert os.environ.get("GH_TOKEN") == "fixture-private-token"
+    target = expected_target(host)
+    if endpoint != f"repos/{target}/releases/tags/outside-copies":
+        sys.exit(f"unexpected release endpoint: {endpoint}")
+    write_api_stderr(host, f"queried {target}\n".encode())
+    raw_override = host / "release-api-raw"
+    if raw_override.is_file():
+        sys.stdout.buffer.write(raw_override.read_bytes())
+        sys.exit(int((host / "release-api-status").read_text()))
+    release_dir = host / "releases/outside-copies"
+    if not release_dir.is_dir():
+        missing = json.dumps({"message": "Not Found", "status": "404"}).encode()
+        sys.stdout.buffer.write(
+            b"HTTP/2.0 404 Not Found\r\nContent-Type: application/json\r\n\r\n" + missing
+        )
+        sys.exit(1)
+    assets = [
+        {"name": item.name, "size": item.stat().st_size}
+        for item in sorted(release_dir.iterdir())
+        if item.is_file()
+    ]
+    payload = json.dumps(
+        {
+            "description": "confidential-api-body-marker",
+            "tag_name": "outside-copies",
+            "draft": False,
+            "assets": assets,
+        }
+    ).encode()
+    sys.stdout.buffer.write(b"HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n" + payload)
+
+
+def handle_release_create(host, args):
+    assert os.environ.get("GH_TOKEN") == "fixture-private-token"
+    repository = option(args, "--repo")
+    write_api_stderr(host, f"create release in {repository}\n".encode())
+    if repository != expected_target(host) or "--latest=false" not in args:
+        sys.exit(1)
+    release_dir = host / "releases/outside-copies"
+    if release_dir.exists() or os.environ.get("FAKE_FAIL_RELEASE_CREATE"):
+        sys.exit(1)
+    release_dir.mkdir(parents=True)
+    sys.stdout.buffer.write(f"created release in {repository}\n".encode())
+
+
+def record_runner_disk(host, source):
+    runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve()
+    work_dirs = list(runner_temp.glob("outside-copies-private-*"))
+    part_files = sorted(
+        item.name for work in work_dirs for item in work.rglob("*-part-*.tar") if item.is_file()
+    )
+    work_bytes = sum(
+        item.stat().st_size for work in work_dirs for item in work.rglob("*") if item.is_file()
+    )
+    observation = {
+        "asset": source.name,
+        "size": source.stat().st_size,
+        "part_files": part_files,
+        "work_bytes": work_bytes,
+    }
+    with (host / "upload-disk.jsonl").open("a", encoding="utf-8") as log:
+        log.write(json.dumps(observation) + "\n")
+
+
+def handle_release_upload(host, args):
+    assert os.environ.get("GH_TOKEN") == "fixture-private-token"
+    repository = option(args, "--repo")
+    (host / "private-upload-repo").write_text(repository)
+    sys.stdout.buffer.write(f"uploaded to {repository}\n".encode())
+    write_api_stderr(host, f"upload to {repository}\n".encode())
+    source = Path(args[3])
+    record_runner_disk(host, source)
+    if repository != expected_target(host):
+        sys.exit(1)
+    release_dir = host / "releases/outside-copies"
+    if not release_dir.is_dir():
+        sys.stderr.buffer.write(f"release not found in {repository}\n".encode())
+        sys.exit(1)
+    limit = int(os.environ.get("FAKE_RELEASE_ASSET_LIMIT", str(2 * 1024 * 1024 * 1024)))
+    if source.stat().st_size >= limit:
+        sys.stderr.buffer.write(
+            f"release asset {source.name} reaches limit {limit} in {repository}\n".encode()
+        )
+        sys.exit(1)
+    upload_number = bump_counter(host / "upload-count")
+    stop_after = os.environ.get("FAKE_STOP_UPLOAD_AFTER")
+    if os.environ.get("FAKE_FAIL_PRIVATE_UPLOAD") or (
+        stop_after and upload_number > int(stop_after)
+    ):
+        (host / "private-upload.part").write_bytes(source.read_bytes()[:32])
         sys.exit("release asset upload failed")
-    shutil.copyfile(args[3], host / "private-upload")
-else:
-    sys.exit("unexpected code-host command")
+    shutil.copyfile(source, release_dir / source.name)
+    if source.suffix == ".tar":
+        shutil.copyfile(source, host / "private-upload")
+
+
+def handle_release_download(host, args):
+    assert os.environ.get("GH_TOKEN") == "fixture-private-token"
+    repository = option(args, "--repo")
+    write_api_stderr(host, f"download from {repository}\n".encode())
+    if repository != expected_target(host) or os.environ.get("FAKE_FAIL_PRIVATE_DOWNLOAD"):
+        sys.exit(1)
+    release_dir = host / "releases/outside-copies"
+    if not release_dir.is_dir():
+        sys.exit(1)
+    pattern = option(args, "--pattern")
+    matched = [
+        item
+        for item in sorted(release_dir.iterdir())
+        if item.is_file() and fnmatchcase(item.name, pattern)
+    ]
+    if not matched:
+        sys.exit(1)
+    destination = Path(option(args, "--dir"))
+    destination.mkdir(parents=True, exist_ok=True)
+    for item in matched:
+        target = destination / item.name
+        if target.exists():
+            sys.exit(1)
+        shutil.copyfile(item, target)
+
+
+def handle_release_delete(host, args):
+    assert os.environ.get("GH_TOKEN") == "fixture-private-token"
+    repository = option(args, "--repo")
+    write_api_stderr(host, f"delete from {repository}\n".encode())
+    if repository != expected_target(host) or "--yes" not in args:
+        sys.exit(1)
+    asset = host / "releases/outside-copies" / args[3]
+    if not asset.is_file():
+        sys.exit(1)
+    asset.unlink()
+
+
+def main():
+    args = sys.argv[1:]
+    host = Path(os.environ["FAKE_HOST"])
+    with (host / "gh-calls").open("a", encoding="utf-8") as calls:
+        calls.write(json.dumps(args) + "\n")
+    if args[:2] == ["run", "list"] and option(args, "--workflow") == "outside-copies.yml":
+        handle_run_list(host)
+    elif args[:2] == ["run", "download"]:
+        handle_run_download(host, args)
+    elif args[:1] == ["api"] and len(args) == 2:
+        handle_repo_api(host, args[1])
+    elif args[:2] == ["api", "-i"] and len(args) == 3:
+        handle_release_api(host, args[2])
+    elif args[:3] == ["release", "create", "outside-copies"]:
+        handle_release_create(host, args)
+    elif args[:3] == ["release", "upload", "outside-copies"]:
+        handle_release_upload(host, args)
+    elif args[:3] == ["release", "download", "outside-copies"]:
+        handle_release_download(host, args)
+    elif args[:3] == ["release", "delete-asset", "outside-copies"]:
+        handle_release_delete(host, args)
+    else:
+        sys.exit("unexpected code-host command")
+
+
+if __name__ == "__main__":
+    main()

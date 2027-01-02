@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import sys
 import tarfile
 import tomllib
@@ -27,53 +28,11 @@ PRIVATE_BYTES = b"restricted-editor-fixture"
 SECOND_PRIVATE_BYTES = b"restricted-codec-fixture"
 API_BODY_MARKER = "confidential-api-body-marker"
 API_ERROR_MARKER = "confidential-api-error-marker"
-FAKE_GH_SCRIPT = """#!/usr/bin/env python3
-import json
-import os
-import shutil
-import sys
-from pathlib import Path
+SMALL_ASSET_LIMIT = 4096
+SMALL_PART_LIMIT = (SMALL_ASSET_LIMIT * 7) // 8
+GIANT_PRIVATE_BYTES = b"G" * 9500 + b"-restricted-giant-tail"
+THIRD_PRIVATE_BYTES = b"C" * 3200 + b"-restricted-addon-tail"
 
-args = sys.argv[1:]
-host = Path(os.environ["FAKE_HOST"])
-with (host / "gh-calls").open("a", encoding="utf-8") as calls:
-    calls.write(json.dumps(args) + "\\n")
-
-
-def option(flag):
-    return args[args.index(flag) + 1]
-
-
-if args[:2] == ["run", "list"] and option("--workflow") == "outside-copies.yml":
-    print((host / "runs.json").read_text())
-elif args[:2] == ["run", "download"] and args[2] == "101":
-    if option("--name") != "outside-copies":
-        sys.exit("unknown artifact")
-    destination = Path(option("--dir"))
-    if os.environ.get("FAKE_CUT_DOWNLOAD"):
-        destination.mkdir(parents=True, exist_ok=True)
-        (destination / "unfinished").write_text("interrupted artifact transfer")
-        sys.exit(1)
-    shutil.copytree(host / "artifact", destination, dirs_exist_ok=True)
-elif args[:1] == ["api"] and len(args) == 2:
-    assert os.environ.get("GH_TOKEN") == "fixture-private-token"
-    if args[1] != (host / "api-endpoint").read_text():
-        sys.exit(f"unexpected api endpoint: {args[1]}")
-    sys.stdout.buffer.write((host / "api-body").read_bytes())
-    sys.stderr.buffer.write((host / "api-stderr").read_bytes())
-    sys.exit(int((host / "api-status").read_text()))
-elif args[:3] == ["release", "upload", "outside-copies"]:
-    assert os.environ.get("GH_TOKEN") == "fixture-private-token"
-    repository = option("--repo")
-    (host / "private-upload-repo").write_text(repository)
-    sys.stdout.buffer.write(f"uploaded to {repository}\\n".encode())
-    if os.environ.get("FAKE_FAIL_PRIVATE_UPLOAD"):
-        (host / "private-upload.part").write_bytes(Path(args[3]).read_bytes()[:32])
-        sys.exit("release asset upload failed")
-    shutil.copyfile(args[3], host / "private-upload")
-else:
-    sys.exit("unexpected code-host command")
-"""
 OFFLINE = {
     "file": {
         "CARGO_NET_OFFLINE": "true",
@@ -197,17 +156,30 @@ def seed(runner, entries):
     return store
 
 
-def configure_private_store(runner, repository="example/vault", body=None, status=0):
-    gh_bin = runner.path / "bin/gh"
-    gh_bin.unlink(missing_ok=True)
-    gh_bin.write_text(FAKE_GH_SCRIPT)
-    gh_bin.chmod(0o755)
+def configure_private_store(
+    runner, repository="example/vault", body=None, status=0, *, create_release=True
+):
     if body is None:
         body = _json_reply(private=True, full_name=repository)
+    target = repository
+    try:
+        parsed = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        parsed = None
+    if isinstance(parsed, dict) and isinstance(parsed.get("full_name"), str):
+        target = parsed["full_name"]
     (runner.host / "api-endpoint").write_text(f"repos/{repository}")
     (runner.host / "api-body").write_bytes(body)
     (runner.host / "api-stderr").write_bytes(f"{API_ERROR_MARKER}\n".encode())
     (runner.host / "api-status").write_text(str(status))
+    (runner.host / "private-target").write_text(target)
+    (runner.host / "api-repo-calls").unlink(missing_ok=True)
+    (runner.host / "upload-count").unlink(missing_ok=True)
+    release_dir = runner.host / "releases/outside-copies"
+    if create_release:
+        release_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        shutil.rmtree(runner.host / "releases", ignore_errors=True)
     base_evaluate = Runner.evaluate.__get__(runner, Runner)
 
     def evaluate(value):
@@ -653,8 +625,15 @@ def test_refresh_uploads_private_copies_only_to_verified_private_full_name(tmp_p
     assert runner.steps(refresh_job_steps()) == 0, runner.log
     calls = [json.loads(line) for line in (runner.host / "gh-calls").read_text().splitlines()]
     assert calls[0] == ["api", "repos/Example/Old-Vault"]
-    assert calls[1][:3] == ["release", "upload", "outside-copies"]
-    assert len(calls) == 2
+    assert calls[1] == ["api", "-i", "repos/example/other-vault/releases/tags/outside-copies"]
+    writes = [index for index, call in enumerate(calls) if call[:1] == ["release"]]
+    assert len(writes) == 2
+    for index in writes:
+        assert index > 0 and calls[index - 1] == ["api", "repos/Example/Old-Vault"]
+        assert calls[index][:3] == ["release", "upload", "outside-copies"]
+        assert calls[index][calls[index].index("--repo") + 1] == "example/other-vault"
+    assert calls[writes[0]][3].endswith("outside-copies-102-part-0001.tar")
+    assert calls[writes[1]][3].endswith("outside-copies-102-parts.json")
     assert (runner.host / "private-upload-repo").read_text() == "example/other-vault"
     with tarfile.open(runner.host / "private-upload") as archive:
         names = set(archive.getnames())
@@ -678,3 +657,524 @@ def test_refresh_uploads_private_copies_only_to_verified_private_full_name(tmp_p
     ):
         assert secret not in runner.log
         assert all(secret.encode() not in item[0] for item in public.values())
+
+
+def _publish_green_refresh(runner, run_id):
+    artifacts = runner.host / "artifacts" / str(run_id)
+    shutil.rmtree(artifacts, ignore_errors=True)
+    shutil.copytree(runner.host / "uploaded", artifacts)
+    shutil.rmtree(runner.host / "uploaded")
+    shutil.rmtree(runner.path / "outside-copies-public", ignore_errors=True)
+    runs_path = runner.host / "runs.json"
+    runs = json.loads(runs_path.read_text())
+    runs.insert(
+        0,
+        {
+            "databaseId": run_id,
+            "headBranch": "main",
+            "conclusion": "success",
+            "status": "completed",
+            "headSha": "c" * 40,
+            "event": "workflow_dispatch",
+        },
+    )
+    runs_path.write_text(json.dumps(runs))
+
+
+def _set_small_limit(runner):
+    runner.env["FAKE_RELEASE_ASSET_LIMIT"] = str(SMALL_ASSET_LIMIT)
+    runner.env["OUTSIDE_COPIES_ASSET_LIMIT"] = str(SMALL_ASSET_LIMIT)
+
+
+def _seed_multipart_private(runner):
+    entries = [
+        *files("alpha"),
+        ("giant", "file", GIANT_PRIVATE_BYTES, sha(GIANT_PRIVATE_BYTES), False),
+        ("addon", "file", THIRD_PRIVATE_BYTES, sha(THIRD_PRIVATE_BYTES), False),
+    ]
+    seed(runner, entries)
+    for name, _, data, _, _ in entries:
+        (runner.host / name).write_bytes(data)
+    _set_small_limit(runner)
+    return entries
+
+
+def test_refresh_splits_private_copies_below_host_limit_and_action_installs_them(tmp_path):
+    runner = Runner(tmp_path)
+    _seed_multipart_private(runner)
+    configure_private_store(
+        runner,
+        repository="Example/Old-Vault",
+        body=_json_reply(private=True, visibility="private", full_name="example/other-vault"),
+    )
+    assert runner.steps(refresh_job_steps()) == 0, runner.log
+
+    release_dir = runner.host / "releases/outside-copies"
+    assets = {item.name: item for item in sorted(release_dir.iterdir()) if item.is_file()}
+    assert "outside-copies-102-parts.json" in assets
+    for path in assets.values():
+        assert 0 < path.stat().st_size <= SMALL_PART_LIMIT < SMALL_ASSET_LIMIT
+
+    manifest = json.loads(assets["outside-copies-102-parts.json"].read_text())
+    expected_identity = (runner.host / "uploaded/inventory-sha256").read_text().strip()
+    assert manifest["format"] == 1
+    assert manifest["run"] == 102
+    assert manifest["inventory_sha256"] == expected_identity
+    assert len(manifest["parts"]) >= 4
+    for index, part in enumerate(manifest["parts"], start=1):
+        expected_name = f"outside-copies-102-part-{index:04d}.tar"
+        assert part["name"] == expected_name
+        part_bytes = assets[expected_name].read_bytes()
+        assert part["size"] == len(part_bytes)
+        assert part["sha256"] == sha(part_bytes)
+
+    calls = [json.loads(line) for line in (runner.host / "gh-calls").read_text().splitlines()]
+    uploads = [call[3] for call in calls if call[:3] == ["release", "upload", "outside-copies"]]
+    assert uploads[-1].endswith("outside-copies-102-parts.json")
+
+    observations = [
+        json.loads(line) for line in (runner.host / "upload-disk.jsonl").read_text().splitlines()
+    ]
+    total_private = len(GIANT_PRIVATE_BYTES) + len(THIRD_PRIVATE_BYTES)
+    assert len(observations) == len(manifest["parts"]) + 1
+    for obs in observations[:-1]:
+        assert obs["part_files"] == [obs["asset"]]
+        assert obs["work_bytes"] < 2 * total_private
+    assert observations[-1]["asset"] == "outside-copies-102-parts.json"
+    assert observations[-1]["part_files"] == []
+
+    _verify_multipart_action_install(runner)
+
+
+def _verify_multipart_action_install(runner):
+    _publish_green_refresh(runner, 102)
+    runner.log = ""
+    (runner.host / "gh-calls").unlink()
+    action = read_yaml(ACTION)
+    runner.inputs = {
+        "names": "alpha giant addon",
+        "destination": str(runner.target),
+        "private-repository": "Example/Old-Vault",
+        "private-token": "fixture-private-token",
+    }
+    assert runner.steps(action["runs"]["steps"]) == 0, runner.log
+    assert (runner.target / "files/alpha").read_bytes() == b"alpha"
+    assert (runner.target / "files/giant").read_bytes() == GIANT_PRIVATE_BYTES
+    assert (runner.target / "files/addon").read_bytes() == THIRD_PRIVATE_BYTES
+
+    action_calls = [
+        json.loads(line) for line in (runner.host / "gh-calls").read_text().splitlines()
+    ]
+    api_index = action_calls.index(["api", "repos/Example/Old-Vault"])
+    download_indices = [
+        idx
+        for idx, call in enumerate(action_calls)
+        if call[:3] == ["release", "download", "outside-copies"]
+    ]
+    assert download_indices and api_index < download_indices[0]
+    for idx in download_indices:
+        call = action_calls[idx]
+        assert call[call.index("--repo") + 1] == "example/other-vault"
+    for secret in (
+        "fixture-private-token",
+        API_BODY_MARKER,
+        API_ERROR_MARKER,
+        "example/other-vault",
+        "Example/Old-Vault",
+        "restricted-giant-tail",
+        "restricted-addon-tail",
+    ):
+        assert secret not in runner.log
+
+
+def _double_archive_parts(release_dir, manifest):
+    combined = b"".join((release_dir / p["name"]).read_bytes() for p in manifest["parts"])
+    for part in manifest["parts"]:
+        (release_dir / part["name"]).unlink()
+    first = release_dir / "outside-copies-102-part-0001.tar"
+    second = release_dir / "outside-copies-102-part-0002.tar"
+    first.write_bytes(combined)
+    second.write_bytes(combined)
+    digest = sha(combined)
+    manifest["parts"] = [
+        {"name": first.name, "size": len(combined), "sha256": digest},
+        {"name": second.name, "size": len(combined), "sha256": digest},
+    ]
+
+
+def _double_archive_member(release_dir, manifest):
+    combined = b"".join((release_dir / p["name"]).read_bytes() for p in manifest["parts"])
+    with tarfile.open(fileobj=io.BytesIO(combined), mode="r:") as original:
+        items = [(m, original.extractfile(m).read()) for m in original.getmembers()]
+    rebuilt = io.BytesIO()
+    with tarfile.open(fileobj=rebuilt, mode="w") as dup_tar:
+        for member, payload in [*items, items[0]]:
+            info = tarfile.TarInfo(member.name)
+            info.size = len(payload)
+            dup_tar.addfile(info, io.BytesIO(payload))
+    blob = rebuilt.getvalue()
+    for part in manifest["parts"]:
+        (release_dir / part["name"]).unlink()
+    only = release_dir / "outside-copies-102-part-0001.tar"
+    only.write_bytes(blob)
+    manifest["parts"] = [{"name": only.name, "size": len(blob), "sha256": sha(blob)}]
+
+
+def _corrupt_manifest_only(manifest_path, manifest, damage):
+    if damage == "missing-list":
+        manifest_path.unlink()
+    elif damage == "damaged-list-json":
+        manifest_path.write_text('{"format": 1, "run": 102')
+    elif damage == "duplicate-key-list":
+        raw = json.dumps(manifest)
+        manifest_path.write_text('{"run": 101, ' + raw[1:])
+    elif damage == "other-run-in-list":
+        manifest["run"] = 101
+        manifest_path.write_text(json.dumps(manifest))
+    elif damage == "other-run-part-name":
+        manifest["parts"][0]["name"] = "outside-copies-101-part-0001.tar"
+        manifest_path.write_text(json.dumps(manifest))
+    elif damage == "other-inventory-in-list":
+        manifest["inventory_sha256"] = "0" * 64
+        manifest_path.write_text(json.dumps(manifest))
+    else:
+        return False
+    return True
+
+
+def _corrupt_private_release(release_dir, damage):
+    manifest_path = release_dir / "outside-copies-102-parts.json"
+    manifest = json.loads(manifest_path.read_text())
+    if _corrupt_manifest_only(manifest_path, manifest, damage):
+        return
+    second = release_dir / manifest["parts"][1]["name"]
+    if damage == "missing-second-part":
+        second.unlink()
+    elif damage == "cut-part":
+        second.write_bytes(second.read_bytes()[:-1])
+    elif damage == "tampered-part-sum":
+        raw_bytes = bytearray(second.read_bytes())
+        raw_bytes[0] ^= 0xFF
+        second.write_bytes(bytes(raw_bytes))
+    elif damage == "doubled-part-in-list":
+        manifest["parts"].append(dict(manifest["parts"][0]))
+        manifest_path.write_text(json.dumps(manifest))
+    elif damage == "doubled-part-archive":
+        _double_archive_parts(release_dir, manifest)
+        manifest_path.write_text(json.dumps(manifest))
+    elif damage == "doubled-member-across-parts":
+        _double_archive_member(release_dir, manifest)
+        manifest_path.write_text(json.dumps(manifest))
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "missing-list",
+        "damaged-list-json",
+        "duplicate-key-list",
+        "other-run-in-list",
+        "other-run-part-name",
+        "other-inventory-in-list",
+        "missing-second-part",
+        "cut-part",
+        "tampered-part-sum",
+        "doubled-part-in-list",
+        "doubled-part-archive",
+        "doubled-member-across-parts",
+    ],
+)
+def test_action_refuses_damaged_or_mismatched_private_parts(tmp_path, damage):
+    runner = Runner(tmp_path)
+    _seed_multipart_private(runner)
+    assert runner.steps(refresh_job_steps()) == 0, runner.log
+    _publish_green_refresh(runner, 102)
+
+    action = read_yaml(ACTION)
+    runner.inputs = {
+        "names": "alpha",
+        "destination": str(runner.target),
+    }
+    assert runner.steps(action["runs"]["steps"]) == 0, runner.log
+    before = snapshot(runner.target)
+    runner.env.pop("OUTSIDE_COPIES_DIR")
+    runner.outputs.clear()
+    runner.log = ""
+
+    _corrupt_private_release(runner.host / "releases/outside-copies", damage)
+    runner.inputs = {
+        "names": "alpha giant",
+        "destination": str(runner.target),
+        "private-repository": "example/vault",
+        "private-token": "fixture-private-token",
+    }
+    assert runner.steps(action["runs"]["steps"]) != 0
+    assert re.search(r"own copy[^\n]*\bgiant\b", runner.log), runner.log
+    assert snapshot(runner.target) == before
+    assert "OUTSIDE_COPIES_DIR" not in runner.env
+    assert not runner.outputs
+    for secret in ("fixture-private-token", API_BODY_MARKER, API_ERROR_MARKER, "example/vault"):
+        assert secret not in runner.log
+
+
+def test_refresh_creates_missing_release_after_verifying_private_store(tmp_path):
+    runner = Runner(tmp_path)
+    entries = [
+        *files("alpha"),
+        ("editor", "file", PRIVATE_BYTES, sha(PRIVATE_BYTES), False),
+    ]
+    seed(runner, entries)
+    configure_private_store(
+        runner,
+        repository="Example/Old-Vault",
+        body=_json_reply(private=True, visibility="private", full_name="example/other-vault"),
+        create_release=False,
+    )
+    for name, _, data, _, _ in entries:
+        (runner.host / name).write_bytes(data)
+    assert not (runner.host / "releases/outside-copies").exists()
+
+    assert runner.steps(refresh_job_steps()) == 0, runner.log
+    assert (runner.host / "releases/outside-copies/outside-copies-102-parts.json").is_file()
+    calls = [json.loads(line) for line in (runner.host / "gh-calls").read_text().splitlines()]
+    assert calls[0] == ["api", "repos/Example/Old-Vault"]
+    assert calls[1] == ["api", "-i", "repos/example/other-vault/releases/tags/outside-copies"]
+    create_indices = [
+        idx for idx, call in enumerate(calls) if call[:3] == ["release", "create", "outside-copies"]
+    ]
+    assert len(create_indices) == 1
+    create_idx = create_indices[0]
+    assert calls[create_idx - 1] == ["api", "repos/Example/Old-Vault"]
+    assert calls[create_idx][calls[create_idx].index("--repo") + 1] == "example/other-vault"
+
+
+AMBIGUOUS_RELEASE_ANSWERS = [
+    (
+        "http-403",
+        1,
+        b'HTTP/2.0 403 Forbidden\r\n\r\n{"message":"Resource not accessible"}',
+    ),
+    (
+        "http-500",
+        1,
+        b'HTTP/2.0 500 Internal Server Error\r\n\r\n{"message":"Internal Error"}',
+    ),
+    (
+        "http-404-html",
+        1,
+        b"HTTP/2.0 404 Not Found\r\n\r\n<html>Not Found</html>",
+    ),
+    (
+        "http-404-wrong-message",
+        1,
+        b'HTTP/2.0 404 Not Found\r\n\r\n{"message":"Moved Permanently"}',
+    ),
+    (
+        "http-404-duplicate-key",
+        1,
+        b'HTTP/2.0 404 Not Found\r\n\r\n{"message":"Denied","message":"Not Found"}',
+    ),
+    ("empty-error", 1, b""),
+    ("non-utf8", 1, b"HTTP/2.0 404 Not Found\r\n\r\n\xff\xfe\xfd"),
+    (
+        "http-200-draft",
+        0,
+        b'HTTP/2.0 200 OK\r\n\r\n{"tag_name":"outside-copies","draft":true,"assets":[]}',
+    ),
+    (
+        "http-200-missing-assets",
+        0,
+        b'HTTP/2.0 200 OK\r\n\r\n{"tag_name":"outside-copies","draft":false}',
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "case", AMBIGUOUS_RELEASE_ANSWERS, ids=[item[0] for item in AMBIGUOUS_RELEASE_ANSWERS]
+)
+def test_refresh_refuses_ambiguous_release_answer_without_creating(tmp_path, case):
+    _, status_code, raw_answer = case
+    runner = Runner(tmp_path)
+    entries = [
+        *files("alpha"),
+        ("editor", "file", PRIVATE_BYTES, sha(PRIVATE_BYTES), False),
+    ]
+    seed(runner, entries)
+    configure_private_store(runner, create_release=False)
+    (runner.host / "release-api-raw").write_bytes(raw_answer)
+    (runner.host / "release-api-status").write_text(str(status_code))
+    for name, _, data, _, _ in entries:
+        (runner.host / name).write_bytes(data)
+
+    assert runner.steps(refresh_job_steps()) != 0
+    assert not (runner.host / "releases/outside-copies").exists()
+    assert not (runner.host / "uploaded").exists()
+    calls = [json.loads(line) for line in (runner.host / "gh-calls").read_text().splitlines()]
+    assert not any(call[:2] == ["release", "create"] for call in calls)
+    assert not any(call[:2] == ["release", "upload"] for call in calls)
+    assert re.search(r"own copy[^\n]*\beditor\b", runner.log), runner.log
+    for secret in ("fixture-private-token", API_BODY_MARKER, API_ERROR_MARKER, "example/vault"):
+        assert secret not in runner.log
+
+
+def test_interrupted_upload_keeps_last_good_run_usable_and_retry_prunes_safely(tmp_path):
+    runner = Runner(tmp_path)
+    _seed_multipart_private(runner)
+    release_dir = runner.host / "releases/outside-copies"
+    (release_dir / "manual-notes.txt").write_text("keep")
+    (release_dir / "outside-copies-legacy.tar").write_text("keep-legacy")
+    (release_dir / "outside-copies-99-part-0001.tar").write_text("orphan-part")
+
+    for completed_run in (101, 102):
+        runner.env["GITHUB_RUN_ID"] = str(completed_run)
+        (runner.host / "upload-count").unlink(missing_ok=True)
+        assert runner.steps(refresh_job_steps()) == 0, runner.log
+        _publish_green_refresh(runner, completed_run)
+
+    present_after_two = {item.name for item in release_dir.iterdir()}
+    assert "outside-copies-101-parts.json" in present_after_two
+    assert "outside-copies-102-parts.json" in present_after_two
+    assert "outside-copies-99-part-0001.tar" not in present_after_two
+    assert {"manual-notes.txt", "outside-copies-legacy.tar"} <= present_after_two
+
+    runner.env["GITHUB_RUN_ID"] = "103"
+    runner.env["FAKE_STOP_UPLOAD_AFTER"] = "1"
+    (runner.host / "upload-count").unlink(missing_ok=True)
+    assert runner.steps(refresh_job_steps()) != 0
+    assert (release_dir / "outside-copies-103-part-0001.tar").is_file()
+    assert not (release_dir / "outside-copies-103-parts.json").exists()
+    assert "outside-copies-101-parts.json" in {item.name for item in release_dir.iterdir()}
+
+    action = read_yaml(ACTION)
+    runner.inputs = {
+        "names": "alpha giant addon",
+        "destination": str(runner.target),
+        "private-repository": "example/vault",
+        "private-token": "fixture-private-token",
+    }
+    assert runner.steps(action["runs"]["steps"]) == 0, runner.log
+    assert (runner.target / "files/giant").read_bytes() == GIANT_PRIVATE_BYTES
+
+    del runner.env["FAKE_STOP_UPLOAD_AFTER"]
+    (runner.host / "upload-count").unlink(missing_ok=True)
+    assert runner.steps(refresh_job_steps()) == 0, runner.log
+    present_after_retry = {item.name for item in release_dir.iterdir()}
+    assert "outside-copies-103-parts.json" in present_after_retry
+    assert "outside-copies-102-parts.json" in present_after_retry
+    assert not any(name.startswith("outside-copies-101-") for name in present_after_retry)
+    assert {"manual-notes.txt", "outside-copies-legacy.tar"} <= present_after_retry
+
+    shutil.rmtree(runner.host / "uploaded")
+    shutil.rmtree(runner.path / "outside-copies-public", ignore_errors=True)
+    runner.env["GITHUB_RUN_ID"] = "104"
+    (runner.host / "upload-count").unlink(missing_ok=True)
+    assert runner.steps(refresh_job_steps()) == 0, runner.log
+    present_protecting_green = {item.name for item in release_dir.iterdir()}
+    assert "outside-copies-104-parts.json" in present_protecting_green
+    assert "outside-copies-103-parts.json" in present_protecting_green
+    assert "outside-copies-102-parts.json" in present_protecting_green
+    assert {"manual-notes.txt", "outside-copies-legacy.tar"} <= present_protecting_green
+
+
+def test_refresh_checks_store_privacy_before_every_write(tmp_path):
+    runner = Runner(tmp_path)
+    _seed_multipart_private(runner)
+    (runner.host / "api-flip-after").write_text("2")
+    (runner.host / "api-flip-body").write_bytes(
+        _json_reply(private=False, full_name="example/vault")
+    )
+    (runner.host / "api-flip-status").write_text("0")
+
+    assert runner.steps(refresh_job_steps()) != 0
+    release_dir = runner.host / "releases/outside-copies"
+    present = {item.name for item in release_dir.iterdir()}
+    assert "outside-copies-102-part-0001.tar" in present
+    assert "outside-copies-102-part-0002.tar" not in present
+    assert "outside-copies-102-parts.json" not in present
+    assert not (runner.host / "uploaded").exists()
+    assert re.search(r"own copy[^\n]*\bgiant\b", runner.log), runner.log
+
+
+ACTION_REFUSED_STORES = [
+    ("host-this-repo", "github.com/example/product", 0, None, True, True),
+    ("url-other-repo", "https://github.com/example/vault", 0, None, True, True),
+    ("dot-git", "example/vault.git", 0, None, True, True),
+    ("non-plain-public-only", "github.com/example/vault", 0, None, True, False),
+    ("this-repo-case", "Example/Product", 0, None, True, True),
+    (
+        "public-store",
+        "example/vault",
+        0,
+        _json_reply(private=False, full_name="example/vault"),
+        False,
+        True,
+    ),
+    (
+        "internal-store",
+        "example/vault",
+        0,
+        _json_reply(private=True, visibility="internal", full_name="example/vault"),
+        False,
+        True,
+    ),
+    ("missing-answer", "example/vault", 1, b"", False, True),
+    (
+        "duplicate-key",
+        "example/vault",
+        0,
+        (
+            '{"private":false,"private":true,"full_name":"example/vault",'
+            f'"description":"{API_BODY_MARKER}"}}'
+        ).encode(),
+        False,
+        True,
+    ),
+    (
+        "redirected-this-repo",
+        "example/old-product",
+        0,
+        _json_reply(private=True, full_name="Example/Product"),
+        False,
+        True,
+    ),
+    ("failed-download-silent", "example/vault", 0, None, False, True),
+]
+
+
+@pytest.mark.parametrize(
+    "case", ACTION_REFUSED_STORES, ids=[item[0] for item in ACTION_REFUSED_STORES]
+)
+def test_action_verifies_plain_and_private_store_before_reading(tmp_path, case):
+    case_id, private_repo, status, body, expects_no_gh, wants_private = case
+    runner = Runner(tmp_path)
+    entries = [*files("alpha"), ("editor", "file", PRIVATE_BYTES, sha(PRIVATE_BYTES), False)]
+    seed(runner, entries)
+    configure_private_store(runner, repository=private_repo, body=body, status=status)
+    if case_id == "failed-download-silent":
+        runner.env["FAKE_FAIL_PRIVATE_DOWNLOAD"] = "1"
+
+    action = read_yaml(ACTION)
+    runner.inputs = {
+        "names": "alpha editor" if wants_private else "alpha",
+        "destination": str(runner.target),
+        "private-repository": private_repo,
+        "private-token": "fixture-private-token",
+    }
+    assert runner.steps(action["runs"]["steps"]) != 0
+    expected_name = "editor" if wants_private else "alpha"
+    assert re.search(rf"own copy[^\n]*\b{expected_name}\b", runner.log), runner.log
+    assert not snapshot(runner.target)
+    assert "OUTSIDE_COPIES_DIR" not in runner.env
+    if expects_no_gh:
+        assert not (runner.host / "gh-calls").exists()
+    elif case_id != "failed-download-silent":
+        calls = [json.loads(line) for line in (runner.host / "gh-calls").read_text().splitlines()]
+        assert not any(call[:2] == ["release", "download"] for call in calls)
+    for secret in (
+        "fixture-private-token",
+        API_BODY_MARKER,
+        API_ERROR_MARKER,
+        "example/vault",
+        "example/old-product",
+    ):
+        assert secret not in runner.log
