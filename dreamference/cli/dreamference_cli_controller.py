@@ -338,7 +338,9 @@ class DreamferenceCLIController:
         if model := given.get("model"):
             from dreamference.hardware import model_is_diffusion
 
-            if ModelMatrixRegistry.get_spec(model) is None or not ModelMatrixRegistry.is_offered(model):
+            if ModelMatrixRegistry.get_spec(model) is None or not ModelMatrixRegistry.is_offered(
+                model
+            ):
                 sys.exit(f"❌ '{model}' is not a model Ragon offers.")
             if model_is_diffusion(model):
                 sys.exit(f"❌ '{model}' is a diffusion model and cannot serve as the main model.")
