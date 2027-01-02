@@ -108,6 +108,10 @@ from dreamference.node.pairing_requests import PairingRequests
 WEB_SURFACE: Final[str] = "web"
 PASSWORD_SURFACE: Final[str] = "x-ragon-password-surface"
 BROWSER_HOME: Final[str] = "browser_home"
+REMOTE_EMPTY_PASSWORD: Final[str] = (
+    "An empty password works only on the node itself. Choose a new one there, "
+    "or ask an administrator for a one-time password."
+)
 RETRY_AFTER: Final[str] = "Retry-After"
 GRANT_PASSWORD: Final[str] = "password"
 GRANT_REFRESH: Final[str] = "refresh_token"
@@ -562,12 +566,8 @@ class AccountsOauth:
             fields["surface"] = "web"
             if headers[PASSWORD_SURFACE] != WEB_SURFACE:
                 source = "unknown"
-        if grant == GRANT_PASSWORD and self.is_true(fields.get("create")):
-            refused = self.first_account_refused(headers)
-            if refused is not None:
-                return self.oauth_error(403, "first_account_on_node", refused)
         handlers = {
-            GRANT_PASSWORD: lambda sent: self.password_grant(sent, source),
+            GRANT_PASSWORD: lambda sent: self.password_grant(sent, source, request_headers=headers),
             GRANT_REFRESH: self.refresh_grant,
             GRANT_SESSION_REASON: self.session_reason_grant,
             GRANT_DEVICE: self.device_code_grant,
@@ -597,7 +597,13 @@ class AccountsOauth:
         )
         return (200, {}, {"user_id": account}) if account else self.unauthorized()
 
-    def password_grant(self, fields: dict[str, Any], source: str = LOCAL_SOURCE) -> Answer:
+    def password_grant(
+        self,
+        fields: dict[str, Any],
+        source: str = LOCAL_SOURCE,
+        *,
+        request_headers: dict[str, str] | None = None,
+    ) -> Answer:
         """Signs in with a username and password (possibly empty); `create` makes the account."""
         values = self.text_fields(fields, "username", "password", "client_id")
         if values is None or reserved_lookalike(values[2]):
@@ -605,6 +611,14 @@ class AccountsOauth:
                 400, "invalid_request", "username, password and a valid client_id are required."
             )
         username, password, client_id = values
+        if not password and (
+            fields.get("machine") == PUBLIC_WEB_MACHINE or not self.store.loopback_source(source)
+        ):
+            return self.oauth_error(400, "invalid_grant", REMOTE_EMPTY_PASSWORD)
+        if request_headers is not None and self.is_true(fields.get("create")):
+            refused = self.first_account_refused(request_headers)
+            if refused is not None:
+                return self.oauth_error(403, "first_account_on_node", refused)
         browser_or_desktop = client_id == RESERVED_CLIENT or fields.get("surface") in (
             "desktop",
             "web",
