@@ -321,10 +321,16 @@ fn sibling_missing_beside(install_dir: &Path, command: &str) -> bool {
         && !ragon_automations_sched::host::runner_is_executable(&install_dir.join(installed_name(command)))
 }
 
-/// Whether `ragon update` looks at release `tag` for the installed Mac node: one older than the release, or on
-/// it without the telemetry exporter (the 0.9.11 updater, which did not know it, leaves that; tracker #2640).
+/// Whether the installed Mac node needs the release manifests for an update or swap recovery.
 fn mac_node_due(mac: &crate::mac_node_update::MacNode, tag: &str) -> bool {
-    mac_node_older(mac, tag) || same_release(&mac.version, tag) && !mac.exporter().is_file()
+    mac_node_older(mac, tag)
+        || same_release(&mac.version, tag)
+            && (!mac.exporter().is_file()
+                || mac.prefix.join(crate::mac_node_update::PENDING_UPDATE).try_exists().unwrap_or(true))
+}
+
+fn mac_node_lacks_exporter(mac: &crate::mac_node_update::MacNode, tag: &str) -> bool {
+    same_release(&mac.version, tag) && !mac.exporter().is_file()
 }
 
 /// Whether release `tag` has the telemetry exporter for `target`, for a node that lacks it. The signed
@@ -1988,19 +1994,24 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     };
     let sums = parse_sums(&String::from_utf8_lossy(&target_sums));
 
+    // A verified release can finish an interrupted swap even when the new tree is already current.
+    let mac = match mac {
+        Some(mac) if mac.prefix.join(crate::mac_node_update::PENDING_UPDATE).try_exists()? => {
+            crate::mac_node_update::resume_pending(&mac)?;
+            crate::mac_node_update::node_at(&mac.prefix)
+        }
+        mac => mac,
+    };
     // The node kept for the signed sums: on the release without sidecars or the exporter, it is updated
     // only when the release has them: one without would be installed again in every run.
     let lacks_exporter = copy_exporter
-        || mac.as_ref().is_some_and(|mac| !mac_node_older(mac, tag))
+        || mac.as_ref().is_some_and(|mac| mac_node_lacks_exporter(mac, tag))
         || node
             .as_ref()
             .is_some_and(|node| node_lacks_exporter(node, tag));
     let exporter = lacks_exporter && carries_exporter(&sums, &assets, &target, tag)?;
-    if let Some(mac) = &mac {
-        crate::mac_node_update::resume_pending(mac)?;
-    }
     let node = node.filter(|node| node_still_due(node, tag, &assets, &all_sums, exporter));
-    let mac = mac.filter(|mac| mac_node_older(mac, tag) || exporter);
+    let mac = mac.filter(|mac| mac_node_older(mac, tag) || exporter && mac_node_lacks_exporter(mac, tag));
     let has_node = |node: &Option<crate::node_update::NodeInstall>| node.is_some() || mac.is_some();
     let sidecar_archive = crate::node_update::sidecar_asset(tag);
     let copy_due = copy_exporter && exporter

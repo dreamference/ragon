@@ -330,7 +330,9 @@ fn preflight_node(install: &NodeInstall, host: &dyn NodeHost) -> anyhow::Result<
     refuse_busy(host)
 }
 
-fn recover_swap(install: &NodeInstall, host: &dyn NodeHost) -> anyhow::Result<()> {
+/// Settles an interrupted swap. The updater holds the destination lock and verifies the release
+/// inputs before calling this.
+pub fn recover_swap(install: &NodeInstall, host: &dyn NodeHost) -> anyhow::Result<()> {
     let journal = install.root.join(SWAP_RECORD);
     let text = match std::fs::read_to_string(&journal) {
         Ok(text) => text,
