@@ -48,7 +48,7 @@ function page(script: string, path: string, answer: (url: string, body: string |
   const context = {
     // The browser's lock with one tab open: every request gets its turn at once.
     window: { navigator: { locks: { request: async (_name: string, turn: () => unknown) => turn() } } },
-    document: { getElementById: byId, createElement: () => element(), documentElement: { lang: "fr" } },
+    document: { getElementById: byId, createElement: () => element(), documentElement: { lang: "fr", dataset: {} } },
     localStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, String(value)),
