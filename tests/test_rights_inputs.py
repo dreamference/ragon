@@ -350,9 +350,9 @@ def test_both_existing_hash_tag_puts_must_be_tried(cli, tmp_path, image):
 
 @pytest.fixture
 def check(cli, fixture_repo, tmp_path):
-    root, _ = fixture_repo
+    fixture, _ = fixture_repo
 
-    def invoke(job, answers, *, status=0, issue=None, change=None, env=None):
+    def invoke(job, answers, *, status=0, issue=None, change=None, env=None, root=fixture):  # noqa: PLR0913
         evidence = tmp_path / "answers.json"
         document = {
             "repository": REPOSITORY,
@@ -383,6 +383,8 @@ def check(cli, fixture_repo, tmp_path):
         context = {name: value for name, value in context.items() if value is not ABSENT}
         payload = cli(COMMAND, "check", *argv, status=status, env=context)
         assert payload["issues"] == ([issue] if issue else [])
+        if issue == "ambiguous-job":
+            return payload
         return payload["rows"]
 
     return invoke
@@ -807,8 +809,9 @@ def test_a_called_job_is_refused_also_under_its_callers_name(check, fixture_repo
     root, _ = fixture_repo
     edit(root, "  sign:\n", "  alpha:\n", name="signed.yml")
     answers = {"alpha-sign": {"signature_verified": True}}
-    rows = check("alpha", answers, status=REFUSAL, issue="wrong-job", env={SECRET: CANARY})
-    assert rows == {}
+    refused = check("alpha", answers, status=REFUSAL, issue="ambiguous-job", env={SECRET: CANARY})
+    assert refused["rows"] == {}
+    assert [place["workflow"] for place in refused["where"]] == ["release.yml", "signed.yml"]
 
 
 def test_an_answer_read_for_another_workflow_is_refused(check):
@@ -860,3 +863,164 @@ def test_a_right_without_a_row_says_where_and_what_to_add(cli, fixture_repo):
             },
         }
     ]
+
+
+def add_matrix(root, name, job, matrix):
+    """Give a job of the repository a matrix."""
+    edit(root, f"\n  {job}:\n", f"\n  {job}:\n    strategy: {{matrix: {matrix}}}\n", name=name)
+
+
+def test_a_second_run_that_uploads_a_second_file_is_refused(cli, product):
+    """One step with two names: the one it has today, and one more."""
+    artifact = "forge-unsigned-aarch64-apple-darwin"
+    add_matrix(product, "forge-mac.yml", "build", f"{{artifact: [{artifact}, forge-second]}}")
+    edit(product, f"name: {artifact}", "name: ${{ matrix.artifact }}", name="forge-mac.yml")
+    place = inventory(cli, product, issue="unlisted-workflow")["where"][0]
+    assert (place["workflow"], place["job"], place["file"]) == (
+        "forge-mac.yml",
+        "build",
+        "forge-mac.yml",
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "job", "matrix"),
+    [
+        ("forge-mac.yml", "build", "{include: [{copy: a}, {copy: b}]}"),
+        ("forge-mac.yml", "build", "{copy: [a], include: [{copy: b}]}"),
+        ("forge-mac.yml", "build", "{copy: [a, b, c], exclude: [{copy: c}]}"),
+        ("windows-qa.yml", "report", "{copy: [a, b]}"),
+        ("release-rights.yml", "try", "{copy: [a, b]}"),
+        ("cla.yml", "cla", "{copy: [a, b]}"),
+    ],
+    ids=["include", "added", "exclude", "issues", "packages", "contents"],
+)
+def test_every_run_of_a_job_outside_the_list_counts(cli, product, name, job, matrix):
+    add_matrix(product, name, job, matrix)
+    places = inventory(cli, product, issue="unlisted-workflow")["where"]
+    assert [(place["workflow"], place["job"]) for place in places] == [(name, job)]
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new", "job", "file"),
+    [
+        ("release-build.yml", "ha, tr]", "ha, tr, xx]", "release-note-row", "release-build.yml"),
+        (
+            "release-dry-run.yml",
+            "\n  build:\n",
+            "\n  build:\n    strategy: {matrix: {copy: [a, b]}}\n",
+            "desk-bundles/bundle",
+            "desk-bundles.yml",
+        ),
+        (
+            "release-build.yml",
+            "      targets: ${{ inputs.client_targets }}",
+            '      targets: \'["a","b","c","d"]\'',
+            "ragon-clients/build",
+            "build-clients.yml",
+        ),
+    ],
+    ids=["inside", "on-the-call", "handed-in"],
+)
+def test_the_runs_of_a_called_workflow_count(cli, product, name, old, new, job, file):  # noqa: PLR0913
+    edit(product, old, new, name=name)
+    place = inventory(cli, product, issue="unlisted-workflow")["where"][0]
+    assert place["workflow"] == "release-dry-run.yml"
+    assert (place["job"], place["file"]) == ("build/" + job, file)
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    [
+        "'${{ fromJSON(inputs.all) }}'",
+        "{copy: '${{ fromJSON(inputs.all) }}'}",
+        "{copy: ['${{ inputs.any }}']}",
+        "{copy: [a, b], exclude: [{copy: '${{ inputs.any }}'}]}",
+        "{copy: [a], include: [{copy: '${{ inputs.any }}'}]}",
+        "{include: '${{ fromJSON(inputs.all) }}'}",
+    ],
+    ids=["whole", "axis", "value", "exclude", "include", "include-list"],
+)
+def test_a_matrix_that_cannot_be_counted_is_refused_by_name(cli, product, matrix):
+    add_matrix(product, "forge-mac.yml", "build", matrix)
+    place = inventory(cli, product, issue="unresolved-workflow")["where"]
+    assert place == [{"workflow": "forge-mac.yml", "job": "build"}]
+
+
+def test_a_matrix_that_was_counted_by_hand_counts_only_as_it_was_read(cli, product):
+    edit(product, "inputs.version == '0.9.12'", "inputs.version == '0.9.13'", name="windows.yml")
+    place = inventory(cli, product, issue="unresolved-workflow")["where"]
+    assert place == [{"workflow": "windows.yml", "job": "desktop"}]
+
+
+def test_an_effect_that_moves_to_another_run_keeps_the_sum(cli, product):
+    """The named limit: which run has the one upload is not seen, only that there is one."""
+    both = "{copy: [a, b]}"
+    add_matrix(product, "forge-mac.yml", "build", both)
+    inventory(cli, product, issue="unlisted-workflow")
+    for left_out in "ba":
+        one = f"{{copy: [a, b], exclude: [{{copy: {left_out}}}]}}"
+        edit(product, f"matrix: {both}", f"matrix: {one}", name="forge-mac.yml")
+        inventory(cli, product)
+        both = one
+
+
+ANSWER = {"docs-dispatch": {"dispatchable": True}}
+MIDDLE = """
+on:
+  workflow_call:
+    secrets: {signing: {required: true}}
+jobs:
+  inner:
+    uses: ./.github/workflows/signed.yml
+    secrets: {signing: '${{ secrets.signing }}'}
+"""
+
+
+def both_places(payload, *files, job="dispatch"):
+    """Each place is named, with what to do about it."""
+    assert [(place["workflow"], place["job"]) for place in payload["where"]] == [
+        (file, job) for file in files
+    ]
+    assert all("rename one" in place["do"] for place in payload["where"])
+
+
+@pytest.mark.parametrize("deep", [False, True], ids=["called", "two-calls-deep"])
+def test_a_direct_job_with_the_name_of_a_called_one_is_refused(cli, check, fixture_repo, deep):
+    root, _ = fixture_repo
+    edit(root, "  sign:\n", "  dispatch:\n", name="signed.yml")
+    if deep:
+        (root / WORKFLOWS / "middle.yml").write_text(MIDDLE, encoding="utf-8")
+        for _ in range(2):
+            edit(root, "./.github/workflows/signed.yml", "./.github/workflows/middle.yml")
+    refused = check("dispatch", ANSWER, status=REFUSAL, issue="ambiguous-job")
+    assert refused["rows"] == {}
+    both_places(refused, "release.yml", "signed.yml")
+    both_places(inventory(cli, root, issue="ambiguous-job"), "release.yml", "signed.yml")
+
+
+def test_a_name_in_workflows_that_no_entry_has_in_common_is_not_shared(cli, check, fixture_repo):
+    root, _ = fixture_repo
+    called = root / WORKFLOWS / "called.yml"
+    called.write_text("on: workflow_call\njobs: {dispatch: {steps: [{run: ':'}]}}\n")
+    call = "  more:\n    uses: ./.github/workflows/called.yml\n"
+    edit(root, "  dispatch:\n", call + "  dispatch:\n")
+    check("dispatch", ANSWER, status=REFUSAL, issue="ambiguous-job")
+    edit(root, call, "")
+    edit(root, "jobs:\n", "jobs:\n" + call, name="docs.yml")
+    inventory(cli, root)
+    assert check("dispatch", ANSWER) == {
+        "docs-dispatch": result("not-tried", "lesser-evidence-passed")
+    }
+
+
+def test_the_names_shared_today_are_notes_and_refused_at_run_time(cli, check, product):
+    """No workflow file is renamed here, so the list passes and says so."""
+    notes = inventory(cli, product)["notes"]
+    shared = [n["workflow"] for n in notes if (n["entry"], n["job"]) == ("release.yml", "winget")]
+    assert shared == ["package-channels.yml", "release.yml"]
+    refused = check("winget", {}, status=REFUSAL, issue="ambiguous-job", root=product)
+    both_places(refused, *shared, job="winget")
+    one_more = "\njobs:\n  winget: {permissions: {}, steps: [{run: ':'}]}\n"
+    edit(product, "\njobs:\n", one_more, name="release-promote.yml")
+    inventory(cli, product, issue="ambiguous-job")
