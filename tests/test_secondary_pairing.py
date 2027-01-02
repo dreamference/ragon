@@ -1055,7 +1055,9 @@ def test_pairing_by_address_pins_the_approved_accounts_authority(paired_by, cert
     monkeypatch.setattr(AccountsService, "systemctl", systemctl)
     # `follow_role` asks for systemd first; a Mac or Windows host has none.
     which = shutil.which
-    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: name if name == "systemctl" else which(name, *a, **k))
+    monkeypatch.setattr(
+        shutil, "which", lambda name, *a, **k: name if name == "systemctl" else which(name, *a, **k)
+    )
     paired_by("127.0.0.1")
     assert calls[-1] == ("try-restart", unit.name)
     assert "--secondary" in unit.read_text()
