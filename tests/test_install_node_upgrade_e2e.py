@@ -232,6 +232,115 @@ fi
     assert "certificates schedule" in harness.logged(tmp_path, "admin.log")
 
 
+@pytest.fixture
+def sudo_node(tmp_path, monkeypatch):
+    root_home = tmp_path / "root"
+    user_home = tmp_path / "invoking"
+    root_home.mkdir()
+    user_home.mkdir()
+    monkeypatch.setitem(
+        harness.FAKE_TOOLS,
+        "id",
+        '''
+if [ "$HOME" != "$INVOKING_HOME" ]; then
+    case "$1" in -u) echo 0; exit;; -un) echo root; exit;; esac
+fi
+'''
+        + harness.FAKE_TOOLS["id"],
+    )
+    monkeypatch.setitem(
+        harness.FAKE_TOOLS,
+        "sudo",
+        '''
+if [ "$1 $2 $3 $4 $5" = "-n -u tester -H --" ]; then
+    shift 5
+    export HOME="$INVOKING_HOME"
+    unset SUDO_USER SUDO_UID RAGON_VENV RAGON_INSTALL_DIR https_proxy
+    exec "$@"
+fi
+'''
+        + harness.FAKE_TOOLS["sudo"],
+    )
+    return root_home, user_home, {
+        "INVOKING_HOME": str(user_home),
+        "SUDO_USER": "tester",
+        "SUDO_UID": "1000",
+    }
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["first-install", "update"])
+def test_piped_sudo_node_install_keeps_root_home(
+    tmp_path, release_server, real_python, sudo_node, existing
+):
+    root_home, user_home, environment = sudo_node
+    install_dir = root_home / ".local/share/dreamference/ragon"
+    if existing:
+        seeded = harness.run_install(
+            root_home,
+            release_server({}),
+            "--from",
+            str(_bundle(tmp_path, "0.9.12")),
+            *OPTIONS,
+            gpu="NVIDIA GB10",
+            env_extra={"INVOKING_HOME": str(user_home)},
+        )
+        assert seeded.returncode == 0, seeded.stdout + seeded.stderr
+        assert _admin_version(root_home) == "ragon-admin 0.9.12"
+        assert (install_dir / "VERSION").read_text().strip() == "0.9.12"
+
+    installed = harness.run_install(
+        root_home,
+        release_server({}),
+        "--from",
+        str(_bundle(tmp_path, NEW)),
+        *OPTIONS,
+        gpu="NVIDIA GB10",
+        piped=True,
+        env_extra=environment,
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    stamp = install_dir / "VERSION"
+    assert stamp.is_file()
+    assert stamp.read_text().strip() == NEW
+    assert _admin_version(root_home) == f"ragon-admin {NEW}"
+    assert not (user_home / ".local/share/dreamference").exists()
+
+
+def test_piped_sudo_node_install_keeps_overrides(tmp_path, release_server, monkeypatch, sudo_node):
+    root_home, user_home, environment = sudo_node
+    venv = root_home / "custom-venv"
+    install_dir = root_home / "custom-install"
+    proxy = "http://proxy.invalid:3128"
+    monkeypatch.setitem(
+        harness.FAKE_TOOLS,
+        "python3",
+        (
+            'if [ "$1 $2" = "-m venv" ]; then '
+            'printf "%s\n" "${https_proxy:-}" > "$HOME/installer-proxy.log"; fi\n'
+        )
+        + harness.FAKE_TOOLS["python3"],
+    )
+    installed = harness.run_install(
+        root_home,
+        release_server({}),
+        "--from",
+        str(_bundle(tmp_path, NEW)),
+        *OPTIONS,
+        gpu="NVIDIA GB10",
+        piped=True,
+        env_extra=environment | {
+            "RAGON_VENV": str(venv),
+            "RAGON_INSTALL_DIR": str(install_dir),
+            "https_proxy": proxy,
+        },
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert (venv / "bin/ragon-admin").is_file()
+    assert (install_dir / "VERSION").read_text().strip() == NEW
+    assert harness.logged(root_home, "installer-proxy.log").strip() == proxy
+    assert not (user_home / ".local/share/dreamference").exists()
+
+
 def test_root_installer_names_manual_renewal_when_user_units_fail(
     tmp_path, release_server, monkeypatch
 ):
