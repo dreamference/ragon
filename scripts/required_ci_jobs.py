@@ -143,6 +143,7 @@ def release_build_jobs(
         jobs.extend(f"release-note-row ({locale})" for locale in RELEASE_LOCALES)
     if inputs["build_ragon"]:
         jobs.extend(("ragon", "ragon-crates", "web-account-e2e / account-page"))
+        jobs.append("matrix-bridge / provisioned-homeserver")
         jobs.extend(linux_desktop_jobs(inputs))
     jobs.extend(windows_jobs(inputs, windows_runner_configured))
     if inputs["build_desk"]:

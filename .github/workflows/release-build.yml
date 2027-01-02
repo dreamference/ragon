@@ -2067,6 +2067,14 @@ jobs:
       runner: ${{ inputs.ragon_runner }}
       artifact_id: ${{ needs.ragon.outputs.artifact_id }}
 
+  # Tracker #6872: the bridge on a homeserver `ragon-admin matrix start` made, on a machine of its own.
+  matrix-bridge:
+    needs: [ragon]
+    uses: ./.github/workflows/matrix-bridge.yml
+    with:
+      runner: ${{ inputs.ragon_runner }}
+      artifact_id: ${{ needs.ragon.outputs.artifact_id }}
+
   # The editor extension (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11): one platform-neutral
   # .vsix with this release's version, built and gated by the same workflow CI runs on the
   # extension's changes; its artifact is ragon-vscode.
@@ -2232,7 +2240,7 @@ jobs:
   # A reusable workflow may succeed with skipped children. Check the planned jobs, including
   # every matrix leg, against this attempt before either caller can accept the build.
   required-jobs:
-    needs: [test, release-note-sources, release-note-row, python-dist, python-node-wheel, desktop, messengers-e2e, ragon, ragon-crates, web-account-e2e, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac, desktop-stop-revert-mac, desktop-stop-revert-windows, desktop-remote-awake]
+    needs: [test, release-note-sources, release-note-row, python-dist, python-node-wheel, desktop, messengers-e2e, ragon, ragon-crates, web-account-e2e, matrix-bridge, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac, desktop-stop-revert-mac, desktop-stop-revert-windows, desktop-remote-awake]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
