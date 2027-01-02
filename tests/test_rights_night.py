@@ -188,3 +188,12 @@ def test_http_session_never_creates_keylog(registry, tmp_path):  # noqa: F811
     keylog = tmp_path / "session-keys"
     finish(start(SSLKEYLOGFILE=str(keylog)))
     assert not keylog.exists()
+
+
+@pytest.mark.parametrize("value", ["[" * 1500 + "0" + "]" * 1500, "9" * 5000])
+def test_inventory_parser_bounds_have_closed_errors(tmp_path, value):
+    path = tmp_path / "inventory.toml"
+    path.write_text("version = " + value)
+    result = subprocess.run([sys.executable, ROOT/"scripts/rights_manifest.py", path],
+                            capture_output=True)
+    assert result.returncode == 2 and result.stderr == b"invalid TOML syntax\n"

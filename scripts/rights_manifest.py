@@ -47,7 +47,9 @@ def _document(path):
         raise InventoryError("unreadable inventory file") from None
     except UnicodeError:
         raise InventoryError("invalid inventory text") from None
-    except tomllib.TOMLDecodeError:
+    except InventoryError:
+        raise
+    except (ValueError, RecursionError):
         raise InventoryError("invalid TOML syntax") from None
     return data
 
