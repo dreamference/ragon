@@ -15,8 +15,7 @@ HEAD = "a" * 40
 NOW = datetime(2020, 10, 29, 12, 0, tzinfo=UTC)
 
 
-@pytest.fixture(scope="module")
-def mod() -> Any:
+def load() -> Any:
     spec = importlib.util.spec_from_file_location(
         "release_on_green", ROOT / "scripts" / "release_on_green.py"
     )
@@ -24,6 +23,11 @@ def mod() -> Any:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture(scope="module")
+def mod() -> Any:
+    return load()
 
 
 class FakeRepo:

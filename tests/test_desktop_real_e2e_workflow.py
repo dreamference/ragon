@@ -5,14 +5,19 @@ list and ignore unknown flags. The workflow must run the `real-*.e2e.ts` specs o
 built, with the sandbox profile and a display, and fail when they do not run in full.
 """
 
+import hashlib
+import importlib.util
 import json
 import os
 import re
 import ssl
 import subprocess
 import sys
+import time
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -284,10 +289,368 @@ def spec_cases(name: str) -> int:
     return len(re.findall(r"^\s*test\(", (E2E / name).read_text(encoding="utf-8"), re.M))
 
 
-def test_no_release_build_requires_the_candidate_model_runner():
-    # Tracker #6896: no runner with the candidate model is registered, so a job that needs one fails
-    # every release build. runs/6896.sh is the proof with the model.
-    assert "RAGON_CANDIDATE_MODEL" not in json.dumps(release_jobs())
+RELEASE = ROOT / ".github" / "workflows" / "release.yml"
+GATE_SCRIPT = ROOT / "scripts" / "desktop_ask_release_gate.py"
+ASK_HEAD = "a" * 40
+MOVED_HEAD = "b" * 40
+PROVEN = b"the package the proof ran on"
+REBUILT = b"the same commit, built again"
+REHEARSAL = {
+    "head_repository": {"full_name": "o/r"},
+    "repository": {"full_name": "o/r"},
+    "event": "workflow_dispatch",
+    "path": ".github/workflows/release.yml",
+    "head_sha": ASK_HEAD,
+    "conclusion": "success",
+}
+
+
+def ask_receipt(**changed: str) -> str:
+    fields = {
+        "issue": "6896",
+        "version": "1.2.3",
+        "head": ASK_HEAD,
+        "run": "77",
+        "arch": "amd64",
+        "sha256": hashlib.sha256(PROVEN).hexdigest(),
+    }
+    result = changed.pop("result", "PASS")
+    words = [f"{key}={value}" for key, value in {**fields, **changed}.items()]
+    return " ".join(["DESKTOP_ASK_RELEASE_RECEIPT", result, *words])
+
+
+def workflow_steps(job: str) -> list[dict]:
+    return yaml.safe_load(RELEASE.read_text(encoding="utf-8"))["jobs"][job]["steps"]
+
+
+def ask_step(job: str, command: str) -> dict:
+    """The one step of release.yml's `job` that runs `command` of the gate script."""
+    steps = [
+        step
+        for step in workflow_steps(job)
+        if re.search(rf"desktop_ask_release_gate\.py {command}\b", step.get("run", ""))
+    ]
+    assert len(steps) == 1, (
+        f"release.yml's job {job} has no step for the desktop Ask proof ({command})"
+    )
+    (step,) = steps
+    assert step["if"] == "${{ !inputs.draft }}" and "continue-on-error" not in step
+    return step
+
+
+def outgoing(tmp_path: Path, amd64: bytes, version: str = "1.2.3") -> dict[str, Path]:
+    """The release job's working directory: its checkout in `source`, the packages in `artifacts`."""
+    (tmp_path / "source").symlink_to(ROOT, target_is_directory=True)
+    made = {}
+    for arch, content in (("amd64", amd64), ("arm64", b"arm64 rebuilt")):
+        made[arch] = tmp_path / "artifacts" / "deb" / arch / f"ragon_{version}_{arch}.deb"
+        made[arch].parent.mkdir(parents=True)
+        made[arch].write_bytes(content)
+    return made
+
+
+def run_step(
+    step: dict, cwd: Path, receipt: str, *, head: str = ASK_HEAD, version: str = "1.2.3", **env: str
+) -> subprocess.CompletedProcess[str]:
+    """The step's own command, as the runner starts it, with the receipt in the variable it names."""
+    variable = "${{ vars.DESKTOP_ASK_RELEASE_RECEIPT }}"
+    assert step["env"]["DESKTOP_ASK_RELEASE_RECEIPT"] == variable
+    return subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=cwd,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(cwd),
+            "TMPDIR": str(cwd),
+            "GITHUB_SHA": head,
+            "GITHUB_REPOSITORY": "o/r",
+            "VERSION": version,
+            "DESKTOP_ASK_RELEASE_RECEIPT": receipt,
+            **env,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def publication_is_refused(tmp_path: Path, receipt: str, **run: str) -> None:
+    """Neither the first job nor the last check before publication lets this receipt pass."""
+    outgoing(tmp_path, PROVEN)
+    for job, cwd in (("validate", ROOT), ("release", tmp_path)):
+        done = run_step(ask_step(job, "check"), cwd, receipt, **run)
+        assert done.returncode == 1 and "::error::" in done.stdout, (job, done)
+
+
+def case_valid(tmp_path: Path) -> None:
+    outgoing(tmp_path, PROVEN)
+    for job, cwd in (("validate", ROOT), ("release", tmp_path)):
+        done = run_step(ask_step(job, "check"), cwd, ask_receipt())
+        assert done.returncode == 0, (job, done)
+    order = names(workflow_steps("release"))
+    final = order.index(ask_step("release", "check")["name"])
+    # Nothing that writes an outgoing file comes after the check, and the swap comes before every sum.
+    assert final < order.index("Publish GitHub release")
+    assert order.index("Write and sign SHA256SUMS") < final
+    assert order.index(ask_step("release", "take")["name"]) < order.index(
+        "Check the builds' checksums"
+    )
+    assert str(GATE_SCRIPT.relative_to(ROOT)) in json.dumps(workflow_steps("release")[0])
+
+
+def case_same_head_wrong_digest(tmp_path: Path) -> None:
+    outgoing(tmp_path, REBUILT)
+    done = run_step(ask_step("release", "check"), tmp_path, ask_receipt())
+    assert done.returncode == 1 and "sha256" in done.stdout, done
+
+
+def case_ref_moved_after_the_dispatch_was_selected(tmp_path: Path) -> None:
+    ask_step("release", "check")
+    green = release_on_green()
+    repo = green.FakeRepo()
+    command, reason = repo.decide(green.load())
+    assert command is not None and "main" in command, reason
+    # `--ref main` starts at whatever main is by then: the run's own commit is what the check compares.
+    publication_is_refused(tmp_path, ask_receipt(), head=MOVED_HEAD)
+
+
+def case_published_prerelease(tmp_path: Path) -> None:
+    # The `if` of both checks names the draft only (ask_step), so a pre-release runs them.
+    version = "1.2.3-beta.4"
+    outgoing(tmp_path, PROVEN, "1.2.3.beta.4")
+    step = ask_step("release", "check")
+    good = run_step(step, tmp_path, ask_receipt(version=version), version=version)
+    assert good.returncode == 0, good
+    for receipt in ("", ask_receipt()):
+        assert run_step(step, tmp_path, receipt, version=version).returncode == 1
+        early = run_step(ask_step("validate", "check"), ROOT, receipt, version=version)
+        assert early.returncode == 1
+
+
+def fake_gh(tmp_path: Path, rehearsal: dict, packages: dict[str, bytes]) -> str:
+    """A `gh` for the take step: one workflow run and its packages. Returns the PATH that finds it."""
+    store = tmp_path / "run"
+    for name, content in packages.items():
+        package = store / f"desktop-bundles-{name.rsplit('_', 1)[1][:-4]}" / "deb" / name
+        package.parent.mkdir(parents=True)
+        package.write_bytes(content)
+    (tmp_path / "run.json").write_text(json.dumps(rehearsal), encoding="utf-8")
+    gh = tmp_path / "bin" / "gh"
+    gh.parent.mkdir()
+    gh.write_text(
+        "#!/usr/bin/env bash\nset -eu\n"
+        'if [[ "$1 $2" == "api repos/o/r/actions/runs/77" ]]; then cat "$HOME/run.json"; exit; fi\n'
+        '[[ "$1 $2 $3" == "run download 77" ]]\n'
+        'while [[ "$1" != --dir ]]; do shift; done\n'
+        'mkdir -p "$2"; cp -r "$HOME"/run/. "$2"\n',
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    return f"{gh.parent}:{os.environ['PATH']}"
+
+
+def case_the_proven_package_goes_out(tmp_path: Path) -> None:
+    made = outgoing(tmp_path, REBUILT)
+    packages = {"ragon_1.2.3_amd64.deb": PROVEN, "ragon_1.2.3_arm64.deb": b"arm64 rehearsed"}
+    path = fake_gh(tmp_path, REHEARSAL, packages)
+    # Twice: a step that runs again after an interruption ends in the same files.
+    for _ in range(2):
+        done = run_step(ask_step("release", "take"), tmp_path, ask_receipt(), PATH=path)
+        assert done.returncode == 0, done
+        assert [made["amd64"].read_bytes(), made["arm64"].read_bytes()] == list(packages.values())
+    assert run_step(ask_step("release", "check"), tmp_path, ask_receipt()).returncode == 0
+
+
+def case_an_untrusted_or_replaced_rehearsal(tmp_path: Path) -> None:
+    good = {"ragon_1.2.3_amd64.deb": PROVEN, "ragon_1.2.3_arm64.deb": b"arm64 rehearsed"}
+    bad: list[tuple[dict, dict[str, bytes]]] = [
+        ({"conclusion": "cancelled"}, good),
+        ({"conclusion": None}, good),
+        ({"head_sha": MOVED_HEAD}, good),
+        ({"event": "pull_request"}, good),
+        ({"path": ".github/workflows/other.yml"}, good),
+        ({"head_repository": {"full_name": "fork/r"}}, good),
+        ({}, {**good, "ragon_1.2.3_amd64.deb": REBUILT}),
+        ({}, {"ragon_1.2.3_amd64.deb": PROVEN}),
+    ]
+    for number, (changed, packages) in enumerate(bad):
+        cwd = tmp_path / str(number)
+        cwd.mkdir()
+        made = outgoing(cwd, REBUILT)
+        path = fake_gh(cwd, {**REHEARSAL, **changed}, packages)
+        done = run_step(ask_step("release", "take"), cwd, ask_receipt(), PATH=path)
+        assert done.returncode == 1 and "::error::" in done.stdout, (changed, done)
+        # Refused before the first write: no outgoing set with one package of each run.
+        assert (
+            made["amd64"].read_bytes() == REBUILT and made["arm64"].read_bytes() == b"arm64 rebuilt"
+        )
+
+
+def record(
+    tmp_path: Path, proof: str, *, head: str = ASK_HEAD
+) -> tuple[list[str], dict[str, str], Path]:
+    """The command that runs a proof on a package and records the receipt, with a stand-in proof."""
+    ask_step("release", "check")
+    package = tmp_path / "ragon_1.2.3_amd64.deb"
+    package.write_bytes(PROVEN)
+    script = tmp_path / "proof.sh"
+    script.write_text(proof, encoding="utf-8")
+    receipt = tmp_path / "receipt"
+    command = [sys.executable, str(GATE_SCRIPT), "record", "--version", "1.2.3", "--run", "77"]
+    command += ["--deb", str(package), "--out", str(receipt), "--", "bash", str(script)]
+    return command, {**os.environ, "RUN_HEAD": head, "TMPDIR": str(tmp_path)}, receipt
+
+
+PASS_LINE = "echo RUN-RESULT issue=6896 result={} platform=linux-x86_64 head={} needs=model\n"
+
+
+def case_interrupted_rehearsal(tmp_path: Path) -> None:
+    # Stopped after the PASS line and before the proof's own exit: the old receipt is gone, none is new.
+    reached = tmp_path / "reached"
+    stop = PASS_LINE.format("PASS", ASK_HEAD) + f"touch '{reached}'\nread -r _\n"
+    command, env, receipt = record(tmp_path, stop)
+    receipt.write_text(ask_receipt(head=MOVED_HEAD), encoding="utf-8")
+    running = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    try:
+        until = time.monotonic() + 30
+        while not reached.exists() and time.monotonic() < until:
+            time.sleep(0.05)
+        assert reached.exists()
+    finally:
+        running.kill()
+        running.wait(timeout=30)
+        assert running.stdin is not None
+        running.stdin.close()
+    assert not receipt.exists()
+    # Every proof that does not end in exit 0 with its own PASS line leaves none either.
+    for proof in (
+        PASS_LINE.format("PASS", ASK_HEAD) + "exit 1\n",
+        PASS_LINE.format("FAIL", ASK_HEAD),
+        PASS_LINE.format("PASS", MOVED_HEAD),
+        PASS_LINE.format("PASS", ASK_HEAD) + "echo more\n",
+        "true\n",
+    ):
+        command, env, receipt = record(tmp_path, proof)
+        assert subprocess.run(command, env=env, capture_output=True, check=False).returncode == 1
+        assert not receipt.exists(), proof
+    # The next whole proof records it.
+    command, env, receipt = record(tmp_path, PASS_LINE.format("PASS", ASK_HEAD))
+    subprocess.run(command, env=env, check=True, capture_output=True)
+    assert receipt.read_text(encoding="utf-8") == ask_receipt() + "\n"
+
+
+def case_package_replaced_during_the_proof(tmp_path: Path) -> None:
+    # The second actor writes over the package between the proof's start and the receipt.
+    package = tmp_path / "ragon_1.2.3_amd64.deb"
+    swap = f"printf other > '{package}'\nsha256sum \"$RAGON_RELEASE_DEB\" > '{tmp_path}/tested'\n"
+    command, env, receipt = record(tmp_path, swap + PASS_LINE.format("PASS", ASK_HEAD))
+    subprocess.run(command, env=env, check=True, capture_output=True)
+    assert package.read_bytes() == b"other"
+    tested = (tmp_path / "tested").read_text(encoding="utf-8").split()[0]
+    assert (
+        tested == hashlib.sha256(PROVEN).hexdigest() and f"sha256={tested}" in receipt.read_text()
+    )
+
+
+def case_unproven_draft_has_no_publication_path(tmp_path: Path) -> None:
+    ask_step("release", "check")
+    steps = workflow_steps("release")
+    text = RELEASE.read_text(encoding="utf-8")
+    # No step makes a draft in the product repository, and the one that publishes leaves a draft run out.
+    assert "--draft" not in "\n".join(step.get("run", "") for step in steps)
+    writers = [
+        step for step in steps if re.search(r"gh release (create|edit|upload)", step.get("run", ""))
+    ]
+    assert [step["name"] for step in writers] == ["Publish GitHub release"]
+    assert writers[0]["if"] == "${{ !inputs.draft }}"
+    assert len(re.findall(r"gh release (?:create|edit|upload)", text)) == 1
+    # The rehearsal keeps its candidate as a file of its own run.
+    (kept,) = [step for step in steps if "upload-artifact" in step.get("uses", "")]
+    assert kept["if"] == "${{ inputs.draft }}" and "artifacts" in kept["with"]["path"]
+
+
+def release_on_green() -> Any:
+    """tests/test_release_on_green.py: its fake GitHub, and the script as its fixture loads it."""
+    spec = importlib.util.spec_from_file_location(
+        "green_tests", ROOT / "tests" / "test_release_on_green.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def case_automatic_dispatch_without_current_evidence(tmp_path: Path) -> None:
+    ask_step("validate", "check")
+    green = release_on_green()
+    script = green.load()
+    current = ask_receipt(version="0.9.3", head=green.HEAD)
+    for receipt in (
+        None,
+        "",
+        ask_receipt(version="0.9.2", head=green.HEAD),
+        ask_receipt(version="0.9.3", head=MOVED_HEAD),
+        ask_receipt(version="0.9.3", head=green.HEAD, result="FAIL"),
+    ):
+        repo = green.FakeRepo()
+        repo.receipt = receipt
+        command, reason = repo.decide(script)
+        assert command is None and "desktop Ask proof" in reason, (receipt, reason)
+    repo = green.FakeRepo()
+    repo.receipt = current
+    command, reason = repo.decide(script)
+    assert command is not None, reason
+    workflow = (ROOT / ".github" / "workflows" / "release-on-green.yml").read_text(encoding="utf-8")
+    steps = yaml.safe_load(workflow)["jobs"]["decide"]["steps"]
+    (decide,) = [step for step in steps if "release_on_green.py" in step.get("run", "")]
+    assert decide["env"]["DESKTOP_ASK_RELEASE_RECEIPT"] == "${{ vars.DESKTOP_ASK_RELEASE_RECEIPT }}"
+
+
+def case_rehearsals_and_dry_runs_build_without_it(tmp_path: Path) -> None:
+    for job, command in (("validate", "check"), ("release", "take"), ("release", "check")):
+        ask_step(job, command)  # each is left out of a draft run
+    for name in ("release-build.yml", "release-dry-run.yml"):
+        text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        # Nor does a build wait for a model runner, which nobody has.
+        assert "DESKTOP_ASK_RELEASE_RECEIPT" not in text and "RAGON_CANDIDATE_MODEL" not in text
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        case_valid,
+        pytest.param(lambda tmp: publication_is_refused(tmp, ""), id="missing"),
+        pytest.param(
+            lambda tmp: publication_is_refused(tmp, ask_receipt(result="FAIL")), id="fail"
+        ),
+        pytest.param(
+            lambda tmp: publication_is_refused(tmp, ask_receipt(issue="6897")), id="wrong_issue"
+        ),
+        pytest.param(
+            lambda tmp: publication_is_refused(tmp, ask_receipt(head=MOVED_HEAD)), id="wrong_head"
+        ),
+        pytest.param(
+            lambda tmp: publication_is_refused(tmp, ask_receipt(version="1.2.4")),
+            id="wrong_version",
+        ),
+        case_same_head_wrong_digest,
+        case_the_proven_package_goes_out,
+        case_an_untrusted_or_replaced_rehearsal,
+        case_interrupted_rehearsal,
+        case_package_replaced_during_the_proof,
+        case_unproven_draft_has_no_publication_path,
+        case_published_prerelease,
+        case_automatic_dispatch_without_current_evidence,
+        case_ref_moved_after_the_dispatch_was_selected,
+        case_rehearsals_and_dry_runs_build_without_it,
+    ],
+)
+def test_a_release_needs_the_desktop_ask_receipt_of_its_commit(
+    case: Callable[[Path], None], tmp_path: Path
+) -> None:
+    # Tracker #6896: no hosted runner has the model. runs/6896.sh proves Ask on the package of a
+    # rehearsal, and that package is the one a release sends out.
+    case(tmp_path)
 
 
 def test_the_mac_release_job_runs_the_approval_spec_in_a_step_of_its_own():
@@ -298,7 +661,9 @@ def test_the_mac_release_job_runs_the_approval_spec_in_a_step_of_its_own():
     assert re.search(r"RAGON_GATE_APP=\S+ npm run e2e -- \S+ real-gate-approval\.e2e\.ts ", script)
     passed = int(re.search(r"^grep -Eq '\^ \+(\d+) passed", script, re.M)[1])
     assert passed == spec_cases("real-gate-approval.e2e.ts") == 3
-    guard = re.search(r"^if grep -Eq '\^ \+\[0-9\]\+ \(([^)]*)\)' approvals\.log; then exit 1; fi$", script, re.M)
+    guard = re.search(
+        r"^if grep -Eq '\^ \+\[0-9\]\+ \(([^)]*)\)' approvals\.log; then exit 1; fi$", script, re.M
+    )
     assert set(guard[1].split("|")) == {"skipped", "failed", "flaky", "did not run"}
 
 
@@ -325,12 +690,85 @@ def test_the_approval_spec_gives_its_scratch_home_the_windows_sandbox():
     assert "withWindowsSandbox(home);" in launches[0]
 
 
-def test_the_windows_release_job_leaves_the_approval_spec_to_its_run_script():
-    # It has not passed on Windows yet. Its scratch home now gets the PC's sandbox setup
-    # (e2e/windows-sandbox.ts), so a hosted runner needs `ragon sandbox setup --elevated` first.
-    # Add both to the job after runs/6896.ps1 has passed.
-    steps = release_jobs()["desktop-stop-revert-windows"]["steps"]
-    assert not [s for s in steps if "gate-approval" in s.get("run", "")]
+def guard_result(script: str, log: str, lines: str, tmp_path: Path) -> int:
+    """The exit code of a step's own checks of its Playwright log, for a log with these lines."""
+    checks = script[script.index(f"| tee {log}") :].partition("\n")[2]
+    assert checks.strip()
+    (tmp_path / log).write_text(lines, encoding="utf-8")
+    return subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", checks], cwd=tmp_path, check=False
+    ).returncode
+
+
+def test_the_windows_release_job_sets_the_sandbox_up_and_runs_the_approval_spec(tmp_path):
+    job = release_jobs()["desktop-stop-revert-windows"]
+    steps = job["steps"]
+    approvals = [s for s in steps if "real-gate-approval" in s.get("run", "")]
+    assert len(approvals) == 1, "the Windows release job runs no approval spec"
+    (setup,) = [s for s in steps if "sandbox setup --elevated" in s.get("run", "")]
+    order = names(steps)
+    assert (
+        order.index("Install the release app")
+        < order.index("Run real Stop and Revert from the installed app")
+        < steps.index(setup)
+        < steps.index(approvals[0])
+    )
+    # The installed launcher, for the account the specs run as, with the home the specs then read.
+    script = setup["run"]
+    assert setup["shell"] == "pwsh" and approvals[0]["shell"] == "bash"
+    assert "Programs\\Ragon\\App\\resources\\ragon.exe" in script
+    called = re.search(
+        r"^ *& \$ragon sandbox setup --elevated --user \$user --codex-home \$env:CODEX_HOME\n"
+        r" *if \(\$LASTEXITCODE -ne 0\) \{ throw ",
+        script,
+        re.M,
+    )
+    assert called, script
+    assert "WindowsIdentity]::GetCurrent().Name" in script[: called.start()]
+    source = setup["env"]["CODEX_HOME"]
+    assert source and approvals[0]["env"]["CODEX_HOME"] == source
+    assert "CODEX_HOME" not in job["env"]
+    checked = script[called.end() :]
+    for file in (r".sandbox\setup_marker.json", r".sandbox-secrets\sandbox_users.json"):
+        assert file in checked
+    assert re.search(r"if \(!\(Test-Path [^\n]*\) \{ throw ", checked)
+    # The passwords file is never printed, and nothing of this job is uploaded: its log is the proof.
+    assert not re.search(r"Get-Content|\btype\b|\bcat\b", script)
+    assert not [s for s in steps if "upload-artifact" in s.get("uses", "")]
+
+    config = (E2E / "playwright.config.ts").read_text(encoding="utf-8")
+    assert re.search(r"^\s*retries: 0,$", config, re.M)
+    assert spec_cases("real-gate-approval.e2e.ts") == 3
+    jobs = release_jobs()
+    for name in ("desktop-stop-revert-mac", "desktop-stop-revert-windows"):
+        for step in jobs[name]["steps"]:
+            assert "if" not in step and "continue-on-error" not in step, (name, step.get("name"))
+        (step,) = [s for s in jobs[name]["steps"] if "real-gate-approval" in s.get("run", "")]
+        assert "set -euo pipefail" in step["run"]
+        for lines, passes in (
+            ("  3 passed (40s)\n", True),
+            ("  2 passed (40s)\n", False),
+            ("  4 passed (40s)\n", False),
+            ("", False),
+            *(
+                (f"  1 {word}\n  3 passed (40s)\n", False)
+                for word in ("skipped", "failed", "flaky", "did not run")
+            ),
+        ):
+            result = guard_result(step["run"], "approvals.log", lines, tmp_path)
+            assert (result == 0) is passes, (name, lines)
+        # The job stays one that required-jobs asks for on its platform.
+        assert name in jobs["required-jobs"]["needs"]
+        platform = name.rsplit("-", 1)[1].upper()
+        (required,) = [
+            s
+            for s in jobs["required-jobs"]["steps"]
+            if s.get("name") == "Require the packaged Stop and Revert checks"
+        ]
+        assert required["env"][f"{platform}_RESULT"] == f"${{{{ needs.{name}.result }}}}"
+
     script = (ROOT / "runs" / "6896.ps1").read_text(encoding="utf-8")
-    passed = re.search(r"^ +Invoke-PackagedSpec 'real-gate-approval\\.e2e\\.ts\$' \S+ (\d+)$", script, re.M)
+    passed = re.search(
+        r"^ +Invoke-PackagedSpec 'real-gate-approval\\.e2e\\.ts\$' \S+ (\d+)$", script, re.M
+    )
     assert int(passed[1]) == spec_cases("real-gate-approval.e2e.ts")
