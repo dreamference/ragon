@@ -225,6 +225,7 @@ _ARG_SERVER: Final[str] = "server"
 _ARG_GUARD: Final[str] = "guard"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_CERTIFICATES: Final[str] = "certificates"
+_ARG_CERTIFICATE_SCHEDULE: Final[str] = "schedule"
 _ARG_DOOR: Final[str] = "door"
 _ARG_WAIT: Final[str] = "wait"
 _ARG_UPGRADE: Final[str] = "upgrade"
@@ -2347,7 +2348,9 @@ class DreamferenceCLIController:
             dest="certificates_command", required=True
         )
         certificate_actions.add_parser("renew", help="Check the certificates and renew what is due")
-        certificate_actions.add_parser("schedule", help="Set up the daily renewal timer on Linux")
+        certificate_actions.add_parser(
+            _ARG_CERTIFICATE_SCHEDULE, help="Set up the daily renewal timer on Linux"
+        )
 
         # Command: ragon-admin init
         init_parser = subparsers.add_parser(
@@ -6220,7 +6223,7 @@ class DreamferenceCLIController:
                 setup_logging("admin")
             raise
         if args.command == _ARG_CERTIFICATES:
-            if args.certificates_command == "schedule":
+            if args.certificates_command == _ARG_CERTIFICATE_SCHEDULE:
                 from dreamference.node.certificate_run_timer import CertificateRunTimer
 
                 sys.exit(0 if CertificateRunTimer.install() else 1)
