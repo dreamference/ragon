@@ -31,7 +31,7 @@ chmod +x "$fixture/machine-docker/docker" || exit 1
 export PATH="$fixture/machine-docker:$PATH"
 
 guards=tests/test_conftest_guards.py
-run_pytest 16 \
+run_pytest 18 \
     tests/test_cluster_certificates.py::test_pairing_leaves_the_node_with_a_certificate \
     tests/test_cluster_certificates.py::test_pairing_never_asks_the_machines_docker \
     tests/test_cluster_certificates.py::test_pairing_with_no_docker_on_path \
@@ -43,6 +43,8 @@ run_pytest 16 \
     "$guards::test_a_container_mark_without_its_opt_in_reads_no_real_docker" \
     "$guards::test_overlay_opt_in_without_a_lease_reads_no_real_docker" \
     "$guards::test_overlay_reads_docker_only_during_its_exact_opt_in_and_lease" \
+    "$guards::test_the_opted_in_public_door_rig_reads_its_own_docker" \
+    "$guards::test_every_mark_that_may_change_docker_may_read_it" \
     "$guards::test_windows_missing_child_docker_never_reaches_the_parent_path" \
     "$guards::test_an_empty_path_reads_no_docker_at_all" \
     "$guards::test_a_path_of_the_tests_own_folders_has_no_docker" || exit 1
