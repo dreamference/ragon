@@ -1,6 +1,6 @@
 //! Folders by their long names (tracker #4117).
 //!
-//! Windows lets a folder be named by a short (8.3) name: `C:\Users\RUNNER~1`. The sandbox lets a
+//! Windows lets a folder be named by a short (8.3) name: `C:\PROJEC~1`. The sandbox lets a
 //! command read a folder's own path and not the folders above it, and PowerShell turns a short name
 //! into the long one by listing exactly those, so it was refused its own working folder. The
 //! folder a session or a sandboxed command starts in, and one named with `-C`/`--cd`, is therefore
@@ -101,7 +101,7 @@ mod tests {
     use super::*;
 
     fn long(path: &Path) -> Option<PathBuf> {
-        path.to_str().map(|text| PathBuf::from(text.replace("RUNNER~1", "runneradmin")))
+        path.to_str().map(|text| PathBuf::from(text.replace("PROJEC~1", "project-folder")))
     }
 
     fn args(words: &[&str]) -> Vec<OsString> {
@@ -110,18 +110,18 @@ mod tests {
 
     #[test]
     fn the_folder_a_command_starts_in_gets_its_long_name() {
-        let here = Path::new(r"C:\RUNNER~1\work");
+        let here = Path::new(r"C:\PROJEC~1\work");
         let (_, folder) = with_long_names(args(&["ragon", "sandbox", "--", "powershell.exe"]), Some(here), &long);
-        assert_eq!(folder, Some(PathBuf::from(r"C:\runneradmin\work")));
+        assert_eq!(folder, Some(PathBuf::from(r"C:\project-folder\work")));
     }
 
     #[test]
     fn a_folder_option_gets_its_long_name_in_every_spelling() {
         for (given, wanted) in [
-            (vec!["ragon", "-C", r"C:\RUNNER~1", "exec"], vec!["ragon", "-C", r"C:\runneradmin", "exec"]),
-            (vec!["ragon", "--cd", r"C:\RUNNER~1"], vec!["ragon", "--cd", r"C:\runneradmin"]),
-            (vec!["ragon", r"--cd=C:\RUNNER~1"], vec!["ragon", r"--cd=C:\runneradmin"]),
-            (vec!["ragon", r"-CC:\RUNNER~1"], vec!["ragon", r"-CC:\runneradmin"]),
+            (vec!["ragon", "-C", r"C:\PROJEC~1", "exec"], vec!["ragon", "-C", r"C:\project-folder", "exec"]),
+            (vec!["ragon", "--cd", r"C:\PROJEC~1"], vec!["ragon", "--cd", r"C:\project-folder"]),
+            (vec!["ragon", r"--cd=C:\PROJEC~1"], vec!["ragon", r"--cd=C:\project-folder"]),
+            (vec!["ragon", r"-CC:\PROJEC~1"], vec!["ragon", r"-CC:\project-folder"]),
         ] {
             assert_eq!(with_long_names(args(&given), None, &long).0, args(&wanted), "{given:?}");
         }
@@ -129,15 +129,15 @@ mod tests {
 
     #[test]
     fn a_long_name_and_the_sandboxed_command_stay_as_given() {
-        let given = args(&["ragon", "-C", r"C:\work", "sandbox", "--", "tool", "-C", r"C:\RUNNER~1"]);
+        let given = args(&["ragon", "-C", r"C:\work", "sandbox", "--", "tool", "-C", r"C:\PROJEC~1"]);
         let (kept, folder) = with_long_names(given.clone(), Some(Path::new(r"C:\work~")), &long);
         assert_eq!((kept, folder), (given, None));
     }
 
     #[test]
     fn a_folder_that_cannot_be_asked_about_keeps_its_name() {
-        let given = args(&["ragon", "-C", r"C:\RUNNER~1"]);
-        let (kept, folder) = with_long_names(given.clone(), Some(Path::new(r"C:\RUNNER~1")), &|_| None);
+        let given = args(&["ragon", "-C", r"C:\PROJEC~1"]);
+        let (kept, folder) = with_long_names(given.clone(), Some(Path::new(r"C:\PROJEC~1")), &|_| None);
         assert_eq!((kept, folder), (given, None));
     }
 
