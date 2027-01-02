@@ -156,21 +156,17 @@ NO_BYTES: Final = "00000000"
 LISTENS: Final = "0A"  # the state of a TCP socket that waits for connections
 TRUNCATED: Final = 0x0200  # a DNS answer that did not fit: it is asked for again over TCP
 REVERSE: Final = {".in-addr.arpa": 4, ".ip6.arpa": 32}  # how many labels make an address
-# Where programs of a machine put their service sockets. Those that the kernel lists are found
-# anywhere; these folders are searched for the ones that belong to another network namespace.
-SOCKET_FOLDERS: Final = ("/run", "/var/run")
-MORE_SOCKET_FOLDERS: Final = ("/tmp", "/var/tmp", "/dev/shm", "/var/lib", "/var/snap", "/var/spool")
+# Where programs of a machine put their service sockets, and how deep. Those that the kernel lists are
+# found anywhere; these folders are searched for the ones that belong to another network namespace.
+SOCKET_FOLDERS: Final = {
+    "/run": 99, "/var/run": 99, "/tmp": 2, "/var/tmp": 2, "/dev/shm": 3,
+    "/var/lib": 2, "/var/snap": 4, "/var/spool": 3,
+}  # fmt: skip
 HOME_SOCKET_FOLDERS: Final = (
-    ".docker",
-    ".colima",
-    ".lima",
-    ".rd",
-    ".orbstack",
-    ".gnupg",
-    ".ssh",
-    ".local/share/containers",
-)
-DEPTH: Final = 3
+    ".docker", ".colima", ".lima", ".rd", ".orbstack", ".gnupg", ".ssh", ".local/share/containers"
+)  # fmt: skip
+HOME_DEPTH: Final = 4
+SEARCH_S: Final = 60.0
 MOST_BYTES: Final = 1 << 24
 PROXY: Final = "proxy"
 LOCKED, ALONE, SHARED = "FLOCK", "WRITE", "READ"  # the kernel's words in its lists of locks
@@ -1013,18 +1009,34 @@ def _service_sockets() -> dict[str, tuple[int, int]]:
     listed = {row[LISTED_PATH] for row in fields if len(row) > LISTED_PATH}
     paths = set(listed)
     home = Path(os.environ.get("HOME") or "/")
-    more = [os.environ.get("XDG_RUNTIME_DIR", ""), *(str(home / f) for f in HOME_SOCKET_FOLDERS)]
-    for top in (*SOCKET_FOLDERS, *MORE_SOCKET_FOLDERS, *more):
-        for folder, inner, files in os.walk(top) if top else ():
-            if top not in SOCKET_FOLDERS and len(Path(folder).relative_to(top).parts) >= DEPTH:
-                inner.clear()
-            paths |= {f"{folder}/{name}" for name in files}
+    places = SOCKET_FOLDERS | {str(home / name): HOME_DEPTH for name in HOME_SOCKET_FOLDERS}
+    if own := os.environ.get("XDG_RUNTIME_DIR"):
+        places |= {own: HOME_DEPTH}
+    end = time.monotonic() + SEARCH_S
+    for top, depth in places.items():
+        paths |= set(_special_files(top, depth, end))
     found = {}
     for path in paths:
         sure = path in listed or path.startswith("/run/")
         if (known := _socket_file(path)) and (sure or _answers(path)):
             found[path] = known
     return found
+
+
+def _special_files(top: str, depth: int, end: float) -> Iterator[str]:
+    """Search a folder for what is neither file, folder nor link, without a look at each file."""
+    folders = [(top, depth)]
+    while folders:
+        folder, left = folders.pop()
+        if time.monotonic() > end:
+            raise WallError(f"{top} holds too much to find the machine's service sockets in time")
+        entries: list[os.DirEntry[str]] = []
+        with contextlib.suppress(OSError), os.scandir(folder) as found:
+            entries = list(found)
+        inner = {entry.path for entry in entries if entry.is_dir(follow_symlinks=False)}
+        folders += [(path, left - 1) for path in inner if left > 1]
+        plain = {e.path for e in entries if e.is_symlink() or e.is_file(follow_symlinks=False)}
+        yield from {entry.path for entry in entries} - inner - plain
 
 
 def _socket_file(path: str) -> tuple[int, int] | None:

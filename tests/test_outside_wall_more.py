@@ -181,9 +181,11 @@ def _serving(server: socket.socket, serve: Callable[[], None]) -> Iterator[None]
             return
 
     threading.Thread(target=until_closed, daemon=True).start()
-    yield
-    with contextlib.suppress(OSError):
-        server.shutdown(socket.SHUT_RDWR)  # a call that waits would keep the port
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            server.shutdown(socket.SHUT_RDWR)  # a call that waits would keep the port
 
 
 @contextlib.contextmanager
