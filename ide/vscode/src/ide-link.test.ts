@@ -1,9 +1,10 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DARWIN_SUN_PATH_MAX, FrameDecoder, WINDOWS_PIPE_PATH, defaultSocketPath, encodeFrame, isPipePath, startContextSocket } from "./ipc";
 
 /**
@@ -78,6 +79,7 @@ describe("the TUI's /ide link against a running extension (IE-8)", () => {
   const subscriptions: { dispose(): unknown }[] = [];
   // Guaranteed teardown: the listener goes first, then the directory, even when an assertion failed.
   afterEach(() => {
+    vi.unstubAllEnvs();
     for (const s of subscriptions.splice(0)) s.dispose();
     for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
   });
@@ -154,6 +156,122 @@ describe("the TUI's /ide link against a running extension (IE-8)", () => {
     expect((await tuiAsk(second.scoped, first.root)).error).toBe("no-handler-for-request");
     first.close();
     expect((await tuiAsk(second.scoped, second.root)).resultType).toBe("success");
+  });
+
+  /** An editor window over `roots`, with one open file per root. Returns what closes the window. */
+  function openWindow(roots: string[], socketPath?: string): () => void {
+    const api = editor();
+    const owns = (u: { fsPath: string }) => roots.find((root) => u.fsPath.startsWith(root + path.sep)) ?? roots[0];
+    const tabs = roots.map((root) => {
+      const label = `${path.basename(root)}.ts`;
+      return { label, input: { uri: uri(path.join(root, label)) } };
+    });
+    api.workspace.workspaceFolders = roots.map((root) => ({ uri: uri(root) }));
+    api.workspace.getWorkspaceFolder = ((u: { fsPath: string }) => ({ uri: uri(owns(u)) })) as never;
+    api.workspace.asRelativePath = (u) => path.relative(owns(u), u.fsPath);
+    api.window.activeTextEditor.document.uri = tabs[0].input.uri;
+    api.window.tabGroups.all[0].tabs = tabs;
+    const owner: typeof subscriptions = [];
+    startContextSocket({ subscriptions: owner }, api, { socketPath });
+    subscriptions.push(...owner);
+    return () => owner.forEach((s) => s.dispose());
+  }
+
+  const workspaceSuffix = (root: string) => {
+    const canonical = fs.realpathSync.native(root);
+    return "-" + createHash("sha256")
+      .update(process.platform === "win32" ? canonical.toLowerCase() : canonical)
+      .digest("hex").slice(0, 16);
+  };
+
+  it.fails("the_remaining_window_takes_over_a_shared_root (#5898)", async () => {
+    const file = endpoint();
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-shared-"));
+    dirs.push(scratch);
+    const [shared, one, two] = ["shared", "one", "two"].map((name) => {
+      const root = path.join(scratch, name);
+      fs.mkdirSync(root);
+      return root;
+    });
+    const scoped = (root: string) =>
+      isPipePath(file) ? file + workspaceSuffix(root) : `${file.slice(0, -5)}${workspaceSuffix(root)}.sock`;
+
+    const closeFirst = openWindow([shared, one], file);
+    await waitReady(file);
+    await waitReady(scoped(shared));
+    const closeSecond = openWindow([shared, two], file);
+    await waitReady(scoped(two));
+    expect((await tuiAsk(file, two)).error).toBe("no-handler-for-request");
+    closeFirst();
+
+    // Both the shared folder's endpoint and the one older terminals use pass to the second window.
+    for (const endpoint of [scoped(shared), file]) {
+      await waitReady(endpoint);
+      expect((await tuiAsk(endpoint, shared)).resultType).toBe("success");
+    }
+    expect((await tuiAsk(file, two)).resultType).toBe("success");
+
+    // A window closed while it waits for an endpoint never takes it.
+    const closeThird = openWindow([shared], file);
+    await new Promise((r) => setTimeout(r, 200));
+    closeThird();
+    closeSecond();
+    await new Promise((r) => setTimeout(r, 1500));
+    for (const endpoint of [scoped(shared), scoped(two), file]) {
+      await expect(tuiAsk(endpoint, shared)).rejects.toBeDefined();
+    }
+  });
+
+  it.fails("the workspace endpoint of a long home is the same whatever the temp directory (#5898)", () => {
+    // 91 bytes for the unscoped socket: it fits on Linux, and the workspace's longer name does not.
+    const home = `/${"h".repeat(91 - 1 - "/ipc/ipc.sock".length)}`;
+    const uid = process.getuid?.() ?? 0;
+    expect(defaultSocketPath(home, "linux", "/a")).toBe(`${home}/ipc/ipc.sock`);
+    for (const tmp of ["/a", "/b"]) {
+      expect(defaultSocketPath(home, "linux", tmp, "-0123456789abcdef")).toBe(`/tmp/codex-ipc-${uid}/ipc-0123456789abcdef.sock`);
+    }
+    expect(defaultSocketPath("/home/u", "linux", "/a", "-0123456789abcdef")).toBe("/home/u/ipc/ipc-0123456789abcdef.sock");
+  });
+
+  // runs/5898.sh builds the terminal's own client (codex-patches/0104) and names it here.
+  const terminal = process.env.RAGON_IDE_CONTEXT_CLIENT;
+  it.skipIf(!terminal)("the terminal's client reaches each window, in a short and a long home (#5898)", async () => {
+    const ask = (home: string, root: string, tmp: string) =>
+      new Promise<string>((resolve, reject) => {
+        const child = spawn(terminal!, [root, home], { env: { ...process.env, TMPDIR: tmp } });
+        let out = "";
+        child.stdout.on("data", (b) => { out += b; });
+        child.stderr.on("data", (b) => { out += b; });
+        child.on("error", reject);
+        child.on("close", (code) => resolve(`${code} ${out}`));
+      });
+    const scratch = fs.mkdtempSync(path.join(fs.realpathSync.native("/tmp"), "ragon-"));
+    dirs.push(scratch);
+    const [first, second, editorTmp, terminalTmp] = ["first", "second", "a", "b"].map((name) => {
+      const dir = path.join(scratch, name);
+      fs.mkdirSync(dir);
+      return dir;
+    });
+    // 95 bytes for the unscoped socket fit everywhere; 112 for a workspace's socket fit nowhere.
+    const long = path.join(scratch, "h".repeat(95 - "//ipc/ipc.sock".length - scratch.length));
+    vi.stubEnv("TMPDIR", editorTmp);
+    for (const home of [path.join(scratch, "home"), long]) {
+      fs.mkdirSync(home);
+      vi.stubEnv("CODEX_HOME", home);
+      const closeFirst = openWindow([first]);
+      await waitReady(path.join(home, "ipc", "ipc.sock"));
+      const closeSecond = openWindow([second]);
+      const scoped = defaultSocketPath(home, undefined, undefined, workspaceSuffix(second));
+      expect(path.dirname(scoped) === path.join(home, "ipc")).toBe(home !== long);
+      await waitReady(scoped);
+      for (const [root, tab] of [[first, "first.ts"], [second, "second.ts"]]) {
+        const answer = await ask(home, root, terminalTmp);
+        expect(answer).toMatch(/^0 /);
+        expect(answer).toContain(tab);
+      }
+      closeFirst();
+      closeSecond();
+    }
   });
 
   it("stops answering once the extension context disposes the listener", async () => {
