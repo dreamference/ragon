@@ -210,10 +210,11 @@ def machine_id(commands):
         if not os.environ.get(name):
             raise FingerprintError(name)
         fields.extend((name, os.environ[name]))
+    env = dict(os.environ, LC_ALL="C", LANG="C", LANGUAGE="C", TZ="UTC")
     for name, command in sorted(commands.items()):
         try:
             proc = subprocess.run(
-                command, capture_output=True, timeout=30, stdin=subprocess.DEVNULL
+                command, capture_output=True, timeout=30, stdin=subprocess.DEVNULL, env=env
             )
         except (OSError, ValueError, subprocess.TimeoutExpired):
             raise FingerprintError(name) from None
@@ -223,9 +224,17 @@ def machine_id(commands):
     return digest(*fields)
 
 
+class ArgumentParser(argparse.ArgumentParser):
+    """Report malformed arguments without echoing their values."""
+
+    def error(self, message):
+        """Argparse diagnostics can include the full value of an invalid argument."""
+        raise FingerprintError("invalid arguments (see --help)")
+
+
 def main():
     """Write the fingerprint as a single JSON document after every check succeeds."""
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--repo", default=".")
     for name in ("commit", "target", "version", "features", "profile", "shown-id"):
         parser.add_argument("--" + name, required=name in {"commit", "target"})

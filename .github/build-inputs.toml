@@ -26,13 +26,21 @@ paths = [
     "desktop/electron/src/worktree-start.ts",
     "desktop/electron/src/worktree-use.ts",
     "desktop/electron/src/worktree.ts",
+    # The UI build type-checks all of src, including its test imports.
+    "conformance/admin-api/vectors/policy.json",
+    "desktop/electron/e2e/settings-language.ts",
+    "desktop/electron/src/busy.ts",
+    "desktop/electron/src/tasks.ts",
+    "desktop/electron/src/test-git.ts",
+    "desktop/electron/src/windows.ts",
+    "website/src/languages.json",
     "dreamference",
     "README.md",
     "pyproject.toml",
     "setup.py",
     "scripts/build_fingerprint.py",
 ]
-environment = ["RAGON_VERSION", "RAGON_DISPLAY_VERSION", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER", "CARGO_BUILD_TARGET", "CC", "CXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "AR", "SOURCE_DATE_EPOCH", "DREAMFERENCE_SCCACHE"]
+environment = ["RAGON_VERSION", "RAGON_DISPLAY_VERSION", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER", "CARGO_BUILD_TARGET", "CC", "CXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "AR", "SOURCE_DATE_EPOCH", "NODE_ENV", "NODE_OPTIONS", "DREAMFERENCE_SCCACHE"]
 
 [targets.linux-arm64]
 paths = [".github/workflows/release-build.yml"]
