@@ -162,6 +162,8 @@ class AdapterCommand:
             )
             return 1
         base = AdapterVerifier.served_base(config.vllm_host, config.model)
+        if base is not None and config.server_engine:
+            base["engine"] = config.server_engine
         handlers = {
             "list": cls._list,
             "install": lambda args, base: cls._install(args, base, config),

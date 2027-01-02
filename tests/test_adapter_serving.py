@@ -49,6 +49,8 @@ from dreamference.hardware.model_matrix_registry import (
 from dreamference.vllm_server import adapter_serving, model_gate_service
 from dreamference.vllm_server import model_gate_compat as gate_compat
 from dreamference.vllm_server.adapter_generations import AdapterGenerations
+from dreamference.vllm_server.adapter_intents import AdapterIntents
+from dreamference.vllm_server.adapter_lists import AdapterLists
 from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_adapters import (
@@ -2164,14 +2166,14 @@ def docker_answers(patch, what):
     patch.setattr(subprocess, "run", answering)
 
 
-def comes_next(monkeypatch, mgr, what):
+def comes_next(monkeypatch, mgr, what, ends="cut off"):
     """The next command on the port; a start that ends before it has changed anything there."""
     if what != "a start":
         (mgr.stop_server if what == "a stop" else mgr.remove_server)(8000)
         return
     with monkeypatch.context() as patch:
         patch.setattr(AdvisorServeOnly, "admission", cut_off)
-        with pytest.raises(SystemExit, match="cut off"):
+        with pytest.raises(SystemExit, match=ends):
             mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
 
 
@@ -2331,9 +2333,262 @@ def test_the_list_of_a_start_that_still_runs_is_left_to_it(
             assert os.read(told, 1) == b".", "the start ended early"
             os.close(told)
             listing = gate_list().read_bytes()
-            comes_next(monkeypatch, mgr, following)
+            # #4349: a second start ends before it asks for anything, not where the others are cut off.
+            patch.setattr(adapter_serving, "START_WAIT_S", 0.0, raising=False)
+            comes_next(monkeypatch, mgr, following, "Another start is running on port 8000")
             assert os.waitpid(child, os.WNOHANG) == (0, 0), "the case needs the start alive"
             assert gate_list().read_bytes() == listing
+
+
+def start_file(port=8000):
+    """What a start on a port keeps open and locked."""
+    return gate_list(port).with_name(f"{gate_list(port).name}.start")
+
+
+def as_it_prepares(patch, what):
+    """Has `what` happen when a start is about to make its library, its old engine still there."""
+    patch.setattr(AdapterServing, "prepare", classmethod(lambda *_a, **_k: what()))
+
+
+@contextlib.contextmanager
+def a_start_that_is_held(monkeypatch, mgr, where, ended=None):
+    """A start on port 8000 in a process of its own, waiting at `where`; yields how to let it go."""
+    (told, tell), (going, go) = os.pipe(), os.pipe()
+
+    def waits():
+        os.write(tell, b".")
+        os.read(going, 1)
+
+    def start():
+        with monkeypatch.context() as patch:
+            where(patch, waits)
+            serve(mgr)
+            if ended is not None:
+                ended.write_text("ended well", encoding="utf-8")
+
+    try:
+        with in_a_process(start) as child:
+            os.close(tell)
+            tell = None
+            assert os.read(told, 1) == b".", "the start ended early"
+            yield lambda: os.write(go, b".")
+            assert ended is not None or os.waitpid(child, os.WNOHANG) == (0, 0), "it is not held"
+    finally:
+        for end in (told, tell, going, go):
+            if end is not None:
+                os.close(end)
+
+
+@needs_fork
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("where", [as_it_prepares, once_docker_runs])
+def test_a_second_start_on_a_port_ends_before_it_changes_anything(
+    verified, monkeypatch, engines, living_library, where
+):
+    """#4349: both would remove one container and run another under its name."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    serve(mgr)
+    running, prepared = dict(engines), []
+    monkeypatch.setattr(adapter_serving, "START_WAIT_S", 0.2, raising=False)
+    with a_start_that_is_held(monkeypatch, mgr, where):
+        listing = gate_list().read_bytes()
+        between(monkeypatch, lambda: prepared.append("a library"))
+        with pytest.raises(SystemExit, match="Another start is running on port 8000"):
+            serve(mgr)
+        assert engines == running and not prepared
+        assert gate_list().read_bytes() == listing
+
+
+@needs_fork
+@pytest.mark.usefixtures("airgap_off")
+def test_a_second_start_on_a_port_goes_on_once_the_first_has_ended(
+    verified, monkeypatch, tmp_path, capsys, engines, living_library
+):
+    """#4349: it says what it waits for, and its engine comes after the first one's."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    ended, seen = tmp_path / "ended", []
+    with a_start_that_is_held(monkeypatch, mgr, once_docker_runs, ended) as let_go:
+        once_docker_runs(monkeypatch, lambda: seen.append(ended.exists()))
+        later = threading.Timer(0.5, let_go)
+        later.start()
+        serve(mgr)
+        later.join()
+    assert seen == [True], "both had their engines at once"
+    assert flat("Another start is running on port 8000") in flat(capsys.readouterr().out)
+    assert not start_file().exists()
+
+
+@needs_fork
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("where", [as_it_prepares, once_docker_runs])
+def test_a_killed_start_leaves_its_port_to_the_next_one(
+    verified, monkeypatch, engines, living_library, where
+):
+    """#4349: the system ends the lock with the process, and the next start clears the file away."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    monkeypatch.setattr(adapter_serving, "START_WAIT_S", 0.0, raising=False)
+    with monkeypatch.context() as patch:
+        where(patch, killed)
+        ends_killed(lambda: serve(mgr))
+    assert start_file().exists(), "a start is on record from before it prepares anything"
+    serve(mgr)
+    assert "dreamference-vllm-8000" in engines and not start_file().exists()
+
+
+@needs_fork
+@pytest.mark.usefixtures("airgap_off")
+def test_a_start_does_not_keep_the_one_of_another_port_waiting(
+    verified, monkeypatch, engines, living_library
+):
+    """#4349: each port has an engine, a list and a start of its own."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    monkeypatch.setattr(adapter_serving, "START_WAIT_S", 0.0, raising=False)
+    with a_start_that_is_held(monkeypatch, mgr, as_it_prepares):
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8001, background=False)
+    assert "dreamference-vllm-8001" in engines
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_a_start_that_took_a_removed_start_file_takes_the_new_one(
+    verified, monkeypatch, engines, living_library
+):
+    """#4349: the start before it removed the file between this one's opening and locking it."""
+    install()
+    real, left, open_to_others = file_lock.FileLock.lock, [start_file()], []
+
+    def locking(_cls, handle, wait=True):
+        if left and pathlib.Path(handle.name) == left[0]:
+            left.pop().unlink()
+        real(handle, wait)
+
+    def asks():
+        with start_file().open("a+", encoding="utf-8") as other:
+            try:
+                real(other, False)
+            except BlockingIOError:
+                return
+        open_to_others.append("a second start would run too")
+
+    mgr, _ = quiet_server(monkeypatch, engines, asks)
+    monkeypatch.setattr(file_lock.FileLock, "lock", classmethod(locking))
+    serve(mgr)
+    assert not left and not open_to_others
+
+
+def its_file_does_not_open(_patch):
+    """A start file that nobody can open."""
+    start_file().mkdir(parents=True)
+
+
+def its_file_takes_no_lock(patch):
+    """A start file on a disk that knows no locks."""
+    real = file_lock.FileLock.lock
+
+    def locking(_cls, handle, wait=True):
+        if pathlib.Path(handle.name) == start_file():
+            refused(errno.ENOLCK)
+        real(handle, wait)
+
+    patch.setattr(file_lock.FileLock, "lock", classmethod(locking))
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("adapters", [False, True])
+@pytest.mark.parametrize("fails", [its_file_does_not_open, its_file_takes_no_lock])
+def test_a_start_that_cannot_lock_its_port_ends_before_it_changes_anything(
+    verified, monkeypatch, engines, living_library, fails, adapters
+):
+    """#4349: with no lock it might run beside another start, also when it serves no adapter."""
+    if adapters:
+        install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    serve(mgr)
+    running, folder, docker = dict(engines), tree(gate_list().parent), subprocess.run
+    assert running and gate_list().exists() is adapters
+    did = []
+
+    def recording(command, *args, **kwargs):
+        if command[:2] in (["docker", "rm"], ["docker", "stop"], ["docker", "run"]):
+            did.append(command[:2])
+        return docker(command, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        fails(patch)
+        patch.setattr(subprocess, "run", recording)
+        patch.setattr(mgr, "_patch_engine_files", lambda *_a: did.append("the patched files"))
+        as_it_prepares(patch, lambda: did.append("the library"))
+        with pytest.raises(SystemExit, match="before it changed anything") as ended:
+            serve(mgr)
+    assert str(start_file()) in str(ended.value)
+    assert not did and engines == running
+    if start_file().is_dir():
+        start_file().rmdir()
+    start_file().unlink(missing_ok=True)
+    assert tree(gate_list().parent) == folder
+    serve(mgr)
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("adapters", [False, True])
+@pytest.mark.parametrize("left", [b"\xff", b"\n[1, 2, \xc3", b"\x00\xfe\n", b"[" * 200_000])
+def test_a_start_file_that_is_no_text_stops_no_start(
+    verified, monkeypatch, engines, living_library, left, adapters
+):
+    """#4349: nobody holds it, so the next start takes the port and clears the file away."""
+    if adapters:
+        install()
+    start_file().parent.mkdir(parents=True, exist_ok=True)
+    start_file().write_bytes(left)
+    open_to_others = []
+
+    def asks():
+        with start_file().open("ab") as other, contextlib.suppress(BlockingIOError):
+            file_lock.FileLock.lock(other, wait=False)
+            open_to_others.append("a second start would run too")
+
+    mgr, _ = quiet_server(monkeypatch, engines, asks)
+    serve(mgr)
+    assert ("--lora-paths" in engines["dreamference-vllm-8000"]) is adapters
+    assert not open_to_others and not start_file().exists()
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("following", NEXT)
+def test_a_list_named_beside_bytes_that_are_no_text_is_still_in_question(
+    verified, monkeypatch, engines, living_library, following
+):
+    """#4349: what is spoilt counts for nothing, and what can be read counts as before."""
+    install()
+    install("cpp", commit="4" * 40)
+    mgr, _ = quiet_server(monkeypatch, engines)
+    serve(mgr)
+    stamp = json.dumps(AdapterLists.stamp(gate_list())).encode()
+    start_file().write_bytes(b"\xff\xfe\n" + stamp + b"\n[1, \xc3")
+    engines.clear()
+    AdapterServing.withdraw("rust")
+    assert list(listed()) == ["cpp"]
+    comes_next(monkeypatch, mgr, following)
+    assert not gate_list().exists() and not start_file().exists()
+
+
+@pytest.mark.parametrize("fails", ["_is_at", "_keep_first_byte"])
+def test_a_start_file_that_was_locked_and_not_kept_is_closed(monkeypatch, fails):
+    """#4349: a handle left open would keep the port from every start after this one."""
+    real, taken = AdapterIntents._free, []
+
+    def taking(path):
+        taken.append(real(path))
+        return taken[-1]
+
+    monkeypatch.setattr(AdapterIntents, "_free", taking)
+    monkeypatch.setattr(AdapterIntents, fails, lambda *_a: refused(errno.EACCES))
+    with pytest.raises(PermissionError):
+        AdapterIntents.hold(gate_list(), 0, lambda: None)
+    assert [handle.closed for handle in taken] == [True]
 
 
 @pytest.mark.usefixtures("airgap_off")
@@ -3697,25 +3952,29 @@ def between(monkeypatch, meanwhile):
 def test_two_starts_on_one_port_each_launch_what_they_prepared(
     request, monkeypatch, server, first, second, library
 ):
-    """#4214: the names on a launch line and the files behind them are one start's."""
+    """#4214: the names on a launch line and the files behind them are one start's.
+
+    #4349: the second start is refused while the first one runs, and has its turn after it.
+    """
     if library == "the gate's own":
         request.getfixturevalue("ordinary_account")
     elif sys.platform == "win32" and first == "ragon":
         pytest.skip("it needs the right to make symbolic links")
     version("rust", "2" * 40, b"the first start's")
-    seen = []
+    monkeypatch.setattr(adapter_serving, "START_WAIT_S", 0.0, raising=False)
+    refusals = []
 
     def another_start():
         version("rust", "3" * 40, b"the second start's")
         version("cpp", "4" * 40, b"cpp")
-        seen.append(given(server.start(second)))
+        with pytest.raises(SystemExit, match="Another start is running on port 8000") as refusal:
+            server.start(second)
+        refusals.append(refusal)
 
     between(monkeypatch, another_start)
-    seen.append(given(server.start(first)))
-    assert seen == [
-        {"rust": b"the second start's", "cpp": b"cpp"},
-        {"rust": b"the first start's"},
-    ]
+    assert given(server.start(first)) == {"rust": b"the first start's"}
+    assert len(refusals) == 1
+    assert given(server.start(second)) == {"rust": b"the second start's", "cpp": b"cpp"}
 
 
 @pytest.mark.usefixtures("airgap_off", "ordinary_account")
@@ -3724,21 +3983,32 @@ def test_two_starts_on_one_port_each_launch_what_they_prepared(
 def test_the_gate_lists_what_the_engine_behind_it_was_given(
     monkeypatch, server, gate_of, engine, other
 ):
-    """#4233: another start on the port wrote or withdrew the list before this engine ran."""
+    """#4233: another start on the port would write or withdraw the list before this engine ran.
+
+    #4349: it is refused before it touches the list.
+    """
     entry = version("rust", "2" * 40, b"the first start's")
+    monkeypatch.setattr(adapter_serving, "START_WAIT_S", 0.0, raising=False)
+    refusals = []
+
+    def refused_start():
+        with pytest.raises(SystemExit, match="Another start is running on port 8000") as refusal:
+            server.start(engine)
+        refusals.append(refusal)
 
     def another_start():
         if other == "another set":
             version("rust", "3" * 40, b"the second start's")
             version("cpp", "4" * 40, b"cpp")
-            server.start(engine)
+            refused_start()
             return
         with monkeypatch.context() as patch:
             patch.setattr(AdapterServing, "launch_adapters", classmethod(lambda _cls, _model: []))
-            assert given(server.start(engine)) == {}
+            refused_start()
 
     between(monkeypatch, another_start)
     assert given(server.start(engine)) == {"rust": b"the first start's"}
+    assert len(refusals) == 1
     listing = gate_of(server.gates[-1])()
     assert listing is not None, "the engine wants its key and its gate knows of none"
     paths = {name: adapter["path"] for name, adapter in listing["adapters"].items()}

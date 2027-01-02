@@ -6,8 +6,8 @@ order, each step stopping the install: resolve the name in the release's catalog
 check the manifest's pin, the manifest itself, the signature (unless third-party, which a person
 confirms by typing the name) and the base it was made for; then fetch exactly the files the
 manifest lists (`allow_patterns`, so a file added to the repository later, or a `.py`, never
-reaches the disk) and check every one of them; only then record it. The files stay where the
-model's are, as a snapshot of the Hugging Face hub cache at the pinned commit.
+reaches the disk) and check every one of them, and that the engine loads the adapter; only then
+record it. The files stay where the model's are, as a snapshot of the Hugging Face hub cache at the pinned commit.
 """
 
 import dataclasses
@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from dreamference.hardware.adapter_catalog import AdapterCatalog
+from dreamference.hardware.adapter_engine_rules import AdapterEngineRules
 from dreamference.hardware.adapter_manifest import (
     MANIFEST_FILE,
     NAME,
@@ -57,7 +58,8 @@ class AdapterInstaller:
         Args:
             spec: `<name>[@<version>]` from the catalogue, or None with `repo`.
             repo: `<org>/<repo>@<commit>`, or None with `spec`.
-            base: The served base (`AdapterVerifier.served_base()`).
+            base: The served base (`AdapterVerifier.served_base()`), with `engine` where one is
+                configured.
             confirm: For a third-party adapter, asks the person and says whether they typed its
                 name; None for an adapter that must be signed by Dreamference.
             token: A Hugging Face token, for a private repository.
@@ -84,6 +86,9 @@ class AdapterInstaller:
             source, commit, [MANIFEST_FILE, SIGNATURE_FILE, *manifest.all_files()], token
         )
         manifest = AdapterVerifier.check_files(folder, signed=not third_party, manifest_sha256=pin)
+        problem = AdapterEngineRules.problem(folder, base)
+        if problem:
+            raise ValueError(problem)
         entry = cls.entry(
             manifest,
             source,
@@ -147,11 +152,11 @@ class AdapterInstaller:
 
     @classmethod
     def verify(cls, entry: dict[str, object], base: dict[str, str] | None) -> str | None:
-        """Checks an installed adapter again: files, signature, configuration and base.
+        """Checks an installed adapter again: files, signature, configuration, base and engine.
 
         Args:
             entry: Its entry in the installed set.
-            base: The served base.
+            base: The served base, with `engine` where one is chosen.
 
         Returns:
             str | None: None when it may be served; otherwise the reason.
@@ -166,7 +171,9 @@ class AdapterInstaller:
             return str(error)
         if manifest.name != entry.get("name"):
             return f"its manifest names {manifest.name}, not {entry.get('name')}"
-        return AdapterVerifier.base_problem(manifest, base)
+        return AdapterVerifier.base_problem(manifest, base) or AdapterEngineRules.problem(
+            cls.folder_of(entry), base
+        )
 
     @classmethod
     def remove(cls, name: str) -> bool:

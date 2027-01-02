@@ -97,6 +97,8 @@ fn start_stub(approve_after: usize) -> (String, Arc<Mutex<Vec<String>>>) {
                     }
                 }
                 ("POST", "/oauth/token") if parsed["grant_type"] == "authorization_code" => (200, tokens("dev", "user")),
+                // The throttle's answer, a pause of ten minutes or one that names no time.
+                ("POST", "/oauth/token") if name == "paused" => (400, json!({"error": "invalid_grant"})),
                 ("POST", "/oauth/token") => (401, json!({"error": "invalid_grant"})),
                 ("POST", "/ragon/v1/users") if name == "taken" => (409, json!({"error": "taken"})),
                 ("POST", "/ragon/v1/users") if name == "bad name" => (422, json!({})),
@@ -104,7 +106,11 @@ fn start_stub(approve_after: usize) -> (String, Arc<Mutex<Vec<String>>>) {
                 _ => (404, json!({})),
             };
             let text = answer.to_string();
-            let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+            let retry = match parsed["password"].as_str() {
+                Some(wait) if name == "paused" => format!("Retry-After: {wait}\r\n"),
+                _ => String::new(),
+            };
+            let _ = write!(stream, "HTTP/1.1 {status} X\r\n{retry}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
         }
     });
     let front = tls_gate::TlsGate::before(&gate);
@@ -185,6 +191,33 @@ async fn the_signin_rpc_requires_replacement_before_storing_the_account() {
     assert_eq!(signed_in.username, "reset");
     assert!(!signed_in.must_change_password);
     assert_eq!(access_token(&home), "at");
+}
+
+/// Tracker #1193: the pause is the server's own number, and the words fit a wrong password that
+/// starts one as well as any password typed inside one. The stub's "paused" account answers with
+/// the password as its `Retry-After`.
+#[test]
+async fn the_signin_rpc_says_how_long_the_server_pauses_sign_in() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (gate, _) = start_stub(0);
+    unsafe { std::env::set_var("CODEX_APP_SERVER_LOGIN_ISSUER", &gate) };
+    let home = tempdir("paused");
+
+    for seconds in ["1", "613"] {
+        let paused = signin_rpc::sign_in(&home, false, "paused", seconds).await.unwrap_err();
+        assert_eq!(paused.code, -32006, "{}", paused.message);
+        assert!(paused.message.contains(&format!("paused for {seconds} s.")), "{}", paused.message);
+        assert!(!paused.message.contains("Wrong"), "the words say the password was wrong: {}", paused.message);
+    }
+    let replacing = signin_rpc::sign_in_with_replacement(&home, false, "paused", "8", Some("fixture-new")).await.unwrap_err();
+    assert_eq!(replacing.code, -32006);
+
+    // No time, or none that can be read: no number is made up.
+    for unread in ["0", "soon", "-4", "Wed, 21 Oct 2026 07:28:00 GMT"] {
+        let refused = signin_rpc::sign_in(&home, false, "paused", unread).await.unwrap_err();
+        assert_eq!((refused.code, refused.message.as_str()), (WRONG_CREDENTIALS, "Wrong username or password."), "{unread}");
+    }
+    assert!(!home.join("auth.json").exists());
 }
 
 #[test]

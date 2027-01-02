@@ -16,13 +16,14 @@ import os
 import re
 import secrets
 import shutil
-from collections.abc import Callable, Collection, Sequence
-from contextlib import AbstractContextManager, suppress
+from collections.abc import Callable, Collection, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import replace
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any, ClassVar, Final
+from typing import IO, Any, ClassVar, Final
 
+from dreamference.hardware.adapter_engine_rules import NO_DRAFTER, AdapterEngineRules
 from dreamference.hardware.adapter_installer import AdapterInstaller
 from dreamference.hardware.adapter_manifest import MANIFEST_FILE, SIGNATURE_FILE
 from dreamference.hardware.adapter_store import TRUST_THIRD_PARTY, AdapterStore
@@ -30,6 +31,7 @@ from dreamference.hardware.adapter_verifier import AdapterVerifier
 from dreamference.hardware.model_downloader import ModelDownloader
 from dreamference.hardware.model_matrix_registry import (
     ENGINE_FEATURE_ADAPTERS,
+    ENGINE_SGLANG,
     ModelMatrixRegistry,
 )
 from dreamference.link_or_copy import NO_SYMLINKS, hard_link_or_copy
@@ -70,6 +72,9 @@ CONTAINER_OWN_LIBRARY: Final[str] = "/ragon-adapters"
 LIBRARY_WAIT_S: Final[float] = 300.0
 HUB_WAIT_S: Final[float] = 30.0
 LIST_WAIT_S: Final[float] = 10.0
+# How long a start waits for another one on its port.
+START_WAIT_S: Final[float] = 10.0
+STAYS: Final[str] = "⚠️  The adapter list of a start that broke off stays: {error}."
 # What only a launch line with adapters has, on either engine.
 ADAPTERS_FLAG: Final[str] = "--lora-paths"
 # One word, as a header and a launch line carry it.
@@ -119,7 +124,12 @@ class AdapterServing:
 
     @classmethod
     def for_launch(
-        cls, model_key: str, port: int, answer: bool | AdapterStart, own_library: bool = True
+        cls,
+        model_key: str,
+        port: int,
+        answer: bool | AdapterStart,
+        own_library: bool = True,
+        drafts: bool = True,
     ) -> AdapterStart:
         """What a launch line gives its engine: for a start, exactly what it prepared.
 
@@ -130,6 +140,7 @@ class AdapterServing:
                 what is installed and the library the gate's list names; False for no adapters.
             own_library: Whether the engine reads a library (ragon-serve); a rebuild for one that
                 does not leaves the gate's list alone.
+            drafts: Whether the engine is launched with a drafter; asked for a rebuild.
 
         Returns:
             AdapterStart: The adapters, their library and the engine's key.
@@ -142,18 +153,25 @@ class AdapterServing:
             if not answer:
                 return AdapterStart()
             library = cls.listed_library(port) if own_library else None
-            return AdapterStart(tuple(cls.launch_adapters(model_key)), library)
+            engine = ENGINE_RAGON if own_library else ENGINE_SGLANG
+            return AdapterStart(tuple(cls._adapters_for(model_key, engine, drafts)), library)
         if answer.adapters and cls._read_key() != answer.key:
             # The gate reads the file at every request and would send the engine another key.
             raise OSError(f"{cls.gate_dir() / KEY_FILE} changed while the adapters were prepared")
         return answer
 
     @classmethod
-    def launch_adapters(cls, model_key: str) -> list[dict[str, object]]:
+    def launch_adapters(
+        cls, model_key: str, engine: str | None = None, drafts: bool = True
+    ) -> list[dict[str, object]]:
         """The installed adapters a launch of a model serves: those that pass every check.
 
         Args:
             model_key: The model being launched.
+            engine: The engine it is launched with; None is the one that serves its adapters by
+                default.
+            drafts: Whether it is launched with a drafter; what an adapter has for one is then
+                checked too.
 
         Returns:
             list[dict[str, object]]: Their installed entries, by name; empty when the model's
@@ -164,6 +182,11 @@ class AdapterServing:
         base = AdapterVerifier.base_for(model_key)
         if base is None:
             return []
+        chosen_engine = AdapterEngineRules.engine_for(model_key, engine)
+        if chosen_engine is not None:
+            base["engine"] = chosen_engine
+        if not drafts:
+            base["drafter"] = NO_DRAFTER
         try:
             installed = AdapterStore.read()
         except ValueError as error:
@@ -184,12 +207,32 @@ class AdapterServing:
         return chosen
 
     @classmethod
+    def _adapters_for(
+        cls, model_key: str, engine: str | None, drafts: bool
+    ) -> list[dict[str, object]]:
+        """`launch_adapters()` for a launch, told only what is not as by default.
+
+        Args:
+            model_key: The model being launched.
+            engine: The engine it is launched with; None is the model's default.
+            drafts: Whether it is launched with a drafter.
+
+        Returns:
+            list[dict[str, object]]: `launch_adapters()`'s answer.
+        """
+        named = None if engine == AdapterEngineRules.engine_for(model_key) else engine
+        if not drafts:
+            return cls.launch_adapters(model_key, named, drafts=False)
+        return cls.launch_adapters(model_key, named) if named else cls.launch_adapters(model_key)
+
+    @classmethod
     def problem(cls, entry: dict[str, object], base: dict[str, str]) -> str | None:
         """An installed adapter's check, remembered while everything it reads is as it was.
 
         Args:
             entry: Its installed entry.
-            base: The base being launched.
+            base: The base being launched, with the `engine` that will load it, and its `drafter`
+                where there will be none.
 
         Returns:
             str | None: Why it is not served, or None.
@@ -198,7 +241,8 @@ class AdapterServing:
         if inputs is None:  # Never answered from memory: what was read once may not be there now.
             return AdapterInstaller.verify(entry, base)
         pin, trust = entry.get("manifest_sha256"), entry.get("trust")
-        key = (entry.get("name"), pin, trust, base["repo"], base["revision"], inputs)
+        served = (base["repo"], base["revision"], base.get("engine"), base.get("drafter"))
+        key = (entry.get("name"), pin, trust, *served, inputs)
         if key not in cls.checked:
             found = AdapterInstaller.verify(entry, base)
             if cls._inputs(entry) != inputs:
@@ -832,7 +876,14 @@ class AdapterServing:
 
     @classmethod
     def prepare(
-        cls, model_key: str, docker_image: str, gated: bool, engine: str | None = None, *, port: int
+        cls,
+        model_key: str,
+        docker_image: str,
+        gated: bool,
+        engine: str | None = None,
+        *,
+        port: int,
+        drafts: bool = True,
     ) -> AdapterStart:
         """Before the engine starts: writes the runtime patches and makes the adapters' library.
 
@@ -847,6 +898,7 @@ class AdapterServing:
             engine: The engine it is launched with; None is the model's default. Only a recipe
                 with a `lora` key serves adapters (SGLang's), or a ragon-serve recipe listing the adapters feature.
             port: The model server's public port: whose list this start will write or withdraw.
+            drafts: Whether it is launched with a drafter.
 
         Returns:
             AdapterStart: What the launch line, the gate's list and the library's hold are made
@@ -854,7 +906,7 @@ class AdapterServing:
         """
         own = cls.list_path(port)
         before = AdapterLists.stamp(own)  # A list that is written later is another start's.
-        adapters = cls.launch_adapters(model_key) if gated else []
+        adapters = cls._adapters_for(model_key, engine, drafts) if gated else []
         recipe = ModelMatrixRegistry.get_launch_overrides(model_key, engine)
         ragon = cls.ragon_serves(recipe)
         if not adapters or not (ragon or isinstance(recipe.get("lora"), dict)):
@@ -1020,6 +1072,75 @@ class AdapterServing:
         }
 
     @classmethod
+    @contextmanager
+    def starting(cls, port: int, runs: Callable[[], bool | None]) -> Iterator[IO[str]]:
+        """Holds the port for one start, from before it changes a file until it is over.
+
+        A second start on the port waits a little and then ends, before it has changed anything:
+        the patched files, the libraries, the list and the engine are never of two starts. What a
+        start that broke off left is settled first. No other lock may be held when this is entered.
+
+        Args:
+            port: The gate's public port.
+            runs: As in `settle()`.
+
+        Yields:
+            IO[str]: The start file, locked, for `with_port()`.
+
+        Raises:
+            SystemExit: Another start runs on this port, or the file cannot be locked: also a start
+                without adapters might then change what another one is using.
+        """
+        path = cls.list_path(port)
+        another = f"Another start is running on port {port}"
+        try:
+            held = AdapterIntents.hold(
+                path, START_WAIT_S, lambda: say(f"⏳ {another}. Waiting for it to end.")
+            )
+        except BlockingIOError:
+            raise SystemExit(
+                f"❌ {another}. This one ended before it changed anything on that port.\n"
+                "   Run it again once the other start has ended."
+            ) from None
+        except OSError as error:
+            raise SystemExit(
+                f"❌ The start file of port {port} cannot be locked: {AdapterIntents.path_for(path)}"
+                f" ({error}).\n   This start ended before it changed anything on that port, for"
+                " another one may be running there. The engine was not replaced.\n"
+                "   Make sure that you can write to that file and its folder, then run it again."
+            ) from error
+        try:
+            cls._settle_held(path, held, runs)
+            yield held
+        finally:
+            cls._leave_port(path, held)
+
+    @classmethod
+    def _leave_port(cls, path: Path, held: IO[str]) -> None:
+        """Ends a start's hold. What it could not settle stays on record for the next command."""
+        try:
+            with cls._list_locked(path):
+                if not AdapterIntents.names_any(held):
+                    AdapterIntents.remove(held)
+        except OSError:
+            pass  # An unlocked file that names no list keeps nobody away.
+        finally:
+            held.close()
+
+    @staticmethod
+    def with_port(prepared: AdapterStart, held: IO[str] | None) -> AdapterStart:
+        """Hands a start the port it holds, for `announce()`.
+
+        Args:
+            prepared: `prepare()`'s answer. Anything else is given back as it is.
+            held: `starting()`'s answer.
+
+        Returns:
+            AdapterStart: The answer to go on with.
+        """
+        return replace(prepared, held=held) if isinstance(prepared, AdapterStart) else prepared
+
+    @classmethod
     def announce(cls, prepared: bool | AdapterStart, port: int) -> bool | AdapterStart:
         """Puts on record that this start takes the port, before it removes the engine there.
 
@@ -1028,7 +1149,7 @@ class AdapterServing:
         nothing to record.
 
         Args:
-            prepared: `prepare()`'s answer.
+            prepared: `prepare()`'s answer, `with_port()`.
             port: The gate's public port.
 
         Returns:
@@ -1045,15 +1166,21 @@ class AdapterServing:
             return prepared
         path = cls.list_path(port)
         try:
+            if (held := prepared.held) is None:
+                raise OSError(f"{AdapterIntents.path_for(path)} cannot be locked")
             with cls._list_locked(path):
-                return replace(prepared, intent=AdapterIntents.begin(path, prepared.found))
+                AdapterIntents.note(held, prepared.found)
+            return replace(prepared, intent=held)
         except OSError as error:
             problem = error
         intent = None
         if prepared.found is not None:
             # The intent has a lock of its own: a refused list lock must not leave the list to nobody.
             try:
-                intent = AdapterIntents.begin(path, prepared.found)
+                if held is None:
+                    raise problem
+                AdapterIntents.note(held, prepared.found)
+                intent = held
             except OSError as error:
                 raise SystemExit(
                     "❌ The engine was not replaced: the adapter list of an earlier start cannot "
@@ -1076,29 +1203,18 @@ class AdapterServing:
         """
         if not isinstance(answer, AdapterStart) or answer.intent is None:
             return
-        try:
-            with cls._list_locked(cls.list_path(port)):
-                AdapterIntents.end(answer.intent)
-        except OSError:
-            cls.suspend(answer)  # The next command on this port asks for the engine and ends it.
-
-    @classmethod
-    def suspend(cls, answer: object) -> None:
-        """Lets go of an intent this start could not conclude; it stays for whoever comes next.
-
-        Args:
-            answer: The start's latest answer. An intent that was concluded is left alone.
-        """
-        if isinstance(answer, AdapterStart) and answer.intent is not None:
-            answer.intent.close()
+        # Failed: the next command on this port asks for the engine and ends it.
+        with suppress(OSError), cls._list_locked(cls.list_path(port)):
+            AdapterIntents.clear(answer.intent)
 
     @classmethod
     def settle(cls, port: int, exists: Callable[[], bool | None]) -> None:
         """Withdraws the list of a start that broke off, if its engine is gone.
 
-        Every start, stop and removal asks this first, while the engine is as the start left it. A
-        list is withdrawn only when it is one of those in question and Docker says that no engine of
-        the port exists. Nothing is asked when no start broke off, nor while it still runs.
+        Every stop and removal asks this first, and every start once it has the port (`starting()`),
+        while the engine is as the start left it. A list is withdrawn only when it is one of those
+        in question and Docker says that no engine of the port exists. Nothing is asked when no start
+        broke off, nor while it still runs.
 
         Args:
             port: The gate's public port.
@@ -1111,14 +1227,30 @@ class AdapterServing:
         try:
             with cls._list_locked(path):
                 left = cls._left_text(path)
-            if left is None or (present := exists()) is None:
+            if left is None:
+                return
+            present = exists() if left.strip() else True
+            if present is None:
                 return
             with cls._list_locked(path):
                 # Another start may have come while docker was asked.
                 if cls._left_text(path) == left:
                     cls._settle_left(path, present)
         except OSError as error:
-            say(f"⚠️  The adapter list of a start that broke off stays: {error}.")
+            say(STAYS.format(error=error))
+
+    @classmethod
+    def _settle_held(cls, path: Path, held: IO[str], runs: Callable[[], bool | None]) -> None:
+        """What `settle()` does, by the start that has the port now; the file stays its own."""
+        try:
+            if not AdapterIntents.names_any(held) or (running := runs()) is None:
+                return
+            with cls._list_locked(path):
+                if not running:
+                    cls._remove_list(path, AdapterIntents.stamps(held))
+                AdapterIntents.clear(held)
+        except OSError as error:
+            say(STAYS.format(error=error))
 
     @classmethod
     def _settle_left(cls, path: Path, present: bool) -> None:
@@ -1129,7 +1261,7 @@ class AdapterServing:
         with intent:
             if not present:
                 cls._remove_list(path, AdapterIntents.stamps(intent))
-            AdapterIntents.end(intent)
+            AdapterIntents.remove(intent)
 
     @staticmethod
     def _left_text(path: Path) -> str | None:

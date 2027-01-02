@@ -507,76 +507,85 @@ function arrayEnd(lines: string[], index: number, column: number): number {
   return lines.length;
 }
 
+const TOML_KEY = String.raw`(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)`;
+const TOML_KEY_LINE = new RegExp(String.raw`^(${TOML_KEY})((?:\s*\.\s*${TOML_KEY})*)\s*=`);
+
+/** The name a key written bare or in quotes stands for; null for one that cannot be read. */
+function tomlKeyName(written: string): string | null {
+  if (written.startsWith("'")) return written.slice(1, -1);
+  if (!written.startsWith('"')) return written;
+  try {
+    // TOML's escapes are JSON's and the eight-digit one.
+    return JSON.parse(written.replace(/\\(?:U([0-9A-Fa-f]{8})|.)/g, (all, hex?: string) => (hex ? String.fromCodePoint(parseInt(hex, 16)) : all))) as string;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Updates only the top-level keys present in `updates` inside `rawToml`, preserving comments,
- * blank lines, key ordering and unknown keys byte-for-byte (§3.1, §6.3).
+ * Updates only the top-level keys present in `updates` inside `rawToml`, and takes out those in `removals`, bare or
+ * quoted; comments, blank lines, line ends, key ordering and unknown keys stay byte-for-byte (§3.1, §6.3).
  */
 export function patchTomlPreservingFormat(rawToml: string, updates: Record<string, unknown>, removals: ReadonlySet<string> = new Set()): string {
   const eol = rawToml.includes("\r\n") ? "\r\n" : "\n";
-  const trailingNewline = rawToml.endsWith("\n");
-  const lines = rawToml.split(/\r?\n/);
-  if (trailingNewline && lines[lines.length - 1] === "") lines.pop();
+  // Each line with its own line end.
+  const lines = rawToml.split(/(?<=\n)/).filter((line) => line !== "");
+  const rendered = (key: string, value: unknown) => formatTomlScalarOrValue(key, value).split(/\r?\n/).map((line) => line + eol);
 
   const placed = new Set<string>();
   const out: string[] = [];
-  let inTable = false;
+  let firstTable = -1;
   let index = 0;
 
   while (index < lines.length) {
     const line = lines[index];
     const trimmed = line.trim();
-    if (/^\[/.test(trimmed)) {
-      inTable = true;
+    if (firstTable < 0 && trimmed.startsWith("[")) firstTable = out.length;
+    const match = firstTable < 0 ? TOML_KEY_LINE.exec(trimmed) : null;
+    if (!match) {
       out.push(line);
       index += 1;
       continue;
     }
-    if (!inTable) {
-      const match = /^([A-Za-z0-9_-]+)\s*=/.exec(trimmed);
-      if (match) {
-        const key = match[1];
-        let end = index + 1;
-        // Advance across multi-line arrays or multi-line basic/literal strings when present.
-        const rhs = trimmed.slice(match[0].length).trim();
-        if (rhs.startsWith('"""') && !rhs.slice(3).includes('"""')) {
-          while (end < lines.length && !lines[end].includes('"""')) end += 1;
-          if (end < lines.length) end += 1;
-        } else if (rhs.startsWith("'''") && !rhs.slice(3).includes("'''")) {
-          while (end < lines.length && !lines[end].includes("'''")) end += 1;
-          if (end < lines.length) end += 1;
-        } else if (rhs.startsWith("[")) {
-          end = arrayEnd(lines, index, trimmed.length - trimmed.slice(match[0].length).trimStart().length);
-        }
-        if (removals.has(key)) {
-          placed.add(key);
-          index = end;
-          continue;
-        }
-        if (Object.prototype.hasOwnProperty.call(updates, key) && updates[key] !== undefined) {
-          out.push(...formatTomlScalarOrValue(key, updates[key]).split(/\r?\n/));
-          placed.add(key);
-          index = end;
-          continue;
-        }
-        // A value that spans lines stays as it is: its inner lines are not keys or tables of this file.
-        out.push(...lines.slice(index, end));
-        index = end;
-        continue;
-      }
+    // `model.name` is a key of the table `model`, not `model`.
+    const key = match[2] ? null : tomlKeyName(match[1]);
+    let end = index + 1;
+    // Advance across multi-line arrays or multi-line basic/literal strings when present.
+    const rhs = trimmed.slice(match[0].length).trim();
+    if (rhs.startsWith('"""') && !rhs.slice(3).includes('"""')) {
+      while (end < lines.length && !lines[end].includes('"""')) end += 1;
+      if (end < lines.length) end += 1;
+    } else if (rhs.startsWith("'''") && !rhs.slice(3).includes("'''")) {
+      while (end < lines.length && !lines[end].includes("'''")) end += 1;
+      if (end < lines.length) end += 1;
+    } else if (rhs.startsWith("[")) {
+      end = arrayEnd(lines, index, trimmed.length - trimmed.slice(match[0].length).trimStart().length);
     }
-    out.push(line);
-    index += 1;
+    if (key !== null && removals.has(key)) {
+      placed.add(key);
+    } else if (key !== null && Object.prototype.hasOwnProperty.call(updates, key) && updates[key] !== undefined) {
+      out.push(...rendered(key, updates[key]));
+      placed.add(key);
+    } else {
+      // A value that spans lines stays as it is: its inner lines are not keys or tables of this file.
+      out.push(...lines.slice(index, end));
+    }
+    index = end;
   }
 
   const remaining = Object.entries(updates).filter(([key, val]) => !placed.has(key) && !removals.has(key) && val !== undefined);
-  if (remaining.length > 0) {
-    const firstTable = out.findIndex((line) => /^\[/.test(line.trim()));
-    const rendered = remaining.flatMap(([key, val]) => formatTomlScalarOrValue(key, val).split(/\r?\n/));
-    if (firstTable < 0) out.push(...rendered);
-    else out.splice(firstTable, 0, ...rendered);
+  const added = remaining.flatMap(([key, val]) => rendered(key, val));
+  if (firstTable >= 0) {
+    out.splice(firstTable, 0, ...added);
+  } else if (added.length > 0) {
+    const last = out.length - 1;
+    if (last >= 0 && !out[last].endsWith("\n")) out[last] += eol;
+    out.push(...added);
   }
 
-  return out.join(eol) + (trailingNewline ? eol : "");
+  const text = out.join("");
+  // A file whose last line has no end keeps it so.
+  return !rawToml.endsWith("\n") && text.endsWith("\n") ? text.slice(0, text.endsWith("\r\n") ? -2 : -1) : text;
 }
 
 /** The owner of a machine with neither `RAGON_AUTOMATIONS_NODE` nor a node id. */

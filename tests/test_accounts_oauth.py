@@ -1276,6 +1276,21 @@ def test_users_list_is_admin_only_and_personal_usage_answers(oauth, users, store
     assert status == 200 and "usage" in own_usage
 
 
+def test_a_paused_sign_in_does_not_tell_a_right_password_from_a_wrong_one(
+    oauth, store, monkeypatch
+):
+    monkeypatch.setattr("dreamference.accounts.accounts_store.time.time", lambda: 2_000_000_000)
+    password, wrong = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+    store.create_user("reader", password)
+    request = {"client_id": "ragon-cli", "surface": "desktop", "username": "reader"}
+    source = "192.168.1.2"
+    assert oauth.password_grant({**request, "password": wrong}, source)[0] == 400
+    first = oauth.password_grant({**request, "password": password}, source)
+    second = oauth.password_grant({**request, "password": wrong}, source)
+    assert first == second
+    assert first[0] == 400 and int(first[1]["Retry-After"]) > 0
+
+
 def test_browser_password_lock_is_per_account_and_address(oauth, store, lines, monkeypatch):
     now = [2_000_000_000]
     monkeypatch.setattr("dreamference.accounts.accounts_store.time.time", lambda: now[0])

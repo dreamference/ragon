@@ -723,6 +723,18 @@ impl Policy {
                         params.insert("sandboxPolicy".to_string(), sandbox_policy);
                     }
                 }
+                // The picked permissions for the turns a thread's waiting messages start, and nothing else:
+                // every other setting is chosen with a turn. A thread with a pinned sandbox keeps it, as
+                // its `turn/start` does.
+                if method == "thread/settings/update"
+                    && let Some(Value::Object(params)) = object.get_mut("params")
+                {
+                    let thread = params.get("threadId").and_then(Value::as_str);
+                    let is_repo = thread.map(|id| prompts.checked_thread_cwd(id)).transpose()?.flatten().is_some();
+                    let is_ask = thread.and_then(|id| prompts.scratch_folder_of(id)).is_some();
+                    let pinned = prompts.is_bridge() || is_repo || is_ask;
+                    params.retain(|field, _| field == "threadId" || (field == "permissions" && !pinned));
+                }
                 if method == self.import_request {
                     let params = object.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
                     object.insert("params".to_string(), Value::Object(self.vet_import_params(params, prompts.airgapped_on(None))?));

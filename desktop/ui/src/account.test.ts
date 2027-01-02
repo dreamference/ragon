@@ -202,6 +202,34 @@ describe("the words", () => {
   });
 });
 
+describe("a paused sign-in (#1193)", () => {
+  const paused = (seconds: number) => ({ ok: false as const, code: -32006, message: say(TABLES.en, "SignInPaused", `${seconds} s`) });
+
+  it("says the server's own time in the user's language", () => {
+    for (const lang of ["en", "pt", "es", "de", "fr"] as const) {
+      expect(refusalText(TABLES[lang], paused(4))).toBe(TABLES[lang].SignInPaused.replace("{0}", "4 s"));
+      expect(refusalText(TABLES[lang], paused(900))).toBe(TABLES[lang].SignInPaused.replace("{0}", "15 min"));
+    }
+    // Never a shorter time than the server's.
+    expect(refusalText(TABLES.en, paused(121))).toContain("paused for 3 min.");
+  });
+
+  it("makes up no time when the server's words hold none", () => {
+    expect(refusalText(TABLES.de, { code: -32006, message: "Sign-in is paused." })).toBe("Sign-in is paused.");
+  });
+
+  it("does not say that the password was wrong, and returns from the change of a one-time password as a wrong one does", async () => {
+    const answer = await pressSend(
+      TABLES.en, { mode: "signIn", error: null, field: null, askEmpty: false, busy: false, changePassword: true },
+      { username: "ann", password: "fixture-new", confirm: "fixture-new" }, false, vi.fn<Submit>(), async () => paused(8), "fixture-temporary",
+    );
+    expect(answer.status.error).toContain("paused for 8 s.");
+    expect(answer.status.error).not.toContain(TABLES.en.WrongCredentials);
+    expect(answer.status.changePassword).toBeUndefined();
+    expect(answer).toMatchObject({ clear: true, done: false });
+  });
+});
+
 describe("the form's checks, in the terminal's order", () => {
   it("the name, then the passwords twice, then the empty password", () => {
     expect(validUsername("ann.b_c-1")).toBe(true);
@@ -421,10 +449,12 @@ describe("the faces as drawn", () => {
       "1-create-first-de": gate(state({ setup: true }, "de")),
       "2-sign-in": gate(state()),
       "2-sign-in-error": gate(state(), { error: TABLES.en.WrongCredentials, field: "password" }),
+      "2-sign-in-paused": gate(state(), { error: refusalText(TABLES.en, { code: -32006, message: say(TABLES.en, "SignInPaused", "900 s") }), field: "password" }),
+      "2-sign-in-paused-de": gate(state({}, "de"), { error: refusalText(TABLES.de, { code: -32006, message: say(TABLES.en, "SignInPaused", "8 s") }), field: "password" }),
       "3-signed-in": header(chip(state({ signedIn: true, user: "ann", role: "admin" }))),
     };
     for (const [name, body] of Object.entries(faces)) fs.writeFileSync(`${dir}/${name}.html`, page(body));
-    expect(fs.readdirSync(dir).filter((file) => file.endsWith(".html"))).toHaveLength(5);
+    expect(fs.readdirSync(dir).filter((file) => file.endsWith(".html"))).toHaveLength(7);
   });
 });
 

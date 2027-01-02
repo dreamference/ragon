@@ -70,10 +70,10 @@ const sent = (answer: FromPanel): Record<string, unknown> => {
 };
 
 describe("the extension's policy", () => {
-  it("is the file ragon web compiles in: 77 allowed requests, never fs/writeFile or account/login/start", () => {
+  it("is the file ragon web compiles in: 78 allowed requests, never fs/writeFile or account/login/start", () => {
     const file = readJson("policy.json") as { allowedRequests: string[]; droppedThreadFields: string[] };
     expect([...POLICY.allowedRequests].sort()).toEqual([...file.allowedRequests].sort());
-    expect(POLICY.allowedRequests.size).toBe(77);
+    expect(POLICY.allowedRequests.size).toBe(78);
     expect(POLICY.allowedRequests.has("fs/writeFile")).toBe(false);
     expect(POLICY.allowedRequests.has("account/login/start")).toBe(false);
     expect([...POLICY.droppedThreadFields]).toEqual(file.droppedThreadFields);
@@ -153,6 +153,11 @@ describe("the extension's policy", () => {
       expect(offered()).toBe(false);
       fs.writeFileSync(path.join(home, "requirements.toml"), "[features]\nin_app_local_automation = true\n");
       expect(offered()).toBe(true);
+      // #2656: a value of another type is not a yes.
+      for (const value of ['"no"', '"true"', "0", "1", "[]"]) {
+        fs.writeFileSync(path.join(home, "requirements.toml"), `[features]\nin_app_local_automation = ${value}\n`);
+        expect(offered(), value).toBe(false);
+      }
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }

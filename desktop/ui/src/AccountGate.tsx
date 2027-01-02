@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import {
-  checkForm, chipText, dismissible, nodeName, PASSWORD_CHANGE_REQUIRED, refusalText, say, WRONG_CREDENTIALS,
+  checkForm, chipText, dismissible, nodeName, PASSWORD_CHANGE_REQUIRED, refusalText, say, SIGN_IN_PAUSED, WRONG_CREDENTIALS,
   type AccountState, type AccountView, type CompanyStartAnswer, type FieldName, type FormFields, type FormMode, type SignInAnswer,
 } from "./account";
 
@@ -96,7 +96,8 @@ export async function pressSend(
     return { status: { ...reset, changePassword: true, field: "password" }, clear: true, done: false };
   }
   const field: FieldName = status.mode === "create" && answer.code === -32002 ? "username" : "password";
-  if (status.changePassword && answer.code !== WRONG_CREDENTIALS) reset.changePassword = true;
+  // A pause may hide a wrong one-time password: back to the form that asks for it, as after a wrong one.
+  if (status.changePassword && answer.code !== WRONG_CREDENTIALS && answer.code !== SIGN_IN_PAUSED) reset.changePassword = true;
   return { status: { ...reset, error: refusalText(text, answer), field }, clear: true, done: false };
 }
 

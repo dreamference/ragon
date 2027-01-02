@@ -7,7 +7,8 @@ needs nothing running), checked against its pins, patched where each anchor occu
 written under the dreamference cache, and bind-mounted read-only over the original in the engine's
 container. The image itself is never changed, and a file that is not the one the patch was written
 for is never patched: the recipe's own patches then stop the start, an adapter's patch serves the
-base alone.
+base alone. A file that an earlier start wrote is mounted again only while it is what would be
+written now; a file cut off or edited since is made again.
 
 Three patches, all of `/v1/responses` on v0.5.21, mounted as one file:
 
@@ -133,7 +134,7 @@ class SGLangRuntimePatcher:
             if patch.get("image") and patch["image"] != image:
                 return f"the patch to {name} is pinned to {patch['image']}, not {image}"
             target = cls.host_dir() / cls.file_name(patch)
-            if target.is_file():
+            if cls._is_whole(target, patch):
                 continue
             original = cls.extract(image, str(patch["path"]))
             if original is None:
@@ -156,6 +157,33 @@ class SGLangRuntimePatcher:
             except OSError as error:
                 return f"could not write {target} ({error})"
         return None
+
+    @classmethod
+    def _is_whole(cls, target: Path, patch: dict[str, object]) -> bool:
+        """Whether a file written earlier is what the patch would write now.
+
+        Taking the substitutions back must give the original its pin names, and making them again
+        must give the file: so nothing is asked of the image.
+
+        Args:
+            target: The patched file.
+            patch: Its recipe entry.
+
+        Returns:
+            bool: False also when it is missing, cannot be read, or cannot be taken back in one
+            way only; it is then made again.
+        """
+        pairs = [tuple(pair) for pair in patch.get("substitutions") or []]  # type: ignore[attr-defined]
+        try:
+            found = target.read_bytes().decode("utf-8")
+        except (OSError, ValueError):
+            return False
+        original, failed = ChatTemplatePatcher.apply(
+            found, [(replacement, anchor) for anchor, replacement in reversed(pairs)]
+        )
+        if failed or hashlib.sha256(original.encode("utf-8")).hexdigest() != patch["sha256"]:
+            return False
+        return ChatTemplatePatcher.apply(original, pairs) == (found, [])
 
     @classmethod
     def extract(cls, image: str, path: str) -> bytes | None:

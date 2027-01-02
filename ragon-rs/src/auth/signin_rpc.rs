@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use super::commands::{HTTPS_ONLY_MARK, PASSWORD_CHANGE_LINE, TokenRefusal, connect};
+use super::commands::{HTTPS_ONLY_MARK, PASSWORD_CHANGE_LINE, TokenRefusal, connect, paused_line};
 use super::strings::{self, Key};
 
 /// JSON-RPC code: the username or password was wrong.
@@ -18,6 +18,9 @@ pub const UNREACHABLE: i64 = -32003;
 pub const REFUSED_IN_WORDS: i64 = -32004;
 /// JSON-RPC code: the node accepted the current password and requires a replacement.
 pub const PASSWORD_CHANGE_REQUIRED: i64 = -32005;
+/// JSON-RPC code: not accepted, and sign-in is paused for the seconds the message names. It does
+/// not say whether the password was right.
+pub const SIGN_IN_PAUSED: i64 = -32006;
 
 /// A refusal, with the code the app-server sends and the screen's own text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +105,7 @@ pub(super) async fn submit(primary: &super::commands::Primary, create: bool, use
         Ok(Err(TokenRefusal::Other(text))) if !create && new_password.is_some() => Err(refusal(REFUSED_IN_WORDS, text)),
         Ok(Err(TokenRefusal::Other(text))) => Err(refusal(WRONG_CREDENTIALS, text)),
         Ok(Err(TokenRefusal::WrongCredentials)) => Err(refusal(WRONG_CREDENTIALS, "Wrong username or password.")),
+        Ok(Err(TokenRefusal::Paused(seconds))) => Err(refusal(SIGN_IN_PAUSED, paused_line(seconds))),
         Ok(Err(TokenRefusal::PasswordChangeRequired)) => {
             Err(refusal(PASSWORD_CHANGE_REQUIRED, "Choose a new password to sign in."))
         }

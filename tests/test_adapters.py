@@ -159,9 +159,8 @@ def make_adapter(folder, keys, **changes):
         f"{LAYER}.0.linear_attn.in_proj_q.lora_A.weight",
     ]
     (folder / "adapter_model.safetensors").write_bytes(safetensors(tensors))
-    (folder / "adapter_config.json").write_text(
-        json.dumps({"r": rank, "lora_alpha": 32, "target_modules": list(modules)}), encoding="utf-8"
-    )
+    config = {"peft_type": "LORA", "r": rank, "lora_alpha": 32, "target_modules": list(modules)}
+    (folder / "adapter_config.json").write_text(json.dumps(config), encoding="utf-8")
     files = {
         path: "sha256:" + hashlib.sha256((folder / path).read_bytes()).hexdigest()
         for path in ("adapter_model.safetensors", "adapter_config.json")

@@ -186,7 +186,7 @@ import { ACROSS_REPOS_KEY, carry, defaultCheckout, projectFolder, sourceFolder, 
 import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice } from "./selection";
 import { SelectionBar } from "./SelectionBar";
 import { AppSendQueue, SendQueue, type Refused, type Sends, type Turn as SendTurn } from "./sendQueue";
-import { clientMessageId, commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen, type SendOptions } from "./turns";
+import { clientMessageId, commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, stricter, ThreadPermissions, takeBack, updateQueued, type Listen, type SendOptions } from "./turns";
 
 /** When a thread that came back from a pause is read again: the router answers once its held input is delivered. */
 const REREAD_DELAYS_MS = [1000, 3000, 8000, 20000];
@@ -370,6 +370,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const waiting = new Promise<void>((resolve) => { end = resolve; });
     firstAccount.current = { waiting, end: () => { firstAccount.current.waiting = null; end(); } };
   }
+  const [, redrawPermissions] = useReducer((times: number) => times + 1, 0);
+  const threadPermissions = useMemo(() => new ThreadPermissions(client, redrawPermissions), [client]);
   // Threads are read to be viewed and resumed only when a request needs them loaded (loader.ts).
   const loader = useMemo(() => {
     const threads = new ThreadLoader((threadId) => client.request("thread/resume", { threadId, model: servedModelRef.current }));
@@ -384,6 +386,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     };
     client.afterResponse = (method, result) => {
       threads.after(method, result);
+      const opened = method === "thread/start" || method === "thread/resume" || method === "thread/fork" ? (result as Partial<ThreadResumeResponse> | null) : null;
+      if (opened?.thread) threadPermissions.read(opened.thread.id, opened);
       // A thread that resumes in Plan mode (set before a reload, or in another client) shows it.
       const resumed = method === "thread/resume" ? (result as Partial<ThreadResumeResponse> | null) : null;
       const id = resumed?.collaborationMode?.mode === "plan" ? resumed.thread?.id : undefined;
@@ -401,6 +405,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [slowerMode, setSlowerMode] = useState<string | null>(null);
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PermissionProfileSummary[]>([]);
+  /** The permissions of the next new chat; a chat that exists has its own (`threadPermissions`). */
   const [profile, setProfile] = useState(":workspace");
   const [approveForMe, setApproveForMe] = useState(false);
   const [airgap, setAirgap] = useState<bridge.Airgapped | null>(null);
@@ -1333,6 +1338,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       dispatch({ type: "notification", notification });
       // A thread this window starts (or forks) is loaded in the server from the start.
       if (notification.method === "thread/started") loader.markLoaded(notification.params.thread.id);
+      if (notification.method === "thread/settings/updated") threadPermissions.read(notification.params.threadId, notification.params.threadSettings);
       if (notification.method === "thread/queue/changed") refreshQueue(notification.params.threadId);
       if (notification.method === "project/changed") void loadProjectsRef.current();
       if (notification.method === "account/updated") void accountChangedRef.current();
@@ -1710,6 +1716,23 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const current = choices.find((choice) => choice.id === profile);
     if (!current || current.disabled) setProfile(":workspace");
   }, [choices, profile]);
+  const permissionsOf = (threadId: string) => {
+    const id = threadPermissions.get(threadId);
+    return choices.find((choice) => choice.id === id && !choice.disabled)?.id ?? ":workspace";
+  };
+  /** The permissions the window names: the open chat's as the server confirmed them, or those a new one starts with. */
+  const shownPermissions = view === "work" && selected ? permissionsOf(selected.thread.id) : profile;
+  /**
+   * What a message in this chat goes out with. It waits for a pick the server has not answered. A chat that was only
+   * read so far is resumed first, which is when the server names its permissions: the message gets no more than those,
+   * and no more than the window showed.
+   */
+  const permissionsToSend = async (threadId: string) => {
+    await threadPermissions.settled(threadId);
+    const shown = permissionsOf(threadId);
+    await loader.ensure(threadId);
+    return stricter(shown, permissionsOf(threadId));
+  };
 
   // Search over every thread's text (`thread/search`) for the search palette, Ask threads only in Ask and Work ones in Work.
   useEffect(() => {
@@ -2098,6 +2121,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const names = await sameNames(cwd);
       if (message) await stillTheirs(message.tenure);
       const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews, names), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
+      if (!threadPermissions.get(started.thread.id)) threadPermissions.confirm(started.thread.id, profile);
       if (browserUse) await readBrowserStatus();
       if (showOpened(started.thread, front)) setDrawer(false);
       return started.thread;
@@ -2137,6 +2161,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
       if (browserUse) await readBrowserStatus();
+      if (!threadPermissions.get(started.thread.id)) threadPermissions.confirm(started.thread.id, profile);
     } catch (error) {
       await bridge.worktrees.start("left", created.root).catch(notice);
       void settleStarts();
@@ -2789,6 +2814,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** Sends `typed` to `thread` as its turn stands now that the message's own turn has come, not as it stood at Enter. */
   const sendTurn = async (thread: Thread, { message: { tenure: of }, sent }: Outgoing, typed: UserInput[], mode: "default" | "steer" | "queue", options: Partial<SendOptions>, starting: boolean | null) => {
     const { input, stamp } = starting === null ? { input: typed, stamp: null } : await withProjectContext(thread, typed, starting);
+    const permissions = options.permissions ? await permissionsToSend(thread.id) : undefined;
     await stillTheirs(of, thread);
     // The turn that another window's message started is known to the queue before this window hears of it.
     if (sent?.running && newestTurn.current.get(thread.id)?.id !== sent.running) newestTurn.current.set(thread.id, { id: sent.running, spoken: false });
@@ -2796,7 +2822,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const activeTurnId = stateRef.current.threads[thread.id]?.activeTurnId ?? (newest && !newest.spoken ? newest.id : null);
     // Nothing steers a compaction.
     const compacts = activeTurnId !== null && compacting.current.has(thread.id) && compacting.current.get(thread.id) !== activeTurnId;
-    await sendMessage(client, {
+    const how = await sendMessage(client, {
       threadId: thread.id,
       activeTurnId,
       // The turn that runs has the project's context already.
@@ -2806,11 +2832,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       model: modelFor(thread),
       collaborationMode: planFor(thread.id),
       ...options,
+      permissions,
       messageId: sent?.id,
       onStarted: ({ id, status }) => {
         if (status === "inProgress" && newestTurn.current.get(thread.id)?.id !== id) newestTurn.current.set(thread.id, { id, spoken: false });
       },
     });
+    if (permissions && how !== "steered") threadPermissions.confirm(thread.id, permissions);
     if (!activeTurnId) contextSent(thread.id, stamp);
   };
 
@@ -3783,7 +3811,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const params = isAskThread(open.parent, askRoot)
         ? { model: servedModel, prompt: ASK_PROMPT, ...askToolFields() }
-        : { cwd: open.parent.cwd, model: servedModel, permissions: profile, ...(open.parent.projectId ? { projectId: open.parent.projectId } : {}), ...windowToolFields(), ...(await commandReviewFields()) };
+        : { cwd: open.parent.cwd, model: servedModel, permissions: permissionsOf(open.parent.id), ...(open.parent.projectId ? { projectId: open.parent.projectId } : {}), ...windowToolFields(), ...(await commandReviewFields()) };
       await stillTheirs(of);
       const started = await client.request("thread/start", params as unknown as ParamsOf<"thread/start">);
       await client.request("thread/name/set", { threadId: started.thread.id, name: keptName(open.title) });
@@ -4363,7 +4391,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!cwd) return notice("Open a chat in a project, or name a project folder, to open a terminal there.");
     // A plain folder shows its terminals with the details only.
     if (plainWork && selected) setDeskDetails(selected.thread.id);
-    const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile: profile === ":approve-for-me" ? ":workspace" : profile, shell: prefs.terminalShell, title, script },
+    const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile: shownPermissions === ":approve-for-me" ? ":workspace" : shownPermissions, shell: prefs.terminalShell, title, script },
       (processId, outcome) => {
         setTerminals((list) => list.map((entry) => (entry.processId === processId ? { ...entry, ...outcome } : entry)));
         if (bridge.terminals.available()) bridge.terminals.publish({ ...session, ...outcome }).catch(() => {});
@@ -4665,10 +4693,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           }
           return togglePlan();
         case "permissions":
-          return setInfo({ title: desktopText("permissions"), body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> });
+          return setInfo({ title: desktopText("permissions"), body: <PermissionsInfo choices={choices} profile={shownPermissions} onChoose={(id) => { chooseProfile(id); setInfo(null); }} /> });
         case "status": {
-          const chosen = choices.find((choice) => choice.id === profile);
-          return setInfo({ title: desktopText("status"), body: <StatusInfo model={chosenModel ?? servedModel} effort={effort} hasEffort={hasEffortLevels(models.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? models[0] ?? null)} advisor={advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(threadId ?? ""), desktopText)} profile={chosen ? permissionText(chosen, desktopText).label : profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
+          const chosen = choices.find((choice) => choice.id === shownPermissions);
+          return setInfo({ title: desktopText("status"), body: <StatusInfo model={chosenModel ?? servedModel} effort={effort} hasEffort={hasEffortLevels(models.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? models[0] ?? null)} advisor={advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(threadId ?? ""), desktopText)} profile={chosen ? permissionText(chosen, desktopText).label : shownPermissions} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
         }
         case "skills":
           return setExtensions("skills");
@@ -5289,6 +5317,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** Summaries of finished chats (DESKTOP §16 B43): shown while Settings has them on. */
   const summaryShown = (thread: Thread) => (prefs.summarizeThreads ? summaryOf(prefs.threadSummaries, thread) : null);
   const queue: QueuedSubmission[] = selected ? state.queues[selected.thread.id] ?? [] : [];
+  /** Picks permissions: the next new chat's, or the open chat's, whose waiting messages take them too once the server did (#1048). */
+  const chooseProfile = (id: string) => {
+    if (view !== "work" || !selected) return setProfile(id);
+    const waiting = desktopText("permissionsWaiting");
+    const late = window.setTimeout(() => notice(waiting), 2000);
+    threadPermissions.pick(selected.thread.id, id, (reason) => desktopLine("permissionsRefused", language.locale, { reason })).catch(notice).finally(() => {
+      window.clearTimeout(late);
+      dispatch({ type: "dropNotice", message: waiting });
+    });
+  };
   // The served model may read text only (`inputModalities`): an image chip says it will not be seen (B13).
   const servedEntry = pickerModels.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? pickerModels[0] ?? null;
   const textOnly = servedEntry !== null && !(servedEntry.inputModalities ?? []).includes("image");
@@ -6184,8 +6222,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               event.target.value = "";
             }} />
             {view === "ask" ? null : (
-              <PermissionPicker choices={choices} value={profile} onChange={setProfile}
-                onLearn={() => setInfo({ title: desktopText("permissions"), body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> })} />
+              <PermissionPicker choices={choices} value={shownPermissions} onChange={chooseProfile}
+                onLearn={() => setInfo({ title: desktopText("permissions"), body: <PermissionsInfo choices={choices} profile={shownPermissions} onChoose={(id) => { chooseProfile(id); setInfo(null); }} /> })} />
             )}
             </>}
             incognito={view === "ask" && !selected && bridge.incognito.available() ? { on: incognitoOn, toggle: switchIncognito } : null}

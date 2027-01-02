@@ -40,7 +40,7 @@ export function sshConfigDump(args: string[], cwd: string, limits: SshDumpLimits
       else resolve(out);
     };
     const abort = (error: Error) => {
-      if (failure) return;
+      if (settled || failure) return;
       failure = error;
       clearTimeout(timer);
       child.stdout.destroy();
@@ -199,7 +199,8 @@ export class SshConnections {
       // Named only, so Settings can offer them again: OpenSSH is not asked about a removed host.
       return [...connections, ...removed.map((alias) => ({ alias, enabled: false, removed: true as const, endpoint: null }))];
     } finally {
-      await rm(folder, { recursive: true, force: true });
+      // A folder Windows still holds is tried again, then left in the temporary folder: the hosts are known.
+      await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
     }
   }
 

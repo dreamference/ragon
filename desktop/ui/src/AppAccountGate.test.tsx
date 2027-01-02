@@ -59,6 +59,9 @@ function fakeNode() {
       if (message.type === "account/state") return state;
       if (message.type === "account/signIn") {
         signIns.push({ mode: message.mode!, username: message.username!, password: message.password! });
+        if (message.password === "too soon") {
+          return { ok: false, code: -32006, message: "Sign-in not accepted. After a failed attempt it is paused for 240 s. Then check your username and password and try again." };
+        }
         if (message.password !== "right") return { ok: false, code: -32001, message: "The password is wrong." };
         state = { ...SIGNED_OUT, signedIn: true, user: message.username!, role: "user" };
         return { ok: true, username: message.username, role: "user", mustChangePassword: false };
@@ -185,6 +188,12 @@ describe("App behind the account gate", () => {
     await vi.waitFor(() => expect(gate()!.querySelector("[role=alert]")?.textContent).toBeTruthy());
     expect(node.signIns).toEqual([{ mode: "signIn", username: "ann", password: "wrong" }]);
     expect(gate()).not.toBeNull();
+    const refusedWords = gate()!.querySelector("[role=alert]")!.textContent;
+
+    // Paused: the window says for how long, by the server's own number, and not that the password was wrong (#1193).
+    await submit("too soon");
+    await vi.waitFor(() => expect(gate()!.querySelector("[role=alert]")?.textContent).toContain("4 min"));
+    expect(gate()!.querySelector("[role=alert]")!.textContent).not.toContain(refusedWords);
 
     await submit("right");
     await vi.waitFor(() => expect(gate()).toBeNull());

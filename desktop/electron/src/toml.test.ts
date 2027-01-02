@@ -126,6 +126,14 @@ describe("a requirements file that is there and cannot be read", () => {
     expect(requirementsNotice(home, "linux")?.detail).toContain(file);
   });
 
+  it.each(['"no"', '"true"', "0", "1", "[]"])("reads %s under [features] as off, not as on (#2656)", (value) => {
+    write("requirements.toml", `[features]\nin_app_local_automation = ${value}\n`);
+    expect(requirementsFault(home, "linux")).toBeNull();
+    expect(automationsEnabledByRequirements(home, "linux")).toBe(false);
+    write("requirements.toml", "[features]\nin_app_local_automation = true\n");
+    expect(automationsEnabledByRequirements(home, "linux")).toBe(true);
+  });
+
   it("is also one that is a folder", () => {
     fs.mkdirSync(path.join(home, "requirements.toml"));
     expect(automationsEnabledByRequirements(home, "linux")).toBe(false);

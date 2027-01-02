@@ -7,7 +7,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 
 import { AutomationForm } from "./AutomationForm";
-import { AutomationRunBanner } from "./AutomationRunBanner";
+import { AutomationRunBanner, runStateWords } from "./AutomationRunBanner";
 import {
   archivableReadRuns,
   automationBadgeState,
@@ -21,11 +21,14 @@ import {
   sortAllRuns,
   stampWords,
   unreadInboxRuns,
+  type AutomationBadgeState,
   type AutomationRun,
   type AutomationView,
   type ResolvedAutomationPermissions,
 } from "./automations";
 import * as bridge from "./bridge";
+import { useDesktopText } from "./i18n/desktop";
+import type { DesktopMessage } from "./i18n/desktopMessages";
 import { describeRrule } from "./rrule";
 
 const said = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -46,6 +49,13 @@ export function SavedAutomationsNote() {
   return listed ? <p className="planned-note" role="status">{listed.why} Saved here: {listed.names.join(", ")}.</p> : null;
 }
 
+const BADGES: Record<AutomationBadgeState, DesktopMessage> = {
+  active: "autoActive",
+  paused: "autoPaused",
+  invalid: "autoInvalid",
+  foreign: "autoForeign",
+};
+
 interface ListProps {
   /** Nothing on this computer runs its automations. */
   notRun: boolean;
@@ -57,6 +67,7 @@ interface ListProps {
 }
 
 function AutomationsList(props: ListProps) {
+  const { text, locale } = useDesktopText();
   if (props.automations.length === 0) return null;
   return (
     <section aria-label="The list of automations">
@@ -68,7 +79,7 @@ function AutomationsList(props: ListProps) {
             const title = item.file?.name?.trim() || item.id;
             const projectsLabel = (item.file?.cwds ?? []).map(folderName).join(", ");
             const scheduleLabel = item.file ? describeRrule(item.file.rrule, item.file.kind === "heartbeat") : "Invalid TOML";
-            const nextDue = stampWords(item.next_due_ms);
+            const nextDue = stampWords(item.next_due_ms, locale);
             return (
               <tr key={item.id} className={`automation-row state-${badge}`}>
                 <td>
@@ -87,7 +98,7 @@ function AutomationsList(props: ListProps) {
                   {nextDue ? ` · next ${nextDue}` : ""}
                 </td>
                 <td>
-                  <span className={`night-status automation-badge ${badge}`}>{badge}</span>
+                  <span className={`night-status automation-badge ${badge}`}>{text(BADGES[badge])}</span>
                 </td>
                 <td className="shortcut-actions">
                   {item.valid && item.file ? (
@@ -125,6 +136,7 @@ interface RunsProps {
 }
 
 function AutomationRuns(props: RunsProps) {
+  const { text, locale } = useDesktopText();
   const [tab, setTab] = useState<"inbox" | "all">(props.openRun ? "all" : "inbox");
   const [opened, setOpened] = useState<string | null>(props.openRun);
   const byId = useMemo(() => new Map(props.automations.map((entry) => [entry.id, entry])), [props.automations]);
@@ -169,11 +181,11 @@ function AutomationRuns(props: RunsProps) {
                         {automation?.file?.name?.trim() || run.automation_id}: {runSummaryLine(run)}
                       </button>
                       {isNightAutomation(automation, run) ? <span className="night-status automation-tag">Night Shift</span> : null}
-                      {run.pinned ? <span className="night-status automation-tag">Pinned</span> : null}
-                      {isConsecutiveSkipAlert(run) ? <span className="night-status failed automation-tag">Skipped 3 times in a row</span> : null}
+                      {run.pinned ? <span className="night-status automation-tag">{text("pinned")}</span> : null}
+                      {isConsecutiveSkipAlert(run) ? <span className="night-status failed automation-tag">{text("autoSkippedThree")}</span> : null}
                     </td>
-                    <td className="planned-note">{[(automation?.file?.cwds ?? []).map(folderName).join(", "), stampWords(run.ended_at_ms ?? run.scheduled_at_ms)].filter(Boolean).join(" · ")}</td>
-                    <td><span className={`night-status ${run.state}`}>{isWaitingNote(run) ? "waiting" : run.state.replace("_", " ")}</span></td>
+                    <td className="planned-note">{[(automation?.file?.cwds ?? []).map(folderName).join(", "), stampWords(run.ended_at_ms ?? run.scheduled_at_ms, locale)].filter(Boolean).join(" · ")}</td>
+                    <td><span className={`night-status ${run.state}`}>{isWaitingNote(run) ? "waiting" : runStateWords(run.state, text)}</span></td>
                     <td className="shortcut-actions">
                       <button className="link-button" aria-expanded={open} onClick={() => setOpened(open ? null : run.run_id)}>{open ? "Hide" : "Details"}</button>
                       <button className="link-button" onClick={() => props.onMark([run], "read", !run.read)}>{run.read ? "Mark unread" : "Mark read"}</button>
@@ -211,6 +223,7 @@ export interface AutomationsPanelProps {
 
 export function AutomationsPanel(props: AutomationsPanelProps) {
   const { notice, onRuns, permissions: resolve } = props;
+  const { line: words } = useDesktopText();
   const [machine, setMachine] = useState<string | null>(null);
   const [automations, setAutomations] = useState<AutomationView[]>([]);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
@@ -314,7 +327,7 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
           const status = item.file?.status === "ACTIVE" ? "PAUSED" : "ACTIVE";
           change(bridge.automations.patch(item.id, { status }, at(item)).then(() => `${nameOf(item)} is ${status === "ACTIVE" ? "active" : "paused"}.`));
         }}
-        onDelete={(item) => change(bridge.automations.remove(item.id, at(item)).then(() => `${nameOf(item)} is deleted; its files are in automations-trash.`))}
+        onDelete={(item) => change(bridge.automations.remove(item.id, at(item)).then(() => words("autoDeleted", { name: nameOf(item), folder: "~/.ragon/automations-trash/" })))}
       />
       <AutomationRuns
         runs={runs} automations={automations} shownFolder={props.defaultProject} openRun={props.openRun ?? null} onMark={mark} onRunUpdated={updated} notice={notice}

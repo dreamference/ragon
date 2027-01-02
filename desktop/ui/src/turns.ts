@@ -63,11 +63,79 @@ export function clientMessageId(): string {
   return random;
 }
 
+/** Sets the permissions of the turns that follow: a message already waiting takes them (tracker #1048). */
+export async function setPermissions(client: RpcClient, threadId: string, permissions: string): Promise<void> {
+  await client.request("thread/settings/update", { threadId, permissions });
+}
+
+/** What a thread's settings say, as a row of the picker; null: they name no profile, undefined: they say nothing of it. */
+function namedPermissions(settings: unknown): string | null | undefined {
+  const { activePermissionProfile: profile, approvalsReviewer: reviewer } = (settings ?? {}) as { activePermissionProfile?: { id?: unknown } | null; approvalsReviewer?: unknown };
+  if (profile === undefined || profile === null) return profile;
+  if (typeof profile.id !== "string") return undefined;
+  // Only the workspace profile with a reviewer is Approve for me: that row would give a read-only chat more than it has.
+  return profile.id === ":workspace" && (reviewer === "auto_review" || reviewer === "guardian_subagent") ? ":approve-for-me" : profile.id;
+}
+
+const NARROW_TO_WIDE = [":read-only", ":workspace", ":approve-for-me", ":danger-full-access"];
+
+/** The one of two permissions that allows less. */
+export function stricter(a: string, b: string): string {
+  return NARROW_TO_WIDE.indexOf(a) <= NARROW_TO_WIDE.indexOf(b) ? a : b;
+}
+
+/** Each chat's permissions as the server confirmed them, and the picks it has not answered yet (tracker #1048). */
+export class ThreadPermissions {
+  private readonly confirmed = new Map<string, string>();
+  private readonly picks = new Map<string, Promise<void>>();
+
+  constructor(private readonly client: RpcClient, private readonly changed: () => void) {}
+
+  get(threadId: string): string | undefined {
+    return this.confirmed.get(threadId);
+  }
+
+  confirm(threadId: string, permissions: string | null): void {
+    if (permissions === null) this.confirmed.delete(threadId);
+    else this.confirmed.set(threadId, permissions);
+    this.changed();
+  }
+
+  /** Reads an answer that opened a thread, or the settings of a `thread/settings/updated`. */
+  read(threadId: string, settings: unknown): void {
+    const permissions = namedPermissions(settings);
+    if (permissions !== undefined) this.confirm(threadId, permissions);
+  }
+
+  /** Asks for others, one pick after the other. They are the chat's once the server took them; `refused` words its refusal. */
+  pick(threadId: string, permissions: string, refused: (reason: string) => string): Promise<void> {
+    const pick = this.settled(threadId).catch(() => {}).then(async () => {
+      try {
+        await setPermissions(this.client, threadId, permissions);
+      } catch (error) {
+        throw new Error(refused(error instanceof Error ? error.message : String(error)));
+      }
+      this.confirm(threadId, permissions);
+    });
+    this.picks.set(threadId, pick);
+    const done = () => { if (this.picks.get(threadId) === pick) this.picks.delete(threadId); };
+    pick.then(done, done);
+    return pick;
+  }
+
+  /** Waits for the last pick; it fails when the server refused that one. */
+  settled(threadId: string): Promise<void> {
+    return this.picks.get(threadId) ?? Promise.resolve();
+  }
+}
+
 export async function sendMessage(client: RpcClient, options: SendOptions): Promise<Sent> {
   const { threadId, activeTurnId, input } = options;
   const own = options.messageId ? { clientUserMessageId: options.messageId } : {};
   if (activeTurnId) {
     if (options.followUp === "queue") {
+      // A queued message runs under the thread's settings of that moment, so the picked ones go first.
+      if (options.permissions) await setPermissions(client, threadId, options.permissions);
       await client.request("thread/queue/add", { threadId, input, clientUserMessageId: options.messageId ?? clientMessageId() });
       return "queued";
     }

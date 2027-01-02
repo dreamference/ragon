@@ -1968,7 +1968,7 @@ describe("worktrees", { timeout: 1_200_000 }, () => {
 
   it("an automation's run found late does not take the place of a folder chosen meanwhile (#3874)", async () => {
     appServer["config/read"] = () => ({ config: { features: { scheduled_view: true }, desktop: { "ragon-worktree-mode": "local" } } });
-    mainAnswers["automations/request"] = (message) => (String(message.path).includes("runs") ? { runs: [{ run_id: "run-1", automation_id: "auto-1", thread_id: "thread-0", read: true }] } : { automations: [] });
+    mainAnswers["automations/request"] = (message) => (String(message.path).includes("runs") ? { runs: [{ run_id: "run-1", automation_id: "auto-1", thread_id: "thread-0", state: "done", read: true }] } : { automations: [] });
     await open(4);
     const runs = holdCreate("automations/request");
     await follow({ page: "night", automationRun: "run-1" });
@@ -2273,7 +2273,7 @@ describe("worktrees", { timeout: 1_200_000 }, () => {
   function launchedForRun(): void {
     appServer["config/read"] = () => ({ config: { features: { scheduled_view: true }, desktop: { "ragon-worktree-mode": "local" } } });
     mainAnswers["work/target"] = () => ({ cwd: null, page: "night", automationRun: "run-1" });
-    mainAnswers["automations/request"] = (message) => (String(message.path).includes("runs") ? { runs: [{ run_id: "run-1", automation_id: "auto-1", thread_id: "thread-0", read: true }] } : { automations: [] });
+    mainAnswers["automations/request"] = (message) => (String(message.path).includes("runs") ? { runs: [{ run_id: "run-1", automation_id: "auto-1", thread_id: "thread-0", state: "done", read: true }] } : { automations: [] });
   }
   describe("the automation's run the app was launched for (#3874)", () => {
     it.each(["the launch target", "the runs"] as const)("does not take the place of a folder chosen while %s was read", async (what) => {

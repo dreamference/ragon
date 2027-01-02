@@ -2,7 +2,7 @@
 // `RAGON_BIN` for suites that use the bundled release launcher, then a `ragon` on PATH built from this checkout.
 // Where none exists the test is skipped, except where `RAGON_REQUIRE_REAL=1`
 // is set: there a missing launcher FAILS the run. The Linux desktop job of release-build.yml sets it
-// for airgapped.real.test.ts alone (it guarantees a launcher: RAGON_REAL_BIN plus `test -x`);
+// for the files that must run there (it guarantees a launcher: RAGON_REAL_BIN plus `test -x`);
 // elsewhere (windows, mac, windows-qa) these tests can still skip. Not a test itself.
 
 import fs from "node:fs";
@@ -29,7 +29,7 @@ export function isolatedClientLauncher(ragon: string, scratch: string): string {
   return wrapped;
 }
 
-/** Whether this run must have the real launcher (opt-in; the Linux desktop job of release-build.yml sets it for the air-gap test only). */
+/** Whether this run must have the real launcher (opt-in; the Linux desktop job of release-build.yml sets it for the files that must run there). */
 export const requireReal = (): boolean => process.env.RAGON_REQUIRE_REAL === "1";
 
 /** Whether this run must have both real `ragon` and `ragon-docs` (CI sets RAGON_REAL_DOCS=1). */

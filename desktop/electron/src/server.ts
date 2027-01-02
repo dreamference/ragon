@@ -151,7 +151,8 @@ export class AppServer {
     const flags = ["-c", "features.code_mode_host=true"];
     if (env.RAGON_DESKTOP_APPROVAL_REVIEW === "1") {
       // The reviewer takes only a command that loads no shell profile, so a command that does not ask for a
-      // login shell must not get one (the app-server's default is a login shell).
+      // login shell must not get one (the app-server's default is a login shell). It holds for every thread of this
+      // server, whatever its mode: a turn cannot carry the setting, and a thread may enter the mode at any turn.
       flags.push("-c", "features.guardian_approval=false", "-c", "allow_login_shell=false");
     }
     this.heartbeatTurns = new HeartbeatTurns();
@@ -504,7 +505,7 @@ export class AppServer {
       throw new Error("Wait for this chat handoff to finish.");
     }
     const mode = params?.permissions === ":approve-for-me";
-    if (method === "turn/start" || (method && POLICY.threadOpeners.has(method))) {
+    if (method === "turn/start" || method === "thread/settings/update" || (method && POLICY.threadOpeners.has(method))) {
       if (params?.approvalsReviewer === "auto_review" || params?.approvalsReviewer === "guardian_subagent") {
         delete params.approvalsReviewer;
       }
@@ -515,7 +516,8 @@ export class AppServer {
         }
         params.permissions = ":workspace";
         params.approvalsReviewer = "auto_review";
-      } else if (params && this.launch?.env.RAGON_DESKTOP_APPROVAL_REVIEW === "1" && (method === "turn/start" || method === "thread/fork")) {
+      } else if (params && this.launch?.env.RAGON_DESKTOP_APPROVAL_REVIEW === "1" &&
+        (method === "turn/start" || method === "thread/fork" || (method === "thread/settings/update" && "permissions" in params))) {
         params.approvalsReviewer = "user";
       }
     }

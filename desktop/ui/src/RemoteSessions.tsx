@@ -201,6 +201,8 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
   });
 
   const chat = state.selected ? state.threads[state.selected] : null;
+  // Its approvals and questions are answered on the other computer: here only that it waits.
+  const waits = chat?.thread.status?.type === "active" ? chat.thread.status.activeFlags : [];
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!chat) return;
@@ -234,6 +236,8 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
           </label>
           {chat && (
             <>
+              {waits.includes("waitingOnApproval") ? <p role="status">{withParts(t("remoteApproval"), { device: <strong>{device.name}</strong> })}</p> : null}
+              {waits.includes("waitingOnUserInput") ? <p role="status">{withParts(t("remoteQuestion"), { device: <strong>{device.name}</strong> })}</p> : null}
               {chat.turns.map((turn) => (
                 <section key={turn.id}>
                   <p>{device.name} · {turn.status}</p>

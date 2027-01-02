@@ -91,6 +91,30 @@ class RagonServeLaunchBuilder:
         """
         return ModelMatrixRegistry.engine_of(recipe) == ENGINE_RAGON
 
+    @staticmethod
+    def drafts(recipe: dict[str, Any]) -> bool:
+        """Tells whether a recipe has its engine launched with a drafter.
+
+        Args:
+            recipe: The recipe as it is launched, without its drafter where that was left out.
+
+        Returns:
+            bool: True when it names one, which is when `server_args()` gives `--draft`.
+        """
+        return bool((recipe.get("speculative_config") or {}).get("model"))
+
+    @classmethod
+    def runs_alone(cls, recipe: dict[str, Any]) -> bool:
+        """Tells whether a recipe asks for ragon-engine and leaves it without a drafter.
+
+        Args:
+            recipe: As for `drafts()`.
+
+        Returns:
+            bool: True when ragon-serve then reads nothing an adapter has for a drafter.
+        """
+        return cls.is_ragon(recipe) and not cls.drafts(recipe)
+
     @classmethod
     def takes_telemetry(cls, image: str) -> bool:
         """Tells whether the image's engine knows `--telemetry`; an older one exits 2 on it.
@@ -208,8 +232,8 @@ class RagonServeLaunchBuilder:
         ]
         if max_model_len:
             args.extend(["--max-context", str(max_model_len)])
-        speculative = recipe.get("speculative_config") or {}
-        if speculative.get("model"):
+        if cls.drafts(recipe):
+            speculative = recipe["speculative_config"]
             args.extend(
                 [
                     "--draft",
